@@ -18,6 +18,7 @@ from rich.text import Span, Text
 from textual.widgets import Static
 
 from wifit3.chips.products import AMBIGUOUS_AR9271, AMBIGUOUS_MT7921AU, ALFA, ASUS, DLink, Mercusys, Netgear, Panda, TPLink
+from wifit3.wlan.interface import WlanInterface
 from ...ansi_art import make_black_transparent
 
 _ASSETS = Path(__file__).parent.parent.parent / "assets"
@@ -226,21 +227,21 @@ def _exists(name: str) -> bool:
     return (_ASSETS / name).is_file()
 
 
-def _card_art(iface) -> str | None:
+def _card_art(iface: WlanInterface) -> str | None:
     """The per-card .ans for one interface (product then chipset), or None if it has no art file."""
-    name = getattr(getattr(iface, "driver", None), "product_name", None) or getattr(iface, "product_name", None)
-    for cand in (_ART_BY_PRODUCT.get(name or ""), _ART_BY_CHIPSET.get(getattr(iface, "chipset", None) or "")):
+    name = iface.driver.product_name or iface.product_name
+    for cand in (_ART_BY_PRODUCT.get(name or ""), _ART_BY_CHIPSET.get(iface.chipset or "")):
         if cand and _exists(cand):
             return cand
     return None
 
 
-def art_path_for(iface) -> str:
+def art_path_for(iface: WlanInterface) -> str:
     """The .ans filename to show for a card: product_name -> chipset -> generic."""
     return _card_art(iface) or _GENERIC
 
 
-def pick_primary(members):
+def pick_primary(members: list[WlanInterface]) -> WlanInterface | None:
     """The pool member whose art the card endpoint shows: the first with real per-card art, else the
     first member (order doesn't matter for the pick, only that one is chosen)."""
     for iface in members:
@@ -249,15 +250,13 @@ def pick_primary(members):
     return members[0] if members else None
 
 
-def pool_art(members) -> str:
+def pool_art(members: list[WlanInterface]) -> str:
     """The .ans for the whole pool: the primary's art, or the generic when the pool is empty."""
     primary = pick_primary(members)
     return art_path_for(primary) if primary is not None else _GENERIC
 
 
-def display_name(iface) -> str:
+def display_name(iface: WlanInterface) -> str:
     """One card's human name: its driver-refined product_name (mt7921au OUI split), else the static
     product_name, else the bare chipset. ``"card"`` when nothing is set."""
-    return (getattr(getattr(iface, "driver", None), "product_name", None)
-            or getattr(iface, "product_name", None)
-            or getattr(iface, "chipset", None) or "card")
+    return iface.driver.product_name or iface.product_name or iface.chipset or "card"

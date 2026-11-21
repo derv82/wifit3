@@ -1,6 +1,7 @@
 import re
 from types import SimpleNamespace
 
+from tests.wlan_interface import wlan_interface
 
 from wifit3.ui.screens.focus_v2.eviltwin_modal import (
     EvilTwinInputModal, _plus_one, _random_bssid, _CYCLES,
@@ -57,9 +58,7 @@ def test_cycle_table():
 
 
 def _card(fake_mac):
-    """A card stub whose driver reports the given FAKE_MAC support."""
-    return SimpleNamespace(driver=SimpleNamespace(FAKE_MAC=fake_mac),
-                           name="card", supported_channels=[1, 6, 11])
+    return wlan_interface("MT7921AU", fake_mac=fake_mac)
 
 
 def test_a_card_that_cannot_spoof_a_mac_cannot_host():

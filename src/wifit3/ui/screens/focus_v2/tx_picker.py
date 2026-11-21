@@ -17,6 +17,7 @@ from textual.widgets.option_list import Option
 
 from wifit3.wlan.array import fake_mac_rank
 from wifit3.wlan.channels import band_label
+from wifit3.wlan.interface import WlanInterface
 
 from .art import display_name
 
@@ -30,13 +31,13 @@ def _trim_name(name: str) -> str:
 @dataclass
 class DeviceRow:
     """One pool card as the dropdown will render it."""
-    iface: object
+    iface: WlanInterface
     prompt: Text
     disabled: bool      # can't reach the target's channel (wrong band)
     current: bool       # the card that will actually TX for this target
 
 
-def _prompt(iface, *, disabled: bool, warn: bool, current: bool) -> Text:
+def _prompt(iface: WlanInterface, *, disabled: bool, warn: bool, current: bool) -> Text:
     text = Text(no_wrap=True)
     if warn:
         text.append("! ", style="orange1 bold")   # plain ASCII: ⚠ is emoji-width and skews the row
@@ -44,13 +45,14 @@ def _prompt(iface, *, disabled: bool, warn: bool, current: bool) -> Text:
     if current:
         text.append("  ✓", style="green")
     elif disabled:
-        band = band_label(list(getattr(iface, "supported_channels", []) or []))
+        band = band_label(iface.supported_channels)
         if band:
             text.append(f"  ({band})")
     return text
 
 
-def build_rows(members, channel: Optional[int], current) -> List[DeviceRow]:
+def build_rows(members: List[WlanInterface], channel: Optional[int],
+               current: Optional[WlanInterface]) -> List[DeviceRow]:
     """The dropdown's rows for ``members`` against a target ``channel`` (None = no target yet).
     A card is disabled when it can't tune to ``channel``; warned when a reachable peer is more
     MAC-capable; marked current when it is the elected TX card (``current``)."""

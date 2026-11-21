@@ -10,6 +10,7 @@ from textual.widgets import Button, Checkbox, Input, Label, Select
 
 from wifit3.chips.driver import FakeMacSupport
 from wifit3.wlan.array import fake_mac_rank
+from wifit3.wlan.interface import WlanInterface
 from wifit3.ui.screens.focus_v2.art import display_name
 from wifit3.campaigns.eviltwin import (
     EvilTwinInput, PuntMode, default_punt_modes, csa_target_channel,
@@ -268,6 +269,6 @@ class EvilTwinInputModal(ModalScreen[Optional[EvilTwinInput]]):
         self._set_warn(f"[red]{text}[/red]")
 
 
-def _can_host(iface) -> bool:
-    return getattr(getattr(iface, "driver", None), "FAKE_MAC", None) in (
+def _can_host(iface: WlanInterface) -> bool:
+    return iface.driver.FAKE_MAC in (
         FakeMacSupport.SPOOFABLE, FakeMacSupport.FIXED_MAC)
