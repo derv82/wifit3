@@ -3,11 +3,14 @@ import struct
 
 import pytest
 
-from wifit3.dot11.ap import auth_resp, assoc_resp, eapol_m1, beacon_clone
+from wifit3.dot11.ap import (
+    BssConfig, auth_resp, assoc_resp, build_beacon, build_probe_response, eapol_m1, beacon_clone,
+)
 from wifit3.dot11.eapol import (
     data_header, eapol_key, set_mic, LLC_SNAP_EAPOL, MIC_OFFSET, MIC_LEN, NONCE_LEN,
 )
-from wifit3.dot11.ie import ssid_ie, rates_ie, ext_rates_ie, ds_param_ie
+from wifit3.dot11.ie import ssid_ie, rates_ie, ext_rates_ie, ds_param_ie, iter_information_elements
+from wifit3.dot11.rsn import CIPHER_TKIP
 
 _BSSID = bytes.fromhex("112233445566")
 _CLIENT = bytes.fromhex("aabbccddeeff")
@@ -173,3 +176,51 @@ def test_set_mic_splices_at_offset():
     assert out[MIC_OFFSET:MIC_OFFSET + MIC_LEN] == mic
     assert out[:MIC_OFFSET] == p[:MIC_OFFSET]
     assert out[MIC_OFFSET + MIC_LEN:] == p[MIC_OFFSET + MIC_LEN:]
+
+
+def _element_ids(frame: bytes) -> list[int]:
+    return [tag_id for tag_id, _body, _elem in iter_information_elements(frame, 36)]
+
+
+@pytest.mark.parametrize("channel, capability", [(1, 0x0431), (44, 0x0011), (52, 0x0111)])
+def test_beacon_header_and_fixed_fields(channel, capability):
+    f = build_beacon(BssConfig(_BSSID, b"lab", channel), tsf=0x1122334455)
+    assert f[0:4] == b"\x80\x00\x00\x00"
+    assert f[4:10] == b"\xff" * 6 and f[10:16] == _BSSID and f[16:22] == _BSSID
+    assert f[22:24] == b"\x00\x00"
+    assert struct.unpack_from("<QHH", f, 24) == (0x1122334455, 100, capability)
+
+
+@pytest.mark.parametrize("channel, ids", [
+    (1, [0, 1, 3, 5, 42, 50, 48, 45, 61, 221]),
+    (44, [0, 1, 5, 48, 45, 61, 221]),
+])
+def test_beacon_elements_in_order(channel, ids):
+    assert _element_ids(build_beacon(BssConfig(_BSSID, b"lab", channel), tsf=0)) == ids
+
+
+def test_beacon_ht_operation_is_twin_channel_20mhz():
+    f = build_beacon(BssConfig(_BSSID, b"lab", 44), tsf=0)
+    ht_op = next(body for tag_id, body, _elem in iter_information_elements(f, 36) if tag_id == 61)
+    assert ht_op == bytes([44]) + bytes(21)
+
+
+def test_beacon_target_elements_and_group_cipher_land_in_their_slots():
+    country, power, tpc = bytes.fromhex("0706555304240814"), bytes.fromhex("200100"), bytes.fromhex("23020d00")
+    wpa = bytes.fromhex("dd160050f20101000050f20201000050f20201000050f202")
+    bss = BssConfig(_BSSID, b"lab", 52, group_cipher=CIPHER_TKIP, country=country,
+                    power_constraint=power, tpc_report=tpc, wpa=wpa)
+    elements = {tag_id: elem for tag_id, _body, elem in iter_information_elements(build_beacon(bss, 0), 36)
+                if tag_id != 221}
+    assert _element_ids(build_beacon(bss, 0)) == [0, 1, 5, 7, 32, 35, 48, 45, 61, 221, 221]
+    assert (elements[7], elements[32], elements[35]) == (country, power, tpc)
+    assert elements[48][2 + 5] == CIPHER_TKIP
+    assert wpa in build_beacon(bss, 0)
+
+
+def test_probe_response_is_the_beacon_minus_tim():
+    bss = BssConfig(_BSSID, b"lab", 1)
+    beacon, resp = build_beacon(bss, tsf=7), build_probe_response(bss, _CLIENT, tsf=7)
+    assert resp[0:2] == b"\x50\x00" and resp[4:10] == _CLIENT
+    assert resp[24:36] == beacon[24:36]
+    assert resp[36:] == beacon[36:].replace(bytes.fromhex("050400010000"), b"")
