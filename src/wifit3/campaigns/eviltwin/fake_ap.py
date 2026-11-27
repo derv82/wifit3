@@ -62,12 +62,14 @@ class FakeApStats:
 
 class FakeAP:
     def __init__(self, twin_iface, bssid: bytes, ssid_bytes: bytes, channel: int, twin_beacon: bytes,
-                 rx_source=None, record_m1: Optional[Callable[[bytes], None]] = None):
+                 tsf_zero: float, rx_source=None,
+                 record_m1: Optional[Callable[[bytes], None]] = None):
         self.iface = twin_iface
         self.bssid = bssid
         self.ssid_bytes = ssid_bytes
         self.channel = channel
         self.twin_beacon = twin_beacon
+        self.tsf_zero = tsf_zero
         self.rx_source = rx_source
         self.record_m1 = record_m1 or (lambda _frame: None)
         self.stats = FakeApStats()
@@ -144,9 +146,10 @@ class FakeAP:
                             if tag != _ELEMID_TIM)
         return b"\x50\x00" + beacon[2:4] + b"\x00" * 6 + beacon[10:_BEACON_BODY] + elements
 
-    @staticmethod
-    def _restamp(beacon: bytes) -> bytes:
-        return beacon[:24] + struct.pack("<Q", int(time.time() * 1_000_000)) + beacon[32:]
+    def _restamp(self, beacon: bytes) -> bytes:
+        """The frame with a TSF of our BSS's elapsed microseconds, counted from ``tsf_zero``."""
+        tsf = int((time.monotonic() - self.tsf_zero) * 1_000_000)
+        return beacon[:24] + struct.pack("<Q", tsf) + beacon[32:]
 
     # ----- responder (sync; injects via _tx) ---------------------------------
 

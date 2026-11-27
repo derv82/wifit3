@@ -1,5 +1,6 @@
 """FakeAP responder as a state machine: feed parsed client frames, assert responses + stats."""
 import asyncio
+import time
 
 import pytest
 
@@ -49,7 +50,8 @@ def _m2(bssid: bytes, client: bytes, snonce: bytes) -> bytes:
 
 
 def _fakeap(m1_sink=None):
-    return FakeAP(FakeIface(), _BSSID, _SSID.encode("utf-8"), 1, twin_beacon=bytes(60), record_m1=m1_sink)
+    return FakeAP(FakeIface(), _BSSID, _SSID.encode("utf-8"), 1, twin_beacon=bytes(60), tsf_zero=0,
+                  record_m1=m1_sink)
 
 
 async def _flush():
@@ -71,7 +73,7 @@ async def test_probe_resp_advertises_the_beacon_minus_tim():
     fixed = bytes(8) + b"\x64\x00" + b"\x11\x04"                 # TSF, 100 TU, capability
     ssid_ie, tim_ie = b"\x00\x07" + _SSID.encode(), b"\x05\x04\x00\x01\x00\x00"
     beacon = head + fixed + ssid_ie + tim_ie + GENERIC_RSN_IE
-    fap = FakeAP(FakeIface(), _BSSID, _SSID.encode("utf-8"), 1, twin_beacon=beacon)
+    fap = FakeAP(FakeIface(), _BSSID, _SSID.encode("utf-8"), 1, twin_beacon=beacon, tsf_zero=0)
     fap.on_rx(_parse(probe_req(_BSSID, _CLIENT, _SSID)))
     await _flush()
     resp = fap.iface.sent[0]
@@ -79,6 +81,30 @@ async def test_probe_resp_advertises_the_beacon_minus_tim():
     assert resp[32:36] == fixed[8:]                               # same interval + capability
     assert resp[36:] == ssid_ie + GENERIC_RSN_IE                  # same elements, TIM dropped
     assert resp[24:32] != bytes(8)                                # TSF stamped at send
+
+
+async def test_beacon_tsf_continues_the_uptime_measured_from_tsf_zero():
+    uptime_sec = 3600.0
+    fap = FakeAP(FakeIface(), _BSSID, _SSID.encode("utf-8"), 1, twin_beacon=bytes(60),
+                 tsf_zero=time.monotonic() - uptime_sec)
+    await fap.start()
+    for _ in range(5):                                # conftest collapses the beacon period
+        await asyncio.sleep(0)
+    await fap.stop()
+    stamps = [int.from_bytes(frame[24:32], "little") for frame in fap.iface.sent]
+    assert len(stamps) >= 2
+    assert stamps == sorted(stamps)
+    assert all(3_600_000_000 <= tsf < 3_601_000_000 for tsf in stamps)
+
+
+async def test_probe_resp_tsf_shares_the_beacon_clock():
+    uptime_sec = 7200.0
+    fap = FakeAP(FakeIface(), _BSSID, _SSID.encode("utf-8"), 1, twin_beacon=bytes(60),
+                 tsf_zero=time.monotonic() - uptime_sec)
+    fap.on_rx(_parse(probe_req(_BSSID, _CLIENT, _SSID)))
+    await _flush()
+    tsf = int.from_bytes(fap.iface.sent[0][24:32], "little")
+    assert 7_200_000_000 <= tsf < 7_201_000_000
 
 
 async def test_directed_probe_for_us_counted():
@@ -106,7 +132,7 @@ def _probe_req_for(ssid_bytes: bytes) -> bytes:
     pytest.param(b"Caf\xe9", b"Caf\xe8", id="latin-1"),
 ])
 async def test_directed_probe_matches_the_ssid_bytes(ssid_bytes, other_ssid_bytes):
-    fap = FakeAP(FakeIface(), _BSSID, ssid_bytes, 1, twin_beacon=bytes(60))
+    fap = FakeAP(FakeIface(), _BSSID, ssid_bytes, 1, twin_beacon=bytes(60), tsf_zero=0)
     fap.on_rx(_parse(_probe_req_for(other_ssid_bytes)))
     fap.on_rx(_parse(_probe_req_for(ssid_bytes)))
     await _flush()
@@ -139,7 +165,7 @@ async def test_m1_reaches_the_driver_after_the_assoc_resp():
                     await asyncio.sleep(0)
             return await super().send_no_wait(frame)
 
-    fap = FakeAP(SlowMgmtIface(), _BSSID, _SSID.encode("utf-8"), 1, twin_beacon=bytes(60))
+    fap = FakeAP(SlowMgmtIface(), _BSSID, _SSID.encode("utf-8"), 1, twin_beacon=bytes(60), tsf_zero=0)
     fap.on_rx(_parse(auth_req(_BSSID, _CLIENT)))
     fap.on_rx(_parse(assoc_req(_BSSID, _CLIENT, _SSID.encode("utf-8"), GENERIC_RSN_IE)))
     for _ in range(20):
@@ -160,7 +186,7 @@ async def test_reassoc_req_gets_a_reassoc_resp():
 
 async def test_assoc_resp_carries_the_twin_beacon_ht_elements():
     ht_op = bytes.fromhex("3d03" "010000")
-    fap = FakeAP(FakeIface(), _BSSID, _SSID.encode("utf-8"), 1, twin_beacon=bytes(36) + ht_op)
+    fap = FakeAP(FakeIface(), _BSSID, _SSID.encode("utf-8"), 1, twin_beacon=bytes(36) + ht_op, tsf_zero=0)
     fap.on_rx(_parse(auth_req(_BSSID, _CLIENT)))
     fap.on_rx(_parse(assoc_req(_BSSID, _CLIENT, _SSID.encode("utf-8"), GENERIC_RSN_IE)))
     await _flush()
@@ -264,7 +290,7 @@ class _RxSource:
 
 async def test_stop_is_idempotent_and_reaps_the_beacon_task():
     iface, rx = _LifecycleIface(), _RxSource()
-    fap = FakeAP(iface, _BSSID, _SSID.encode("utf-8"), 1, twin_beacon=bytes(60), rx_source=rx)
+    fap = FakeAP(iface, _BSSID, _SSID.encode("utf-8"), 1, twin_beacon=bytes(60), tsf_zero=0, rx_source=rx)
     await fap.start()
     await _flush()
     task = fap._beacon_task
@@ -276,7 +302,7 @@ async def test_stop_is_idempotent_and_reaps_the_beacon_task():
 
 async def test_stop_surfaces_a_teardown_failure_after_cleaning_up():
     iface, rx = _LifecycleIface(clear_error=RuntimeError("clear failed")), _RxSource()
-    fap = FakeAP(iface, _BSSID, _SSID.encode("utf-8"), 1, twin_beacon=bytes(60), rx_source=rx)
+    fap = FakeAP(iface, _BSSID, _SSID.encode("utf-8"), 1, twin_beacon=bytes(60), tsf_zero=0, rx_source=rx)
     await fap.start()
     with pytest.raises(RuntimeError, match="clear failed"):
         await fap.stop()
@@ -349,7 +375,7 @@ async def test_reassoc_starts_a_fresh_m1_sequence(sleeps):
 
 async def test_stop_cancels_the_pending_m1_resends(sleeps):
     iface, rx = _LifecycleIface(), _RxSource()
-    fap = FakeAP(iface, _BSSID, _SSID.encode("utf-8"), 1, twin_beacon=bytes(60), rx_source=rx)
+    fap = FakeAP(iface, _BSSID, _SSID.encode("utf-8"), 1, twin_beacon=bytes(60), tsf_zero=0, rx_source=rx)
     await fap.start()
     fap.on_rx(_parse(auth_req(_BSSID, _CLIENT)))
     fap.on_rx(_parse(assoc_req(_BSSID, _CLIENT, _SSID.encode("utf-8"), GENERIC_RSN_IE)))

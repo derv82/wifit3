@@ -98,8 +98,9 @@ class AccessPoint:
     # DevPwId 0x0004, a Push-Button walk window). Drives wps_pbc_active.
     wps_selected_registrar: bool = False
 
-    # Most recent raw beacon bytes.
+    # Most recent raw beacon bytes, and the monotonic clock when it arrived.
     last_beacon_frame: Optional[bytes] = None
+    last_beacon_time: float = 0
 
     # Raw RSN IE bytes (tag 48, incl. the 2-byte tag header) as advertised in the AP's beacons.
     rsn_ie: Optional[bytes] = None

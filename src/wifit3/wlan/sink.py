@@ -285,6 +285,7 @@ class WlanSink:
             raw_beacon = pkt.raw
             if raw_beacon:
                 ap.last_beacon_frame = raw_beacon
+                ap.last_beacon_time = time.monotonic()
                 for hs in ap.handshakes.values():
                     if not hs.beacon_frame:
                         hs.beacon_frame = raw_beacon
