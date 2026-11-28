@@ -7,7 +7,7 @@ import pytest
 from wifit3.campaigns.eviltwin import FakeAP, ClientPhase
 from wifit3.dot11.parser import WlanFrameParser
 from wifit3.dot11.probe import probe_req
-from wifit3.dot11.ap import BssConfig, auth_resp, build_beacon
+from wifit3.dot11.ap import BssConfig, Encryption, auth_resp, build_beacon
 from wifit3.dot11.auth_assoc import auth_req, assoc_req
 from wifit3.dot11.eapol import eapol_key, data_header, LLC_SNAP_EAPOL
 from wifit3.dot11.ie import GENERIC_RSN_IE, iter_information_elements
@@ -48,7 +48,8 @@ def _tags(frame: bytes) -> set[int]:
 
 
 def _bss(ssid_bytes: bytes, channel: int = 1) -> BssConfig:
-    return BssConfig(bssid=_BSSID, ssid=ssid_bytes, channel=channel)
+    return BssConfig(bssid=_BSSID, ssid=ssid_bytes, channel=channel,
+                     encryption=Encryption.WPA2_PSK)
 
 
 def _parse(frame: bytes):

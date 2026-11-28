@@ -4,7 +4,8 @@ import struct
 import pytest
 
 from wifit3.dot11.ap import (
-    BssConfig, auth_resp, assoc_resp, build_beacon, build_probe_response, eapol_m1, beacon_clone,
+    BssConfig, Encryption, auth_resp, assoc_resp, build_beacon, build_probe_response, eapol_m1,
+    beacon_clone,
 )
 from wifit3.dot11.eapol import (
     data_header, eapol_key, set_mic, LLC_SNAP_EAPOL, MIC_OFFSET, MIC_LEN, NONCE_LEN,
@@ -103,7 +104,7 @@ def test_eapol_m1_layout_fromds_no_mic():
 
 def test_beacon_clone_rejects_short_beacon():
     with pytest.raises(ValueError):
-        beacon_clone(bytes(20), 1)
+        beacon_clone(bytes(20), 1, encryption=Encryption.WPA2_PSK)
 
 
 def test_data_header_direction():
@@ -142,6 +143,8 @@ _TSF_0_INTERVAL_100 = "0000000000000000" "6400"
 _CAP_24 = "3104"                       # ESS, Privacy, Short Preamble, Short Slot
 _CAP_5 = "1100"                        # ESS, Privacy
 _CAP_5_DFS = "1101"                    # ESS, Privacy, Spectrum Management
+_CAP_24_OPEN = "2104"                  # ESS, Short Preamble, Short Slot
+_CAP_5_OPEN = "0100"                   # ESS
 _SSID_LAB = "00036c6162"
 _RATES_24 = "010882848b960c121824"
 _EXT_RATES_24 = "32043048606c"
@@ -172,7 +175,7 @@ def _ht_op(channel: int) -> str:
     (165, _CAP_5 + _SSID_LAB + _RATES_5 + _TIM + _RSN_CCMP_GROUP + _HT_CAP + _ht_op(165) + _WMM),
 ])
 def test_build_beacon_bytes(channel, expected):
-    beacon = build_beacon(BssConfig(_BSSID, b"lab", channel), tsf=0)
+    beacon = build_beacon(BssConfig(_BSSID, b"lab", channel, Encryption.WPA2_PSK), tsf=0)
     assert beacon.hex() == _BEACON_HDR + _TSF_0_INTERVAL_100 + expected
 
 
@@ -182,13 +185,35 @@ def test_build_beacon_bytes(channel, expected):
     (100, _CAP_5_DFS + _SSID_LAB + _RATES_5 + _RSN_CCMP_GROUP + _HT_CAP + _ht_op(100) + _WMM),
 ])
 def test_build_probe_response_bytes(channel, expected):
-    resp = build_probe_response(BssConfig(_BSSID, b"lab", channel), _CLIENT, tsf=0)
+    resp = build_probe_response(BssConfig(_BSSID, b"lab", channel, Encryption.WPA2_PSK), _CLIENT,
+                                tsf=0)
     assert resp.hex() == _PROBE_RESP_HDR + _TSF_0_INTERVAL_100 + expected
+
+
+@pytest.mark.parametrize("channel, expected", [
+    (1, _CAP_24_OPEN + _SSID_LAB + _RATES_24 + "030101" + _TIM + _ERP + _EXT_RATES_24 + _HT_CAP + _ht_op(1) + _WMM),
+    (36, _CAP_5_OPEN + _SSID_LAB + _RATES_5 + _TIM + _HT_CAP + _ht_op(36) + _WMM),
+])
+def test_build_beacon_open_bytes(channel, expected):
+    beacon = build_beacon(BssConfig(_BSSID, b"lab", channel, Encryption.OPEN), tsf=0)
+    assert beacon.hex() == _BEACON_HDR + _TSF_0_INTERVAL_100 + expected
+
+
+def test_build_probe_response_open_bytes():
+    resp = build_probe_response(BssConfig(_BSSID, b"lab", 6, Encryption.OPEN), _CLIENT, tsf=0)
+    assert resp.hex() == (_PROBE_RESP_HDR + _TSF_0_INTERVAL_100 + _CAP_24_OPEN + _SSID_LAB
+                          + _RATES_24 + "030106" + _ERP + _EXT_RATES_24 + _HT_CAP + _ht_op(6)
+                          + _WMM)
+
+
+def test_build_beacon_open_ignores_the_group_cipher():
+    bss = BssConfig(_BSSID, b"lab", 6, Encryption.OPEN, group_cipher=CIPHER_TKIP)
+    assert build_beacon(bss, tsf=0) == build_beacon(BssConfig(_BSSID, b"lab", 6, Encryption.OPEN), 0)
 
 
 @pytest.mark.parametrize("channel", [1, 2, 6, 11, 13, 36, 40, 48, 52, 64, 100, 120, 144, 149, 153, 165])
 def test_build_beacon_follows_the_channel(channel):
-    beacon = build_beacon(BssConfig(_BSSID, b"lab", channel), tsf=0)
+    beacon = build_beacon(BssConfig(_BSSID, b"lab", channel, Encryption.WPA2_PSK), tsf=0)
     bodies = {tag_id: body for tag_id, body, _elem in iter_information_elements(beacon, 36)}
     two_ghz = channel <= 14
     dfs = 52 <= channel <= 64 or 100 <= channel <= 144
@@ -201,14 +226,15 @@ def test_build_beacon_follows_the_channel(channel):
 
 
 def test_build_beacon_tsf_ssid_and_target_elements():
-    bss = BssConfig(_BSSID, b"x" * 32, 52, group_cipher=CIPHER_TKIP, country=bytes.fromhex(_COUNTRY),
+    bss = BssConfig(_BSSID, b"x" * 32, 52, Encryption.WPA2_PSK, group_cipher=CIPHER_TKIP,
+                    country=bytes.fromhex(_COUNTRY),
                     power_constraint=bytes.fromhex(_POWER_CONSTRAINT),
-                    tpc_report=bytes.fromhex(_TPC_REPORT), wpa=bytes.fromhex(_WPA1))
+                    tpc_report=bytes.fromhex(_TPC_REPORT))
     beacon = build_beacon(bss, tsf=0xFFFFFFFFFFFFFFFF)
     rsn_tkip_group = _RSN_CCMP_GROUP[:14] + "02" + _RSN_CCMP_GROUP[16:]
     assert beacon.hex() == (_BEACON_HDR + "ffffffffffffffff" "6400" + _CAP_5_DFS + "0020" + "78" * 32
                             + _RATES_5 + _TIM + _COUNTRY + _POWER_CONSTRAINT + _TPC_REPORT
-                            + rsn_tkip_group + _HT_CAP + _ht_op(52) + _WPA1 + _WMM)
+                            + rsn_tkip_group + _HT_CAP + _ht_op(52) + _WMM)
 
 
 # A Wi-Fi 6 AP's beacon elements on ch 52 (MediaTek vendor driver), SSID replaced.
@@ -238,7 +264,8 @@ def _target(*elements: bytes) -> bytes:
 ])
 def test_beacon_clone_of_a_wifi6_target_bytes(channel, expected):
     tsf_123456 = struct.pack("<Q", 123456).hex() + "6400"
-    assert beacon_clone(_target(_WIFI6_TARGET_ELEMENTS), channel).hex() == _BEACON_HDR + tsf_123456 + expected
+    clone = beacon_clone(_target(_WIFI6_TARGET_ELEMENTS), channel, encryption=Encryption.WPA2_PSK)
+    assert clone.hex() == _BEACON_HDR + tsf_123456 + expected
 
 
 _MINIMAL_TARGET = (ssid_ie(b"Net"), bytes.fromhex(_RATES_24))
@@ -282,21 +309,29 @@ _MINIMAL_TARGET = (ssid_ie(b"Net"), bytes.fromhex(_RATES_24))
     pytest.param("dd06506f9a0902", id="P2P"),
     pytest.param("dd07000c4300000000", id="MediaTek vendor"),
     pytest.param("ee03010203", id="unknown element"),
+    pytest.param(_WPA1, id="WPA1 vendor IE"),
     pytest.param("dd", id="truncated trailing element"),
 ])
 def test_beacon_clone_drops_the_element(element):
-    baseline = beacon_clone(_target(*_MINIMAL_TARGET), 6)
-    assert beacon_clone(_target(*_MINIMAL_TARGET, bytes.fromhex(element)), 6) == baseline
+    baseline = beacon_clone(_target(*_MINIMAL_TARGET), 6, encryption=Encryption.WPA2_PSK)
+    clone = beacon_clone(_target(*_MINIMAL_TARGET, bytes.fromhex(element)), 6,
+                         encryption=Encryption.WPA2_PSK)
+    assert clone == baseline
 
 
 @pytest.mark.parametrize("element, bss", [
-    (_COUNTRY, BssConfig(_BSSID, b"Net", 6, country=bytes.fromhex(_COUNTRY))),
-    (_POWER_CONSTRAINT, BssConfig(_BSSID, b"Net", 6, power_constraint=bytes.fromhex(_POWER_CONSTRAINT))),
-    (_TPC_REPORT, BssConfig(_BSSID, b"Net", 6, tpc_report=bytes.fromhex(_TPC_REPORT))),
-    (_WPA1, BssConfig(_BSSID, b"Net", 6, wpa=bytes.fromhex(_WPA1))),
+    (_COUNTRY,
+     BssConfig(_BSSID, b"Net", 6, Encryption.WPA2_PSK, country=bytes.fromhex(_COUNTRY))),
+    (_POWER_CONSTRAINT,
+     BssConfig(_BSSID, b"Net", 6, Encryption.WPA2_PSK,
+               power_constraint=bytes.fromhex(_POWER_CONSTRAINT))),
+    (_TPC_REPORT,
+     BssConfig(_BSSID, b"Net", 6, Encryption.WPA2_PSK, tpc_report=bytes.fromhex(_TPC_REPORT))),
 ])
 def test_beacon_clone_copies_the_element(element, bss):
-    assert beacon_clone(_target(*_MINIMAL_TARGET, bytes.fromhex(element)), 6) == build_beacon(bss, 123456)
+    clone = beacon_clone(_target(*_MINIMAL_TARGET, bytes.fromhex(element)), 6,
+                         encryption=Encryption.WPA2_PSK)
+    assert clone == build_beacon(bss, 123456)
 
 
 @pytest.mark.parametrize("rsn, group_cipher", [
@@ -313,8 +348,9 @@ def test_beacon_clone_copies_the_element(element, bss):
 ])
 def test_beacon_clone_rsn_is_built_with_the_target_group_cipher(rsn, group_cipher):
     elements = _MINIMAL_TARGET if rsn is None else (*_MINIMAL_TARGET, bytes.fromhex(rsn))
-    clone = beacon_clone(_target(*elements), 6)
-    assert clone == build_beacon(BssConfig(_BSSID, b"Net", 6, group_cipher=group_cipher), 123456)
+    clone = beacon_clone(_target(*elements), 6, encryption=Encryption.WPA2_PSK)
+    assert clone == build_beacon(
+        BssConfig(_BSSID, b"Net", 6, Encryption.WPA2_PSK, group_cipher=group_cipher), 123456)
 
 
 @pytest.mark.parametrize("header", [
@@ -326,7 +362,8 @@ def test_beacon_clone_rsn_is_built_with_the_target_group_cipher(rsn, group_ciphe
 @pytest.mark.parametrize("interval, capability", [(100, 0x1511), (200, 0x0002), (1, 0xFFFF)])
 def test_beacon_clone_ignores_the_target_header_and_fixed_fields(header, interval, capability):
     real = header + struct.pack("<QHH", 123456, interval, capability) + b"".join(_MINIMAL_TARGET)
-    assert beacon_clone(real, 6) == build_beacon(BssConfig(_BSSID, b"Net", 6), 123456)
+    assert (beacon_clone(real, 6, encryption=Encryption.WPA2_PSK)
+            == build_beacon(BssConfig(_BSSID, b"Net", 6, Encryption.WPA2_PSK), 123456))
 
 
 @pytest.mark.parametrize("target_ssid, ssid, advertised", [
@@ -339,14 +376,15 @@ def test_beacon_clone_ignores_the_target_header_and_fixed_fields(header, interva
     pytest.param(b"Net", b"x" * 32, b"x" * 32, id="32 bytes"),
 ])
 def test_beacon_clone_ssid(target_ssid, ssid, advertised):
-    clone = beacon_clone(_target(ssid_ie(target_ssid), bytes.fromhex(_RATES_24)), 6, ssid=ssid)
-    assert clone == build_beacon(BssConfig(_BSSID, advertised, 6), 123456)
+    clone = beacon_clone(_target(ssid_ie(target_ssid), bytes.fromhex(_RATES_24)), 6,
+                         encryption=Encryption.WPA2_PSK, ssid=ssid)
+    assert clone == build_beacon(BssConfig(_BSSID, advertised, 6, Encryption.WPA2_PSK), 123456)
     assert clone[36:38 + len(advertised)] == bytes([0, len(advertised)]) + advertised
 
 
 def test_beacon_clone_without_an_ssid_element_advertises_blank():
-    clone = beacon_clone(_target(bytes.fromhex(_RATES_24)), 6)
-    assert clone == build_beacon(BssConfig(_BSSID, b"", 6), 123456)
+    clone = beacon_clone(_target(bytes.fromhex(_RATES_24)), 6, encryption=Encryption.WPA2_PSK)
+    assert clone == build_beacon(BssConfig(_BSSID, b"", 6, Encryption.WPA2_PSK), 123456)
 
 
 @pytest.mark.parametrize("bssid, tsf, expected_bssid, expected_tsf", [
@@ -356,11 +394,13 @@ def test_beacon_clone_without_an_ssid_element_advertises_blank():
     (_CLIENT, 0xFFFFFFFFFFFFFFFF, _CLIENT, 0xFFFFFFFFFFFFFFFF),
 ])
 def test_beacon_clone_bssid_and_tsf(bssid, tsf, expected_bssid, expected_tsf):
-    clone = beacon_clone(_target(*_MINIMAL_TARGET), 6, bssid, tsf=tsf)
-    assert clone == build_beacon(BssConfig(expected_bssid, b"Net", 6), expected_tsf)
+    clone = beacon_clone(_target(*_MINIMAL_TARGET), 6, bssid, encryption=Encryption.WPA2_PSK,
+                         tsf=tsf)
+    assert clone == build_beacon(BssConfig(expected_bssid, b"Net", 6, Encryption.WPA2_PSK),
+                                 expected_tsf)
     assert clone[10:16] == expected_bssid and clone[16:22] == expected_bssid
 
 
 def test_assoc_resp_copies_the_clone_ht_capabilities():
-    clone = beacon_clone(_target(*_MINIMAL_TARGET), 1)
+    clone = beacon_clone(_target(*_MINIMAL_TARGET), 1, encryption=Encryption.WPA2_PSK)
     assert bytes.fromhex(_HT_CAP) in assoc_resp(_BSSID, _CLIENT, twin_beacon=clone)

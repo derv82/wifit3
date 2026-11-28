@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Optional
 
 from wifit3.dot11 import str_to_mac
-from wifit3.dot11.ap import build_beacon, parse_bss_config
+from wifit3.dot11.ap import Encryption, build_beacon, parse_bss_config
 from wifit3.dot11.csa import build_csa_beacon
 from wifit3.dot11.pmf import PmfPosture
 from wifit3.dot11.rsn import SAE_AKM_SUITES
@@ -114,7 +114,7 @@ class EvilTwinCampaign(Campaign):
         self.real_beacon = target.last_beacon_frame
         self.twin_bss = parse_bss_config(self.real_beacon, self.twin_channel,
                                          None if self.same_bssid else str_to_mac(self.twin_bssid),
-                                         ssid=self.ssid_bytes)
+                                         encryption=Encryption.WPA2_PSK, ssid=self.ssid_bytes)
         target_tsf = int.from_bytes(self.real_beacon[24:32], "little")
         self.twin_beacon = build_beacon(self.twin_bss, target_tsf)
         self.tsf_zero = target.last_beacon_time - target_tsf / 1_000_000

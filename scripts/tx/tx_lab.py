@@ -38,7 +38,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent / "src"))
 
 from wifit3.campaigns.eviltwin.fake_ap import FakeAP
 from wifit3.device.manager import wlan_ifaces
-from wifit3.dot11.ap import BssConfig
+from wifit3.dot11.ap import BssConfig, Encryption
 from wifit3.dot11.mac import mac_header
 from wifit3.dot11.probe import probe_req, probe_resp
 
@@ -74,7 +74,8 @@ def marker_frame(dst: bytes, n: int) -> bytes:
 
 
 def lab_bss(channel: int) -> BssConfig:
-    return BssConfig(bssid=mac_bytes(TWIN_BSSID), ssid=LAB_SSID.encode("utf-8"), channel=channel)
+    return BssConfig(bssid=mac_bytes(TWIN_BSSID), ssid=LAB_SSID.encode("utf-8"), channel=channel,
+                     encryption=Encryption.WPA2_PSK)
 
 
 def lab_beacon(channel: int) -> bytes:

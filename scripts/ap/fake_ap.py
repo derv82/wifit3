@@ -31,7 +31,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent / "src"))
 from wifit3.device.manager import wlan_ifaces
 from wifit3.chips.driver import FakeMacSupport
 from wifit3.dot11 import build_deauth
-from wifit3.dot11.ap import beacon_clone, auth_resp, assoc_resp, eapol_m1
+from wifit3.dot11.ap import Encryption, beacon_clone, auth_resp, assoc_resp, eapol_m1
 from wifit3.dot11.probe import probe_resp
 from wifit3.dot11.csa import build_csa_beacon
 from wifit3.dot11.ie import ssid_ie, rates_ie, ext_rates_ie, ds_param_ie, GENERIC_RSN_IE
@@ -265,7 +265,8 @@ async def main(a) -> None:
         beacon_frame = twin
     else:
         ssid = a.ssid or _ssid_of(real) or "FakeAP-Test"
-        twin = beacon_clone(real, a.channel, twin_bssid, ssid=a.ssid.encode() if a.ssid else None)
+        twin = beacon_clone(real, a.channel, twin_bssid, encryption=Encryption.WPA2_PSK,
+                            ssid=a.ssid.encode() if a.ssid else None)
         beacon_frame = real
         print(f"[+] cloned real beacon ({len(real)} B) -> WPA2-only twin ({len(twin)} B) "
               f"bssid {_mac_str(twin_bssid)}, ssid '{ssid}'")
