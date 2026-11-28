@@ -11,9 +11,9 @@ from typing import Optional
 from wifit3.dot11.auth_assoc import CAP_ESS, CAP_PRIVACY, CAP_SHORT_PREAMBLE, CAP_SHORT_SLOT
 from wifit3.dot11.chan import channel_operating_class, is_dfs_channel
 from wifit3.dot11.ie import (
-    AP_HT_CAP_IE, ERP_IE, TIM_IE, WMM_PARAMETER_IE, csa_ie, ds_param_ie, ecsa_ie, ext_rates_ie,
-    ht_operation_ie, iter_information_elements, rates_ie, rsn_ie, secondary_channel_offset_ie,
-    ssid_ie,
+    AP_HT_CAP_IE, COUNTRY_STRING_LEN, ELEMID_COUNTRY, ERP_IE, TIM_IE, WMM_PARAMETER_IE, country_ie,
+    csa_ie, ds_param_ie, ecsa_ie, ext_rates_ie, ht_operation_ie, iter_information_elements,
+    rates_ie, rsn_ie, secondary_channel_offset_ie, ssid_ie,
 )
 from wifit3.dot11.eapol import data_header, eapol_key, LLC_SNAP_EAPOL
 from wifit3.dot11.mac import BROADCAST_MAC, mac_header
@@ -21,9 +21,6 @@ from wifit3.dot11.rsn import CIPHER_CCMP, parse_rsn_element
 
 _BEACON_HEAD = 36               # 24B MAC header + 12B fixed (timestamp, interval, capability)
 _ELEMID_SSID = 0x00
-_ELEMID_COUNTRY = 0x07
-_ELEMID_POWER_CONSTRAINT = 0x20
-_ELEMID_TPC_REPORT = 0x23
 _ELEMID_RSN = 0x30
 _AID_FIELD_BITS = 0xC000        # 802.11: the AID field's two MSBs are set
 _M1_KEY_INFO = 0x008A          # Pairwise + Key ACK + key descriptor version 2 (HMAC-SHA1, PSK)
@@ -39,16 +36,14 @@ class Encryption(StrEnum):
 
 @dataclass(frozen=True)
 class BssConfig:
-    """The BSS a beacon / probe response advertises. ``country``, ``power_constraint`` and
-    ``tpc_report`` are whole elements from the target, or b"" when it sent none."""
+    """The BSS a beacon / probe response advertises. ``country_string`` is the target's Country
+    String, or b"" when it sent no Country element."""
     bssid: bytes
     ssid: bytes
     channel: int
     encryption: Encryption
     group_cipher: int = CIPHER_CCMP  # ignored when OPEN
-    country: bytes = b""
-    power_constraint: bytes = b""
-    tpc_report: bytes = b""
+    country_string: bytes = b""
 
 
 @dataclass(frozen=True)
@@ -90,7 +85,8 @@ def _elements(bss: BssConfig, tim: bool, switch: Optional[ChannelSwitch] = None)
         elements += ds_param_ie(bss.channel)
     if tim:
         elements += TIM_IE
-    elements += bss.country + bss.power_constraint + bss.tpc_report
+    if bss.country_string:
+        elements += country_ie(bss.country_string, bss.channel)
     if switch is not None:
         elements += csa_ie(switch.new_channel, count=switch.count)
     if bss.channel <= 14:
@@ -140,18 +136,12 @@ def parse_bss_config(frame: bytes, channel: int, bssid: Optional[bytes] = None, 
         raise ValueError(f"frame too short to parse: {len(frame)} bytes")
     target_ssid = b""
     group_cipher = CIPHER_CCMP
-    country = b""
-    power_constraint = b""
-    tpc_report = b""
-    for tag_id, body, elem in iter_information_elements(frame, _BEACON_HEAD):
+    country_string = b""
+    for tag_id, body, _elem in iter_information_elements(frame, _BEACON_HEAD):
         if tag_id == _ELEMID_SSID:
             target_ssid = body
-        elif tag_id == _ELEMID_COUNTRY:
-            country = elem
-        elif tag_id == _ELEMID_POWER_CONSTRAINT:
-            power_constraint = elem
-        elif tag_id == _ELEMID_TPC_REPORT:
-            tpc_report = elem
+        elif tag_id == ELEMID_COUNTRY and len(body) >= COUNTRY_STRING_LEN:
+            country_string = body[:COUNTRY_STRING_LEN]
         elif tag_id == _ELEMID_RSN:
             rsn = parse_rsn_element(body)
             if rsn is not None and rsn.group_cipher_suite is not None:
@@ -159,5 +149,5 @@ def parse_bss_config(frame: bytes, channel: int, bssid: Optional[bytes] = None, 
     return BssConfig(
         bssid=frame[16:22] if bssid is None else bssid,
         ssid=target_ssid if ssid is None else ssid,
-        channel=channel, encryption=encryption, group_cipher=group_cipher, country=country,
-        power_constraint=power_constraint, tpc_report=tpc_report)
+        channel=channel, encryption=encryption, group_cipher=group_cipher,
+        country_string=country_string)

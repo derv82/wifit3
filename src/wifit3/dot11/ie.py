@@ -69,6 +69,10 @@ STATION_HT_CAP_IE = bytes.fromhex("2d1a2d011bff" + "00" * 22)
 WMM_PARAMETER_IE = bytes.fromhex("dd180050f20201010000" "03a40000" "27a40000" "42435e00" "62322f00")
 _HT_OPERATION_LEN = 22
 
+ELEMID_COUNTRY = 0x07
+COUNTRY_STRING_LEN = 3          # 2-letter code + Environment (0x20 = indoor + outdoor)
+_COUNTRY_MAX_TX_POWER_DBM = 20
+
 _RSN_CAP_MFPC = 0x0080          # RSN caps MFPC bit (bit 7)
 _BIP_CMAC_128 = RSN_OUI + bytes([CIPHER_AES_128_CMAC])
 
@@ -119,6 +123,13 @@ def ht_operation_ie(channel: int) -> bytes:
 def ds_param_ie(channel: int) -> bytes:
     """DS Parameter Set IE (tag 3): the operating channel."""
     return bytes([0x03, 0x01, channel & 0xFF])
+
+
+def country_ie(country_string: bytes, channel: int) -> bytes:
+    """Country IE (tag 7): the target's Country String verbatim, then one subband triplet covering
+    only ``channel`` at 20 dBm (the channel we beacon on, never the target's band)."""
+    body = country_string + bytes([channel & 0xFF, 1, _COUNTRY_MAX_TX_POWER_DBM])
+    return bytes([ELEMID_COUNTRY, len(body)]) + body
 
 
 def csa_ie(new_channel: int, *, mode: int = 1, count: int = 0) -> bytes:

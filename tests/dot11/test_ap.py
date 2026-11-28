@@ -118,7 +118,8 @@ _RSN_CCMP_GROUP = "30140100000fac040100000fac040100000fac020000"
 _HT_CAP = "2d1a0c0000ff" + "00" * 22
 _WMM = "dd180050f2020101000003a4000027a4000042435e0062322f00"
 _SECONDARY_CHANNEL_OFFSET_SCN = "3e0100"
-_COUNTRY = "070c555304" "24081e" "640c1e" "95051e"
+_COUNTRY = "070c555304" "24081e" "640c1e" "95051e"   # the target's: US, three 5 GHz subbands
+_COUNTRY_STRING = "555304"
 _POWER_CONSTRAINT = "200100"
 _TPC_REPORT = "23020d00"
 _WPA1 = "dd160050f20101000050f20201000050f20201000050f202"
@@ -126,6 +127,11 @@ _WPA1 = "dd160050f20101000050f20201000050f20201000050f202"
 
 def _ht_op(channel: int) -> str:
     return f"3d16{channel:02x}" + "00" * 21
+
+
+def _country(channel: int) -> str:
+    """The twin's Country element: the target's Country String, then ``channel`` alone at 20 dBm."""
+    return "0706" + _COUNTRY_STRING + f"{channel:02x}" "01" "14"
 
 
 @pytest.mark.parametrize("channel, expected", [
@@ -231,13 +237,11 @@ def test_build_beacon_follows_the_channel(channel):
 
 def test_build_beacon_tsf_ssid_and_target_elements():
     bss = BssConfig(_BSSID, b"x" * 32, 52, Encryption.WPA2_PSK, group_cipher=CIPHER_TKIP,
-                    country=bytes.fromhex(_COUNTRY),
-                    power_constraint=bytes.fromhex(_POWER_CONSTRAINT),
-                    tpc_report=bytes.fromhex(_TPC_REPORT))
+                    country_string=bytes.fromhex(_COUNTRY_STRING))
     beacon = build_beacon(bss, tsf=0xFFFFFFFFFFFFFFFF)
     rsn_tkip_group = _RSN_CCMP_GROUP[:14] + "02" + _RSN_CCMP_GROUP[16:]
     assert beacon.hex() == (_BEACON_HDR + "ffffffffffffffff" "6400" + _CAP_5_DFS + "0020" + "78" * 32
-                            + _RATES_5 + _TIM + _COUNTRY + _POWER_CONSTRAINT + _TPC_REPORT
+                            + _RATES_5 + _TIM + _country(52)
                             + rsn_tkip_group + _HT_CAP + _ht_op(52) + _WMM)
 
 
@@ -259,9 +263,9 @@ def _target(*elements: bytes) -> bytes:
 
 
 @pytest.mark.parametrize("channel, expected", [
-    (44, _CAP_5 + "00034e6574" + _RATES_5 + _TIM + _COUNTRY + _POWER_CONSTRAINT + _TPC_REPORT + _RSN_CCMP_GROUP + _HT_CAP + _ht_op(44) + _WMM),
-    (52, _CAP_5_DFS + "00034e6574" + _RATES_5 + _TIM + _COUNTRY + _POWER_CONSTRAINT + _TPC_REPORT + _RSN_CCMP_GROUP + _HT_CAP + _ht_op(52) + _WMM),
-    (1, _CAP_24 + "00034e6574" + _RATES_24 + "030101" + _TIM + _COUNTRY + _POWER_CONSTRAINT + _TPC_REPORT + _ERP + _EXT_RATES_24 + _RSN_CCMP_GROUP + _HT_CAP + _ht_op(1) + _WMM),
+    (44, _CAP_5 + "00034e6574" + _RATES_5 + _TIM + _country(44) + _RSN_CCMP_GROUP + _HT_CAP + _ht_op(44) + _WMM),
+    (52, _CAP_5_DFS + "00034e6574" + _RATES_5 + _TIM + _country(52) + _RSN_CCMP_GROUP + _HT_CAP + _ht_op(52) + _WMM),
+    (1, _CAP_24 + "00034e6574" + _RATES_24 + "030101" + _TIM + _country(1) + _ERP + _EXT_RATES_24 + _RSN_CCMP_GROUP + _HT_CAP + _ht_op(1) + _WMM),
 ])
 def test_build_beacon_of_a_parsed_wifi6_target_bytes(channel, expected):
     tsf_123456 = struct.pack("<Q", 123456).hex() + "6400"
@@ -281,6 +285,8 @@ _MINIMAL_TARGET = (ssid_ie(b"Net"), bytes.fromhex(_RATES_24))
     pytest.param("0b050100000000", id="BSS Load"),
     pytest.param("250301240a", id="Channel Switch Announcement"),
     pytest.param("2806010a00000000", id="Quiet"),
+    pytest.param(_POWER_CONSTRAINT, id="Power Constraint"),
+    pytest.param(_TPC_REPORT, id="TPC Report"),
     pytest.param("2d1a6e0103ffff" + "00" * 21, id="HT Capabilities, 40 MHz 2 streams"),
     pytest.param("3d160b07" + "00" * 20, id="HT Operation, 40 MHz below"),
     pytest.param("3e0103", id="Secondary Channel Offset"),
@@ -321,12 +327,10 @@ def test_parse_bss_config_drops_the_element(element):
 
 @pytest.mark.parametrize("element, expected", [
     (_COUNTRY,
-     BssConfig(_BSSID, b"Net", 6, Encryption.WPA2_PSK, country=bytes.fromhex(_COUNTRY))),
-    (_POWER_CONSTRAINT,
      BssConfig(_BSSID, b"Net", 6, Encryption.WPA2_PSK,
-               power_constraint=bytes.fromhex(_POWER_CONSTRAINT))),
-    (_TPC_REPORT,
-     BssConfig(_BSSID, b"Net", 6, Encryption.WPA2_PSK, tpc_report=bytes.fromhex(_TPC_REPORT))),
+               country_string=bytes.fromhex(_COUNTRY_STRING))),
+    ("0703555304", BssConfig(_BSSID, b"Net", 6, Encryption.WPA2_PSK,
+                             country_string=bytes.fromhex(_COUNTRY_STRING))),
 ])
 def test_parse_bss_config_copies_the_element(element, expected):
     target = _target(*_MINIMAL_TARGET, bytes.fromhex(element))
@@ -392,3 +396,13 @@ def test_parse_bss_config_without_an_ssid_element_advertises_blank():
 def test_parse_bss_config_bssid(bssid, expected_bssid):
     bss = parse_bss_config(_target(*_MINIMAL_TARGET), 6, bssid, encryption=Encryption.WPA2_PSK)
     assert bss == BssConfig(expected_bssid, b"Net", 6, Encryption.WPA2_PSK)
+
+
+@pytest.mark.parametrize("channel", [1, 44])
+def test_build_beacon_country_triplet_covers_the_twin_channel(channel):
+    """The target's three 5 GHz subbands never reach the air: the twin advertises its own channel."""
+    target = _target(*_MINIMAL_TARGET, bytes.fromhex(_COUNTRY))
+    bss = parse_bss_config(target, channel, encryption=Encryption.WPA2_PSK)
+    bodies = {tag_id: body for tag_id, body, _elem in
+              iter_information_elements(build_beacon(bss, tsf=0), 36)}
+    assert bodies[0x07] == bytes.fromhex(_COUNTRY_STRING) + bytes([channel, 1, 20])
