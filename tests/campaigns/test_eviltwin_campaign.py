@@ -96,7 +96,7 @@ def _target(ssid: str | None = _SSID, akm_suites: tuple[int, ...] = (2,),
 
 def _input(twin, punt, modes=(PuntMode.DEAUTH, PuntMode.CSA), period=0.5, bssid=_BSSID):
     return EvilTwinInput(twin_iface=twin, punt_iface=punt, twin_channel=1, twin_bssid=bssid,
-                         punt_modes=modes, punt_period_sec=period)
+                         ssid_bytes=_SSID.encode("utf-8"), punt_modes=modes, punt_period_sec=period)
 
 
 def _crackable_hs():

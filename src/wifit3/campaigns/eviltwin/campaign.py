@@ -51,6 +51,7 @@ class EvilTwinInput:
     punt_iface: object                       # may equal twin_iface (single-card)
     twin_channel: int
     twin_bssid: str                          # the twin's BSSID; equal to the target's spoofs it
+    ssid_bytes: bytes                        # the twin's SSID as sent
     punt_modes: tuple[PuntMode, ...] = ()    # enabled eviction techniques; empty = host only
     csa_channel: Optional[int] = None        # None resolves off the twin channel (see _make_punter)
     punt_period_sec: Optional[float] = 30.0  # None never punts (host only)
@@ -101,7 +102,7 @@ class EvilTwinCampaign(Campaign):
         if not target.ssid:
             raise ValueError("EvilTwin needs a known SSID: target is hidden.")
         super().__init__(ap=target, array=array)
-        self.ssid_bytes = target.ssid_bytes or b""
+        self.ssid_bytes = evil_input.ssid_bytes
         self.target_channel = target.channel
         self.twin_iface = evil_input.twin_iface
         self.punt_iface = evil_input.punt_iface
@@ -112,7 +113,8 @@ class EvilTwinCampaign(Campaign):
         self.punt_once = evil_input.punt_once
         self.real_beacon = target.last_beacon_frame
         self.twin_beacon = beacon_clone(self.real_beacon, self.twin_channel,
-                                        None if self.same_bssid else str_to_mac(self.twin_bssid))
+                                        None if self.same_bssid else str_to_mac(self.twin_bssid),
+                                        ssid=self.ssid_bytes)
         target_tsf = int.from_bytes(self.real_beacon[24:32], "little")
         self.tsf_zero = target.last_beacon_time - target_tsf / 1_000_000
         self.punter = self._make_punter(evil_input, target.bssid)
