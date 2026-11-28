@@ -40,7 +40,7 @@ from wifit3.campaigns.eviltwin.fake_ap import FakeAP
 from wifit3.device.manager import wlan_ifaces
 from wifit3.dot11.ap import BssConfig, Encryption
 from wifit3.dot11.mac import mac_header
-from wifit3.dot11.probe import probe_req, probe_resp
+from wifit3.dot11.probe import probe_req
 
 MARK_SRC = "02:7a:7a:00:00:01"    # the test card injects marker frames as this (Addr2)
 TWIN_BSSID = "02:7a:7a:00:00:02"  # FakeAP's BSSID in the beacon + responder tests
@@ -76,11 +76,6 @@ def marker_frame(dst: bytes, n: int) -> bytes:
 def lab_bss(channel: int) -> BssConfig:
     return BssConfig(bssid=mac_bytes(TWIN_BSSID), ssid=LAB_SSID.encode("utf-8"), channel=channel,
                      encryption=Encryption.WPA2_PSK)
-
-
-def lab_beacon(channel: int) -> bytes:
-    resp = probe_resp(mac_bytes(TWIN_BSSID), LAB_SSID, channel)
-    return b"\x80\x00" + resp[2:4] + BROADCAST + resp[10:]
 
 
 def percentile(xs: list[float], p: float) -> float:
@@ -275,7 +270,7 @@ class Lab:
             await send_no_wait(frame)
 
         self.test.send_no_wait = timed_send_no_wait
-        fake = FakeAP(self.test, lab_bss(self.channel), lab_beacon(self.channel), 0)
+        fake = FakeAP(self.test, lab_bss(self.channel), 0)
         self.tap.lab_beacons.clear()
         try:
             await fake.start()
@@ -305,8 +300,7 @@ class Lab:
 
     async def responder(self) -> None:
         print(f"[*] responder: {PROBES} probe requests from the sniffer to FakeAP on the test card")
-        fake = FakeAP(self.test, lab_bss(self.channel), lab_beacon(self.channel), 0,
-                      rx_source=self.test)
+        fake = FakeAP(self.test, lab_bss(self.channel), 0, rx_source=self.test)
         calls: dict[bytes, float] = {}
         await self.sniffer.enable_rx_acks()       # tallies ACKs to each probe's Addr2: active monitor
         await fake.start()

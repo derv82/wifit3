@@ -5,12 +5,12 @@ import pytest
 
 from wifit3.dot11.ap import (
     BssConfig, Encryption, auth_resp, assoc_resp, build_beacon, build_probe_response, eapol_m1,
-    beacon_clone,
+    parse_bss_config,
 )
 from wifit3.dot11.eapol import (
     data_header, eapol_key, set_mic, LLC_SNAP_EAPOL, MIC_OFFSET, MIC_LEN, NONCE_LEN,
 )
-from wifit3.dot11.ie import ssid_ie, rates_ie, ext_rates_ie, iter_information_elements
+from wifit3.dot11.ie import ssid_ie, rates_ie, iter_information_elements
 from wifit3.dot11.rsn import CIPHER_TKIP
 
 _BSSID = bytes.fromhex("112233445566")
@@ -30,60 +30,21 @@ def test_auth_resp_is_open_system_seq2_status0():
 
 
 def test_assoc_resp_success_with_privacy_and_rates():
-    f = assoc_resp(_BSSID, _CLIENT, aid=1)
+    f = assoc_resp(BssConfig(_BSSID, b"lab", 6, Encryption.WPA2_PSK), _CLIENT, aid=1)
     assert f[0:2] == b"\x10\x00"
-    assert f[24:26] == b"\x11\x00"                    # ESS + Privacy
     assert f[26:28] == b"\x00\x00"                    # status success
     assert f[28:30] == b"\x01\xc0"                    # AID 1, two MSBs set
-    assert rates_ie() in f
+    assert rates_ie(6) in f
 
 
 def test_reassoc_resp_frame_type():
-    assert assoc_resp(_BSSID, _CLIENT, reassoc=True)[0:2] == b"\x30\x00"
+    f = assoc_resp(BssConfig(_BSSID, b"lab", 6, Encryption.WPA2_PSK), _CLIENT, reassoc=True)
+    assert f[0:2] == b"\x30\x00"
 
 
-def test_assoc_resp_copies_beacon_elements_in_hostapd_order():
-    wmm = bytes.fromhex("dd07" "0050f202" "0101" "00")
-    wps = bytes.fromhex("dd05" "0050f204" "00")
-    ext_cap = bytes.fromhex("7f03" "040000")
-    ht_op = bytes.fromhex("3d03" "010000")
-    ht_cap = bytes.fromhex("2d02" "6e01")             # cap info 0x016e: 40 MHz bit set
-    he_cap = bytes.fromhex("ff03" "230102")
-    beacon = bytes(36) + ssid_ie(b"x") + wmm + wps + ext_cap + he_cap + ht_op + ht_cap
-    f = assoc_resp(_BSSID, _CLIENT, twin_beacon=beacon)
-    tail = f[30 + len(rates_ie() + ext_rates_ie()):]
-    assert tail == ht_cap + ht_op + he_cap + ext_cap + wmm
-
-
-def _beacon(capability: int, *elements: bytes) -> bytes:
-    return bytes(24) + bytes(8) + struct.pack("<HH", 100, capability) + b"".join(elements)
-
-
-def test_assoc_resp_capability_is_the_twin_beacon_capability_with_privacy():
-    rm_enabled = bytes.fromhex("4605" "7100000000")
-    rm_beacon = _beacon(0x1411, rm_enabled)             # ESS + Privacy + Short Slot + RM
-    f = assoc_resp(_BSSID, _CLIENT, twin_beacon=rm_beacon)
-    assert f[24:26] == struct.pack("<H", 0x1411) and rm_enabled in f
-    open_beacon = _beacon(0x0401)                       # ESS + Short Slot, no Privacy
-    assert assoc_resp(_BSSID, _CLIENT, twin_beacon=open_beacon)[24:26] == struct.pack("<H", 0x0411)
-
-
-def test_assoc_resp_copies_the_twin_beacon_rates_in_hostapd_order():
-    supp = bytes.fromhex("0108" "828b0c1218243048")
-    ext = bytes.fromhex("3202" "606c")
-    rm_enabled = bytes.fromhex("4605" "7100000000")
-    beacon = _beacon(0x0011, ssid_ie(b"x"), rm_enabled, ext, supp)
-    f = assoc_resp(_BSSID, _CLIENT, channel=6, twin_beacon=beacon)
-    assert f[30:] == supp + ext + rm_enabled
-    assert rates_ie(6) not in f and ext_rates_ie(6) not in f
-
-
-def test_assoc_resp_rates_follow_the_operating_channel():
-    five = assoc_resp(_BSSID, _CLIENT, channel=36)
-    assert rates_ie(36) in five and rates_ie(1) not in five
-    assert ext_rates_ie(1) not in five                # Extended Rates is 2.4 GHz-only
-    two = assoc_resp(_BSSID, _CLIENT, channel=6)
-    assert rates_ie(6) in two and ext_rates_ie(6) in two
+def test_assoc_resp_status_is_the_given_code():
+    f = assoc_resp(BssConfig(_BSSID, b"lab", 6, Encryption.WPA2_PSK), _CLIENT, status=53)
+    assert f[26:28] == b"\x35\x00"                    # 53 invalid-pmkid
 
 
 def test_eapol_m1_layout_fromds_no_mic():
@@ -102,9 +63,9 @@ def test_eapol_m1_layout_fromds_no_mic():
     assert p[MIC_OFFSET:MIC_OFFSET + MIC_LEN] == bytes(MIC_LEN)
 
 
-def test_beacon_clone_rejects_short_beacon():
+def test_parse_bss_config_rejects_short_frame():
     with pytest.raises(ValueError):
-        beacon_clone(bytes(20), 1, encryption=Encryption.WPA2_PSK)
+        parse_bss_config(bytes(20), 1, encryption=Encryption.WPA2_PSK)
 
 
 def test_data_header_direction():
@@ -137,6 +98,8 @@ def test_set_mic_splices_at_offset():
 
 
 # Expected bytes, typed from the beacon decisions (not from ap.py's constants).
+_ASSOC_RESP_BODY = 24        # capability, status, AID, then elements
+_ASSOC_RESP_ELEMENTS = 30    # _ASSOC_RESP_BODY + 2B capability + 2B status + 2B AID
 _BEACON_HDR = "8000" "0000" "ffffffffffff" "112233445566" "112233445566" "0000"
 _PROBE_RESP_HDR = "5000" "0000" "aabbccddeeff" "112233445566" "112233445566" "0000"
 _TSF_0_INTERVAL_100 = "0000000000000000" "6400"
@@ -211,6 +174,27 @@ def test_build_beacon_open_ignores_the_group_cipher():
     assert build_beacon(bss, tsf=0) == build_beacon(BssConfig(_BSSID, b"lab", 6, Encryption.OPEN), 0)
 
 
+@pytest.mark.parametrize("channel, expected", [
+    (6, _RATES_24 + _EXT_RATES_24 + _HT_CAP + _ht_op(6) + _WMM),
+    (36, _RATES_5 + _HT_CAP + _ht_op(36) + _WMM),
+])
+def test_assoc_resp_elements(channel, expected):
+    f = assoc_resp(BssConfig(_BSSID, b"lab", channel, Encryption.WPA2_PSK), _CLIENT)
+    assert f[_ASSOC_RESP_ELEMENTS:].hex() == expected
+
+
+@pytest.mark.parametrize("channel, encryption, expected", [
+    (6, Encryption.WPA2_PSK, _CAP_24),
+    (6, Encryption.OPEN, _CAP_24_OPEN),
+    (36, Encryption.WPA2_PSK, _CAP_5),
+    (36, Encryption.OPEN, _CAP_5_OPEN),
+    (52, Encryption.WPA2_PSK, _CAP_5_DFS),
+])
+def test_assoc_resp_capability(channel, encryption, expected):
+    f = assoc_resp(BssConfig(_BSSID, b"lab", channel, encryption), _CLIENT)
+    assert f[_ASSOC_RESP_BODY:_ASSOC_RESP_BODY + 2].hex() == expected
+
+
 @pytest.mark.parametrize("channel", [1, 2, 6, 11, 13, 36, 40, 48, 52, 64, 100, 120, 144, 149, 153, 165])
 def test_build_beacon_follows_the_channel(channel):
     beacon = build_beacon(BssConfig(_BSSID, b"lab", channel, Encryption.WPA2_PSK), tsf=0)
@@ -255,17 +239,14 @@ def _target(*elements: bytes) -> bytes:
 
 
 @pytest.mark.parametrize("channel, expected", [
-    (44, _CAP_5 + "00034e6574" + _RATES_5 + _TIM + _COUNTRY + _POWER_CONSTRAINT + _TPC_REPORT
-         + _RSN_CCMP_GROUP + _HT_CAP + _ht_op(44) + _WMM),
-    (52, _CAP_5_DFS + "00034e6574" + _RATES_5 + _TIM + _COUNTRY + _POWER_CONSTRAINT + _TPC_REPORT
-         + _RSN_CCMP_GROUP + _HT_CAP + _ht_op(52) + _WMM),
-    (1, _CAP_24 + "00034e6574" + _RATES_24 + "030101" + _TIM + _COUNTRY + _POWER_CONSTRAINT
-        + _TPC_REPORT + _ERP + _EXT_RATES_24 + _RSN_CCMP_GROUP + _HT_CAP + _ht_op(1) + _WMM),
+    (44, _CAP_5 + "00034e6574" + _RATES_5 + _TIM + _COUNTRY + _POWER_CONSTRAINT + _TPC_REPORT + _RSN_CCMP_GROUP + _HT_CAP + _ht_op(44) + _WMM),
+    (52, _CAP_5_DFS + "00034e6574" + _RATES_5 + _TIM + _COUNTRY + _POWER_CONSTRAINT + _TPC_REPORT + _RSN_CCMP_GROUP + _HT_CAP + _ht_op(52) + _WMM),
+    (1, _CAP_24 + "00034e6574" + _RATES_24 + "030101" + _TIM + _COUNTRY + _POWER_CONSTRAINT + _TPC_REPORT + _ERP + _EXT_RATES_24 + _RSN_CCMP_GROUP + _HT_CAP + _ht_op(1) + _WMM),
 ])
-def test_beacon_clone_of_a_wifi6_target_bytes(channel, expected):
+def test_build_beacon_of_a_parsed_wifi6_target_bytes(channel, expected):
     tsf_123456 = struct.pack("<Q", 123456).hex() + "6400"
-    clone = beacon_clone(_target(_WIFI6_TARGET_ELEMENTS), channel, encryption=Encryption.WPA2_PSK)
-    assert clone.hex() == _BEACON_HDR + tsf_123456 + expected
+    bss = parse_bss_config(_target(_WIFI6_TARGET_ELEMENTS), channel, encryption=Encryption.WPA2_PSK)
+    assert build_beacon(bss, 123456).hex() == _BEACON_HDR + tsf_123456 + expected
 
 
 _MINIMAL_TARGET = (ssid_ie(b"Net"), bytes.fromhex(_RATES_24))
@@ -312,14 +293,13 @@ _MINIMAL_TARGET = (ssid_ie(b"Net"), bytes.fromhex(_RATES_24))
     pytest.param(_WPA1, id="WPA1 vendor IE"),
     pytest.param("dd", id="truncated trailing element"),
 ])
-def test_beacon_clone_drops_the_element(element):
-    baseline = beacon_clone(_target(*_MINIMAL_TARGET), 6, encryption=Encryption.WPA2_PSK)
-    clone = beacon_clone(_target(*_MINIMAL_TARGET, bytes.fromhex(element)), 6,
-                         encryption=Encryption.WPA2_PSK)
-    assert clone == baseline
+def test_parse_bss_config_drops_the_element(element):
+    baseline = parse_bss_config(_target(*_MINIMAL_TARGET), 6, encryption=Encryption.WPA2_PSK)
+    target = _target(*_MINIMAL_TARGET, bytes.fromhex(element))
+    assert parse_bss_config(target, 6, encryption=Encryption.WPA2_PSK) == baseline
 
 
-@pytest.mark.parametrize("element, bss", [
+@pytest.mark.parametrize("element, expected", [
     (_COUNTRY,
      BssConfig(_BSSID, b"Net", 6, Encryption.WPA2_PSK, country=bytes.fromhex(_COUNTRY))),
     (_POWER_CONSTRAINT,
@@ -328,10 +308,9 @@ def test_beacon_clone_drops_the_element(element):
     (_TPC_REPORT,
      BssConfig(_BSSID, b"Net", 6, Encryption.WPA2_PSK, tpc_report=bytes.fromhex(_TPC_REPORT))),
 ])
-def test_beacon_clone_copies_the_element(element, bss):
-    clone = beacon_clone(_target(*_MINIMAL_TARGET, bytes.fromhex(element)), 6,
-                         encryption=Encryption.WPA2_PSK)
-    assert clone == build_beacon(bss, 123456)
+def test_parse_bss_config_copies_the_element(element, expected):
+    target = _target(*_MINIMAL_TARGET, bytes.fromhex(element))
+    assert parse_bss_config(target, 6, encryption=Encryption.WPA2_PSK) == expected
 
 
 @pytest.mark.parametrize("rsn, group_cipher", [
@@ -346,11 +325,10 @@ def test_beacon_clone_copies_the_element(element, bss):
     pytest.param("30020100", 4, id="truncated RSN: CCMP"),
     pytest.param(None, 4, id="no RSN: CCMP"),
 ])
-def test_beacon_clone_rsn_is_built_with_the_target_group_cipher(rsn, group_cipher):
+def test_parse_bss_config_takes_the_target_group_cipher(rsn, group_cipher):
     elements = _MINIMAL_TARGET if rsn is None else (*_MINIMAL_TARGET, bytes.fromhex(rsn))
-    clone = beacon_clone(_target(*elements), 6, encryption=Encryption.WPA2_PSK)
-    assert clone == build_beacon(
-        BssConfig(_BSSID, b"Net", 6, Encryption.WPA2_PSK, group_cipher=group_cipher), 123456)
+    bss = parse_bss_config(_target(*elements), 6, encryption=Encryption.WPA2_PSK)
+    assert bss == BssConfig(_BSSID, b"Net", 6, Encryption.WPA2_PSK, group_cipher=group_cipher)
 
 
 @pytest.mark.parametrize("header", [
@@ -360,10 +338,10 @@ def test_beacon_clone_rsn_is_built_with_the_target_group_cipher(rsn, group_ciphe
                  id="Addr2 differs from Addr3"),
 ])
 @pytest.mark.parametrize("interval, capability", [(100, 0x1511), (200, 0x0002), (1, 0xFFFF)])
-def test_beacon_clone_ignores_the_target_header_and_fixed_fields(header, interval, capability):
+def test_parse_bss_config_ignores_the_target_header_and_fixed_fields(header, interval, capability):
     real = header + struct.pack("<QHH", 123456, interval, capability) + b"".join(_MINIMAL_TARGET)
-    assert (beacon_clone(real, 6, encryption=Encryption.WPA2_PSK)
-            == build_beacon(BssConfig(_BSSID, b"Net", 6, Encryption.WPA2_PSK), 123456))
+    assert (parse_bss_config(real, 6, encryption=Encryption.WPA2_PSK)
+            == BssConfig(_BSSID, b"Net", 6, Encryption.WPA2_PSK))
 
 
 @pytest.mark.parametrize("target_ssid, ssid, advertised", [
@@ -375,32 +353,22 @@ def test_beacon_clone_ignores_the_target_header_and_fixed_fields(header, interva
     pytest.param(b"Net", "Café ☕".encode(), "Café ☕".encode(), id="UTF-8"),
     pytest.param(b"Net", b"x" * 32, b"x" * 32, id="32 bytes"),
 ])
-def test_beacon_clone_ssid(target_ssid, ssid, advertised):
-    clone = beacon_clone(_target(ssid_ie(target_ssid), bytes.fromhex(_RATES_24)), 6,
-                         encryption=Encryption.WPA2_PSK, ssid=ssid)
-    assert clone == build_beacon(BssConfig(_BSSID, advertised, 6, Encryption.WPA2_PSK), 123456)
-    assert clone[36:38 + len(advertised)] == bytes([0, len(advertised)]) + advertised
+def test_parse_bss_config_ssid(target_ssid, ssid, advertised):
+    frame = _target(ssid_ie(target_ssid), bytes.fromhex(_RATES_24))
+    bss = parse_bss_config(frame, 6, encryption=Encryption.WPA2_PSK, ssid=ssid)
+    assert bss == BssConfig(_BSSID, advertised, 6, Encryption.WPA2_PSK)
+    assert ssid_ie(advertised) in build_beacon(bss, 123456)
 
 
-def test_beacon_clone_without_an_ssid_element_advertises_blank():
-    clone = beacon_clone(_target(bytes.fromhex(_RATES_24)), 6, encryption=Encryption.WPA2_PSK)
-    assert clone == build_beacon(BssConfig(_BSSID, b"", 6, Encryption.WPA2_PSK), 123456)
+def test_parse_bss_config_without_an_ssid_element_advertises_blank():
+    bss = parse_bss_config(_target(bytes.fromhex(_RATES_24)), 6, encryption=Encryption.WPA2_PSK)
+    assert bss == BssConfig(_BSSID, b"", 6, Encryption.WPA2_PSK)
 
 
-@pytest.mark.parametrize("bssid, tsf, expected_bssid, expected_tsf", [
-    (None, None, _BSSID, 123456),
-    (_CLIENT, None, _CLIENT, 123456),
-    (None, 0, _BSSID, 0),
-    (_CLIENT, 0xFFFFFFFFFFFFFFFF, _CLIENT, 0xFFFFFFFFFFFFFFFF),
+@pytest.mark.parametrize("bssid, expected_bssid", [
+    pytest.param(None, _BSSID, id="the target's"),
+    pytest.param(_CLIENT, _CLIENT, id="a twin BSSID"),
 ])
-def test_beacon_clone_bssid_and_tsf(bssid, tsf, expected_bssid, expected_tsf):
-    clone = beacon_clone(_target(*_MINIMAL_TARGET), 6, bssid, encryption=Encryption.WPA2_PSK,
-                         tsf=tsf)
-    assert clone == build_beacon(BssConfig(expected_bssid, b"Net", 6, Encryption.WPA2_PSK),
-                                 expected_tsf)
-    assert clone[10:16] == expected_bssid and clone[16:22] == expected_bssid
-
-
-def test_assoc_resp_copies_the_clone_ht_capabilities():
-    clone = beacon_clone(_target(*_MINIMAL_TARGET), 1, encryption=Encryption.WPA2_PSK)
-    assert bytes.fromhex(_HT_CAP) in assoc_resp(_BSSID, _CLIENT, twin_beacon=clone)
+def test_parse_bss_config_bssid(bssid, expected_bssid):
+    bss = parse_bss_config(_target(*_MINIMAL_TARGET), 6, bssid, encryption=Encryption.WPA2_PSK)
+    assert bss == BssConfig(expected_bssid, b"Net", 6, Encryption.WPA2_PSK)

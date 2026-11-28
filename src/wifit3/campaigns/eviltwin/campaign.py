@@ -132,7 +132,7 @@ class EvilTwinCampaign(Campaign):
 
     async def _loop(self) -> None:
         self.captures_before_start = self._crackable_captures()
-        self.fakeap = FakeAP(self.twin_iface, self.twin_bss, self.twin_beacon, self.tsf_zero,
+        self.fakeap = FakeAP(self.twin_iface, self.twin_bss, self.tsf_zero,
                              rx_source=self.twin_iface,
                              record_m1=self.array.record_injected_eapol)
         if self.same_bssid:

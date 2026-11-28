@@ -9,7 +9,7 @@ from wifit3.campaigns.campaign import Campaign
 from wifit3.campaigns.eviltwin import (
     EvilTwinCampaign, EvilTwinInput, PuntMode, default_punt_modes, csa_target_channel,
 )
-from wifit3.dot11.ap import Encryption, beacon_clone, eapol_m1
+from wifit3.dot11.ap import Encryption, build_beacon, eapol_m1, parse_bss_config
 from wifit3.dot11.eapol import eapol_key, data_header, LLC_SNAP_EAPOL
 from wifit3.dot11.ie import ssid_ie, rates_ie, ds_param_ie, GENERIC_RSN_IE
 from wifit3.dot11.parser import WlanFrameParser
@@ -302,7 +302,8 @@ async def test_own_bssid_twin_m1_and_client_m2_make_a_capture_under_the_twin():
 def test_record_injected_beacon_reuses_the_beacon_handler():
     twin_b = bytes.fromhex("020000000002")
     sink = WlanSink()
-    twin = beacon_clone(_BEACON, 1, twin_b, encryption=Encryption.WPA2_PSK)
+    bss = parse_bss_config(_BEACON, 1, twin_b, encryption=Encryption.WPA2_PSK)
+    twin = build_beacon(bss, tsf=0)
     sink.record_injected_beacon(twin, "card0", 1)
     ap = sink.access_points["02:00:00:00:00:02"]
     assert ap.ssid == _SSID and ap.channel == 1 and ap.akm_suites == [2] and ap.beacons == 1

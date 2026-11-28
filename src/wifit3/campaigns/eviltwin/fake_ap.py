@@ -59,11 +59,10 @@ class FakeApStats:
 
 
 class FakeAP:
-    def __init__(self, twin_iface, bss: BssConfig, twin_beacon: bytes, tsf_zero: float,
+    def __init__(self, twin_iface, bss: BssConfig, tsf_zero: float,
                  rx_source=None, record_m1: Optional[Callable[[bytes], None]] = None):
         self.iface = twin_iface
         self.bss = bss
-        self.twin_beacon = twin_beacon
         self.tsf_zero = tsf_zero
         self.rx_source = rx_source
         self.record_m1 = record_m1 or (lambda _frame: None)
@@ -199,9 +198,7 @@ class FakeAP:
         reassoc = pkt.subtype_id == 0x02
         if isinstance(pkt, AssocRequestPacket) and pkt.assoc_akm in SAE_AKM_SUITES:
             # SAE after our open auth means a cached SAE key we don't hold: refuse it, as hostapd does.
-            self._tx(assoc_resp(self.bss.bssid, client, channel=self.bss.channel,
-                                status=_STATUS_INVALID_PMKID, reassoc=reassoc,
-                                twin_beacon=self.twin_beacon))
+            self._tx(assoc_resp(self.bss, client, status=_STATUS_INVALID_PMKID, reassoc=reassoc))
             return
         self._advance(cs, ClientPhase.ASSOCED)
         anonce = os.urandom(32)
@@ -209,8 +206,7 @@ class FakeAP:
         rec.anonce, rec.replay = anonce, 1
         m1 = eapol_m1(self.bss.bssid, client, anonce, replay=1)
         self.record_m1(m1)
-        response = assoc_resp(self.bss.bssid, client, channel=self.bss.channel, reassoc=reassoc,
-                              twin_beacon=self.twin_beacon)
+        response = assoc_resp(self.bss, client, reassoc=reassoc)
         self._m1_tasks[cs] = asyncio.create_task(self._send_m1(client, rec, (response, m1)))
 
     async def _send_m1(self, client: bytes, rec: ClientProgress, first_frames: tuple[bytes, ...]) -> None:
