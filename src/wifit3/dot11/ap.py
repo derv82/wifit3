@@ -163,19 +163,19 @@ def eapol_m1(bssid: bytes, client: bytes, anonce: bytes, replay: int = 1) -> byt
     return data_header(to_ds=False, bssid=bssid, client=client) + LLC_SNAP_EAPOL + payload
 
 
-def beacon_clone(real_beacon: bytes, decoy_channel: int, bssid: Optional[bytes] = None, *,
-                 ssid: Optional[bytes] = None, tsf: Optional[int] = None) -> bytes:
-    """The twin of ``real_beacon`` on ``decoy_channel``, via ``build_beacon``. ``bssid``, ``ssid``
-    (b"" = hidden) and ``tsf`` default to the target's."""
-    if len(real_beacon) < _BEACON_HEAD:
-        raise ValueError(f"beacon too short to clone: {len(real_beacon)} bytes")
+def parse_bss_config(frame: bytes, channel: int, bssid: Optional[bytes] = None, *,
+                     ssid: Optional[bytes] = None) -> BssConfig:
+    """The BSS ``frame`` advertises, re-homed on ``channel``. ``bssid`` and ``ssid``
+    (b"" = hidden) default to the frame's."""
+    if len(frame) < _BEACON_HEAD:
+        raise ValueError(f"frame too short to parse: {len(frame)} bytes")
     target_ssid = b""
     group_cipher = CIPHER_CCMP
     country = b""
     power_constraint = b""
     tpc_report = b""
     wpa = b""
-    for tag_id, body, elem in iter_information_elements(real_beacon, _BEACON_HEAD):
+    for tag_id, body, elem in iter_information_elements(frame, _BEACON_HEAD):
         if tag_id == _ELEMID_SSID:
             target_ssid = body
         elif tag_id == _ELEMID_COUNTRY:
@@ -190,11 +190,18 @@ def beacon_clone(real_beacon: bytes, decoy_channel: int, bssid: Optional[bytes] 
                 group_cipher = rsn.group_cipher_suite
         elif tag_id == _ELEMID_VENDOR and body[:4] == _WPA_OUI_TYPE:
             wpa = elem
-    bss = BssConfig(
-        bssid=real_beacon[16:22] if bssid is None else bssid,
+    return BssConfig(
+        bssid=frame[16:22] if bssid is None else bssid,
         ssid=target_ssid if ssid is None else ssid,
-        channel=decoy_channel, group_cipher=group_cipher, country=country,
+        channel=channel, group_cipher=group_cipher, country=country,
         power_constraint=power_constraint, tpc_report=tpc_report, wpa=wpa)
+
+
+def beacon_clone(real_beacon: bytes, decoy_channel: int, bssid: Optional[bytes] = None, *,
+                 ssid: Optional[bytes] = None, tsf: Optional[int] = None) -> bytes:
+    """The twin of ``real_beacon`` on ``decoy_channel``, via ``build_beacon``. ``bssid``, ``ssid``
+    (b"" = hidden) and ``tsf`` default to the target's."""
+    bss = parse_bss_config(real_beacon, decoy_channel, bssid, ssid=ssid)
     if tsf is None:
         tsf = int.from_bytes(real_beacon[24:32], "little")
     return build_beacon(bss, tsf)

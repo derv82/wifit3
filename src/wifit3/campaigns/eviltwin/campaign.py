@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Optional
 
 from wifit3.dot11 import str_to_mac
-from wifit3.dot11.ap import beacon_clone
+from wifit3.dot11.ap import build_beacon, parse_bss_config
 from wifit3.dot11.csa import build_csa_beacon
 from wifit3.dot11.pmf import PmfPosture
 from wifit3.dot11.rsn import SAE_AKM_SUITES
@@ -112,10 +112,11 @@ class EvilTwinCampaign(Campaign):
         self.punt_period_sec = evil_input.punt_period_sec
         self.punt_once = evil_input.punt_once
         self.real_beacon = target.last_beacon_frame
-        self.twin_beacon = beacon_clone(self.real_beacon, self.twin_channel,
-                                        None if self.same_bssid else str_to_mac(self.twin_bssid),
-                                        ssid=self.ssid_bytes)
+        self.twin_bss = parse_bss_config(self.real_beacon, self.twin_channel,
+                                         None if self.same_bssid else str_to_mac(self.twin_bssid),
+                                         ssid=self.ssid_bytes)
         target_tsf = int.from_bytes(self.real_beacon[24:32], "little")
+        self.twin_beacon = build_beacon(self.twin_bss, target_tsf)
         self.tsf_zero = target.last_beacon_time - target_tsf / 1_000_000
         self.punter = self._make_punter(evil_input, target.bssid)
         self.fakeap: Optional[FakeAP] = None
@@ -131,8 +132,7 @@ class EvilTwinCampaign(Campaign):
 
     async def _loop(self) -> None:
         self.captures_before_start = self._crackable_captures()
-        self.fakeap = FakeAP(self.twin_iface, str_to_mac(self.twin_bssid), self.ssid_bytes,
-                             self.twin_channel, self.twin_beacon, self.tsf_zero,
+        self.fakeap = FakeAP(self.twin_iface, self.twin_bss, self.twin_beacon, self.tsf_zero,
                              rx_source=self.twin_iface,
                              record_m1=self.array.record_injected_eapol)
         if self.same_bssid:

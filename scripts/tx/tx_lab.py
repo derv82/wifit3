@@ -38,6 +38,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent / "src"))
 
 from wifit3.campaigns.eviltwin.fake_ap import FakeAP
 from wifit3.device.manager import wlan_ifaces
+from wifit3.dot11.ap import BssConfig
 from wifit3.dot11.mac import mac_header
 from wifit3.dot11.probe import probe_req, probe_resp
 
@@ -70,6 +71,10 @@ def marker_frame(dst: bytes, n: int) -> bytes:
     """Vendor-specific action frame (category 127) carrying MARKER + counter ``n``."""
     return (mac_header(b"\xd0\x00", dst, mac_bytes(MARK_SRC), mac_bytes(MARK_SRC))
             + b"\x7f\x00\x00\x00" + MARKER + struct.pack("<I", n))
+
+
+def lab_bss(channel: int) -> BssConfig:
+    return BssConfig(bssid=mac_bytes(TWIN_BSSID), ssid=LAB_SSID.encode("utf-8"), channel=channel)
 
 
 def lab_beacon(channel: int) -> bytes:
@@ -269,8 +274,7 @@ class Lab:
             await send_no_wait(frame)
 
         self.test.send_no_wait = timed_send_no_wait
-        fake = FakeAP(self.test, mac_bytes(TWIN_BSSID), LAB_SSID.encode("utf-8"), self.channel,
-                      lab_beacon(self.channel), 0)
+        fake = FakeAP(self.test, lab_bss(self.channel), lab_beacon(self.channel), 0)
         self.tap.lab_beacons.clear()
         try:
             await fake.start()
@@ -300,8 +304,8 @@ class Lab:
 
     async def responder(self) -> None:
         print(f"[*] responder: {PROBES} probe requests from the sniffer to FakeAP on the test card")
-        fake = FakeAP(self.test, mac_bytes(TWIN_BSSID), LAB_SSID.encode("utf-8"), self.channel,
-                      lab_beacon(self.channel), 0, rx_source=self.test)
+        fake = FakeAP(self.test, lab_bss(self.channel), lab_beacon(self.channel), 0,
+                      rx_source=self.test)
         calls: dict[bytes, float] = {}
         await self.sniffer.enable_rx_acks()       # tallies ACKs to each probe's Addr2: active monitor
         await fake.start()
