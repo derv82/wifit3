@@ -11,7 +11,10 @@ from wifit3.campaigns.eviltwin import (
 )
 from wifit3.dot11.ap import Encryption, build_beacon, eapol_m1, parse_bss_config
 from wifit3.dot11.eapol import eapol_key, data_header, LLC_SNAP_EAPOL
-from wifit3.dot11.ie import ssid_ie, rates_ie, ds_param_ie, GENERIC_RSN_IE
+from wifit3.dot11.ie import (
+    ssid_ie, rates_ie, ds_param_ie, iter_information_elements, GENERIC_RSN_IE,
+)
+from wifit3.campaigns.eviltwin.punter import BURST_SIZE
 from wifit3.dot11.parser import WlanFrameParser
 from wifit3.crack.handshake import crackable_pairs
 from wifit3.models import AccessPoint, Handshake, HandshakeMessage
@@ -183,6 +186,26 @@ async def test_own_bssid_marks_twin_and_keys_capture_on_it():
     await camp.teardown()
     assert own_s in array.evil_twins                    # stays hidden after teardown (no re-attack)
     assert camp.captured
+
+
+_ELEMID_CSA = 37
+
+
+def _announced_switch(beacon: bytes) -> tuple[int, int]:
+    """(new channel, count) from a beacon's Channel Switch Announcement."""
+    body = next(b for tag, b, _raw in iter_information_elements(beacon, 36) if tag == _ELEMID_CSA)
+    return body[1], body[2]
+
+
+async def test_csa_return_counts_down_to_the_target_channel():
+    array, twin, punt = _FakeArray(), _FakeIface(), _FakeIface(11)
+    camp = EvilTwinCampaign(array, _target(), _input(twin, punt, modes=(PuntMode.CSA,)))
+    await camp._csa_return()
+    assert len(twin.sent) == BURST_SIZE
+    switches = [_announced_switch(frame) for frame in twin.sent]
+    assert switches == [(11, count) for count in range(BURST_SIZE - 1, -1, -1)]
+    assert twin.sent[0][:2] == b"\x80\x00"                    # a beacon from our own BSS
+    assert twin.sent[0][16:22] == camp.twin_bss.bssid
 
 
 async def test_arms_punts_and_tears_down():

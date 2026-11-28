@@ -4,8 +4,8 @@ import struct
 import pytest
 
 from wifit3.dot11.ap import (
-    BssConfig, Encryption, auth_resp, assoc_resp, build_beacon, build_probe_response, eapol_m1,
-    parse_bss_config,
+    BssConfig, ChannelSwitch, Encryption, auth_resp, assoc_resp, build_beacon,
+    build_probe_response, eapol_m1, parse_bss_config,
 )
 from wifit3.dot11.eapol import (
     data_header, eapol_key, set_mic, LLC_SNAP_EAPOL, MIC_OFFSET, MIC_LEN, NONCE_LEN,
@@ -117,6 +117,7 @@ _ERP = "2a0100"
 _RSN_CCMP_GROUP = "30140100000fac040100000fac040100000fac020000"
 _HT_CAP = "2d1a0c0000ff" + "00" * 22
 _WMM = "dd180050f2020101000003a4000027a4000042435e0062322f00"
+_SECONDARY_CHANNEL_OFFSET_SCN = "3e0100"
 _COUNTRY = "070c555304" "24081e" "640c1e" "95051e"
 _POWER_CONSTRAINT = "200100"
 _TPC_REPORT = "23020d00"
@@ -193,6 +194,25 @@ def test_assoc_resp_elements(channel, expected):
 def test_assoc_resp_capability(channel, encryption, expected):
     f = assoc_resp(BssConfig(_BSSID, b"lab", channel, encryption), _CLIENT)
     assert f[_ASSOC_RESP_BODY:_ASSOC_RESP_BODY + 2].hex() == expected
+
+
+# Channel Switch Announcement (37) between TPC Report (35) and ERP (42); Extended CSA (60) and
+# Secondary Channel Offset (62) after HT Operation. ECSA carries the new channel's global operating
+# class (802.11-2020 Table E-4: 81 = 2.4 GHz, 115 = ch 36-48), so a cross-band switch is unambiguous.
+@pytest.mark.parametrize("channel, new_channel, count, expected", [
+    pytest.param(6, 36, 0, _CAP_24 + _SSID_LAB + _RATES_24 + "030106" + _TIM + "250301" "24" "00"
+                 + _ERP + _EXT_RATES_24 + _RSN_CCMP_GROUP + _HT_CAP + _ht_op(6)
+                 + "3c0401" "73" "24" "00" + _SECONDARY_CHANNEL_OFFSET_SCN + _WMM,
+                 id="2.4 -> 5 GHz, switch now"),
+    pytest.param(36, 6, 3, _CAP_5 + _SSID_LAB + _RATES_5 + _TIM + "250301" "06" "03"
+                 + _RSN_CCMP_GROUP + _HT_CAP + _ht_op(36)
+                 + "3c0401" "51" "06" "03" + _SECONDARY_CHANNEL_OFFSET_SCN + _WMM,
+                 id="5 GHz -> 2.4, 3 beacons out"),
+])
+def test_build_beacon_announces_the_channel_switch(channel, new_channel, count, expected):
+    bss = BssConfig(_BSSID, b"lab", channel, Encryption.WPA2_PSK)
+    beacon = build_beacon(bss, 0, ChannelSwitch(new_channel, count))
+    assert beacon.hex() == _BEACON_HDR + _TSF_0_INTERVAL_100 + expected
 
 
 @pytest.mark.parametrize("channel", [1, 2, 6, 11, 13, 36, 40, 48, 52, 64, 100, 120, 144, 149, 153, 165])

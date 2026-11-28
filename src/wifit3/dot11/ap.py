@@ -9,8 +9,11 @@ from enum import StrEnum
 from typing import Optional
 
 from wifit3.dot11.auth_assoc import CAP_ESS, CAP_PRIVACY, CAP_SHORT_PREAMBLE, CAP_SHORT_SLOT
-from wifit3.dot11.chan import is_dfs_channel
-from wifit3.dot11.ie import ds_param_ie, ext_rates_ie, iter_information_elements, rates_ie, ssid_ie
+from wifit3.dot11.chan import channel_operating_class, is_dfs_channel
+from wifit3.dot11.ie import (
+    csa_ie, ds_param_ie, ecsa_ie, ext_rates_ie, iter_information_elements, rates_ie,
+    secondary_channel_offset_ie, ssid_ie,
+)
 from wifit3.dot11.eapol import data_header, eapol_key, LLC_SNAP_EAPOL
 from wifit3.dot11.mac import BROADCAST_MAC, mac_header
 from wifit3.dot11.rsn import CIPHER_CCMP, parse_rsn_element
@@ -55,10 +58,16 @@ class BssConfig:
     tpc_report: bytes = b""
 
 
-def build_beacon(bss: BssConfig, tsf: int) -> bytes:
+@dataclass(frozen=True)
+class ChannelSwitch:
+    new_channel: int
+    count: int = 0
+
+
+def build_beacon(bss: BssConfig, tsf: int, switch: Optional[ChannelSwitch] = None) -> bytes:
     """Beacon for ``bss`` with timestamp ``tsf`` (µs); the driver stamps the sequence number."""
     return (mac_header(b"\x80\x00", BROADCAST_MAC, bss.bssid, bss.bssid)
-            + _fixed_fields(bss, tsf) + _elements(bss, tim=True))
+            + _fixed_fields(bss, tsf) + _elements(bss, tim=True, switch=switch))
 
 
 def build_probe_response(bss: BssConfig, client: bytes, tsf: int) -> bytes:
@@ -87,20 +96,27 @@ def _ht_operation(channel: int) -> bytes:
     return bytes([_ELEMID_HT_OP, _HT_OPERATION_LEN, channel]) + bytes(_HT_OPERATION_LEN - 1)
 
 
-def _elements(bss: BssConfig, tim: bool) -> bytes:
+def _elements(bss: BssConfig, tim: bool, switch: Optional[ChannelSwitch] = None) -> bytes:
     elements = ssid_ie(bss.ssid) + rates_ie(bss.channel)
     if bss.channel <= 14:
         elements += ds_param_ie(bss.channel)
     if tim:
         elements += _TIM
     elements += bss.country + bss.power_constraint + bss.tpc_report
+    if switch is not None:
+        elements += csa_ie(switch.new_channel, count=switch.count)
     if bss.channel <= 14:
         elements += _ERP
     elements += ext_rates_ie(bss.channel)
     if bss.encryption is Encryption.WPA2_PSK:
         elements += _RSN_HEAD + bytes([bss.group_cipher]) + _RSN_TAIL
-    elements += _HT_CAPABILITIES + _ht_operation(bss.channel) + _WMM_PARAMETER
-    return elements
+    elements += _HT_CAPABILITIES + _ht_operation(bss.channel)
+    if switch is not None:
+        # ECSA carries the new channel's operating class, so a cross-band switch is unambiguous.
+        elements += ecsa_ie(switch.new_channel, count=switch.count,
+                            operating_class=channel_operating_class(switch.new_channel))
+        elements += secondary_channel_offset_ie(0)       # SCN: the new channel is 20 MHz
+    return elements + _WMM_PARAMETER
 
 
 def _resp_header(fc: bytes, bssid: bytes, client: bytes) -> bytes:
