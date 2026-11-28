@@ -11,8 +11,9 @@ from typing import Optional
 from wifit3.dot11.auth_assoc import CAP_ESS, CAP_PRIVACY, CAP_SHORT_PREAMBLE, CAP_SHORT_SLOT
 from wifit3.dot11.chan import channel_operating_class, is_dfs_channel
 from wifit3.dot11.ie import (
-    csa_ie, ds_param_ie, ecsa_ie, ext_rates_ie, iter_information_elements, rates_ie,
-    secondary_channel_offset_ie, ssid_ie,
+    AP_HT_CAP_IE, ERP_IE, TIM_IE, WMM_PARAMETER_IE, csa_ie, ds_param_ie, ecsa_ie, ext_rates_ie,
+    ht_operation_ie, iter_information_elements, rates_ie, rsn_ie, secondary_channel_offset_ie,
+    ssid_ie,
 )
 from wifit3.dot11.eapol import data_header, eapol_key, LLC_SNAP_EAPOL
 from wifit3.dot11.mac import BROADCAST_MAC, mac_header
@@ -24,19 +25,11 @@ _ELEMID_COUNTRY = 0x07
 _ELEMID_POWER_CONSTRAINT = 0x20
 _ELEMID_TPC_REPORT = 0x23
 _ELEMID_RSN = 0x30
-_ELEMID_HT_OP = 0x3D            # 61 HT Operation (primary channel + secondary-channel offset)
 _AID_FIELD_BITS = 0xC000        # 802.11: the AID field's two MSBs are set
 _M1_KEY_INFO = 0x008A          # Pairwise + Key ACK + key descriptor version 2 (HMAC-SHA1, PSK)
 _CCMP_KEY_LEN = 16
 _CAP_SPECTRUM_MANAGEMENT = 0x0100
 _BEACON_INTERVAL_TU = 100
-_TIM = bytes.fromhex("050400010000")             # DTIM count 0, period 1, no buffered traffic
-_ERP = bytes.fromhex("2a0100")
-_RSN_HEAD = bytes.fromhex("30140100000fac")       # version 1, group cipher OUI
-_RSN_TAIL = bytes.fromhex("0100000fac040100000fac020000")   # CCMP pairwise, PSK AKM, PMF off
-_HT_CAPABILITIES = bytes.fromhex("2d1a0c0000ff" + "00" * 22)  # SMPS disabled, 20 MHz, MCS 0-7
-_HT_OPERATION_LEN = 22
-_WMM_PARAMETER = bytes.fromhex("dd180050f20201010000" "03a40000" "27a40000" "42435e00" "62322f00")
 
 
 class Encryption(StrEnum):
@@ -91,32 +84,27 @@ def _fixed_fields(bss: BssConfig, tsf: int) -> bytes:
     return struct.pack("<QHH", tsf, _BEACON_INTERVAL_TU, _capability(bss))
 
 
-def _ht_operation(channel: int) -> bytes:
-    """HT Operation: ``channel`` as the primary, 20 MHz, no protection, empty basic MCS set."""
-    return bytes([_ELEMID_HT_OP, _HT_OPERATION_LEN, channel]) + bytes(_HT_OPERATION_LEN - 1)
-
-
 def _elements(bss: BssConfig, tim: bool, switch: Optional[ChannelSwitch] = None) -> bytes:
     elements = ssid_ie(bss.ssid) + rates_ie(bss.channel)
     if bss.channel <= 14:
         elements += ds_param_ie(bss.channel)
     if tim:
-        elements += _TIM
+        elements += TIM_IE
     elements += bss.country + bss.power_constraint + bss.tpc_report
     if switch is not None:
         elements += csa_ie(switch.new_channel, count=switch.count)
     if bss.channel <= 14:
-        elements += _ERP
+        elements += ERP_IE
     elements += ext_rates_ie(bss.channel)
     if bss.encryption is Encryption.WPA2_PSK:
-        elements += _RSN_HEAD + bytes([bss.group_cipher]) + _RSN_TAIL
-    elements += _HT_CAPABILITIES + _ht_operation(bss.channel)
+        elements += rsn_ie(bss.group_cipher)
+    elements += AP_HT_CAP_IE + ht_operation_ie(bss.channel)
     if switch is not None:
         # ECSA carries the new channel's operating class, so a cross-band switch is unambiguous.
         elements += ecsa_ie(switch.new_channel, count=switch.count,
                             operating_class=channel_operating_class(switch.new_channel))
         elements += secondary_channel_offset_ie(0)       # SCN: the new channel is 20 MHz
-    return elements + _WMM_PARAMETER
+    return elements + WMM_PARAMETER_IE
 
 
 def _resp_header(fc: bytes, bssid: bytes, client: bytes) -> bytes:
@@ -134,7 +122,7 @@ def assoc_resp(bss: BssConfig, client: bytes, aid: int = 1, status: int = 0,
     WMM elements its beacon advertises."""
     body = (struct.pack("<HHH", _capability(bss), status, aid | _AID_FIELD_BITS)
             + rates_ie(bss.channel) + ext_rates_ie(bss.channel)
-            + _HT_CAPABILITIES + _ht_operation(bss.channel) + _WMM_PARAMETER)
+            + AP_HT_CAP_IE + ht_operation_ie(bss.channel) + WMM_PARAMETER_IE)
     return _resp_header(b"\x30\x00" if reassoc else b"\x10\x00", bss.bssid, client) + body
 
 

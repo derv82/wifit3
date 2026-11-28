@@ -13,6 +13,7 @@ from typing import List, Optional
 from wifit3.dot11.rsn import (
     AKM_PSK,
     CIPHER_AES_128_CMAC,
+    CIPHER_CCMP,
     PSK_AKM_SUITES,
     RSN_OUI,
     SAE_AKM_SUITES,
@@ -43,9 +44,30 @@ SUPPORTED_RATES = bytes([0x82, 0x84, 0x8B, 0x96, 0x0C, 0x12, 0x18, 0x24])
 EXT_SUPPORTED_RATES = bytes([0x30, 0x48, 0x60, 0x6C])
 SUPPORTED_RATES_5GHZ = bytes([0x8C, 0x12, 0x98, 0x24, 0xB0, 0x48, 0x60, 0x6C])
 
-# Generic WPA2-PSK-CCMP RSN IE (tag 48): version 1, CCMP group + pairwise, single
-# AKM = PSK, no PMF. The client-side fallback when the AP's own IE is unusable.
-GENERIC_RSN_IE = bytes.fromhex("30140100000fac040100000fac040100000fac020000")
+_RSN_HEAD = bytes.fromhex("30140100000fac")                  # version 1, group cipher OUI
+_RSN_TAIL = bytes.fromhex("0100000fac040100000fac020000")    # CCMP pairwise, PSK AKM, PMF off
+
+
+def rsn_ie(group_cipher: int = CIPHER_CCMP) -> bytes:
+    """RSN IE (tag 48): version 1, ``group_cipher`` for broadcast data, CCMP pairwise, one AKM
+    (PSK), PMF off (MFPC = MFPR = 0)."""
+    return _RSN_HEAD + bytes([group_cipher]) + _RSN_TAIL
+
+
+# The WPA2-PSK-CCMP case: the client-side fallback when the AP's own IE is unusable.
+GENERIC_RSN_IE = rsn_ie()
+
+# Elements with one fixed value, whatever the BSS.
+TIM_IE = bytes.fromhex("050400010000")           # DTIM count 0, period 1, no buffered traffic
+ERP_IE = bytes.fromhex("2a0100")                 # no non-ERP STA present, no protection
+# HT Capabilities (tag 45) our AP advertises: the fallback every HT client receives. 20 MHz,
+# 1 stream (MCS 0-7), no SGI / LDPC / STBC, SMPS disabled, 8 KB A-MPDU.
+AP_HT_CAP_IE = bytes.fromhex("2d1a0c0000ff" + "00" * 22)
+# HT Capabilities our client claims in an Association Request: 20 MHz, MCS 0-7, SMPS disabled.
+STATION_HT_CAP_IE = bytes.fromhex("2d1a2d011bff" + "00" * 22)
+# WMM Parameter (tag 221, OUI 00:50:F2 type 2), hostapd's default AC parameters.
+WMM_PARAMETER_IE = bytes.fromhex("dd180050f20201010000" "03a40000" "27a40000" "42435e00" "62322f00")
+_HT_OPERATION_LEN = 22
 
 _RSN_CAP_MFPC = 0x0080          # RSN caps MFPC bit (bit 7)
 _BIP_CMAC_128 = RSN_OUI + bytes([CIPHER_AES_128_CMAC])
@@ -88,9 +110,10 @@ def ext_rates_ie(channel: int = 1) -> bytes:
     return bytes([0x32, len(EXT_SUPPORTED_RATES)]) + EXT_SUPPORTED_RATES
 
 
-def ht_cap_ie() -> bytes:
-    """HT Capabilities IE (tag 45): 20 MHz-only, 1-stream MCS 0-7, static SMPS."""
-    return bytes([0x2D, 0x1A]) + b"\x2d\x01\x1b" + b"\xff" + (b"\x00" * 15) + (b"\x00" * 7)
+def ht_operation_ie(channel: int) -> bytes:
+    """HT Operation IE (tag 61): ``channel`` as the primary, 20 MHz, no protection, empty basic
+    MCS set."""
+    return bytes([0x3D, _HT_OPERATION_LEN, channel & 0xFF]) + bytes(_HT_OPERATION_LEN - 1)
 
 
 def ds_param_ie(channel: int) -> bytes:
@@ -335,7 +358,7 @@ def parse_elements(elements: bytes, privacy: bool) -> Elements:
     elif wpa_element is not None:
         akms = list(wpa_element.akms)
         pairwise_cipher = wpa_element.pairwise_cipher
-    encryption = encryption_label(
+    encryption = _encryption_label(
         privacy=privacy,
         has_rsn=has_rsn,
         has_wpa=has_wpa,
@@ -360,7 +383,7 @@ def parse_elements(elements: bytes, privacy: bool) -> Elements:
     )
 
 
-def encryption_label(
+def _encryption_label(
     *,
     privacy: bool,
     has_rsn: bool,
