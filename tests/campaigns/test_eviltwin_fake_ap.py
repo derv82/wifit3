@@ -44,6 +44,8 @@ _ELEMID_TIM = 5
 _ELEMID_HT_CAPABILITIES = 45
 _ELEMID_HT_OPERATION = 61
 _ASSOC_RESP_ELEMENTS = 30    # 24B MAC header + 2B capability + 2B status + 2B AID
+_FC_ASSOC_RESP = bytes.fromhex("1000")
+_FC_DATA_FROM_DS = bytes.fromhex("0802")
 
 
 def _tags(frame: bytes) -> set[int]:
@@ -169,6 +171,24 @@ async def test_auth_assoc_drives_m1_and_progress():
     assert len(m1s) == 1 and m1s[0][:2] == b"\x08\x02"          # M1 seeded before injection
     assert m1s[0] in fap.iface.sent                             # and also injected
     assert any(f[:2] == b"\x10\x00" for f in fap.iface.sent)    # assoc resp went out
+
+
+async def test_an_open_bss_answers_the_assoc_but_sends_no_m1():
+    m1s: list[bytes] = []
+    bss = BssConfig(bssid=_BSSID, ssid=_SSID.encode("utf-8"), channel=1,
+                    encryption=Encryption.OPEN)
+    fap = FakeAP(FakeIface(), bss, 0, record_m1=m1s.append)
+    cs = "02:aa:bb:cc:dd:ee"
+
+    fap.on_rx(_parse(auth_req(_BSSID, _CLIENT)))
+    fap.on_rx(_parse(assoc_req(_BSSID, _CLIENT, _SSID.encode("utf-8"))))
+    await _flush()
+
+    assert fap.stats.assoc == 1
+    assert fap.stats.clients[cs].phase == ClientPhase.ASSOCED
+    assert any(f[:2] == _FC_ASSOC_RESP for f in fap.iface.sent)
+    assert m1s == [] and not any(f[:2] == _FC_DATA_FROM_DS for f in fap.iface.sent)
+    assert fap.stats.clients[cs].anonce == b""
 
 
 async def test_m1_reaches_the_driver_after_the_assoc_resp():

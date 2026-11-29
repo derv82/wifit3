@@ -18,7 +18,7 @@ from typing import Callable, Dict, Optional
 
 from wifit3.dot11 import build_deauth
 from wifit3.dot11.ap import (
-    BssConfig, auth_resp, assoc_resp, build_beacon, build_probe_response, eapol_m1,
+    BssConfig, Encryption, auth_resp, assoc_resp, build_beacon, build_probe_response, eapol_m1,
 )
 from wifit3.dot11.mac import mac_to_str
 from wifit3.dot11.packet import AssocRequestPacket, EapolPacket, Packet
@@ -169,14 +169,18 @@ class FakeAP:
     def _on_stray_data(self, client: bytes) -> None:
         """Deauth every data frame from a STA not associated with us, reason 7 (class-3 frame from a
         nonassociated STA), as hostapd does."""
+        logger.info("<- Data from unassociated %s; -> Deauth reason 7", mac_to_str(client))
         self._tx(build_deauth(client, self.bss.bssid, self.bss.bssid, 7))
 
     def _on_probe(self, pkt, client: bytes) -> None:
         if not pkt.ssid_bytes:                    # wildcard: an empty SSID element
             self.stats.probes_wildcard += 1
+            logger.debug("<- Probe Req (wildcard) from %s; -> Probe Resp", mac_to_str(client))
         elif pkt.ssid_bytes == self.bss.ssid:
             self.stats.probes_direct += 1
+            logger.info("<- Probe Req for our SSID from %s; -> Probe Resp", mac_to_str(client))
         else:
+            logger.debug("<- Probe Req for %r from %s; ignored", pkt.ssid_bytes, mac_to_str(client))
             return
         self._tx(build_probe_response(self.bss, client, self._tsf()))
 
@@ -185,10 +189,13 @@ class FakeAP:
         self._cancel_m1(mac_to_str(client))
         if int.from_bytes(raw[24:26], "little") == _AUTH_ALG_SAE:
             # Refuse SAE as an AP without it does (hostapd: sequence 2, status 13).
+            logger.info("<- Auth Req (SAE) from %s; -> Auth Resp status %d (SAE unsupported)",
+                        mac_to_str(client), _STATUS_NOT_SUPPORTED_AUTH_ALG)
             self._tx(auth_resp(self.bss.bssid, client, algorithm=_AUTH_ALG_SAE,
                                status=_STATUS_NOT_SUPPORTED_AUTH_ALG))
             return
         self._advance(mac_to_str(client), ClientPhase.AUTHED)
+        logger.info("<- Auth Req from %s; -> Auth Resp status 0", mac_to_str(client))
         self._tx(auth_resp(self.bss.bssid, client))
 
     def _on_assoc(self, pkt: Packet, client: bytes) -> None:
@@ -196,17 +203,25 @@ class FakeAP:
         cs = mac_to_str(client)
         self._cancel_m1(cs)
         reassoc = pkt.subtype_id == 0x02
+        kind = "Reassoc" if reassoc else "Assoc"
         if isinstance(pkt, AssocRequestPacket) and pkt.assoc_akm in SAE_AKM_SUITES:
             # SAE after our open auth means a cached SAE key we don't hold: refuse it, as hostapd does.
+            logger.info("<- %s Req (SAE AKM) from %s; -> %s Resp status %d (invalid PMKID)",
+                        kind, cs, kind, _STATUS_INVALID_PMKID)
             self._tx(assoc_resp(self.bss, client, status=_STATUS_INVALID_PMKID, reassoc=reassoc))
             return
         self._advance(cs, ClientPhase.ASSOCED)
+        logger.info("<- %s Req from %s; -> %s Resp status 0, AID 1", kind, cs, kind)
+        response = assoc_resp(self.bss, client, reassoc=reassoc)
+        if self.bss.encryption is Encryption.OPEN:      # an open BSS never runs a 4-way
+            self._tx(response)
+            return
         anonce = os.urandom(32)
         rec = self.stats.clients[cs]
         rec.anonce, rec.replay = anonce, 1
         m1 = eapol_m1(self.bss.bssid, client, anonce, replay=1)
         self.record_m1(m1)
-        response = assoc_resp(self.bss, client, reassoc=reassoc)
+        logger.info("-> M1 to %s (ANonce %s..., replay 1)", cs, anonce[:4].hex())
         self._m1_tasks[cs] = asyncio.create_task(self._send_m1(client, rec, (response, m1)))
 
     async def _send_m1(self, client: bytes, rec: ClientProgress, first_frames: tuple[bytes, ...]) -> None:
@@ -218,6 +233,8 @@ class FakeAP:
             rec.replay += 1
             m1 = eapol_m1(self.bss.bssid, client, rec.anonce, replay=rec.replay)
             self.record_m1(m1)
+            logger.info("-> M1 resend %d/%d to %s (replay %d)", send,
+                        _WPA_PAIRWISE_UPDATE_COUNT, mac_to_str(client), rec.replay)
             await self.iface.send_no_wait(m1)
         self._m1_tasks.pop(mac_to_str(client), None)
 
@@ -235,6 +252,7 @@ class FakeAP:
         if rec is not None and rec.phase >= ClientPhase.GOT_M2:
             return
         self.stats.m2 += 1
+        logger.info("<- M2 from %s (SNonce %s...)", cs, (pkt.nonce or b"")[:4].hex())
         self._advance(cs, ClientPhase.GOT_M2)
 
     def _advance(self, client: str, phase: ClientPhase) -> None:
