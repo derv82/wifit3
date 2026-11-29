@@ -153,17 +153,21 @@ class MT76x0UDriver(Driver):
         chunk boundaries. The RX drainer wires into the loop, so it stays here (not offloaded).
         """
         WIRE_LOG.marker("begin connect")
+        line = "mt76x0u: Resetting & Claiming device…"
+        if progress_cb:
+            progress_cb(0.02, line)
+        logger.info(line)
+        fw_file = await asyncio.to_thread(self._connect_reset_claim)
+        if fw_file is None:
+            raise BringUpError("reset/claim", "USB reset/claim failed, or the firmware blob is missing")
+        return await self._bringup(fw_file, progress_cb)
 
+    async def _bringup(self, fw_file: Path, progress_cb: Optional[ProgressCallback] = None) -> bool:
         def _p(pct: float, msg: str) -> None:
             line = f"mt76x0u: {msg}"
             if progress_cb:
                 progress_cb(pct, line)
             logger.info(line)
-
-        _p(0.02, "Resetting & Claiming device…")
-        fw_file = await asyncio.to_thread(self._connect_reset_claim)
-        if fw_file is None:
-            raise BringUpError("reset/claim", "USB reset/claim failed, or the firmware blob is missing")
 
         _p(0.06, "Uploading Firmware…")
         if not await asyncio.to_thread(self._connect_upload_fw, fw_file):
