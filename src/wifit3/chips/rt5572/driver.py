@@ -74,6 +74,7 @@ class RT5572Driver(Driver):
         self._link_tuner = LinkTuner()
         self._link_tuner_task: Optional[asyncio.Task] = None
         self._conf_lock = asyncio.Lock()
+        self._tx_lock = asyncio.Lock()
         self._rxwi_size: int = 16          # set at connect-time from silicon_id
         self._claimed = False
         self._eeprom = None                 # EepromValues post-EFUSE-read
@@ -478,14 +479,15 @@ class RT5572Driver(Driver):
             await loop.run_in_executor(None, self._dump_tx_state, "pre-first-inject")
             self._first_inject_dumped = True
         try:
-            sent = await loop.run_in_executor(
-                None,
-                lambda: _tx_inject_frame(
-                    self.dev, frame_bytes,
-                    txwi_size=txwi_sz, use_no_ack=bool(frame_bytes[4] & 0x01),
-                    phymode=phymode,
-                ),
-            )
+            async with self._tx_lock:    # one write at a time: concurrent writes race executor threads
+                sent = await loop.run_in_executor(
+                    None,
+                    lambda: _tx_inject_frame(
+                        self.dev, frame_bytes,
+                        txwi_size=txwi_sz, use_no_ack=bool(frame_bytes[4] & 0x01),
+                        phymode=phymode,
+                    ),
+                )
         except ValueError as e:
             logger.warning("rt5572 inject_frame bad frame: %s", e)
             return
