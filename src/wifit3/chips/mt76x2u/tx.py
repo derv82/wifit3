@@ -8,7 +8,7 @@ Mirrors:
   - mt76x02_usb_core.c::mt76x02u_skb_dma_info (4-byte TXINFO prefix + 4B tail pad)
   - mt76x02_usb_core.c::mt76x02u_tx_prepare_skb (full assembly + QSEL)
 
-Wire format on bulk-OUT (MGMT goes on AC_VO = EP 0x07):
+Wire format on bulk-OUT (endpoint from select_out_ep):
 
     [4B  TXINFO         ]   LEN | TYPE_80211 | WIV | QSEL=EDCA | DPORT=WLAN_PORT
     [20B mt76x02_txwi   ]   flags, rate, ack_ctl, wcid, len_ctl, iv, eiv, ...
@@ -25,7 +25,7 @@ import usb.core
 
 from wifit3.errors import is_device_gone
 
-from .constants import MT_EP_OUT_AC_VO
+from .constants import MT_EP_OUT_AC_BE, MT_EP_OUT_AC_BK, MT_EP_OUT_AC_VI, MT_EP_OUT_AC_VO
 from .transport import MT76x2UTransport
 
 logger = logging.getLogger(__name__)
@@ -238,19 +238,38 @@ def stamp_seq_ctrl(frame: bytearray, seqno: int) -> int:
     return seqno
 
 
+# ieee802_1d_to_ac (mac80211 wme.c:23), then mt76_ac_to_hwq (tx.c:780) + 1 (usb.c:935)
+_IEEE802_1D_TO_OUT_EP = [
+    MT_EP_OUT_AC_BE, MT_EP_OUT_AC_BK, MT_EP_OUT_AC_BK, MT_EP_OUT_AC_BE,
+    MT_EP_OUT_AC_VI, MT_EP_OUT_AC_VI, MT_EP_OUT_AC_VO, MT_EP_OUT_AC_VO,
+]
+
+
+def select_out_ep(frame_802_11: bytes) -> int:
+    """out_ep index for an injected frame: ieee80211_select_queue_80211 (mac80211 wme.c:117)."""
+    fc0, fc1 = frame_802_11[0], frame_802_11[1]
+    if (fc0 & 0x0C) != 0x08:        # !ieee80211_is_data
+        priority = 7
+    elif not fc0 & 0x80:            # !ieee80211_is_data_qos
+        priority = 0
+    else:
+        qos_ctl = 30 if (fc1 & 0x03) == 0x03 else 24   # ieee80211_get_qos_ctl
+        priority = frame_802_11[qos_ctl] & 0x07        # IEEE80211_QOS_CTL_TAG1D_MASK
+    return _IEEE802_1D_TO_OUT_EP[priority]
+
+
 async def inject_frame(transport: MT76x2UTransport, frame_802_11: bytes,
                        ack: bool = False, channel: int = 0) -> None:
-    """Send a raw 802.11 frame on out_ep[MT_EP_OUT_AC_VO].
+    """Send a raw 802.11 frame on the endpoint select_out_ep picks.
 
     `channel` is the currently-tuned channel; it selects the TXWI rate band (OFDM
     on 5 GHz, CCK on 2.4 GHz). 0 (the default) keeps the 2.4 GHz / CCK behaviour.
     """
     blob = assemble_tx_frame(frame_802_11, ack=ack,
                              rate=_txwi_rate_for_channel(channel))
+    ep = transport.out_ep[select_out_ep(frame_802_11)]
     try:
-        written = await transport.async_write_bulk(
-            transport.out_ep[MT_EP_OUT_AC_VO], blob, timeout_ms=500,
-        )
+        written = await transport.async_write_bulk(ep, blob, timeout_ms=500)
     except Exception as e:
         if isinstance(e, usb.core.USBError) and is_device_gone(e):
             raise
@@ -259,4 +278,4 @@ async def inject_frame(transport: MT76x2UTransport, frame_802_11: bytes,
     if written != len(blob):
         logger.error("TX inject short write %d/%d", written, len(blob))
         return
-    logger.debug("TX inject sent %d bytes on EP 0x%02x", written, transport.out_ep[MT_EP_OUT_AC_VO])
+    logger.debug("TX inject sent %d bytes on EP 0x%02x", written, ep)

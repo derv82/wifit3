@@ -158,6 +158,7 @@ class MT76x2UDriver(Driver):
         # Incrementing 802.11 seq software-stamped per inject via _stamp_tx_seq (build_txwi sets
         # no NSEQ, so the chip transmits the MPDU's seq_ctrl as-is). The base owns the ACK tally.
         self._tx_seqno: int = 0
+        self._tx_lock: asyncio.Lock = asyncio.Lock()   # one bulk-OUT at a time keeps frames in order
 
     # ---- Discovery / public state ----------------------------------------
     def register_rx_callback(self, cb: Callable[[dict], None]) -> None:
@@ -531,14 +532,15 @@ class MT76x2UDriver(Driver):
             self._set_ack_admit(False)
 
     async def _inject_frame(self, frame_bytes: bytes) -> None:
-        """Build the mt76x02 TXINFO + TXWI for ``frame_bytes`` and bulk-OUT it once over EP 0x07
-        (AC_VO). A unicast addr1 requests ACK, so the chip's own HW retry (limit set globally in
+        """Build the mt76x02 TXINFO + TXWI for ``frame_bytes`` and bulk-OUT it once on the
+        endpoint tx.select_out_ep picks. A unicast addr1 requests ACK, so the chip's own HW retry (limit set globally in
         TX_RTY_CFG at connect) retransmits it un-ACKed. The tuned channel selects the TXWI
         rate band (OFDM on 5 GHz, CCK on 2.4 GHz). The sequence number is already stamped by
         ``_stamp_tx_seq`` (the base calls it before this)."""
-        await tx_inject_frame(self.transport, frame_bytes,
-                              ack=not frame_bytes[4] & 0x01,
-                              channel=self.current_channel)
+        async with self._tx_lock:
+            await tx_inject_frame(self.transport, frame_bytes,
+                                  ack=not frame_bytes[4] & 0x01,
+                                  channel=self.current_channel)
 
     def _stamp_tx_seq(self, frame_bytes: bytes) -> bytes:
         """Software-stamp an incrementing 802.11 sequence number into seq_ctrl. The 20-byte txwi

@@ -8,6 +8,7 @@ iv(le32), eiv(le32), aid(u8), txstream(u8), ctl2(u8), pktid(u8).
 """
 import struct
 
+from wifit3.chips.mt76x2u import constants as C
 from wifit3.chips.mt76x2u import tx
 
 
@@ -63,3 +64,12 @@ def test_assembled_txwi_rate_follows_band():
     )["rate"]
     assert rate_24 == 0x0000
     assert rate_5 == 0x2000
+
+
+def test_select_out_ep_routes_frames_like_mac80211():
+    deauth = bytes([0xC0, 0x00]) + bytes(22)
+    null_data = bytes([0x48, 0x01]) + bytes(22)
+    qos_data_tid5 = bytes([0x88, 0x01]) + bytes(22) + bytes([0x05, 0x00])
+    assert tx.select_out_ep(deauth) == C.MT_EP_OUT_AC_VO
+    assert tx.select_out_ep(null_data) == C.MT_EP_OUT_AC_BE
+    assert tx.select_out_ep(qos_data_tid5) == C.MT_EP_OUT_AC_VI
