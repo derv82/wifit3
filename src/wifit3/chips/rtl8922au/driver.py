@@ -56,6 +56,7 @@ class RTL8922AUDriver(Driver):
         self._bulk_in_ep: Optional[int] = None
         self._rx_reader: Optional[RxReaderThread] = None
         self._mgmt_ep: Optional[int] = None
+        self._tx_lock = asyncio.Lock()
         self._tx_seq: int = 0
         self._band_is_2g: bool = True
         # entity_force_hw model for the prehdl double-tune: True = next pass is the forced-PHY_0 (2+0)
@@ -430,8 +431,9 @@ class RTL8922AUDriver(Driver):
         desc = tx.build_tx_desc_mgmt(frame_bytes, band_is_2g=self._band_is_2g,
                                      ack=not frame_bytes[4] & 0x01)
         payload = desc + frame_bytes
-        await asyncio.get_event_loop().run_in_executor(
-            None, lambda: self.transport.bulk_out(self._mgmt_ep, payload))
+        async with self._tx_lock:    # one write at a time: concurrent writes race executor threads
+            await asyncio.get_event_loop().run_in_executor(
+                None, lambda: self.transport.bulk_out(self._mgmt_ep, payload))
 
     def _stamp_tx_seq(self, frame_bytes: bytes) -> bytes:
         """Write an incrementing 12-bit sequence into the frame's seq_ctrl (BE has no HW seq
