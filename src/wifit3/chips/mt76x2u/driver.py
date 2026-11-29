@@ -227,19 +227,20 @@ class MT76x2UDriver(Driver):
 
     # ---- Lifecycle --------------------------------------------------------
     async def connect(self, progress_cb: Optional[ProgressCallback] = None) -> bool:
-        """M0+M1: probe + firmware upload. PHY/RX/TX land in M3+."""
+        """Claims interface 0 and checks the wireless-mode endpoints."""
         if progress_cb:
             progress_cb(0.05, "Claiming MT7612U interface")
         try:
             self._claim_interface()
         except usb.core.USBError as e:
             raise BringUpError("claim", str(e)) from e
-
         try:
             self.transport.assert_expected_endpoints()
         except RuntimeError as e:
             raise BringUpError("endpoints", str(e)) from e
+        return await self._bringup(progress_cb)
 
+    async def _bringup(self, progress_cb: Optional[ProgressCallback] = None) -> bool:
         if progress_cb:
             progress_cb(0.10, "Reading MT_ASIC_VERSION")
         try:

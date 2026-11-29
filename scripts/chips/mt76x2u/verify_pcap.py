@@ -1,33 +1,15 @@
-"""verify_pcap for MT76x2U (MT7612U) — the Pcap Replay for cold-boot bring-up.
+"""verify_pcap for MT76x2U (MT7612U).
 
-Drives the driver's REAL bring-up (chips/mt76x2u/*) against an mt76-USB cold-boot capture
-via a ReplayDevice (scripts/porting/mt76usb_pcap_replay.py): the recorded reads/MCU-responses are
-served back and every register write / bulk-OUT frame is asserted byte-for-byte. No hardware,
-no reimplementation.
-
-Four checks, mirroring scripts/chips/mt7921au/verify_pcap.py:
-
-  CHECK A — cold register init: reset_wlan + power_on (MTCMOS / RF power-on register walk),
-            anchored at reset_wlan's first WLAN_FUN_CTRL read.
-  CHECK B — firmware upload + MCU init: ROM patch + ILM/DLM chunks on EP 0x08, the single_wr
-            FCE programming, init_dma, and mcu_init (function_select + radio_on).
-  CHECK C — post-FW single cursor: mac_reset (initvals + XTAL fixup) + mac_setaddr + WCID /
-            shared-key table clears + beacon config + mcu_load_cr + PHY paths + set_channel_20mhz
-            (incl. the per-channel TX-power register block) + mac_start.
-  CHECK D — TX inject (both bands): every aireplay TX frame on EP 0x07 (mgmt) / 0x04 (data),
-            rebuilt via tx.assemble_tx_frame with the band-appropriate rate (2.4 -> CCK 0x0000,
-            5 GHz -> OFDM 0x2000, picked from the wire's last channel switch) and asserted.
-
-CHECK A->C share ONE monotonic cursor and one McuChannel (so the MCU seq counter stays
-continuous): on a mismatch the cursor stops and the phase + byte-aligned expected-vs-got is
-printed. A RED here is a true result — a genuine driver<->wire divergence is left red and
-localized, never patched away.
+Drives the driver's real _bringup() over one cursor via mt76_verify_replay.py and reports
+coverage plus every named waiver. CHECK D rebuilds each captured TX frame with
+tx.assemble_tx_frame and diffs the descriptor and endpoint against the wire.
 
 Usage: uv run python scripts/chips/mt76x2u/verify_pcap.py [<pcap>]
 """
 from __future__ import annotations
 
 import asyncio
+import logging
 import struct
 import sys
 import time
@@ -38,49 +20,14 @@ REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO / "src"))
 sys.path.insert(0, str(REPO / "scripts" / "porting"))
 
+import mt76_verify_replay as E
 import mt76usb_pcap_replay as rp
 
+from wifit3.chips.mt76x2u import SUPPORTED_IDS
+from wifit3.chips.mt76x2u import driver as mt_driver
 from wifit3.chips.mt76x2u import tx as mt_tx
-from wifit3.chips.mt76x2u.chan import (
-    phy_channel_calibrate,
-    set_channel_20mhz,
-)
-from wifit3.chips.mt76x2u.constants import (
-    MT_ASIC_VERSION,
-    MT_MCU_COM_REG0,
-)
-from wifit3.chips.mt76x2u.eeprom import (
-    read_mac_address,
-    read_nic_conf_0,
-    read_power_info,
-    read_rate_power,
-    read_rx_high_gain_2g,
-    read_rx_high_gain_5g,
-)
-from wifit3.chips.mt76x2u.mac import (
-    init_beacon_config,
-    mac_cc_reset,
-    mac_reset,
-    mac_setaddr,
-    mac_start,
-    wait_for_txrx_idle,
-)
-from wifit3.chips.mt76x2u.mcu import McuChannel, mcu_init
-from wifit3.chips.mt76x2u.phy import (
-    Mt76x2CalState,
-    mcu_load_cr,
-    phy_set_rxpath,
-    phy_set_txdac,
-)
-from wifit3.chips.mt76x2u.firmware import upload_firmware
-from wifit3.chips.mt76x2u.power import (
-    init_dma,
-    power_on,
-    reset_wlan,
-    wait_for_mac,
-    wait_for_wpdma_idle,
-)
-from wifit3.chips.mt76x2u.transport import MT76x2UTransport
+from wifit3.chips.mt76x2u.driver import MT76x2UDriver
+from wifit3.errors import BringUpError
 
 DEFAULT_CAP = "driver_captures/captures_mt76x2u_5g-injection/capture-1.pcap"
 
@@ -92,128 +39,45 @@ _FC_NAME = {0xc0: "deauth", 0xa0: "disassoc", 0xb0: "auth", 0x40: "probe_req",
             0x50: "probe_resp", 0x48: "null", 0x88: "qos_null", 0x80: "beacon"}
 
 
-def _patch_sleeps() -> None:
-    """Replay needs no real settle delays; the cursor, not wall-clock, sequences ops."""
-    time.sleep = lambda *a, **k: None
+def waivers() -> E.WaiverSet:
+    return E.WaiverSet(
+        E.Waiver(
+            "USB enumeration",
+            "standard-type control requests usbcore issues while enumerating; mt76x2u sends "
+            "only vendor and class requests (usb.c __mt76u_vendor_request, usb_mcu.c).",
+            match=lambda op: op.cls == "ctrl" and op.reqtype == "standard",
+        ),
+    )
 
-    async def _nosleep(*a, **k):
-        return None
-    asyncio.sleep = _nosleep
+
+class _IdleRxDrainer:
+    """A reader thread would take the EP 0x85 MCU responses the cursor serves."""
+
+    def __init__(self, *args, **kwargs):
+        pass
+
+    async def start(self) -> None:
+        pass
+
+    async def stop(self) -> None:
+        pass
 
 
-def _detect_asic_rev(host_ops: list[dict]) -> int:
-    """ASIC version is a MULTI_READ of register 0x0000; low byte = silicon rev (E4=0x44)."""
-    for o in host_ops:
-        if (o["kind"] == "ctrl" and o["dir"] == "IN" and o["breq"] == 0x07
-                and (o["wval"] << 16 | o["widx"]) == MT_ASIC_VERSION and o.get("data")):
-            return int.from_bytes(o["data"][:4], "little") & 0xFF
-    return 0x44   # AWUS036ACM is E4; only the FW DLM offset depends on this
+async def _run_bringup(walk: E.Walk) -> None:
+    async def go(dev):
+        try:
+            return await MT76x2UDriver(dev, SUPPORTED_IDS[0])._bringup()
+        except BringUpError as e:
+            if isinstance(e.__cause__, E.Divergence):
+                raise e.__cause__
+            raise
+    await walk.run_async(go, "bringup")
 
 
 def _txinfo_cmd_type(frame: bytes) -> int:
     if len(frame) < 4:
         return -1
     return (struct.unpack_from("<I", frame, 0)[0] >> 20) & 0x7F
-
-
-def _first_switch_channel(host_ops: list[dict]) -> int | None:
-    """Channel of the first CMD_SWITCH_CHANNEL_OP MCU command on EP 0x08 — the channel
-    the wire tuned to at start (so CHECK C's set_channel_20mhz uses the right number)."""
-    for o in host_ops:
-        if (o["kind"] == "bulk" and o["ep"] == rp.EP_MCU_OUT
-                and _txinfo_cmd_type(o["data"]) == _CMD_SWITCH_CHANNEL_OP
-                and len(o["data"]) >= 5):
-            return o["data"][4]
-    return None
-
-
-# ---------------------------------------------------------------------------
-# CHECK A->C — STRICT single monotonic cursor over the REAL connect() cold path.
-# No anchor, no off-cursor serving, no reorder: every op (reads included) is
-# matched positionally against the wire and the walk stops at the first byte
-# that differs. The phase labels are context for the divergence, not waivers.
-# ---------------------------------------------------------------------------
-
-def check_boot(data: dict, channel: int) -> tuple[str, int]:
-    """Drive connect()'s cold path against a strict cursor from op #0. Returns
-    (verdict, ops_matched). A divergence is reported with the exact op and the
-    kernel-vs-port bytes, then the walk stops."""
-    ops = data["host_ops"]
-    dev = rp.ReplayDevice(ops, data["responses"])      # start at op #0
-    t = MT76x2UTransport(dev)
-    mcu = McuChannel(t)
-    cal = Mt76x2CalState()
-    band_2g = channel < 36
-    state = {"phase": "prologue"}
-
-    async def _drive():
-        # connect() prologue: ASIC version read, then the warm-reattach gate read.
-        state["phase"] = "prologue (ASIC version + warm-reattach gate)"
-        asic = t.read32(MT_ASIC_VERSION)
-        asic_rev = asic & 0xFF
-        t.read32(MT_MCU_COM_REG0)                       # connect()'s warm gate
-
-        state["phase"] = "cold register init (reset_wlan + power_on)"
-        reset_wlan(t)
-        power_on(t)
-        await wait_for_mac(t)
-
-        state["phase"] = "firmware upload + MCU init"
-        if not await upload_firmware(t, asic_rev):
-            raise rp.Divergence("upload_firmware returned False (FW-ready poll ran dry)")
-        await wait_for_mac(t)
-        await wait_for_wpdma_idle(t, timeout_ms=100)
-        init_dma(t)
-        if not await mcu_init(mcu):
-            raise rp.Divergence("mcu_init returned False")
-
-        state["phase"] = "post-FW init + channel + mac_start"
-        mac_str = read_mac_address(t)
-        mac_bytes = bytes(int(b, 16) for b in mac_str.split(":"))
-        nic0 = read_nic_conf_0(t)
-        chainmask = ((nic0["tx_path"] & 0xF) << 8) | (nic0["rx_path"] & 0xF)
-        await mac_reset(t)
-        mac_setaddr(t, mac_bytes)
-        await wait_for_txrx_idle(t)
-        from wifit3.chips.mt76x2u.wcid import wcid_table_clear
-        from wifit3.chips.mt76x2u.skey import shared_key_table_clear
-        wcid_table_clear(t)
-        shared_key_table_clear(t)
-        init_beacon_config(t)
-        if not await mcu_load_cr(mcu, temp_level=0, channel=0):
-            raise rp.Divergence("mcu_load_cr returned False")
-        phy_set_rxpath(t, chainmask)
-        phy_set_txdac(t, chainmask)
-        rate_power = read_rate_power(t, band_2g=band_2g)
-        power_info = read_power_info(t, channel, band_2g=band_2g, tssi_enabled=False)
-        ext_pa = (not nic0.get("pa_int_2g", True)) if band_2g \
-            else (not nic0.get("pa_int_5g", True))
-        high_gain = read_rx_high_gain_2g(t) if band_2g else read_rx_high_gain_5g(t, channel)
-        if not await set_channel_20mhz(
-                t, mcu, channel, asic_rev, chainmask, cal=cal,
-                rate_power=rate_power, power_info=power_info,
-                init_cal_done=False, bt_rcal_valid=True, ext_pa=ext_pa,
-                high_gain=high_gain, tssi_enabled_flag=False):
-            raise rp.Divergence("set_channel_20mhz returned False")
-        await phy_channel_calibrate(t, mcu, channel, cal=cal, high_gain=high_gain,
-                                    ext_pa=ext_pa, tssi_enabled_flag=False)
-        mac_cc_reset(t)
-        if not await mac_start(t, monitor=True):
-            raise rp.Divergence("mac_start returned False")
-
-    loop = asyncio.new_event_loop()
-    asyncio.set_event_loop(loop)
-    try:
-        loop.run_until_complete(_drive())
-    except rp.Divergence as e:
-        print(f"  [FAIL] DIVERGENCE in {state['phase']} after {dev.i} matched op(s)")
-        print(f"         {e}")
-        return "fail", dev.i
-    finally:
-        loop.close()
-
-    print(f"  [PASS] reproduced all {dev.i} cold-boot + post-FW ops byte-for-byte")
-    return "pass", dev.i
 
 
 # ---------------------------------------------------------------------------
@@ -328,39 +192,51 @@ def check_tx(data: dict) -> str:
     return "pass"
 
 
-def run(cap=None) -> int:
-    """Dispatcher entry. 0 = full green, 1 = divergence/failure, 2 = incomplete."""
-    _patch_sleeps()
+def run(cap: str | None = None) -> int:
+    """Dispatcher entry. 0 = full green, 1 = divergence/failure, 2 = clean but waived."""
+    logging.getLogger("wifit3").setLevel(logging.CRITICAL)
+    _real_sleep, time.sleep = time.sleep, lambda *a, **k: None
+    _real_asleep = asyncio.sleep
+
+    async def _fast_sleep(delay, *a, **k):
+        return await _real_asleep(0)
+    asyncio.sleep = _fast_sleep
+    try:
+        return _run(cap)
+    finally:
+        time.sleep = _real_sleep
+        asyncio.sleep = _real_asleep
+
+
+def _run(cap: str | None) -> int:
     cap = cap or DEFAULT_CAP
-    cap_path = cap if Path(cap).is_absolute() else str(REPO / cap)
-    pkts = rp.parse_pcapng(cap_path)
-    if not pkts:
-        print(f"[FAIL] no packets parsed from {cap}")
+    path = cap if Path(cap).is_absolute() else str(REPO / cap)
+    if not Path(path).exists():
+        print(f"FAIL: no such capture {path}")
         return 1
-    dev = rp.detect_card(pkts)
+    pkts = E.parse_pcapng(path)
+    dev = E.busiest_vendor_devnum(pkts)
     if dev is None:
-        print(f"[FAIL] no mt76-USB card (0x06/0x07 vendor traffic) found in {cap}")
+        print(f"FAIL: no vendor-control device found in {path}")
         return 1
-    data = rp.extract(pkts, dev)
-    asic_rev = _detect_asic_rev(data["host_ops"])
-    channel = _first_switch_channel(data["host_ops"]) or 1
-    print(f"verify_pcap mt76x2u - {cap}")
-    print(f"  {len(pkts)} packets; card auto-detected as device {dev}; "
-          f"ASIC rev=0x{asic_rev:02x}; first tuned channel={channel}")
-    print(f"  ops: {len(data['host_ops'])} positional, "
-          f"{len(data['responses'])} MCU responses\n")
-
-    print("CHECK A-C - cold boot + firmware + post-FW init (STRICT single cursor)")
-    boot_verdict, _ = check_boot(data, channel)
+    capture = E.extract(E.drop_rx_stream(pkts), dev)
+    walk = E.Walk(capture, waivers=waivers(), continue_responses=True)
+    mt_driver.RxDrainer = _IdleRxDrainer
+    try:
+        asyncio.run(_run_bringup(walk))
+    except E.Divergence:
+        pass
+    except Exception as e:  # noqa: BLE001
+        print(f"\n[harness] bring-up raised {type(e).__name__}: {e}")
+    boot_rc = walk.report(f"mt76x2u verify · {Path(path).name}")
     print()
-    tx_verdict = check_tx(data)
+    tx_verdict = check_tx(rp.extract(pkts, rp.detect_card(pkts)))
 
-    if boot_verdict == "fail" or tx_verdict == "fail":
+    if boot_rc == 1 or tx_verdict == "fail":
         print("\n[FAIL] see localized divergence(s) above")
         return 1
-    if tx_verdict == "skip":
-        print("\n[INCOMPLETE] boot verified; CHECK D TX UNVERIFIED — no post-boot TX in "
-              "this capture. NOT a full pass.")
+    if boot_rc == 2 or tx_verdict == "skip":
+        print("\n[INCOMPLETE] not a full pass (waivers, or no TX in this capture)")
         return 2
     print("\n[PASS] all checks green")
     return 0

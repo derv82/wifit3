@@ -161,6 +161,17 @@ def extract(pkts: list[bytes], dev: int) -> Capture:
 
     return Capture(dev=dev, ops=ops, responses=responses)
 
+# in_eps[MT_EP_IN_PKT_RX] (usb.c:243): the ambient 802.11 stream.
+EP_PKT_RX_IN = 0x84
+
+
+def drop_rx_stream(pkts: list[bytes]) -> list[bytes]:
+    """Discard every URB on the RX data pipe."""
+    return [p for p in pkts
+            if not (len(p) > UsbmonOff.EP
+                    and p[UsbmonOff.XFER] == _XFER_BULK
+                    and p[UsbmonOff.EP] == EP_PKT_RX_IN)]
+
 
 # What the port asked for, when the wire op at the cursor did not match it. A substitution
 # or extra waiver decides whether that difference is a known one.
