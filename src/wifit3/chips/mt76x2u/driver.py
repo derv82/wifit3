@@ -302,7 +302,7 @@ class MT76x2UDriver(Driver):
 
         # mt76u_alloc_queues posts the RX URBs before init_hardware. [SRC] mt76x2/usb_init.c:211
         self._rx_drainer = RxDrainer(
-            self.transport,
+            self.transport, self._cal, self.chainmask,
             frame_callback=self._on_decoded_rx,
             raw_callback=self._on_raw_rx,
             on_fatal=lambda e: self._on_lost and self._on_lost(e),
@@ -333,6 +333,7 @@ class MT76x2UDriver(Driver):
             self.transport, self.mcu, ch,
             self.asic_rev, self.chainmask,
             cal=self._cal,
+            eeprom=self.eeprom,
             rate_power=rate_power,
             power_info=power_info,
             init_cal_done=self._init_cal_done,
@@ -399,6 +400,7 @@ class MT76x2UDriver(Driver):
                 self.transport, self.mcu, channel,
                 self.asic_rev, self.chainmask,
                 cal=self._cal,
+                eeprom=self.eeprom,
                 rate_power=rate_power,
                 power_info=power_info,
                 init_cal_done=self._init_cal_done,

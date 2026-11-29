@@ -22,7 +22,16 @@ from __future__ import annotations
 import logging
 import struct
 
-from .constants import MT_VEND_TYPE_EEPROM
+from .constants import (
+    MT_EE_LNA_GAIN,
+    MT_EE_NIC_CONF_1_LNA_EXT_2G,
+    MT_EE_NIC_CONF_1_LNA_EXT_5G,
+    MT_EE_RSSI_OFFSET_2G_0,
+    MT_EE_RSSI_OFFSET_2G_1,
+    MT_EE_RSSI_OFFSET_5G_0,
+    MT_EE_RSSI_OFFSET_5G_1,
+    MT_VEND_TYPE_EEPROM,
+)
 from .transport import MT76x2UTransport
 
 logger = logging.getLogger(__name__)
@@ -153,6 +162,78 @@ def read_rx_high_gain_5g(eeprom: bytes,
     if val == 0 or val == 0xFF:
         return (0, 0)
     return (_sign_extend_4bit(val), _sign_extend_4bit(val >> 4))
+
+
+def set_rssi_offset(val: int) -> int:
+    """`mt76x2_set_rssi_offset`: the cal.rx.rssi_offset[chain] for EEPROM byte `val`."""
+    val &= 0xFF
+    if not _field_valid(val):
+        return 0
+    return _sign_extend_optional(val, 7)
+
+
+def get_rx_gain(eeprom: bytes, band_2g: bool) -> tuple[int, int, list[int]]:
+    """`mt76x02_get_rx_gain`: (rssi_offset, lna_2g, lna_5g), the LNA gains as raw bytes."""
+    val = read_u16(eeprom, MT_EE_LNA_GAIN)
+    lna_2g = val & 0xFF
+    lna_5g = [val >> 8, 0, 0]
+
+    val = read_u16(eeprom, MT_EE_RSSI_OFFSET_2G_1)
+    lna_5g[1] = val >> 8
+
+    val = read_u16(eeprom, MT_EE_RSSI_OFFSET_5G_1)
+    lna_5g[2] = val >> 8
+
+    if not _field_valid(lna_5g[1]):
+        lna_5g[1] = lna_5g[0]
+
+    if not _field_valid(lna_5g[2]):
+        lna_5g[2] = lna_5g[0]
+
+    if band_2g:
+        rssi_offset = read_u16(eeprom, MT_EE_RSSI_OFFSET_2G_0)
+    else:
+        rssi_offset = read_u16(eeprom, MT_EE_RSSI_OFFSET_5G_0)
+    return rssi_offset, lna_2g, lna_5g
+
+
+def get_lna_gain(lna_2g: int, lna_5g: list[int], band_2g: bool, channel: int) -> int:
+    """`mt76x02_get_lna_gain`."""
+    if band_2g:
+        lna = lna_2g
+    elif channel <= 64:
+        lna = lna_5g[0]
+    elif channel <= 128:
+        lna = lna_5g[1]
+    else:
+        lna = lna_5g[2]
+
+    return lna if lna != 0xFF else 0
+
+
+def read_rx_gain(eeprom: bytes, channel: int) -> tuple[tuple[int, int], int, int]:
+    """`mt76x2_read_rx_gain` minus high_gain (read_rx_high_gain_*): (rssi_offset, mcu_gain, lna_gain)."""
+    band_2g = channel < 36
+    val, lna_2g, lna_5g = get_rx_gain(eeprom, band_2g)
+    rssi_offset = (set_rssi_offset(val), set_rssi_offset(val >> 8))
+
+    mcu_gain = lna_2g & 0xFF
+    mcu_gain |= (lna_5g[0] & 0xFF) << 8
+    mcu_gain |= (lna_5g[1] & 0xFF) << 16
+    mcu_gain |= (lna_5g[2] & 0xFF) << 24
+
+    val = read_u16(eeprom, EE_NIC_CONF_1)
+    if band_2g:
+        use_lna = not (val & MT_EE_NIC_CONF_1_LNA_EXT_2G)
+    else:
+        use_lna = not (val & MT_EE_NIC_CONF_1_LNA_EXT_5G)
+
+    lna = 0
+    if use_lna:
+        lna = get_lna_gain(lna_2g, lna_5g, band_2g, channel)
+
+    lna_gain = _sign_extend(lna, 8)
+    return rssi_offset, mcu_gain, lna_gain
 
 
 def _cal_channel_group(channel: int) -> int:

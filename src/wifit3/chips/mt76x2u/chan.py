@@ -11,6 +11,7 @@ monitor-mode-RX nicety that can be skipped.
 
 Order matches kernel `mt76x2u_phy_set_channel`:
 
+  0. `mt76x2_read_rx_gain`                     — cal.rx rssi_offset / mcu_gain / lna_gain
   1. `mt76x2_phy_set_txpower_regs(band)`       — PA mode regs (phy.py)
   2. `mt76x2_configure_tx_delay(band, bw)`     — TX timing (phy.py)
   3. `mt76x2_phy_set_txpower()`                — per-rate TX power tables
@@ -19,7 +20,7 @@ Order matches kernel `mt76x2u_phy_set_channel`:
   5. `mt76x02_phy_set_bw(20MHz)`               — BBP CORE/AGC R0 BW
   6. `MT_EXT_CCA_CFG` priorities               — rmw
   7. `mt76x2_mcu_set_channel`                  — MCU channel switch
-  8. `mt76x2_mcu_init_gain`                    — MCU init gain
+  8. `mt76x2_mcu_init_gain(cal.rx.mcu_gain)`   — MCU init gain, return ignored
   9. LDPC RX enable (E3+)                      — BBP RXO 13 bit 10
  10. `MCU_CAL_R` (one-time, bt_rcal_valid)
  11. `MCU_CAL_RXDCOC(channel)`                 — every switch
@@ -74,6 +75,7 @@ from .constants import (
     MT76XX_REV_E3,
 )
 from .eeprom import EE_VERSION   # noqa: F401  (kept for future use)
+from .eeprom import read_rx_gain
 from .mac import mac_resume, mac_stop
 from .mcu import (
     MCU_CAL_LC,
@@ -135,6 +137,7 @@ async def set_channel_20mhz(transport: MT76x2UTransport, mcu: McuChannel,
                             channel: int, asic_rev: int, chainmask: int,
                             *,
                             cal: Mt76x2CalState,
+                            eeprom: bytes,
                             rate_power: dict,
                             power_info: dict,
                             init_cal_done: bool = False,
@@ -166,6 +169,8 @@ async def set_channel_20mhz(transport: MT76x2UTransport, mcu: McuChannel,
     # The kernel's ch_group_index (40/80 MHz channel-group selection for the
     # EXT_CCA_CFG rmw + phy_set_band primary_upper) is always 0 at 20 MHz, so
     # it is not represented here.
+
+    cal.rx_rssi_offset, cal.rx_mcu_gain, cal.rx_lna_gain = read_rx_gain(eeprom, channel)
 
     # Pre-MCU writes. The PA / TX-delay programming MUST land before the
     # MCU channel-switch command so the chip's TX engine has the right RF
@@ -200,9 +205,7 @@ async def set_channel_20mhz(transport: MT76x2UTransport, mcu: McuChannel,
     # Brief settle (kernel: usleep_range(5000, 10000) between switch and init_gain).
     await asyncio.sleep(0.008)
 
-    if not await mcu_init_gain(mcu, channel, gain=0, force=True):
-        logger.error("mcu_init_gain(%d) failed", channel)
-        return False
+    await mcu_init_gain(mcu, channel, gain=cal.rx_mcu_gain, force=True)
 
     if asic_rev >= MT76XX_REV_E3:
         transport.rmw32(MT_BBP_RXO_R13, 1 << 10, 1 << 10)  # LDPC RX enable

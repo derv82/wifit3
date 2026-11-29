@@ -288,6 +288,9 @@ class Mt76x2CalState:
     tssi_comp_pending: bool = False
     dpd_cal_done: bool = False
     channel_cal_done: bool = False
+    rx_rssi_offset: tuple[int, int] = (0, 0)   # cal.rx.rssi_offset
+    rx_lna_gain: int = 0                      # cal.rx.lna_gain
+    rx_mcu_gain: int = 0                      # cal.rx.mcu_gain
 
 
 def _tx_power_mask(v1: int, v2: int, v3: int, v4: int) -> int:

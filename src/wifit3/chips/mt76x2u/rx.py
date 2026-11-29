@@ -27,6 +27,7 @@ from typing import Optional
 import usb.core
 
 from .constants import MT_EP_IN_PKT_RX
+from .phy import Mt76x2CalState
 from .transport import MT76x2UTransport
 from ..rx_reader import RxReaderThread
 
@@ -57,7 +58,38 @@ _RXWI_LEN           = 32
 _HEADER_LEN         = _RXFCE_LEN + _RXWI_LEN   # 36 bytes prefix before 802.11
 
 
-def decode_urb(urb: bytes) -> Optional[dict]:
+def mt76x02_mac_get_rssi(cal: Mt76x2CalState, rssi: int, chain: int) -> int:
+    """[SRC] mt76x02_mac.c:761, in s8 arithmetic."""
+    rssi += cal.rx_rssi_offset[chain]
+    rssi -= cal.rx_lna_gain
+    return (rssi + 128) % 256 - 128
+
+
+def mt76_rx_signal(chain_mask: int, chain_signal: list[int]) -> int:
+    """[SRC] mac80211.c:1208."""
+    signal = -128
+    chains = chain_mask
+    i = 0
+    while chains:
+        cur = chain_signal[i]
+        if (chains & 1) and cur <= 0:
+            if cur > signal:
+                cur, signal = signal, cur
+
+            diff = signal - cur
+            if diff == 0:
+                signal += 3
+            elif diff <= 2:
+                signal += 2
+            elif diff <= 6:
+                signal += 1
+        chains >>= 1
+        i += 1
+
+    return signal
+
+
+def decode_urb(urb: bytes, cal: Mt76x2CalState, chainmask: int) -> Optional[dict]:
     """Parse one bulk-IN URB into a decoded frame record.
 
     Returns a dict with `frame_bytes`, `rssi`, `rxinfo`, and a few flags,
@@ -74,7 +106,8 @@ def decode_urb(urb: bytes) -> Optional[dict]:
     rxinfo = struct.unpack("<I", urb[4:8])[0]
     ctl = struct.unpack("<I", urb[8:12])[0]
     # tid_sn = urb[12:14], rate = urb[14:16]  — not used in M4 yet
-    rssi_chain = urb[16:20]      # rssi[4]
+    rssi_chain = struct.unpack_from("<4b", urb, 16)   # s8 rssi[4]
+    nstreams = chainmask & 0xF
     # bbp_rxinfo = urb[20:36] — 16 bytes, ignored
 
     if rxinfo & RXINFO_CRCERR:
@@ -105,9 +138,13 @@ def decode_urb(urb: bytes) -> Optional[dict]:
     if len(frame) < 10:
         return None
 
-    # RSSI: prefer chain 0. The kernel applies a gain offset
-    # (mt76x02_mac_get_rssi); for M4 we use the raw byte (signed int8).
-    rssi = struct.unpack("<b", bytes([rssi_chain[0]]))[0]
+    # mt76x02_mac_process_rx:856-865, combined as mt76_rx_convert:1272.
+    chains = 1 << 0
+    chain_signal = [mt76x02_mac_get_rssi(cal, rssi_chain[0], 0), 0]
+    if nstreams > 1:
+        chains |= 1 << 1
+        chain_signal[1] = mt76x02_mac_get_rssi(cal, rssi_chain[1], 1)
+    rssi = mt76_rx_signal(chains, chain_signal)
 
     return {
         "frame_bytes": frame,
@@ -159,12 +196,14 @@ class RxDrainer:
     keys produced by `WlanFrameParser.parse_80211_frame`.
     """
 
-    def __init__(self, transport: MT76x2UTransport,
+    def __init__(self, transport: MT76x2UTransport, cal: Mt76x2CalState, chainmask: int,
                  frame_callback: Optional[callable] = None,
                  raw_callback: Optional[callable] = None,
                  max_urb_bytes: int = 4096,
                  on_fatal: Optional[callable] = None):
         self.transport = transport
+        self.cal = cal
+        self.chainmask = chainmask
         self.frame_callback = frame_callback
         self.raw_callback = raw_callback
         self.max_urb_bytes = max_urb_bytes
@@ -218,7 +257,7 @@ class RxDrainer:
             except Exception as e:
                 logger.debug("RX raw_callback error: %s", e)
 
-        decoded = decode_urb(buf)
+        decoded = decode_urb(buf, self.cal, self.chainmask)
         if decoded is None:
             self.frames_dropped += 1
             return

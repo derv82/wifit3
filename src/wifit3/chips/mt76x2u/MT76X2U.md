@@ -51,13 +51,6 @@ on the USB `usb_phy.c` path, so it is not a gap for the USB drivers.
 
 ### Residual gaps (documented, not board-discriminators)
 
-- **`mcu_init_gain` gain hardcoded to 0** (`chan.set_channel_20mhz` → `phy.mcu_init_gain`). The
-  kernel passes `dev->cal.rx.mcu_gain` from `mt76x2_read_rx_gain` (`mt76x02_get_rx_gain`:
-  LNA_GAIN + RSSI_OFFSET fields). wifit3 ports only the `high_gain` half of `read_rx_gain`; the
-  `mcu_gain` / `rssi_offset` / `lna_gain` values are unported and default to 0. This is a value
-  simplification affecting **all** cards identically (incl. the reference), not a hardcoded-to-
-  reference branch, so it is out of scope for cross-card generalization — but re-porting it would
-  improve RX sensitivity on every card.
 - **`board_type` / band capability not enforced** (`mt76x02_eeprom_parse_hw_cap`). `SUPPORTED_CHANNELS`
   statically advertises both bands. Every claimed ID is a dual-band 2T2R MT7612U/MT7662U, so no
   single-band strap exists to gate against; a hypothetical 2GHz-only board would simply get empty RX

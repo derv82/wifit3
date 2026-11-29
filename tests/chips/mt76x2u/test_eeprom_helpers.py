@@ -189,3 +189,63 @@ def test_tssi_enabled_gated_by_temp_tx_alc():
     buf[0x36] = 0x02
     t = bytes(buf)
     assert not eeprom.tssi_enabled(t)
+
+
+# ---------------------------------------------------------------------------
+# read_rx_gain — mt76x2/eeprom.c:270-288 + mt76x02_eeprom.c:102-147
+# ---------------------------------------------------------------------------
+
+def _rx_gain_eeprom(*, lna_2g=0, lna_5g0=0, lna_5g1=0, lna_5g2=0,
+                    rssi_2g=(0, 0), rssi_5g=(0, 0), nic_conf_1=0) -> bytes:
+    buf = bytearray(0x200)
+    buf[0x36:0x38] = nic_conf_1.to_bytes(2, "little")   # MT_EE_NIC_CONF_1
+    buf[0x44], buf[0x45] = lna_2g, lna_5g0              # MT_EE_LNA_GAIN
+    buf[0x46], buf[0x47] = rssi_2g                      # MT_EE_RSSI_OFFSET_2G_0
+    buf[0x49] = lna_5g1                                 # MT_EE_RSSI_OFFSET_2G_1 >> 8
+    buf[0x4A], buf[0x4B] = rssi_5g                      # MT_EE_RSSI_OFFSET_5G_0
+    buf[0x4D] = lna_5g2                                 # MT_EE_RSSI_OFFSET_5G_1 >> 8
+    return bytes(buf)
+
+
+def test_read_rx_gain_mcu_gain_packs_four_lna_bytes():
+    ee = _rx_gain_eeprom(lna_2g=0x12, lna_5g0=0x34, lna_5g1=0x56, lna_5g2=0x78)
+    _, mcu_gain, _ = eeprom.read_rx_gain(ee, 1)
+    assert mcu_gain == 0x78563412
+
+
+@pytest.mark.parametrize("invalid", [0x00, 0xFF])
+def test_read_rx_gain_mcu_gain_5g_fallback_to_lna_5g0(invalid):
+    ee = _rx_gain_eeprom(lna_2g=0x12, lna_5g0=0x34, lna_5g1=invalid, lna_5g2=invalid)
+    _, mcu_gain, _ = eeprom.read_rx_gain(ee, 36)
+    assert mcu_gain == 0x34343412
+
+
+def test_read_rx_gain_rssi_offset_per_band():
+    # 0x83: enable bit 7, sign bit 6 clear, mag 3 -> -3. 0xC5 -> +5. 0x05: not enabled -> 0.
+    # 0xFF: !field_valid -> 0.
+    ee = _rx_gain_eeprom(rssi_2g=(0x83, 0xC5), rssi_5g=(0x05, 0xFF))
+    assert eeprom.read_rx_gain(ee, 6)[0] == (-3, 5)
+    assert eeprom.read_rx_gain(ee, 36)[0] == (0, 0)
+
+
+def test_read_rx_gain_lna_gain_2g():
+    # sign_extend(lna, 8): bit 7 set -> +mag, clear -> -mag.
+    assert eeprom.read_rx_gain(_rx_gain_eeprom(lna_2g=0x85), 1)[2] == 5
+    assert eeprom.read_rx_gain(_rx_gain_eeprom(lna_2g=0x05), 1)[2] == -5
+    assert eeprom.read_rx_gain(_rx_gain_eeprom(lna_2g=0xFF), 1)[2] == 0
+
+
+def test_read_rx_gain_lna_gain_5g_sub_bands():
+    ee = _rx_gain_eeprom(lna_2g=0x81, lna_5g0=0x82, lna_5g1=0x83, lna_5g2=0x84)
+    assert eeprom.read_rx_gain(ee, 64)[2] == 2     # <= 64: lna_5g[0]
+    assert eeprom.read_rx_gain(ee, 100)[2] == 3    # <= 128: lna_5g[1]
+    assert eeprom.read_rx_gain(ee, 149)[2] == 4    # else: lna_5g[2]
+
+
+def test_read_rx_gain_lna_gain_zero_with_external_lna():
+    ee = _rx_gain_eeprom(lna_2g=0x85, lna_5g0=0x86, nic_conf_1=1 << 2)   # LNA_EXT_2G
+    assert eeprom.read_rx_gain(ee, 1)[2] == 0
+    assert eeprom.read_rx_gain(ee, 36)[2] == 6
+    ee = _rx_gain_eeprom(lna_2g=0x85, lna_5g0=0x86, nic_conf_1=1 << 3)   # LNA_EXT_5G
+    assert eeprom.read_rx_gain(ee, 1)[2] == 5
+    assert eeprom.read_rx_gain(ee, 36)[2] == 0
