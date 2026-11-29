@@ -20,8 +20,8 @@ live in each chip's `<CHIP>.md` (linked under its table).
 | Chipset | RX | TX | ACKs | Port | AP | Stress | Grade |
 |---|:--:|:--:|:--:|:--:|:--:|:--:|:--:|
 | [AR9271](#ar9271) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | A |
-| [MT7612U](#mt7612u) | ✅ | ✅ | ✅ | ✅ | ⚠️ | ✅ | A |
-| [MT7610U](#mt7610u) | ✅ | ✅ | ✅ | ✅ | ⚠️ | ✅ | A |
+| [MT7612U](#mt7612u) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | A |
+| [MT7610U](#mt7610u) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | A |
 | [MT7921AU](#mt7921au) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | A |
 | [MT7925AU](#mt7925au) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | A |
 | [MT7601U](#mt7601u) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | A |
@@ -29,7 +29,7 @@ live in each chip's `<CHIP>.md` (linked under its table).
 | [RTL8192FU](#rtl8192fu) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | A |
 | [RTL8812AU](#rtl8812au) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | A |
 | [RTL8821AU](#rtl8821au) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | A |
-| [RTL8922AU](#rtl8922au) | ✅ | ✅ | ✅ | ✅ | ⚠️ | ✅ | A |
+| [RTL8922AU](#rtl8922au) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | A |
 | [RTL8822BU](#rtl8822bu) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | A |
 | [RTL8822CU](#rtl8822cu) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | A |
 | [RT3070](#rt3070) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | A |
@@ -39,7 +39,7 @@ live in each chip's `<CHIP>.md` (linked under its table).
 | [RT5572](#rt5572) | ✅ | ⚠️ | ✅ | ✅ | ✅ | ✅ | B |
 | [RTL8821CU](#rtl8821cu) | ⚠️ | ✅ | ✅ | ⚠️ | ✅ | ✅ | B |
 | [RTL8192EU](#rtl8192eu) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | B |
-| [RTL8187L](#rtl8187l) | ✅ | ✅ | ⚠️ | ✅ | ❌ | ✅ | C |
+| [RTL8187L](#rtl8187l) | ✅ | ✅ | ⚠️ | ✅ | ⚠️ | ✅ | C |
 | [RTL8814AU](#rtl8814au) | ❌ | ✅ | ✅ | ⚠️ | ✅ | ✅ | D |
 | [RT2500USB](#rt2500usb) | ⚠️ | ✅ | ❌ | ✅ | ❌ | ⚠️ | D |
 | [RTL8192CU](#rtl8192cu) | ✅ | ✅ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ |
@@ -82,7 +82,7 @@ live in each chip's `<CHIP>.md` (linked under its table).
 | PMKID | ✅ | 2026-07-25 | Passive + active. |
 | WEP | ✅ | 2026-07-25 | FakeAuth + ARP replay + ChopChop; ~100 IVs/s. |
 | WPS | ✅ | 2026-07-25 | PIN → M7 (4/5, via the silicon-MAC path). |
-| AP | ❌ | 2026-11-28 | hosts only at its own MAC (fixed MAC) and never receives the m2 |
+| AP | ⚠️ | 2026-11-29 | hosts only at its own MAC (fixed MAC); completes auth/assoc/m2 (2G) |
 | Stress | ✅ | 2026-07-29 | 30-min 13-ch soak, flat (trend 1.06). |
 
 → [RTL8187L.md](../src/wifit3/chips/rtl8187/RTL8187L.md)
@@ -345,7 +345,7 @@ live in each chip's `<CHIP>.md` (linked under its table).
 | PMKID | ✅ | 2026-07-30 | Passive + active, 2.4 + 5 GHz. |
 | WEP | ✅ | 2026-07-30 | USB-A: ChopChop 32B/15s, ARP ~180 IVs/s. USB-3: ~1min/32B, ~8 IVs/s (RX-starved). |
 | WPS | ✅ | 2026-07-30 | PIN works. |
-| AP | ⚠️ | 2026-11-28 | 5 GHz only: never receives auth/assoc on 2.4 GHz (2 units) |
+| AP | ✅ | 2026-11-29 | beacons and completes auth/assoc/m2 (2G+5G) |
 | Stress | ✅ | 2026-07-29 | 30-min USB-A soak, flat (93→102 active, trend ~1.0). USB-3 drops RX to ~15 (2.4 GHz hit hardest). |
 
 → [RTL8922AU.md](../src/wifit3/chips/rtl8922au/RTL8922AU.md)
@@ -385,7 +385,7 @@ live in each chip's `<CHIP>.md` (linked under its table).
 | WEP | ✅ | 2026-07-25 | ChopChop + ARP replay ~190 IVs/s. |
 | WPS | ✅ | 2026-07-25 | PIN → M7 (5/5). |
 | ACKs | ✅ | 2026-07-25 | Auto-ACK forged MAC via active monitor (spoofed + silicon). |
-| AP | ⚠️ | 2026-11-28 | 5 GHz only: never receives auth/assoc on 2.4 GHz |
+| AP | ✅ | 2026-11-29 | beacons and completes auth/assoc/m2 (2G+5G) |
 | Stress | ✅ | 2026-07-29 | 30-min 22-ch dual-band soak, flat (trend 1.01). |
 
 → [MT76X0U.md](../src/wifit3/chips/mt76x0u/MT76X0U.md)
@@ -405,7 +405,7 @@ live in each chip's `<CHIP>.md` (linked under its table).
 | WEP | ✅ | 2026-07-25 | Replay + ChopChop ~160 IVs/s. |
 | WPS | ✅ | 2026-07-25 | PIN → M7 (4/5). |
 | ACKs | ✅ | 2026-07-25 | Auto-ACK forged MAC via active monitor (spoofed + silicon). |
-| AP | ⚠️ | 2026-11-28 | 5 GHz only: 2.4 GHz receives auth ~1 in 10 and never the m2 |
+| AP | ✅ | 2026-11-29 | beacons and completes auth/assoc/m2 (2G+5G) |
 | Stress | ✅ | 2026-07-29 | 30-min 22-ch dual-band soak, flat (trend 0.98, TSSI-on). |
 
 → [MT76X2U.md](../src/wifit3/chips/mt76x2u/MT76X2U.md)
