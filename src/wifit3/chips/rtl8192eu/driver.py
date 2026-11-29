@@ -58,6 +58,7 @@ class RTL8192EUDriver(Driver):
         self._watchdog_task: asyncio.Task[None] | None = None
         self._c2hcmd_task: asyncio.Task[None] | None = None
         self._io_lock = asyncio.Lock()
+        self._tx_lock = asyncio.Lock()
         self._tx_sequence = 0
         self._started = False
 
@@ -182,7 +183,9 @@ class RTL8192EUDriver(Driver):
             logger.warning("rtl8xxxu_tx: %s", error)   # core.c dev_warn, drop the frame
             return
         try:
-            await asyncio.get_running_loop().run_in_executor(None, self.transport.bulk_write, endpoint, urb)
+            async with self._tx_lock:    # one write at a time: concurrent writes race executor threads
+                await asyncio.get_running_loop().run_in_executor(
+                    None, self.transport.bulk_write, endpoint, urb)
         except Exception as error:
             if is_device_gone(error):
                 self._on_rx_fatal(error)
