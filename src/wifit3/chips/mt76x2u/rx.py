@@ -7,12 +7,12 @@ Mirrors mt76x02_mac.c::mt76x02_mac_process_rx.
 
 Wire format on bulk-IN EP 0x84 (one frame per URB):
 
-    [4B  rxfce        ]   bits 13:0  = LEN (incl. RXWI)
-                          bits 31:30 = TYPE (=1 for RX)
+    [4B  DMA header   ]   le16 dma_len = RXWI + frame region
     [32B mt76x02_rxwi ]   rxinfo:u32, ctl:u32, tid_sn:u16, rate:u16,
                           rssi[4]:u8, bbp_rxinfo[4]:u32
     [N   802.11 frame ]   length from ctl.MPDU_LEN
     [pad / FCS        ]
+    [4B  FCE info     ]
 
 (`[SRC] mt76x02_mac.h:97` for rxwi, `mt76x02_dma.h:23` for rxfce, and
 `mt76x02_mac.c:771` for the kernel decoder.)
@@ -22,7 +22,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import struct
-from typing import Optional
+from typing import Callable, Optional
 
 import usb.core
 
@@ -33,29 +33,85 @@ from ..rx_reader import RxReaderThread
 
 logger = logging.getLogger(__name__)
 
-# RXWI bitfield positions ([SRC] mt76x02_mac.h:46).
-RXINFO_BA           = 1 << 0
-RXINFO_NULL         = 1 << 2
-RXINFO_UNICAST      = 1 << 4
-RXINFO_BROADCAST    = 1 << 6
-RXINFO_MYBSS        = 1 << 7
-RXINFO_CRCERR       = 1 << 8
-RXINFO_AMSDU        = 1 << 11
-RXINFO_RSSI         = 1 << 13
-RXINFO_L2PAD        = 1 << 14
-RXINFO_AMPDU        = 1 << 15
-RXINFO_DECRYPT      = 1 << 16
-RXINFO_BEACON       = 1 << 25
-RXINFO_PROBE_RESP   = 1 << 24
+# [SRC] mt76x02_mac.h:46-95
+MT_RXINFO_BA            = 1 << 0
+MT_RXINFO_NULL          = 1 << 2
+MT_RXINFO_FRAG          = 1 << 3
+MT_RXINFO_UNICAST       = 1 << 4
+MT_RXINFO_BROADCAST     = 1 << 6
+MT_RXINFO_MYBSS         = 1 << 7
+MT_RXINFO_CRCERR        = 1 << 8
+MT_RXINFO_AMSDU         = 1 << 11
+MT_RXINFO_RSSI          = 1 << 13
+MT_RXINFO_L2PAD         = 1 << 14
+MT_RXINFO_AMPDU         = 1 << 15
+MT_RXINFO_DECRYPT       = 1 << 16
+MT_RXINFO_PN_LEN        = 0x7 << 19      # GENMASK(21, 19)
+MT_RXINFO_PROBE_RESP    = 1 << 24
+MT_RXINFO_BEACON        = 1 << 25
 
-# ctl.MPDU_LEN occupies bits 29:16.
-_CTL_MPDU_LEN_SHIFT = 16
-_CTL_MPDU_LEN_MASK  = 0x3FFF
+MT_RXWI_CTL_MPDU_LEN    = 0x3FFF << 16   # GENMASK(29, 16)
 
-# Wire layout offsets.
-_RXFCE_LEN          = 4
-_RXWI_LEN           = 32
-_HEADER_LEN         = _RXFCE_LEN + _RXWI_LEN   # 36 bytes prefix before 802.11
+MT_RXWI_SN              = 0xFFF << 4     # GENMASK(15, 4)
+
+MT_RXWI_RATE_INDEX      = 0x3F           # GENMASK(5, 0)
+MT_RXWI_RATE_LDPC       = 1 << 6
+MT_RXWI_RATE_BW         = 0x3 << 7       # GENMASK(8, 7)
+MT_RXWI_RATE_SGI        = 1 << 9
+MT_RXWI_RATE_STBC       = 1 << 10
+MT_RXWI_RATE_PHY        = 0x7 << 13      # GENMASK(15, 13)
+
+MT_RATE_INDEX_VHT_IDX   = 0xF            # GENMASK(3, 0)
+MT_RATE_INDEX_VHT_NSS   = 0x3 << 4       # GENMASK(5, 4)
+
+# enum mt76x2_phy_bandwidth [SRC] mt76x02_mac.h:112
+MT_PHY_BW_20            = 0
+MT_PHY_BW_40            = 1
+MT_PHY_BW_80            = 2
+
+# enum mt76_phy_type [SRC] mt76.h:326
+MT_PHY_TYPE_CCK         = 0
+MT_PHY_TYPE_OFDM        = 1
+MT_PHY_TYPE_HT          = 2
+MT_PHY_TYPE_HT_GF       = 3
+MT_PHY_TYPE_VHT         = 4
+
+# [SRC] dma.h:44-47
+MT_DMA_HDR_LEN          = 4
+MT_FCE_INFO_LEN         = 4
+MT_RX_RXWI_LEN          = 32
+_HEADER_LEN             = MT_DMA_HDR_LEN + MT_RX_RXWI_LEN   # 36 bytes prefix before 802.11
+
+# enum mac80211_rx_flags [SRC] include/net/mac80211.h:1533
+RX_FLAG_DECRYPTED       = 1 << 1
+RX_FLAG_MMIC_STRIPPED   = 1 << 3
+RX_FLAG_IV_STRIPPED     = 1 << 4
+RX_FLAG_AMPDU_DETAILS   = 1 << 9
+RX_FLAG_MIC_STRIPPED    = 1 << 21
+
+# enum mac80211_rx_encoding_flags, enum mac80211_rx_encoding [SRC] include/net/mac80211.h:1582-1596
+RX_ENC_FLAG_SHORTPRE    = 1 << 0
+RX_ENC_FLAG_SHORT_GI    = 1 << 2
+RX_ENC_FLAG_HT_GF       = 1 << 3
+RX_ENC_FLAG_LDPC        = 1 << 6
+RX_ENC_FLAG_STBC_SHIFT  = 4
+RX_ENC_LEGACY           = 0
+RX_ENC_HT               = 1
+RX_ENC_VHT              = 2
+
+# enum rate_info_bw [SRC] include/net/cfg80211.h:1931
+RATE_INFO_BW_20         = 0
+RATE_INFO_BW_40         = 3
+RATE_INFO_BW_80         = 4
+
+# enum nl80211_band [SRC] include/uapi/linux/nl80211.h
+NL80211_BAND_2GHZ       = 0
+NL80211_BAND_5GHZ       = 1
+
+
+def _field_get(mask: int, value: int) -> int:
+    """FIELD_GET."""
+    return (value & mask) >> ((mask & -mask).bit_length() - 1)
 
 
 def mt76x02_mac_get_rssi(cal: Mt76x2CalState, rssi: int, chain: int) -> int:
@@ -89,72 +145,155 @@ def mt76_rx_signal(chain_mask: int, chain_signal: list[int]) -> int:
     return signal
 
 
-def decode_urb(urb: bytes, cal: Mt76x2CalState, chainmask: int) -> Optional[dict]:
-    """Parse one bulk-IN URB into a decoded frame record.
+def mt76x02_mac_process_rate(status: dict, rate: int, chainmask: int) -> bool:
+    """[SRC] mt76x02_mac.c:654; False where the C returns -EINVAL."""
+    idx = _field_get(MT_RXWI_RATE_INDEX, rate)
 
-    Returns a dict with `frame_bytes`, `rssi`, `rxinfo`, and a few flags,
-    or None if the URB is too short / has CRC error / etc.
-    """
-    if len(urb) < _HEADER_LEN:
+    phy = _field_get(MT_RXWI_RATE_PHY, rate)
+    if phy == MT_PHY_TYPE_OFDM:
+        if idx >= 8:
+            idx = 0
+
+        if status["band"] == NL80211_BAND_2GHZ:
+            idx += 4
+
+        status["rate_idx"] = idx
+        return True
+    elif phy == MT_PHY_TYPE_CCK:
+        if idx >= 8:
+            idx -= 8
+            status["enc_flags"] |= RX_ENC_FLAG_SHORTPRE
+
+        if idx >= 4:
+            idx = 0
+
+        status["rate_idx"] = idx
+        return True
+    elif phy == MT_PHY_TYPE_HT_GF or phy == MT_PHY_TYPE_HT:
+        if phy == MT_PHY_TYPE_HT_GF:
+            status["enc_flags"] |= RX_ENC_FLAG_HT_GF
+        status["encoding"] = RX_ENC_HT
+        status["rate_idx"] = idx
+    elif phy == MT_PHY_TYPE_VHT:
+        n_rxstream = chainmask & 0xF
+
+        status["encoding"] = RX_ENC_VHT
+        status["rate_idx"] = _field_get(MT_RATE_INDEX_VHT_IDX, idx)
+        status["nss"] = min(n_rxstream, _field_get(MT_RATE_INDEX_VHT_NSS, idx) + 1)
+    else:
+        return False
+
+    if rate & MT_RXWI_RATE_LDPC:
+        status["enc_flags"] |= RX_ENC_FLAG_LDPC
+
+    if rate & MT_RXWI_RATE_SGI:
+        status["enc_flags"] |= RX_ENC_FLAG_SHORT_GI
+
+    if rate & MT_RXWI_RATE_STBC:
+        status["enc_flags"] |= 1 << RX_ENC_FLAG_STBC_SHIFT
+
+    bw = _field_get(MT_RXWI_RATE_BW, rate)
+    if bw == MT_PHY_BW_40:
+        status["bw"] = RATE_INFO_BW_40
+    elif bw == MT_PHY_BW_80:
+        status["bw"] = RATE_INFO_BW_80
+
+    return True
+
+
+def decode_urb(urb: bytes, cal: Mt76x2CalState, chainmask: int, channel: int) -> Optional[dict]:
+    """mt76_rx_status as usb.c:mt76u_process_rx_entry -> mt76x02_mac_process_rx fill it; None where the C drops."""
+    # mt76u_get_rx_entry_len [SRC] usb.c:454-470
+    if len(urb) < MT_DMA_HDR_LEN + MT_RX_RXWI_LEN + MT_FCE_INFO_LEN:
+        return None
+    dma_len = struct.unpack_from("<H", urb, 0)[0]
+    if not dma_len or dma_len + MT_DMA_HDR_LEN > len(urb) or dma_len & 0x3:
         return None
 
-    # rxfce header — currently only used for total-len sanity.
-    rxfce = struct.unpack("<I", urb[:_RXFCE_LEN])[0]
-    rxfce_len = rxfce & 0x3FFF   # MT_RX_FCE_INFO_LEN
+    # mt76u_build_rx_skb + skb_pull(rxwi) [SRC] usb.c:528, mt76x02_txrx.c:46
+    skb = urb[_HEADER_LEN:MT_DMA_HDR_LEN + dma_len]
 
-    # RXWI fields.
-    rxinfo = struct.unpack("<I", urb[4:8])[0]
-    ctl = struct.unpack("<I", urb[8:12])[0]
-    # tid_sn = urb[12:14], rate = urb[14:16]  — not used in M4 yet
-    rssi_chain = struct.unpack_from("<4b", urb, 16)   # s8 rssi[4]
+    rxinfo, ctl, tid_sn, rate = struct.unpack_from("<IIHH", urb, MT_DMA_HDR_LEN)
+    rssi = struct.unpack_from("<4b", urb, MT_DMA_HDR_LEN + 12)   # s8 rssi[4]
+    pad_len = 0
     nstreams = chainmask & 0xF
-    # bbp_rxinfo = urb[20:36] — 16 bytes, ignored
+    status = {
+        "flag": 0,
+        "band": NL80211_BAND_2GHZ if channel < 36 else NL80211_BAND_5GHZ,
+        "encoding": RX_ENC_LEGACY,
+        "enc_flags": 0,
+        "bw": RATE_INFO_BW_20,
+        "rate_idx": 0,
+        "nss": 0,
+        "iv": bytes(6),
+        "aggr": False,
+    }
 
-    if rxinfo & RXINFO_CRCERR:
+    if rxinfo & MT_RXINFO_L2PAD:
+        pad_len += 2
+
+    if rxinfo & MT_RXINFO_DECRYPT:
+        status["flag"] |= RX_FLAG_DECRYPTED
+        status["flag"] |= RX_FLAG_MMIC_STRIPPED
+        status["flag"] |= RX_FLAG_MIC_STRIPPED
+        status["flag"] |= RX_FLAG_IV_STRIPPED
+
+    length = _field_get(MT_RXWI_CTL_MPDU_LEN, ctl)
+    pn_len = _field_get(MT_RXINFO_PN_LEN, rxinfo)
+    if pn_len:
+        offset = ieee80211_get_hdrlen_from_skb(skb) + pad_len
+        data = skb[offset:offset + 8]
+
+        if len(data) == 8:
+            status["iv"] = bytes((data[7], data[6], data[5], data[4], data[1], data[0]))
+
+        if rxinfo & MT_RXINFO_FRAG:
+            status["flag"] &= ~RX_FLAG_IV_STRIPPED
+        else:
+            pad_len += pn_len << 2
+            length -= pn_len << 2
+
+    # mt76x02_remove_hdr_pad [SRC] mt76x02_util.c:595
+    if pad_len:
+        hdrlen = ieee80211_get_hdrlen_from_skb(skb)
+        skb = skb[:hdrlen] + skb[hdrlen + pad_len:]
+
+    if (rxinfo & MT_RXINFO_BA) and not (rxinfo & MT_RXINFO_NULL):
+        status["aggr"] = True
+
+    if rxinfo & MT_RXINFO_AMPDU:
+        status["flag"] |= RX_FLAG_AMPDU_DETAILS
+        # TODO: mt76x02_mac.c:838-848 status->ampdu_ref / dev->ampdu_ref is unported
+
+    if length > len(skb):
         return None
 
-    mpdu_len = (ctl >> _CTL_MPDU_LEN_SHIFT) & _CTL_MPDU_LEN_MASK
-    if mpdu_len < 10:   # smaller than any 802.11 header → bogus
-        return None
-
-    # Everything after the RXWI prefix: [802.11 hdr][L2 pad?][body][FCS?].
-    body = urb[_HEADER_LEN:]
-
-    # L2 alignment pad: mt76x02 inserts 2 bytes between the 802.11 header and the
-    # body when the header isn't 4-byte aligned — which is every QoS-Data frame
-    # (26-byte header), exactly what EAPOL rides on. Remove the pad BEFORE
-    # trimming to MPDU_LEN, because MPDU_LEN counts the *de-padded* MPDU: trimming
-    # first would drop the last 2 body bytes (for EAPOL: the tail of key_data,
-    # which loses the M2 hashline). [SRC] mt76x02_mac.c:831,854 — remove_hdr_pad
-    # precedes pskb_trim.
-    if rxinfo & RXINFO_L2PAD and len(body) >= 2:
-        hdrlen = _ieee80211_hdrlen(body[0], body[1])
-        if 0 < hdrlen <= len(body) - 2:
-            body = body[:hdrlen] + body[hdrlen + 2:]
-
-    # Trim to MPDU_LEN. MPDU_LEN excludes the trailing FCS, so this slice drops it
-    # (and any AMPDU tail padding); it also covers a short / truncated URB.
-    frame = body[:mpdu_len]
+    frame = skb[:length]
     if len(frame) < 10:
         return None
 
-    # mt76x02_mac_process_rx:856-865, combined as mt76_rx_convert:1272.
+    # mt76x02_mac_process_rx:857-865, combined as mt76_rx_convert:1272.
     chains = 1 << 0
-    chain_signal = [mt76x02_mac_get_rssi(cal, rssi_chain[0], 0), 0]
+    chain_signal = [mt76x02_mac_get_rssi(cal, rssi[0], 0), 0]
     if nstreams > 1:
         chains |= 1 << 1
-        chain_signal[1] = mt76x02_mac_get_rssi(cal, rssi_chain[1], 1)
-    rssi = mt76_rx_signal(chains, chain_signal)
+        chain_signal[1] = mt76x02_mac_get_rssi(cal, rssi[1], 1)
 
-    return {
-        "frame_bytes": frame,
-        "rssi": rssi,
-        "rxinfo": rxinfo,
-        "rxfce_len": rxfce_len,
-        "is_beacon": bool(rxinfo & RXINFO_BEACON),
-        "is_probe_resp": bool(rxinfo & RXINFO_PROBE_RESP),
-        "is_broadcast": bool(rxinfo & RXINFO_BROADCAST),
-    }
+    # ieee80211_get_qos_ctl [SRC] include/linux/ieee80211.h:4540
+    qos_ctl_offset = 30 if (frame[1] & 0x03) == 0x03 else 24
+    status["qos_ctl"] = frame[qos_ctl_offset] if qos_ctl_offset < len(frame) else 0
+    status["seqno"] = _field_get(MT_RXWI_SN, tid_sn)
+
+    if not mt76x02_mac_process_rate(status, rate, chainmask):
+        return None
+
+    status["frame_bytes"] = frame
+    status["rssi"] = mt76_rx_signal(chains, chain_signal)
+    status["rxinfo"] = rxinfo
+    status["is_beacon"] = bool(rxinfo & MT_RXINFO_BEACON)
+    status["is_probe_resp"] = bool(rxinfo & MT_RXINFO_PROBE_RESP)
+    status["is_broadcast"] = bool(rxinfo & MT_RXINFO_BROADCAST)
+    return status
 
 
 def ack_ra(data: bytes) -> Optional[bytes]:
@@ -164,7 +303,7 @@ def ack_ra(data: bytes) -> Optional[bytes]:
     if len(data) < _HEADER_LEN + 10:
         return None
     ctl = struct.unpack_from("<I", data, 8)[0]
-    if (ctl >> _CTL_MPDU_LEN_SHIFT) & _CTL_MPDU_LEN_MASK != 10:
+    if _field_get(MT_RXWI_CTL_MPDU_LEN, ctl) != 10:
         return None
     if data[_HEADER_LEN] != 0xD4:
         return None
@@ -188,6 +327,16 @@ def _ieee80211_hdrlen(fc0: int, fc1: int) -> int:
     return base
 
 
+def ieee80211_get_hdrlen_from_skb(skb: bytes) -> int:
+    """[SRC] net/wireless/util.c:476."""
+    if len(skb) < 10:
+        return 0
+    hdrlen = _ieee80211_hdrlen(skb[0], skb[1])
+    if hdrlen > len(skb):
+        return 0
+    return hdrlen
+
+
 class RxDrainer:
     """Background reader on EP 0x84.
 
@@ -197,6 +346,7 @@ class RxDrainer:
     """
 
     def __init__(self, transport: MT76x2UTransport, cal: Mt76x2CalState, chainmask: int,
+                 current_channel: Callable[[], int],
                  frame_callback: Optional[callable] = None,
                  raw_callback: Optional[callable] = None,
                  max_urb_bytes: int = 4096,
@@ -204,6 +354,7 @@ class RxDrainer:
         self.transport = transport
         self.cal = cal
         self.chainmask = chainmask
+        self.current_channel = current_channel
         self.frame_callback = frame_callback
         self.raw_callback = raw_callback
         self.max_urb_bytes = max_urb_bytes
@@ -257,7 +408,7 @@ class RxDrainer:
             except Exception as e:
                 logger.debug("RX raw_callback error: %s", e)
 
-        decoded = decode_urb(buf, self.cal, self.chainmask)
+        decoded = decode_urb(buf, self.cal, self.chainmask, self.current_channel())
         if decoded is None:
             self.frames_dropped += 1
             return

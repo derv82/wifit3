@@ -6,10 +6,11 @@ import wifit3.chips.mt76x2u.rx as rx
 
 
 def test_dispatch_decodes_and_fires_callback(monkeypatch):
-    drainer = rx.RxDrainer(MagicMock(), MagicMock(), 0x0202)
+    drainer = rx.RxDrainer(MagicMock(), MagicMock(), 0x0202, lambda: 36)
     monkeypatch.setattr(
         rx, "decode_urb",
-        lambda buf, cal, chainmask: {"is_beacon": True, "type": "beacon"} if buf == b"BULK" else None,
+        lambda buf, cal, chainmask, channel: (
+            {"is_beacon": True, "type": "beacon"} if buf == b"BULK" and channel == 36 else None),
     )
     got = []
     drainer.frame_callback = got.append
@@ -20,8 +21,8 @@ def test_dispatch_decodes_and_fires_callback(monkeypatch):
 
 
 def test_dispatch_counts_decode_drop(monkeypatch):
-    drainer = rx.RxDrainer(MagicMock(), MagicMock(), 0x0202)
-    monkeypatch.setattr(rx, "decode_urb", lambda buf, cal, chainmask: None)
+    drainer = rx.RxDrainer(MagicMock(), MagicMock(), 0x0202, lambda: 1)
+    monkeypatch.setattr(rx, "decode_urb", lambda buf, cal, chainmask, channel: None)
     got = []
     drainer.frame_callback = got.append
     drainer._dispatch(b"BULK")
