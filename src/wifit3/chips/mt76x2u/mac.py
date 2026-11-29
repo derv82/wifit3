@@ -8,14 +8,6 @@ Mirrors:
   - mt76x2/usb_mac.c::mt76x2u_mac_reset
   - mt76x02_mac.c::mt76x02_mac_setaddr
   - mt76x02_usb_core.c::mt76x02u_mac_start
-
-Per-port deviations from kernel:
-  - We skip mt76x2u_mac_fixup_xtal (EEPROM-dependent XTAL trim). Defaults
-    on this silicon (rev E4) work for RX.
-  - We skip wcid + key table resets (not needed for monitor RX).
-  - We do NOT call mt76x02_wait_for_txrx_idle after mac_reset — kernel does,
-    but we just rely on the MAC_SYS_CTRL=0 in the initvals table to leave
-    everything stopped until mac_start.
 """
 from __future__ import annotations
 
@@ -159,6 +151,7 @@ from .constants import (
     MT_XIFS_TIME_CFG_OFDM_SIFS_SHIFT,
 )
 from .eeprom import read_u16
+from .power import wait_for_wpdma_idle
 from .transport import MT76x2UTransport
 
 logger = logging.getLogger(__name__)
@@ -587,10 +580,8 @@ async def mac_start(transport: MT76x2UTransport,
     # Always enable TX first per kernel order.
     transport.write32(MT_MAC_SYS_CTRL, MT_MAC_SYS_CTRL_ENABLE_TX)
 
-    # Wait for WPDMA idle (TX_DMA_BUSY|RX_DMA_BUSY clear). Kernel uses 200ms.
-    from .power import wait_for_wpdma_idle
-    if not await wait_for_wpdma_idle(transport, timeout_ms=200):
-        logger.warning("mac_start: WPDMA never went idle (continuing anyway)")
+    if not await wait_for_wpdma_idle(transport, timeout_us=200_000):
+        return False
 
     if monitor:
         # Clear DROP_UC_NOME (BIT 2) + DROP_NOT_MYBSSID (BIT 3) for monitor.
@@ -599,10 +590,7 @@ async def mac_start(transport: MT76x2UTransport,
 
     transport.write32(MT_MAC_SYS_CTRL,
                       MT_MAC_SYS_CTRL_ENABLE_TX | MT_MAC_SYS_CTRL_ENABLE_RX)
-
-    # Brief settle.
-    await asyncio.sleep(0.005)
-    return True
+    return await wait_for_wpdma_idle(transport, timeout_us=50)
 
 
 def mac_stop_txrx(transport: MT76x2UTransport) -> None:

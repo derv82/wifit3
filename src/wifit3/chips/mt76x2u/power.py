@@ -28,9 +28,6 @@ from .constants import (
     MT_CFG_RF_PATCH_PWR_CTRL_1C,
     MT_CFG_WLAN_FUNC_EN,
     MT_CFG_WLAN_MTC_CTRL,
-    MT_MAC_STATUS,
-    MT_MAC_STATUS_RX,
-    MT_MAC_STATUS_TX,
     MT_USB_DMA_CFG_RX_BULK_AGG_EN,
     MT_USB_DMA_CFG_RX_BULK_EN,
     MT_USB_DMA_CFG_RX_DROP_OR_PAD,
@@ -79,21 +76,6 @@ async def wait_for_mac(transport: MT76x2UTransport,
             logger.error("wait_for_mac timeout (last MAC_CSR0=0x%08x)", val)
             return False
         await asyncio.sleep(0.008)
-
-
-async def wait_for_txrx_idle(transport: MT76x2UTransport,
-                             timeout_ms: int = 100) -> bool:
-    """[SRC] mt76x02.h:253 (poll MAC_STATUS for TX|RX both clear)."""
-    deadline = time.monotonic() + timeout_ms / 1000
-    mask = MT_MAC_STATUS_TX | MT_MAC_STATUS_RX
-    while True:
-        val = transport.read32(MT_MAC_STATUS)
-        if (val & mask) == 0:
-            return True
-        if time.monotonic() >= deadline:
-            logger.warning("wait_for_txrx_idle timeout (MAC_STATUS=0x%08x)", val)
-            return False
-        await asyncio.sleep(0.005)
 
 
 def _rmw(transport: MT76x2UTransport, addr: int, mask: int, value: int) -> None:
@@ -238,13 +220,9 @@ def init_dma(transport: MT76x2UTransport) -> None:
     transport.write32(MT_VEND_TYPE_CFG | MT_USB_U3DMA_CFG, val)
 
 
-async def wait_for_wpdma_idle(transport: MT76x2UTransport,
-                              timeout_ms: int = 100) -> bool:
-    """Poll WPDMA_GLO_CFG until both TX_DMA_BUSY + RX_DMA_BUSY are clear.
-
-    [SRC] mt76x2/usb_init.c:140.
-    """
-    deadline = time.monotonic() + timeout_ms / 1000
+async def wait_for_wpdma_idle(transport: MT76x2UTransport, timeout_us: int) -> bool:
+    """mt76x02_wait_for_wpdma [SRC] mt76x02_dma.h:54: TX_DMA_BUSY and RX_DMA_BUSY clear."""
+    deadline = time.monotonic() + timeout_us / 1_000_000
     mask = MT_WPDMA_GLO_CFG_TX_DMA_BUSY | MT_WPDMA_GLO_CFG_RX_DMA_BUSY
     while True:
         val = transport.read32(MT_WPDMA_GLO_CFG)

@@ -182,8 +182,8 @@ class MT76x2UDriver(Driver):
             progress_cb(0.30, "Uploading firmware (ROM patch + main FW)")
         if not await upload_firmware(self.transport, self.asic_rev, is_mt7612=self.is_mt7612):
             raise BringUpError("firmware", "firmware upload failed")
-        if not await wait_for_wpdma_idle(self.transport, timeout_ms=100):
-            logger.warning("MT7612U: WPDMA never idle (continuing)")
+        if not await wait_for_wpdma_idle(self.transport, timeout_us=100_000):   # usb_init.c:140
+            raise BringUpError("firmware", "WPDMA busy after firmware load")
         if not await wait_for_mac(self.transport):
             raise BringUpError("firmware", "MAC not ready post-FW")
         init_dma(self.transport)
@@ -197,10 +197,7 @@ class MT76x2UDriver(Driver):
             raise BringUpError("mac-reset", "mac_reset failed")
         mac_setaddr(self.transport, bytes(int(b, 16) for b in self.mac_address.split(":")))
         if not await wait_for_txrx_idle(self.transport):
-            logger.warning(
-                "MT7612U: TX+RX did not go idle within 100ms before "
-                "WCID/SKEY clears; subsequent inject may be unreliable"
-            )
+            raise BringUpError("mac-reset", "TX/RX not idle after setaddr")
         if progress_cb:
             progress_cb(0.78, "WCID + shared key table clears")
         wcid_table_clear(self.transport)
