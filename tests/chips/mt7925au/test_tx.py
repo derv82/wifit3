@@ -6,6 +6,7 @@ scripts/chips/mt7925au/verify_pcap.py). MAC addresses here are synthetic placeho
 TXWI does not depend on the address bytes (only addr1's group bit and seq_ctrl), so the
 descriptor is identical. These lock the per-field TXWI layout against a silent regress.
 """
+import asyncio
 import struct
 from unittest.mock import AsyncMock, MagicMock
 
@@ -113,6 +114,7 @@ async def test_inject_rate_follows_band(channel, rate_idx):
     drv = MT7925AUDriver.__new__(MT7925AUDriver)
     drv._channel = channel
     drv._tx_wcid = MT792x_WTBL_RESERVED
+    drv._tx_lock = asyncio.Lock()
     drv.transport = MagicMock()
     drv.transport.send_bulk_checked = AsyncMock(return_value=True)
     await drv._inject_frame(DEAUTH_MPDU)

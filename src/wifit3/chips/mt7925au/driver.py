@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import struct
 from pathlib import Path
@@ -49,6 +50,7 @@ class MT7925AUDriver(Driver):
         self.mac_address: Optional[str] = None
         self._antenna_mask: int = 0x3
         self._tx_seq: int = 0
+        self._tx_lock = asyncio.Lock()
         # The monitor link's TX wcid (mt7925/main.c:390: MT792x_WTBL_RESERVED - vif idx 0).
         self._tx_wcid: int = MT792x_WTBL_RESERVED
 
@@ -165,7 +167,8 @@ class MT7925AUDriver(Driver):
     async def _inject_frame(self, frame_bytes: bytes) -> None:
         """Build the connac3 TXWI for a raw 802.11 frame and send it once over the HCCA
         bulk-OUT (EP 0x09), the mgmt/PSD endpoint the mt76 xmit path routes injected
-        frames to. The TXWI reads the 802.11 sequence from the frame itself."""
+        frames to. The TXWI reads the 802.11 sequence from the frame itself. One write at a time:
+        the C enqueues under the per-queue lock (tx.c:498-500), we would race executor threads."""
         # main.c:382-385 picks basic_rates_idx once, from the band when the vif is added (5 GHz in
         # monitor mode, so Linux injects OFDM 6 on 2.4 GHz too). We pick it per tune: 2.4 GHz ->
         # mt76_rates[0] CCK 1 Mbps, else mt76_rates[4] OFDM 6 Mbps (mac80211.c:160-172). MT7925AU.md.
@@ -174,7 +177,8 @@ class MT7925AUDriver(Driver):
         else:
             basic_rates_idx = MT792x_BASIC_RATES_TBL + 4
         wire = tx.build_tx(frame_bytes, wcid_idx=self._tx_wcid, basic_rates_idx=basic_rates_idx)
-        await self.transport.send_bulk_checked(wire, EP_OUT_HCCA)
+        async with self._tx_lock:
+            await self.transport.send_bulk_checked(wire, EP_OUT_HCCA)
 
     def _stamp_tx_seq(self, frame_bytes: bytes) -> bytes:
         """Stamp an incrementing 12-bit 802.11 sequence into seq_ctrl (bytes 22-23),
