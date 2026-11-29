@@ -105,7 +105,7 @@ class Driver(ABC):
 
     @abstractmethod
     async def connect(self, progress_cb: Optional[ProgressCallback] = None) -> bool:
-        """Bring up the hardware, reporting progress. On failure raise
+        """Bring up the hardware tuned to channel 1, reporting progress. On failure raise
         ``BringUpError(stage, detail)`` rather than returning False; the True return
         exists for the warm no-op path."""
         ...

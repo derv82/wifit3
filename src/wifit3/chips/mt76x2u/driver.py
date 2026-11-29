@@ -119,7 +119,7 @@ class MT76x2UDriver(Driver):
         self.nic_conf_0: Optional[dict] = None
         self.nic_conf_1: Optional[dict] = None
         self.chainmask: int = 0x0202  # (tx_path << 8) | rx_path — refined from EEPROM
-        self.current_channel: int = 6
+        self.current_channel: int = 1
         self._init_cal_done: bool = False
         self._bt_rcal_valid: bool = True   # refined from EEPROM EE_BT_RCAL_RESULT
         # Per-chain LNA-high-gain offsets from EEPROM (`mt76x2_read_rx_gain`).

@@ -28,6 +28,8 @@ FINAL-CHECKLIST.md (before calling the port done).
   can count them.
 - **RX** hands each frame to the `register_rx_callback` sink as a parsed `Packet`, built from the MPDU without
   its FCS.
+- **Tune to channel 1 during `connect()`**: callers don't tune after bring-up. If the C's bring-up leaves
+  another channel or none, end `connect()` with `set_channel(1)`.
 - **Firmware** ships in `chips/<chip>/assets/`; record its source, licence and sha256 in `docs/FIRMWARE.md`.
 
 ## What a port may edit
