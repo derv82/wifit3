@@ -21,7 +21,7 @@ consumed by computation (already card-agnostic): TX-power tables (`eeprom.read_r
 (`mac._compute_xtal_trim` + `NIC_CONF_2.XTAL_OPTION` switch), and the RSSI/temp fields. The
 EEPROM-derived **branches** are all already runtime-gated with every case ported:
 
-- **chainmask** (`NIC_CONF_0` rx_path/tx_path) → `phy_set_rxpath` / `phy_set_txdac` / `mcu_set_channel`.
+- **chainmask** is fixed `0x202` (`mt76x02_init_device`, mt76x02_util.c:193; USB has no set_antenna) → `phy_set_rxpath` / `phy_set_txdac` / `mcu_set_channel`.
 - **ext-PA** per band (`mt76x02_ext_pa_enabled` = `!NIC_CONF_0.pa_int`) → `driver._ext_pa_for`, both
   branches in `phy_set_txpower_regs` / `phy_configure_tx_delay` / `tssi_compensate` / TSSI-init flag.
 - **ext-LNA** per band (`mt76x2_has_ext_lna` = `NIC_CONF_1.lna_ext`) → `phy_set_gain_val` /
@@ -91,8 +91,8 @@ OUT); no mass-storage stage. Verified on Linux 2026-07-08 (descriptor + dmesg: i
 with `mt76x2u` binding immediately on every replug). The USB-mass-storage ("DISK") enumeration is a
 *different*, ZeroCD-shimmed knockoff variant that first appears as Realtek `0bda:1a2b` then mode-switches
 to `0e8d:7612` — on Linux it auto-detaches to the MediaTek PID immediately; on Windows the WinUSB/Zadig
-bind does the switch. `transport.assert_expected_endpoints()` is the guard for *that* variant: it fails
-fast if the wireless EPs are missing (device caught mid-switch). On the Alfa the EPs are always present,
+bind does the switch. `transport.set_endpoints()` is the guard for *that* variant: it fails
+fast without 2 bulk-IN + 6 bulk-OUT endpoints (device caught mid-switch). On the Alfa the EPs are always present,
 so the mode-switch-across-power-cycles question is a non-issue for it.
 
 **Channel switches need no settle delay.** An earlier note suspected the vendor stack's ~2 s breathing
@@ -125,8 +125,8 @@ the address selecting bRequest: none → MULTI_READ/WRITE (MAC/BB/RF), `BIT(30)`
 
 RX decode + monitor filtering: `mac.py::mac_start(monitor=True)` clears the `MT_RX_FILTR_CFG`
 unicast/BSSID drop bits so ToDS capture works. Endpoints are assigned positionally in descriptor
-order (`mt76u_set_endpoints`): in_ep `0x84`/`0x85`, out_ep `0x04`–`0x09`, with `0x08` the inband-cmd
-EP used for FW upload + MCU. Names match the kernel; grep `driver_sources/mt76-source-v6.18/` to
+order (`transport.set_endpoints`, `mt76u_set_endpoints`): on the reference card in_ep `0x84`/`0x85`, out_ep
+`0x08`, `0x04`–`0x07`, `0x09`; out_ep[MT_EP_OUT_INBAND_CMD] carries FW upload + MCU. Names match the kernel; grep `driver_sources/mt76-source-v6.18/` to
 cross-reference.
 
 ## Scripts

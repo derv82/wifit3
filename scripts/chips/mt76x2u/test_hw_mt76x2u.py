@@ -364,13 +364,13 @@ async def main_async(args: argparse.Namespace) -> None:
             step("PHASE: probe — claim + MT_ASIC_VERSION (no FW upload)")
             try:
                 driver._claim_interface()
-                driver.transport.assert_expected_endpoints()
+                driver.transport.set_endpoints()
                 driver.asic_version = driver.transport.read32(0x0000)
-                driver.asic_rev = driver.asic_version & 0xFF
+                driver.asic_rev = driver.asic_version & 0xFFFF
             except Exception as e:
                 fail(f"probe failed: {e}")
             print(f"  ASIC_VERSION raw = 0x{driver.asic_version:08x}")
-            print(f"  ASIC rev (low byte) = 0x{driver.asic_rev:02x}")
+            print(f"  ASIC rev = 0x{driver.asic_rev:04x}")
             if driver.asic_rev >= MT76XX_REV_E3:
                 ok("Chip is rev E3+ — DLM offset will use the +0x800 adjustment.")
             else:

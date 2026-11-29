@@ -32,13 +32,13 @@ import time
 from typing import Optional
 
 import usb.core
+import usb.util
 
 from wifit3.errors import is_device_gone
 
 from .constants import (
-    EP_IN_CMD_RESP,
-    EP_IN_PKT_RX,
-    EP_OUT_INBAND_CMD,
+    MT_EP_IN_MAX,
+    MT_EP_OUT_MAX,
     MT_VEND_MULTI_READ,
     MT_VEND_MULTI_WRITE,
     MT_VEND_READ_CFG,
@@ -71,6 +71,8 @@ class MT76x2UTransport:
         self.timeout_ms = timeout_ms
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self.removed = False   # MT76_REMOVED
+        self.in_ep: list[int] = []    # usb->in_ep, filled by set_endpoints
+        self.out_ep: list[int] = []
 
     # ------------------------------------------------------------------
     # Register read/write — virtual-address-aware routing.
@@ -212,27 +214,23 @@ class MT76x2UTransport:
     def _ctrl_out_no_payload(self, bReq: int, wValue: int, wIndex: int) -> Optional[int]:
         return self._vendor_request(0x40, bReq, wValue, wIndex, b"")
 
-    # ------------------------------------------------------------------
-    # Endpoint discovery sanity check (matches kernel's mt76u_set_endpoints).
-    # ------------------------------------------------------------------
-    def assert_expected_endpoints(self) -> None:
-        """Confirm the wireless-mode endpoint layout before any bulk I/O.
-
-        Cold-boot MT7612U enumerates as USB Mass Storage with EPs 0x81/0x02.
-        After Windows opens the device (which triggers usb_reset_device on
-        Linux probe), it flips to wireless mode with 2 bulk-IN + 6 bulk-OUT.
-
-        If we see the mass-storage layout, the device is mid-mode-switch
-        and bulk I/O on EP 0x08 will stall.
-        """
-        cfg = self.dev.get_active_configuration()
-        intf = cfg[(0, 0)]
-        eps = {ep.bEndpointAddress for ep in intf}
-        expected = {EP_IN_PKT_RX, EP_IN_CMD_RESP, EP_OUT_INBAND_CMD}
-        missing = expected - eps
-        if missing:
+    def set_endpoints(self) -> None:
+        """mt76u_set_endpoints [SRC] usb.c:293: bulk endpoints in descriptor order."""
+        intf = self.dev.get_active_configuration()[(0, 0)]
+        in_ep: list[int] = []
+        out_ep: list[int] = []
+        for ep_desc in intf:
+            if usb.util.endpoint_type(ep_desc.bmAttributes) != usb.util.ENDPOINT_TYPE_BULK:
+                continue
+            if usb.util.endpoint_direction(ep_desc.bEndpointAddress) == usb.util.ENDPOINT_IN:
+                if len(in_ep) < MT_EP_IN_MAX:
+                    in_ep.append(ep_desc.bEndpointAddress)
+            elif len(out_ep) < MT_EP_OUT_MAX:
+                out_ep.append(ep_desc.bEndpointAddress)
+        if len(in_ep) != MT_EP_IN_MAX or len(out_ep) != MT_EP_OUT_MAX:
             raise RuntimeError(
-                f"MT7612U not in wireless mode (missing EPs: "
-                f"{', '.join(f'0x{ep:02x}' for ep in sorted(missing))}). "
-                f"Try unplug+replug; if it persists, Zadig may need re-binding."
+                f"MT7612U: {len(in_ep)} bulk-IN / {len(out_ep)} bulk-OUT endpoints, need "
+                f"{MT_EP_IN_MAX} / {MT_EP_OUT_MAX} (not in wireless mode? replug)"
             )
+        self.in_ep = in_ep
+        self.out_ep = out_ep

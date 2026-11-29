@@ -26,6 +26,7 @@ import mt76usb_pcap_replay as rp
 from wifit3.chips.mt76x2u import SUPPORTED_IDS
 from wifit3.chips.mt76x2u import driver as mt_driver
 from wifit3.chips.mt76x2u import tx as mt_tx
+from wifit3.chips.mt76x2u.constants import MT_EP_OUT_AC_VO
 from wifit3.chips.mt76x2u.driver import MT76x2UDriver
 from wifit3.errors import BringUpError
 
@@ -35,6 +36,9 @@ DEFAULT_CAP = "driver_captures/captures_mt76x2u_5g-injection/capture-1.pcap"
 _CMD_SWITCH_CHANNEL_OP = 30
 _TXWI_LEN = 20
 _TXINFO_LEN = 4
+# The captured 0e8d:7612's bulk endpoints, in descriptor order (mt76u_set_endpoints, usb.c:293).
+_CAPTURED_IN_EP = [0x84, 0x85]
+_CAPTURED_OUT_EP = [0x08, 0x04, 0x05, 0x06, 0x07, 0x09]
 _FC_NAME = {0xc0: "deauth", 0xa0: "disassoc", 0xb0: "auth", 0x40: "probe_req",
             0x50: "probe_resp", 0x48: "null", 0x88: "qos_null", 0x80: "beacon"}
 
@@ -66,7 +70,10 @@ class _IdleRxDrainer:
 async def _run_bringup(walk: E.Walk) -> None:
     async def go(dev):
         try:
-            return await MT76x2UDriver(dev, SUPPORTED_IDS[0])._bringup()
+            driver = MT76x2UDriver(dev, SUPPORTED_IDS[0])
+            driver.transport.in_ep = _CAPTURED_IN_EP    # set_endpoints runs in connect(), not _bringup()
+            driver.transport.out_ep = _CAPTURED_OUT_EP
+            return await driver._bringup()
         except BringUpError as e:
             if isinstance(e.__cause__, E.Divergence):
                 raise e.__cause__
@@ -161,11 +168,11 @@ def check_tx(data: dict) -> str:
         built = bytes(mt_tx.assemble_tx_frame(frame, ack=ack, rate=rate))
         wire = bytes(wire)
         # inject_frame always routes to EP_OUT_AC_VO (0x07); the kernel put data on AC_BE.
-        if ep != mt_tx.EP_OUT_AC_VO:
+        if ep != _CAPTURED_OUT_EP[MT_EP_OUT_AC_VO]:
             ep_div += 1
             if first_ep is None:
                 first_ep = (f"fc0=0x{frame[0]:02x} wire ep=0x{ep:02x}, "
-                            f"wifit3 inject_frame would send on EP 0x{mt_tx.EP_OUT_AC_VO:02x}")
+                            f"wifit3 inject_frame would send on EP 0x{_CAPTURED_OUT_EP[MT_EP_OUT_AC_VO]:02x}")
             continue
         if built == wire:
             exact += 1

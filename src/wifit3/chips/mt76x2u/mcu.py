@@ -30,7 +30,7 @@ import usb.core
 
 from wifit3.errors import is_device_gone
 
-from .constants import EP_IN_CMD_RESP, EP_OUT_INBAND_CMD
+from .constants import MT_EP_IN_CMD_RESP, MT_EP_OUT_INBAND_CMD
 from .transport import MT76x2UTransport
 
 logger = logging.getLogger(__name__)
@@ -132,7 +132,7 @@ class McuChannel:
         frame = self._build_frame(cmd, payload, seq=seq)
         try:
             written = await self.transport.async_write_bulk(
-                EP_OUT_INBAND_CMD, frame, timeout_ms=500,
+                self.transport.out_ep[MT_EP_OUT_INBAND_CMD], frame, timeout_ms=500,
             )
         except Exception as e:
             if isinstance(e, usb.core.USBError) and is_device_gone(e):
@@ -159,7 +159,7 @@ class McuChannel:
             timeout_ms = max(10, int((deadline - now) * 1000))
             try:
                 data = await self.transport.async_read_bulk(
-                    EP_IN_CMD_RESP, _MCU_RESP_URB_SIZE, timeout_ms=timeout_ms,
+                    self.transport.in_ep[MT_EP_IN_CMD_RESP], _MCU_RESP_URB_SIZE, timeout_ms=timeout_ms,
                 )
             except Exception as e:
                 logger.debug("MCU resp read error (will retry): %s", e)

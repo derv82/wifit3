@@ -123,7 +123,7 @@ class MT76x2UDriver(Driver):
         self.eeprom_chip_id: Optional[int] = None
         self.nic_conf_0: Optional[dict] = None
         self.nic_conf_1: Optional[dict] = None
-        self.chainmask: int = 0x0202  # (tx_path << 8) | rx_path — refined from EEPROM
+        self.chainmask: int = 0x0202  # mt76x02_init_device [SRC] mt76x02_util.c:193
         self.current_channel: int = 1
         self._init_cal_done: bool = False
         self._bt_rcal_valid: bool = True   # refined from EEPROM EE_BT_RCAL_RESULT
@@ -231,7 +231,7 @@ class MT76x2UDriver(Driver):
         except usb.core.USBError as e:
             raise BringUpError("claim", str(e)) from e
         try:
-            self.transport.assert_expected_endpoints()
+            self.transport.set_endpoints()
         except RuntimeError as e:
             raise BringUpError("endpoints", str(e)) from e
         return await self._bringup(progress_cb)
@@ -244,15 +244,13 @@ class MT76x2UDriver(Driver):
         except usb.core.USBError as e:
             raise BringUpError("asic-version", str(e)) from e
 
-        # Low byte is the revision (E1/E3/E4...). High 16 bits are 0x7612 or
-        # 0x7662 depending on the silicon strap.
-        self.asic_rev = self.asic_version & 0xFF
-        # [SRC] mt76x2/mt76x2.h:26 — is_mt7612 = mt76_chip == 0x7612, where
-        # mt76_chip = rev >> 16 ([SRC] mt76.h:1231). Drives the WiFi-only vs
-        # WiFi+BT-combo branches (ROM-patch semaphore, COEXCFG0 clear).
-        self.is_mt7612 = (self.asic_version >> 16) == 0x7612
+        self.asic_rev = self.asic_version & 0xFFFF   # mt76_rev [SRC] mt76.h:1234
+        mt76_chip = self.asic_version >> 16
+        if mt76_chip not in (0x7612, 0x7632, 0x7662, 0x7602):   # is_mt76x2 [SRC] mt76x02.h:234
+            raise BringUpError("asic-version", f"ASIC 0x{self.asic_version:08x} is not mt76x2")
+        self.is_mt7612 = mt76_chip == 0x7612
         logger.info(
-            "MT7612U: ASIC version=0x%08x (rev=0x%02x, %sE3+, chip=0x%04x, %s)",
+            "MT7612U: ASIC version=0x%08x (rev=0x%04x, %sE3+, chip=0x%04x, %s)",
             self.asic_version, self.asic_rev,
             "" if self.asic_rev >= MT76XX_REV_E3 else "PRE-",
             self.asic_version >> 16,
@@ -269,9 +267,6 @@ class MT76x2UDriver(Driver):
         self.mac_address = read_mac_address(self.eeprom)
         self.nic_conf_0 = read_nic_conf_0(self.eeprom)
         self.nic_conf_1 = read_nic_conf_1(self.eeprom)
-        rx_path = self.nic_conf_0["rx_path"]
-        tx_path = self.nic_conf_0["tx_path"]
-        self.chainmask = ((tx_path & 0xF) << 8) | (rx_path & 0xF)
         # MCU_CAL_R is gated by EE_BT_RCAL_RESULT (0x138, 1 byte): only fired when
         # the EFUSE byte is burned (not 0xff). [SRC] mt76x2/usb_phy.c:148
         self._bt_rcal_valid = read_block(self.eeprom, 0x138, 1)[0] != 0xFF
@@ -280,10 +275,8 @@ class MT76x2UDriver(Driver):
         env_tssi = os.environ.get("WIFIT3_MT76X2U_TSSI", "").strip()
         self._tssi_enabled = False if env_tssi == "0" else eeprom_tssi_enabled(self.eeprom)
         logger.debug(
-            "MT7612U: MAC=%s eeprom_chip=0x%04x chainmask=0x%04x "
-            "(rx=%d tx=%d) pa_int_2g=%s lna_ext_2g=%s tssi=%s",
-            self.mac_address, self.eeprom_chip_id, self.chainmask,
-            rx_path, tx_path,
+            "MT7612U: MAC=%s eeprom_chip=0x%04x pa_int_2g=%s lna_ext_2g=%s tssi=%s",
+            self.mac_address, self.eeprom_chip_id,
             self.nic_conf_0["pa_int_2g"],
             self.nic_conf_1["lna_ext_2g"],
             self._tssi_enabled,

@@ -25,7 +25,7 @@ import usb.core
 
 from wifit3.errors import is_device_gone
 
-from .constants import EP_OUT_AC_VO
+from .constants import MT_EP_OUT_AC_VO
 from .transport import MT76x2UTransport
 
 logger = logging.getLogger(__name__)
@@ -240,7 +240,7 @@ def stamp_seq_ctrl(frame: bytearray, seqno: int) -> int:
 
 async def inject_frame(transport: MT76x2UTransport, frame_802_11: bytes,
                        ack: bool = False, channel: int = 0) -> None:
-    """Send a raw 802.11 frame via bulk-OUT EP 0x07 (AC_VO).
+    """Send a raw 802.11 frame on out_ep[MT_EP_OUT_AC_VO].
 
     `channel` is the currently-tuned channel; it selects the TXWI rate band (OFDM
     on 5 GHz, CCK on 2.4 GHz). 0 (the default) keeps the 2.4 GHz / CCK behaviour.
@@ -249,7 +249,7 @@ async def inject_frame(transport: MT76x2UTransport, frame_802_11: bytes,
                              rate=_txwi_rate_for_channel(channel))
     try:
         written = await transport.async_write_bulk(
-            EP_OUT_AC_VO, blob, timeout_ms=500,
+            transport.out_ep[MT_EP_OUT_AC_VO], blob, timeout_ms=500,
         )
     except Exception as e:
         if isinstance(e, usb.core.USBError) and is_device_gone(e):
@@ -259,4 +259,4 @@ async def inject_frame(transport: MT76x2UTransport, frame_802_11: bytes,
     if written != len(blob):
         logger.error("TX inject short write %d/%d", written, len(blob))
         return
-    logger.debug("TX inject sent %d bytes on EP 0x%02x", written, EP_OUT_AC_VO)
+    logger.debug("TX inject sent %d bytes on EP 0x%02x", written, transport.out_ep[MT_EP_OUT_AC_VO])

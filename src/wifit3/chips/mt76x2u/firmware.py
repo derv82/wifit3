@@ -27,7 +27,7 @@ from pathlib import Path
 
 from .constants import (
     DLM_SIZE,
-    EP_OUT_INBAND_CMD,
+    MT_EP_OUT_INBAND_CMD,
     ILM_SIZE,
     MCU_FW_URB_MAX_PAYLOAD,
     MCU_ROM_PATCH_MAX_PAYLOAD,
@@ -175,7 +175,7 @@ async def _send_fw_chunks(
 
         frame = _build_fw_chunk_frame(chunk)
         try:
-            written = await transport.async_write_bulk(EP_OUT_INBAND_CMD, frame,
+            written = await transport.async_write_bulk(transport.out_ep[MT_EP_OUT_INBAND_CMD], frame,
                                                        timeout_ms=1000)
         except Exception as e:
             logger.error("%s chunk %d: bulk write failed: %s",

@@ -26,7 +26,7 @@ from typing import Optional
 
 import usb.core
 
-from .constants import EP_IN_PKT_RX
+from .constants import MT_EP_IN_PKT_RX
 from .transport import MT76x2UTransport
 from ..rx_reader import RxReaderThread
 
@@ -198,7 +198,7 @@ class RxDrainer:
         on timeout, which the reader thread must NOT count as an error)."""
         try:
             return self.transport.read_bulk(
-                EP_IN_PKT_RX, self.max_urb_bytes, timeout_ms=100,
+                self.transport.in_ep[MT_EP_IN_PKT_RX], self.max_urb_bytes, timeout_ms=100,
             )
         except usb.core.USBError as e:
             if (isinstance(e, usb.core.USBTimeoutError)

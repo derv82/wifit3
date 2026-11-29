@@ -57,7 +57,7 @@ MT_VEND_TYPE_MASK   = MT_VEND_TYPE_EEPROM | MT_VEND_TYPE_CFG
 # Register addresses.
 # [SRC] driver_sources/mt76-source-v6.18/mt76x02_regs.h
 # ---------------------------------------------------------------------------
-MT_ASIC_VERSION = 0x0000  # mt76x02 ASIC version (REV_E1..E5 in low nibble)
+MT_ASIC_VERSION = 0x0000  # mt76_chip = >> 16, mt76_rev = & 0xffff [SRC] mt76.h:1229
 
 # FCE-bus registers (target of MT_VEND_WRITE_FCE during FW upload).
 # [SRC] driver_sources/mt76-source-v6.18/mt76x02_usb_mcu.c:15
@@ -493,22 +493,18 @@ MT_CFG_AD_DA_PWR_DN            = 0x1204  # within CFG bus address space
 MT_CFG_WLAN_FUNC_EN            = 0x0080  # equals MT_WLAN_FUN_CTRL but via CFG bus path used elsewhere
 MT_CFG_BBP_SW_RESET            = 0x0064  # bit(18) BBP reset
 
-# ---------------------------------------------------------------------------
-# USB endpoint order (kernel iterates intf descriptors and assigns by index).
-# [SRC] driver_sources/mt76-source-v6.18/usb.c:292
-# [SRC] mt76.h:632 (enum mt76u_in_ep / mt76u_out_ep)
-# [WIRE] confirmed via pyusb dump of 0e8d:7612 on dev machine.
-# Endpoint order in descriptor: bulk-IN 0x84, 0x85; bulk-OUT 0x08, 0x04, 0x05,
-# 0x06, 0x07, 0x09.
-# ---------------------------------------------------------------------------
-EP_IN_PKT_RX       = 0x84   # MT_EP_IN_PKT_RX (in_ep[0])
-EP_IN_CMD_RESP     = 0x85   # MT_EP_IN_CMD_RESP (in_ep[1])
-EP_OUT_INBAND_CMD  = 0x08   # MT_EP_OUT_INBAND_CMD (out_ep[0]) — FW upload + MCU
-EP_OUT_AC_BE       = 0x04   # MT_EP_OUT_AC_BE (out_ep[1])
-EP_OUT_AC_BK       = 0x05   # MT_EP_OUT_AC_BK (out_ep[2])
-EP_OUT_AC_VI       = 0x06   # MT_EP_OUT_AC_VI (out_ep[3])
-EP_OUT_AC_VO       = 0x07   # MT_EP_OUT_AC_VO (out_ep[4])
-EP_OUT_HCCA        = 0x09   # MT_EP_OUT_HCCA (out_ep[5])
+# enum mt76u_in_ep / mt76u_out_ep [SRC] mt76.h:632: indices into transport.in_ep / out_ep
+MT_EP_IN_PKT_RX = 0
+MT_EP_IN_CMD_RESP = 1
+MT_EP_IN_MAX = 2
+
+MT_EP_OUT_INBAND_CMD = 0
+MT_EP_OUT_AC_BE = 1
+MT_EP_OUT_AC_BK = 2
+MT_EP_OUT_AC_VI = 3
+MT_EP_OUT_AC_VO = 4
+MT_EP_OUT_HCCA = 5
+MT_EP_OUT_MAX = 6
 
 # ---------------------------------------------------------------------------
 # Firmware blob sizes (verified by extract_mt7662_fw.py from capture-1).
@@ -533,8 +529,6 @@ MT_CMD_HDR_LEN              = 4        # mt76 info header per chunk
 # For MT7612, `rom_protect = !is_mt7612(dev)` evaluates false → SKIP semaphore.
 # [SRC] mt76x2/usb_mcu.c:59  → THIS is why MT7612 sidesteps the MT7921 wall.
 
-# ASIC revisions (low 16 bits of MT_ASIC_VERSION readback).
-# [SRC] mt76x2/mt76x2.h
-MT76XX_REV_E1 = 0x22
-MT76XX_REV_E3 = 0x33
-MT76XX_REV_E4 = 0x44
+# Compared against mt76_rev = MT_ASIC_VERSION & 0xffff. [SRC] mt76x02_regs.h:11
+MT76XX_REV_E3 = 0x22
+MT76XX_REV_E4 = 0x33

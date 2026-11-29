@@ -50,6 +50,32 @@ def test_enodev_marks_the_device_removed_and_later_ops_skip_usb():
 async def test_an_unplug_during_an_mcu_command_raises_instead_of_failing_the_tune():
     dev = MagicMock()
     dev.write.side_effect = usb.core.USBError("no device", errno=errno.ENODEV)
+    transport = MT76x2UTransport(dev)
+    transport.out_ep = [0x08, 0x04, 0x05, 0x06, 0x07, 0x09]
     with pytest.raises(usb.core.USBError) as excinfo:
-        await McuChannel(MT76x2UTransport(dev)).send(1, bytes(4))
+        await McuChannel(transport).send(1, bytes(4))
     assert is_device_gone(excinfo.value)
+
+
+def _endpoint(address: int, attributes: int = 0x02) -> MagicMock:
+    return MagicMock(bEndpointAddress=address, bmAttributes=attributes)
+
+
+def test_set_endpoints_assigns_bulk_endpoints_in_descriptor_order():
+    dev = MagicMock()
+    dev.get_active_configuration.return_value = {(0, 0): [
+        _endpoint(0x81), _endpoint(0x83, attributes=0x03), _endpoint(0x82),
+        _endpoint(0x01), _endpoint(0x02), _endpoint(0x03), _endpoint(0x04), _endpoint(0x05),
+        _endpoint(0x06), _endpoint(0x07),
+    ]}
+    transport = MT76x2UTransport(dev)
+    transport.set_endpoints()
+    assert transport.in_ep == [0x81, 0x82]
+    assert transport.out_ep == [0x01, 0x02, 0x03, 0x04, 0x05, 0x06]
+
+
+def test_set_endpoints_rejects_too_few_bulk_endpoints():
+    dev = MagicMock()
+    dev.get_active_configuration.return_value = {(0, 0): [_endpoint(0x81), _endpoint(0x02)]}
+    with pytest.raises(RuntimeError):
+        MT76x2UTransport(dev).set_endpoints()
