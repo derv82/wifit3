@@ -206,6 +206,15 @@ MT_CH_TIME_CFG_CH_TIMER_CLR_MASK  = 0x3 << 8   # GENMASK(9, 8)
 MT_CH_TIME_CFG_CH_TIMER_CLR_SHIFT = 8
 MT_CH_IDLE                     = 0x1130
 MT_CH_BUSY                     = 0x1134
+MT_TX_AGG_CNT_BASE0            = 0x1720  # [SRC] mt76x02_regs.h:589
+MT_TX_AGG_CNT_BASE1            = 0x174c
+
+
+def MT_TX_AGG_CNT(_id: int) -> int:
+    """[SRC] mt76x02_regs.h:593"""
+    return MT_TX_AGG_CNT_BASE0 + (_id << 2) if _id < 8 else MT_TX_AGG_CNT_BASE1 + ((_id - 8) << 2)
+
+
 MT_BEACON_TIME_CFG             = 0x1114
 MT_BEACON_TIME_CFG_TIMER_EN    = 1 << 16
 MT_BEACON_TIME_CFG_SYNC_MODE_MASK  = 0x3 << 17  # GENMASK(18, 17)
@@ -471,6 +480,7 @@ MT_BBP_DFS_R32                 = MT_BBP_DFS_BASE + 32 * 4    # 0x2A80
 
 # kernel: MT_CALIBRATE_INTERVAL = HZ (= 1 second). [SRC] mt76x02.h:21.
 MT_CALIBRATE_INTERVAL_S        = 1.0
+MT_MAC_WORK_INTERVAL_S         = 0.1   # HZ / 10 [SRC] mt76x02.h:22
 
 # RSSI gain threshold sentinels used by update_channel_gain's low_gain calc.
 # Kernel reads them from constant tables (mt76x02_get_rssi_gain_thresh /

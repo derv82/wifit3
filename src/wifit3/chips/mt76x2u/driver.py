@@ -22,7 +22,7 @@ from wifit3.errors import BringUpError, SetChannelError
 from wifit3.dot11.chan import is_dfs_channel
 from wifit3.dot11.parser import WlanFrameParser
 
-from .chan import set_channel_20mhz, phy_channel_calibrate
+from .chan import mt76x2u_phy_channel_calibrate, set_channel_20mhz
 from .constants import (
     MT_ASIC_VERSION,
     MT76X2_LOW_RSSI_GAIN_THRESH_2G,
@@ -30,6 +30,7 @@ from .constants import (
     MT76X2_RSSI_GAIN_THRESH_2G,
     MT76X2_RSSI_GAIN_THRESH_5G,
     MT_CALIBRATE_INTERVAL_S,
+    MT_MAC_WORK_INTERVAL_S,
     MT_RX_FILTR_CFG,
     MT_RX_FILTR_CFG_ACK,
     MT76XX_REV_E3,
@@ -53,6 +54,7 @@ from .eeprom import (
 )
 from .phy import (
     Mt76x2CalState,
+    channel_txpower_conf,
     tssi_compensate,
     update_channel_gain,
 )
@@ -66,6 +68,7 @@ from .mac import (
     mac_start,
     mac_stop,
     mac_stop_txrx,
+    mt76x02_mac_work,
     wait_for_txrx_idle,
 )
 from .mcu import McuChannel, mcu_init
@@ -137,17 +140,12 @@ class MT76x2UDriver(Driver):
         self._cal: Mt76x2CalState = Mt76x2CalState()
         # Periodic recalibration task (kernel's `mt76x2u_phy_calibrate` work).
         self._cal_task: Optional[asyncio.Task] = None
-        # True while channel-hopping (scan=True tunes). The periodic cal task
-        # defers the heavy per-channel cal until we settle (scan=False).
-        self._scanning: bool = False
+        self._mac_work_task: Optional[asyncio.Task] = None
         # Serialises a channel switch against the background heavy cal — the
         # kernel's mt76.mutex. Stops a re-tune interleaving MCU commands with
         # an in-flight calibration.
         self._cal_lock: asyncio.Lock = asyncio.Lock()
-        # Regulatory TX power cap. Kernel reads from cfg80211; wifit3 has no
-        # regulatory framework yet — clamp to 60 (= 30 dBm * 2, kernel's
-        # post-init default before any country code applies).
-        self._txpower_conf: int = 60
+        self._txpower_conf: int = 0   # dev->txpower_conf, set per channel before each tune
         # ``WIFIT3_MT76X2U_SET_TXPOWER=0`` skips the kernel's
         # `mt76x2_phy_set_txpower` per-rate TX_PWR_CFG_0..9 + TX_ALC_CFG_0
         # writes on each channel-tune, leaving the static 0x3a3a3a3a
@@ -290,6 +288,13 @@ class MT76x2UDriver(Driver):
             except asyncio.CancelledError:
                 pass
             self._cal_task = None
+        if self._mac_work_task is not None:
+            self._mac_work_task.cancel()
+            try:
+                await self._mac_work_task
+            except asyncio.CancelledError:
+                pass
+            self._mac_work_task = None
         if self._rx_drainer is not None:
             await self._rx_drainer.stop()
             self._rx_drainer = None
@@ -310,6 +315,7 @@ class MT76x2UDriver(Driver):
             progress_cb(0.88, "Enabling RX (mac_start)")
         if not await mac_start(self.transport, monitor=True):
             raise BringUpError("mac-start", "mac_start (RX enable) failed")
+        self._mac_work_task = asyncio.create_task(self._periodic_mac_work())   # usb_main.c:18
 
         # ----- Channel tune + RX drainer -----
         if progress_cb:
@@ -320,6 +326,7 @@ class MT76x2UDriver(Driver):
             self.eeprom, ch, band_2g=ch < 36,
             tssi_enabled=self._tssi_enabled,
         )
+        self._txpower_conf = channel_txpower_conf(rate_power, power_info)
         mac_stop_txrx(self.transport)   # mt76x2u_set_channel [SRC] usb_main.c:40
         if not await set_channel_20mhz(
             self.transport, self.mcu, ch,
@@ -336,14 +343,6 @@ class MT76x2UDriver(Driver):
             set_txpower_enabled=self._set_txpower_enabled,
         ):
             raise BringUpError("channel-tune", f"set_channel({ch}) failed")
-        # Heavy RF cal inline at bring-up — the kernel runs it on a non-scan
-        # settle. Safe to block here: connect() runs in a worker thread, not
-        # the UI loop. (Runtime tunes defer this to _periodic_calibrate.)
-        await phy_channel_calibrate(
-            self.transport, self.mcu, ch,
-            cal=self._cal, high_gain=self._high_gain_for(ch),
-            ext_pa=self._ext_pa_for(ch), tssi_enabled_flag=self._tssi_enabled,
-        )
         mac_cc_reset(self.transport)
         mac_resume(self.transport)
         self._init_cal_done = True
@@ -392,12 +391,8 @@ class MT76x2UDriver(Driver):
             self.eeprom, channel, band_2g=channel < 36,
             tssi_enabled=self._tssi_enabled,
         )
-        # Only the channel switch + light cals here — fast. The heavy per-channel
-        # RF cal is NOT run inline: on a hop (scan=True) the kernel skips it
-        # outright ([SRC] usb_phy.c:170); on a settle the periodic cal task runs
-        # it in the background, so Focus entry isn't blocked for ~2 s. The lock
-        # is the kernel's mt76.mutex — a switch never interleaves with a cal.
-        async with self._cal_lock:
+        async with self._cal_lock:   # mt76.mutex
+            self._txpower_conf = channel_txpower_conf(rate_power, power_info)
             mac_stop_txrx(self.transport)   # [SRC] mt76x2/usb_main.c:40
             tuned = await set_channel_20mhz(
                 self.transport, self.mcu, channel,
@@ -421,10 +416,6 @@ class MT76x2UDriver(Driver):
                 raise SetChannelError(f"MT7612U: set_channel({channel}) failed")
             self._init_cal_done = True
             self.current_channel = channel
-            self._scanning = scan
-            # A fresh tune invalidates the heavy per-channel cal; the periodic
-            # task re-runs it once we've settled (scan=False). [SRC] usb_phy.c:90.
-            self._cal.channel_cal_done = False
 
     def _ext_pa_for(self, channel: int) -> bool:
         """External-PA enable for ``channel`` band, derived from EEPROM.
@@ -456,25 +447,15 @@ class MT76x2UDriver(Driver):
                 await asyncio.sleep(MT_CALIBRATE_INTERVAL_S)
                 ch = self.current_channel
                 band_2g = ch < 36
-                # Deferred heavy per-channel cal — kernel's cal_work runs
-                # channel_calibrate, self-gated on channel_cal_done ([SRC]
-                # usb_phy.c:16,50). Only once settled (not hopping): a hop would
-                # discard it on the next tune. Lock = mt76.mutex, so the cal
-                # never interleaves with a concurrent re-tune.
                 # All three steps under mt76.mutex, in the C's order. [SRC] usb_phy.c:48-55
                 async with self._cal_lock:
-                    if not self._scanning and not self._cal.channel_cal_done:
-                        try:
-                            await phy_channel_calibrate(
-                                self.transport, self.mcu, ch,
-                                cal=self._cal,
-                                high_gain=self._high_gain_for(ch),
-                                ext_pa=self._ext_pa_for(ch),
-                                tssi_enabled_flag=self._tssi_enabled,
-                            )
-                        except Exception as e:
-                            logger.debug(
-                                "MT7612U: channel_calibrate tick: %s", e)
+                    try:
+                        await mt76x2u_phy_channel_calibrate(
+                            self.transport, self.mcu, ch, cal=self._cal,
+                            high_gain=self._high_gain_for(ch), mac_stopped=False,
+                        )
+                    except Exception as e:
+                        logger.debug("MT7612U: channel_calibrate tick: %s", e)
                     try:
                         if self._tssi_enabled:
                             power_info = read_power_info(
@@ -509,6 +490,19 @@ class MT76x2UDriver(Driver):
                         )
                     except Exception as e:
                         logger.debug("MT7612U: update_channel_gain tick: %s", e)
+        except asyncio.CancelledError:
+            pass
+
+    async def _periodic_mac_work(self) -> None:
+        """mt76x02_mac_work every MT_MAC_WORK_INTERVAL, under mt76.mutex. [SRC] mt76x02_mac.c:1184"""
+        try:
+            while True:
+                await asyncio.sleep(MT_MAC_WORK_INTERVAL_S)
+                async with self._cal_lock:
+                    try:
+                        await mt76x02_mac_work(self.transport)
+                    except Exception as e:
+                        logger.debug("MT7612U: mac_work tick: %s", e)
         except asyncio.CancelledError:
             pass
 
@@ -582,6 +576,14 @@ class MT76x2UDriver(Driver):
                 except asyncio.CancelledError:
                     pass
             self._cal_task = None
+        if self._mac_work_task is not None:
+            async with self._cal_lock:
+                self._mac_work_task.cancel()
+                try:
+                    await self._mac_work_task
+                except asyncio.CancelledError:
+                    pass
+            self._mac_work_task = None
         try:
             await mac_stop(self.transport)
         except Exception as e:

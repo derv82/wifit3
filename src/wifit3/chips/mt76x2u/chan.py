@@ -51,6 +51,8 @@ from __future__ import annotations
 import asyncio
 import logging
 
+from wifit3.dot11.chan import is_dfs_channel
+
 from .constants import (
     MT_BBP_AGC_R11,
     MT_BBP_AGC_R2,
@@ -72,6 +74,7 @@ from .constants import (
     MT76XX_REV_E3,
 )
 from .eeprom import EE_VERSION   # noqa: F401  (kept for future use)
+from .mac import mac_resume, mac_stop
 from .mcu import (
     MCU_CAL_LC,
     MCU_CAL_R,
@@ -155,6 +158,7 @@ async def set_channel_20mhz(transport: MT76x2UTransport, mcu: McuChannel,
     Passed to ``apply_gain_adj`` at the end so the BBP AGC registers are
     tuned for this specific card's calibration data.
     """
+    cal.channel_cal_done = False
     band_5g = _is_5ghz(channel)
     bw = 0          # 20MHz
     bw_index = 0
@@ -225,77 +229,59 @@ async def set_channel_20mhz(transport: MT76x2UTransport, mcu: McuChannel,
     transport.rmw32(MT_BBP_TXO_R4_ADDR, 1 << 25, 1 << 25)
     transport.rmw32(MT_BBP_RXO_R13, 1 << 8, 1 << 8)
 
+    if scan:
+        return True
+
+    await mt76x2u_phy_channel_calibrate(transport, mcu, channel, cal=cal, high_gain=high_gain,
+                                        mac_stopped=True)
+    cal.agc_gain_init = init_agc_gain(transport)   # mt76x02_init_agc_gain
+    cal.agc_gain_cur = cal.agc_gain_init
+    cal.low_gain = -1
+
+    if tssi_enabled_flag:
+        transport.rmw32(MT_TX_ALC_CFG_1, MT_TX_ALC_CFG_1_TEMP_COMP_MASK,
+                        0x38 & MT_TX_ALC_CFG_1_TEMP_COMP_MASK)
+        transport.rmw32(MT_TX_ALC_CFG_2, MT_TX_ALC_CFG_2_TEMP_COMP_MASK,
+                        0x38 & MT_TX_ALC_CFG_2_TEMP_COMP_MASK)
+        if not is_dfs_channel(channel):   # mt76x2_channel_silent
+            flag = 0
+            if band_5g:
+                flag |= 1 << 0
+            if ext_pa:
+                flag |= 1 << 8
+            if not await mcu_calibrate(mcu, MCU_CAL_TSSI, flag):
+                logger.warning("MCU_CAL_TSSI failed (continuing)")
+            cal.tssi_cal_done = True
     return True
 
 
-async def phy_channel_calibrate(
-    transport: MT76x2UTransport, mcu: McuChannel, channel: int, *,
-    cal: Mt76x2CalState, high_gain: tuple[int, int],
-    ext_pa: bool, tssi_enabled_flag: bool,
-) -> None:
-    """Heavy per-channel RF calibration — kernel `mt76x2u_phy_channel_calibrate`
-    ([SRC] mt76x2/usb_phy.c:10-40) plus the inline `init_agc_gain` + TSSI seed
-    that follow it in `mt76x2u_phy_set_channel`.
-
-    The kernel runs this inline on a settle (and `if (scan) return 0` skips it
-    on every hop, [SRC] usb_phy.c:170). It can block there — it's a workqueue.
-    We can't block the UI loop, so the periodic cal task ([SRC] cal_work /
-    `mt76x2u_phy_calibrate`, usb_phy.c:42) runs it in the background once we've
-    settled, self-gated on `cal.channel_cal_done`.
-
-    Skipping TX_LOFT/TXIQ/TX_SHAPING degrades TX modulation accuracy; skipping
-    apply_gain_adj leaves the BBP AGC at MCU defaults (poor near-field RX);
-    skipping edcca_init leaves MT_TX_PIN_CFG undriven (catastrophic TX atten).
-    """
+async def mt76x2u_phy_channel_calibrate(transport: MT76x2UTransport, mcu: McuChannel,
+                                        channel: int, *, cal: Mt76x2CalState,
+                                        high_gain: tuple[int, int], mac_stopped: bool) -> None:
+    """[SRC] mt76x2/usb_phy.c:11"""
     band_5g = _is_5ghz(channel)
-    band_arg = 1 if band_5g else 0
+    if cal.channel_cal_done:
+        return
+    # mt76x2_channel_silent: radar channel not DFS_AVAILABLE; wifit3 never runs a CAC.
+    if is_dfs_channel(channel):
+        return
+    if not mac_stopped:
+        await mac_stop(transport)
     if band_5g:
         if not await mcu_calibrate(mcu, MCU_CAL_LC, 0):
             logger.warning("MCU_CAL_LC(5GHz) failed (continuing)")
-    if not await mcu_calibrate(mcu, MCU_CAL_TX_LOFT, band_arg):
+    if not await mcu_calibrate(mcu, MCU_CAL_TX_LOFT, band_5g):
         logger.warning("MCU_CAL_TX_LOFT failed (continuing)")
-    if not await mcu_calibrate(mcu, MCU_CAL_TXIQ, band_arg):
+    if not await mcu_calibrate(mcu, MCU_CAL_TXIQ, band_5g):
         logger.warning("MCU_CAL_TXIQ failed (continuing)")
-    if not await mcu_calibrate(mcu, MCU_CAL_RXIQC_FI, band_arg):
+    if not await mcu_calibrate(mcu, MCU_CAL_RXIQC_FI, band_5g):
         logger.warning("MCU_CAL_RXIQC_FI failed (continuing)")
     if not await mcu_calibrate(mcu, MCU_CAL_TEMP_SENSOR, 0):
         logger.warning("MCU_CAL_TEMP_SENSOR failed (continuing)")
     if not await mcu_calibrate(mcu, MCU_CAL_TX_SHAPING, 0):
         logger.warning("MCU_CAL_TX_SHAPING failed (continuing)")
-
+    if not mac_stopped:
+        mac_resume(transport)
     apply_gain_adj(transport, high_gain)
     edcca_init(transport)
     cal.channel_cal_done = True
-
-    # `mt76x02_init_agc_gain` — [SRC] mt76x02_phy.c:193. Seeds the per-chain
-    # AGC base gain from the BBP regs the cals just programmed. The periodic
-    # update_channel_gain loop diffs against this baseline.
-    cal.agc_gain_init = init_agc_gain(transport)
-    cal.agc_gain_cur = cal.agc_gain_init
-    cal.low_gain = -1   # force a full gain re-tune on first update tick
-
-    # TSSI compensation init block — [SRC] mt76x2/usb_phy.c:176-196. Only
-    # fires if the EEPROM advertises TSSI; programs the temp-comp seed in
-    # TX_ALC_CFG_1/2 and triggers MCU_CAL_TSSI so the chip's MCU has a
-    # baseline thermal reading for the periodic tssi_compensate loop.
-    if tssi_enabled_flag:
-        transport.rmw32(
-            MT_TX_ALC_CFG_1,
-            MT_TX_ALC_CFG_1_TEMP_COMP_MASK,
-            0x38 & MT_TX_ALC_CFG_1_TEMP_COMP_MASK,
-        )
-        transport.rmw32(
-            MT_TX_ALC_CFG_2,
-            MT_TX_ALC_CFG_2_TEMP_COMP_MASK,
-            0x38 & MT_TX_ALC_CFG_2_TEMP_COMP_MASK,
-        )
-        # MCU_CAL_TSSI flag encoding [SRC] usb_phy.c:186-192.
-        flag = 0
-        if band_5g:
-            flag |= 1 << 0
-        if ext_pa:
-            flag |= 1 << 8
-        if not await mcu_calibrate(mcu, MCU_CAL_TSSI, flag):
-            logger.warning("MCU_CAL_TSSI failed (continuing)")
-        else:
-            cal.tssi_cal_done = True

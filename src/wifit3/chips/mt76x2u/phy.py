@@ -338,6 +338,14 @@ def _get_max_rate_power(rate_power: dict) -> int:
     return max(_rate_power_all_iter(rate_power), default=0)
 
 
+def channel_txpower_conf(rate_power: dict, power_info: dict) -> int:
+    """dev->txpower_conf for the channel: chan->max_power (mt76x2_init_txpower, init.c:180) * 2 - 6
+    (mt76x2u_config, usb_main.c:71). wifit3 has no regulatory limit, so max_power = orig_mpwr."""
+    orig_mpwr = (_get_max_rate_power(rate_power) + power_info["target_power"] + 1) // 2
+    orig_mpwr += 3   # combined output power on 2x2 devices
+    return orig_mpwr * 2 - 6
+
+
 def _get_min_rate_power(rate_power: dict) -> int:
     """`mt76x2_get_min_rate_power` — [SRC] mt76x2/phy.c:118-135. Like min()
     but skips zero entries (kernel treats them as "rate not present")."""

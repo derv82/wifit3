@@ -41,6 +41,7 @@ from .constants import (
     MT_BEACON_TIME_CFG_TIMER_EN,
     MT_CCK_PROT_CFG,
     MT_CH_BUSY,
+    MT_TX_AGG_CNT,
     MT_CH_CCA_RC_EN,
     MT_CH_IDLE,
     MT_CH_TIME_CFG,
@@ -513,6 +514,30 @@ def mac_cc_reset(transport: MT76x2UTransport) -> None:
     # Read-and-clear channel busy/idle counters.
     transport.read32(MT_CH_BUSY)
     transport.read32(MT_CH_IDLE)
+
+
+async def mt76x02_check_mac_err(transport: MT76x2UTransport) -> None:
+    """[SRC] mt76x02_mac.c:1041. beacon_mask is always 0: wifit3 enables no beacon slots."""
+    val = transport.read32(0x10f4)
+    if not val & (1 << 29) or not val & ((1 << 7) | (1 << 5)):
+        return
+    logger.error("MT7612U: MAC error detected")
+    transport.write32(MT_MAC_SYS_CTRL, 0)
+    if await wait_for_txrx_idle(transport):
+        transport.rmw32(MT_MAC_SYS_CTRL, MT_MAC_SYS_CTRL_RESET_CSR, MT_MAC_SYS_CTRL_RESET_CSR)
+        time.sleep(10e-6)
+    else:
+        logger.error("MT7612U: MAC stop failed")
+    transport.write32(MT_MAC_SYS_CTRL, MT_MAC_SYS_CTRL_ENABLE_TX | MT_MAC_SYS_CTRL_ENABLE_RX)
+
+
+async def mt76x02_mac_work(transport: MT76x2UTransport) -> None:
+    """[SRC] mt76x02_mac.c:1184. The survey and aggregation counters are read (and cleared) but
+    unused; ed_monitor is off (set only from debugfs); wifit3 has no tx_status skbs."""
+    transport.read32(MT_CH_BUSY)   # mt76_update_survey -> mt76x02_update_channel
+    for i in range(16):
+        transport.read32(MT_TX_AGG_CNT(i))
+    await mt76x02_check_mac_err(transport)
 
 
 def init_beacon_config(transport: MT76x2UTransport) -> None:

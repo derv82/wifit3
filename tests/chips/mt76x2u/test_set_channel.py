@@ -14,6 +14,7 @@ async def test_set_channel_raises_when_the_mcu_switch_fails(monkeypatch):
     monkeypatch.setattr(driver_mod, "set_channel_20mhz", failing_set_channel_20mhz)
     monkeypatch.setattr(driver_mod, "read_rate_power", lambda *_a, **_kw: None)
     monkeypatch.setattr(driver_mod, "read_power_info", lambda *_a, **_kw: None)
+    monkeypatch.setattr(driver_mod, "channel_txpower_conf", lambda *_a: 0)
     d = MT76x2UDriver(MagicMock(), MagicMock())
     d.asic_rev = 0
     d.chainmask = 0
