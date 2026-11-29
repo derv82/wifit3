@@ -46,6 +46,7 @@ _CCMP_KEY_LEN = 16
 _FAKE_CLIENT_PSK = "wifit3-fake-client"   # any passphrase: the FakeAP never verifies the M2 MIC
 _POLL_SEC = 0.25
 _M1_WAIT_SEC = 5.0
+_PASS_WAIT_SEC = 10.0
 
 
 def _log_to_stdout() -> None:
@@ -191,7 +192,11 @@ async def _run(args, ap_iface, auth_iface) -> None:
             await _drive_fake_client(args, auth_iface, bss)
         else:
             print("[*] connect a client now (Ctrl-C to stop)")
+        started = time.monotonic()
         while not _passed(fakeap, encryption):
+            if auth_iface is not None and time.monotonic() - started > _PASS_WAIT_SEC:
+                print(f"[-] no pass within {_PASS_WAIT_SEC:.0f}s of the client finishing")
+                break
             await asyncio.sleep(_POLL_SEC)
     except (KeyboardInterrupt, asyncio.CancelledError):
         pass

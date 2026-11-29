@@ -132,7 +132,9 @@ class RTL8922AUDriver(Driver):
         await self._p(progress_cb, 0.02, "Claiming USB interface")
         iface = self._claim_vendor_interface()
         logger.info("RTL8922AU: claimed vendor interface %s", iface)
-        return await self._bringup(progress_cb)
+        connected = await self._bringup(progress_cb)
+        await self.set_channel(1)
+        return connected
 
     async def _bringup(self, progress_cb: Optional[ProgressCallback] = None) -> bool:
         """The cold-boot bring-up exactly as it appears in the capture: USB mode-switch check, chip

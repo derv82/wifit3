@@ -189,6 +189,7 @@ class MT76x0UDriver(Driver):
             on_fatal=lambda e: self._on_lost and self._on_lost(e),
         )
         await self._rx_drainer.start()
+        await self.set_channel(1)
 
         WIRE_LOG.marker("end connect")
         return True
