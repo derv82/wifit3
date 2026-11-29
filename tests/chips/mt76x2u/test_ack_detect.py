@@ -12,7 +12,7 @@ from wifit3.chips.mt76x2u.constants import (
 from wifit3.chips.mt76x2u.driver import MT76x2UDriver
 from wifit3.chips.mt76x2u.tx import _TXWI_ACK_CTL_REQ
 
-_RXFILT_BASE = 0x00015B97   # monitor RX filter with the ACK-admit bit already clear
+_RXFILT_BASE = 0x00001093   # mt76x02_configure_filter + CONF_CHANGE_MONITOR on the 0x15f97 initval
 
 
 def _ack_rx(ra: bytes) -> bytes:
@@ -68,22 +68,23 @@ def test_tap_off_by_default():
 
 async def test_enable_rx_acks_clears_ack_filter_bit():
     d = _driver()
-    d.transport.read32 = MagicMock(return_value=_RXFILT_BASE | MT_RX_FILTR_CFG_ACK)
+    d.rxfilter = _RXFILT_BASE | MT_RX_FILTR_CFG_ACK
     writes: list[tuple[int, int]] = []
     d.transport.write32 = lambda reg, val: writes.append((reg, val))
     await d.enable_rx_acks()
     assert d._ack_detect_on is True
-    assert (MT_RX_FILTR_CFG, _RXFILT_BASE) in writes   # ACK bit cleared to admit the AP's ACKs
+    assert writes == [(MT_RX_FILTR_CFG, _RXFILT_BASE)]   # ACK bit cleared to admit the AP's ACKs
+    assert d.rxfilter == _RXFILT_BASE
 
 
 async def test_disable_rx_acks_restores_ack_filter_bit():
     d = _driver()
-    d.transport.read32 = MagicMock(return_value=_RXFILT_BASE)
+    d.rxfilter = _RXFILT_BASE
     writes: list[tuple[int, int]] = []
     d.transport.write32 = lambda reg, val: writes.append((reg, val))
     await d.disable_rx_acks()
     assert d._ack_detect_on is False
-    assert (MT_RX_FILTR_CFG, _RXFILT_BASE | MT_RX_FILTR_CFG_ACK) in writes
+    assert writes == [(MT_RX_FILTR_CFG, _RXFILT_BASE | MT_RX_FILTR_CFG_ACK)]
 
 
 def test_stamp_tx_seq_advances_seqno():

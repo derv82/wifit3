@@ -114,8 +114,10 @@ Register access is one vendor control transfer each, with two virtual-bus marker
 the address selecting bRequest: none → MULTI_READ/WRITE (MAC/BB/RF), `BIT(30)` → CFG bus, `BIT(31)`
 → EEPROM read. Encoding: `wValue = addr >> 16`, `wIndex = addr & 0xFFFF`, 4-byte LE payload.
 
-RX decode + monitor filtering: `mac.py::mac_start(monitor=True)` clears the `MT_RX_FILTR_CFG`
-unicast/BSSID drop bits so ToDS capture works. Endpoints are assigned positionally in descriptor
+RX decode + monitor filtering: `MT_RX_FILTR_CFG` follows the C's `dev->mt76.rxfilter` (`driver.rxfilter`):
+read after setaddr, written by `mac_start`, then `mt76x02_configure_filter` with mac80211's default monitor
+flags and the `CONF_CHANGE_MONITOR` PROMISC clear. One departure: `MT_RX_FILTR_CFG_ACK` stays set (ACKs
+dropped) until `_enable_rx_acks` clears it. Endpoints are assigned positionally in descriptor
 order (`transport.set_endpoints`, `mt76u_set_endpoints`): on the reference card in_ep `0x84`/`0x85`, out_ep
 `0x08`, `0x04`–`0x07`, `0x09`; out_ep[MT_EP_OUT_INBAND_CMD] carries FW upload + MCU. Names match the kernel; grep `driver_sources/mt76-source-v6.18/` to
 cross-reference.

@@ -8,6 +8,7 @@ Mirrors:
   - mt76x2/usb_mac.c::mt76x2u_mac_reset
   - mt76x02_mac.c::mt76x02_mac_setaddr
   - mt76x02_usb_core.c::mt76x02u_mac_start
+  - mt76x02_util.c::mt76x02_configure_filter
 """
 from __future__ import annotations
 
@@ -54,6 +55,10 @@ from .constants import (
     MT_CH_TIME_CFG_TX_AS_BUSY,
     MT_COEXCFG0,
     MT_COEXCFG0_COEX_EN,
+    FIF_CONTROL,
+    FIF_FCSFAIL,
+    FIF_PLCPFAIL,
+    FIF_PSPOLL,
     MT_EE_NIC_CONF_2,
     MT_EE_NIC_CONF_2_XTAL_OPTION_MASK,
     MT_EE_NIC_CONF_2_XTAL_OPTION_SHIFT,
@@ -116,6 +121,19 @@ from .constants import (
     MT_PROT_AUTO_TX_CFG,
     MT_PWR_PIN_CFG,
     MT_RX_FILTR_CFG,
+    MT_RX_FILTR_CFG_ACK,
+    MT_RX_FILTR_CFG_BA,
+    MT_RX_FILTR_CFG_CFACK,
+    MT_RX_FILTR_CFG_CFEND,
+    MT_RX_FILTR_CFG_CRC_ERR,
+    MT_RX_FILTR_CFG_CTRL_RSV,
+    MT_RX_FILTR_CFG_CTS,
+    MT_RX_FILTR_CFG_OTHER_BSS,
+    MT_RX_FILTR_CFG_PHY_ERR,
+    MT_RX_FILTR_CFG_PSPOLL,
+    MT_RX_STAT_0,
+    MT_RX_STAT_1,
+    MT_RX_STAT_2,
     MT_TBTT_SYNC_CFG,
     MT_TSO_CTRL,
     MT_TX_ALC_CFG_4,
@@ -137,6 +155,10 @@ from .constants import (
     MT_TX_SW_CFG0,
     MT_TX_SW_CFG1,
     MT_TX_SW_CFG2,
+    MT_TX_STA_0,
+    MT_TX_STA_1,
+    MT_TX_STA_2,
+    MT_TX_STAT_FIFO,
     MT_TX_SW_CFG3,
     MT_TX_TIMEOUT_CFG,
     MT_TXOP_CTRL_CFG,
@@ -592,25 +614,58 @@ def _set_beacon_offsets(transport: MT76x2UTransport) -> None:
         transport.write32(MT_BCN_OFFSET_BASE + i * 4, regs[i])
 
 
-async def mac_start(transport: MT76x2UTransport,
-                    rxfilter: int = 0x00015f97,
-                    monitor: bool = True) -> bool:
-    """Enable TX (always) + RX. [SRC] mt76x02_usb_core.c::mt76x02u_mac_start.
+def mt76x02_mac_reset_counters(transport: MT76x2UTransport) -> None:
+    """[SRC] mt76x02_mac.c:11. wifit3 keeps no aggr_stats."""
+    transport.read32(MT_RX_STAT_0)
+    transport.read32(MT_RX_STAT_1)
+    transport.read32(MT_RX_STAT_2)
+    transport.read32(MT_TX_STA_0)
+    transport.read32(MT_TX_STA_1)
+    transport.read32(MT_TX_STA_2)
 
-    In monitor mode we open the RX filter further than the kernel default:
-    clear DROP_UC_NOME (bit 2) so frames addressed to other STAs make it
-    through, and DROP_NOT_MYBSSID (bit 3) so non-matching BSSID frames
-    survive. This is the mt76 analog of [[station-vs-monitor-rcr]] for rtw88.
-    """
-    # Always enable TX first per kernel order.
+    for i in range(16):
+        transport.read32(MT_TX_AGG_CNT(i))
+
+    for _ in range(16):
+        transport.read32(MT_TX_STAT_FIFO)
+
+
+def mt76x02_configure_filter(transport: MT76x2UTransport, rxfilter: int, total_flags: int) -> int:
+    """[SRC] mt76x02_util.c:204. Returns the new dev->mt76.rxfilter."""
+    flags = 0
+
+    def MT76_FILTER(flag: int, hw: int) -> None:
+        nonlocal flags, rxfilter
+        flags |= total_flags & flag
+        rxfilter &= ~hw
+        if not flags & flag:
+            rxfilter |= hw
+
+    rxfilter &= ~MT_RX_FILTR_CFG_OTHER_BSS
+
+    MT76_FILTER(FIF_FCSFAIL, MT_RX_FILTR_CFG_CRC_ERR)
+    MT76_FILTER(FIF_PLCPFAIL, MT_RX_FILTR_CFG_PHY_ERR)
+    MT76_FILTER(FIF_CONTROL, MT_RX_FILTR_CFG_ACK
+                | MT_RX_FILTR_CFG_CTS
+                | MT_RX_FILTR_CFG_CFEND
+                | MT_RX_FILTR_CFG_CFACK
+                | MT_RX_FILTR_CFG_BA
+                | MT_RX_FILTR_CFG_CTRL_RSV)
+    MT76_FILTER(FIF_PSPOLL, MT_RX_FILTR_CFG_PSPOLL)
+    rxfilter |= MT_RX_FILTR_CFG_ACK   # wifit3 drops ACKs until _enable_rx_acks clears this
+
+    transport.write32(MT_RX_FILTR_CFG, rxfilter)
+    return rxfilter
+
+
+async def mac_start(transport: MT76x2UTransport, rxfilter: int) -> bool:
+    """`mt76x02u_mac_start`. [SRC] mt76x02_usb_core.c:25."""
+    mt76x02_mac_reset_counters(transport)
+
     transport.write32(MT_MAC_SYS_CTRL, MT_MAC_SYS_CTRL_ENABLE_TX)
-
     if not await wait_for_wpdma_idle(transport, timeout_us=200_000):
         return False
 
-    if monitor:
-        # Clear DROP_UC_NOME (BIT 2) + DROP_NOT_MYBSSID (BIT 3) for monitor.
-        rxfilter &= ~((1 << 2) | (1 << 3))
     transport.write32(MT_RX_FILTR_CFG, rxfilter)
 
     transport.write32(MT_MAC_SYS_CTRL,

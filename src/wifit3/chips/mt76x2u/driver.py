@@ -31,8 +31,12 @@ from .constants import (
     MT76X2_RSSI_GAIN_THRESH_5G,
     MT_CALIBRATE_INTERVAL_S,
     MT_MAC_WORK_INTERVAL_S,
+    FIF_CONTROL,
+    FIF_OTHER_BSS,
+    FIF_PSPOLL,
     MT_RX_FILTR_CFG,
     MT_RX_FILTR_CFG_ACK,
+    MT_RX_FILTR_CFG_PROMISC,
     MT76XX_REV_E3,
     MT_TXOP_CTRL_CFG,
     MT_US_CYC_CFG,
@@ -68,6 +72,7 @@ from .mac import (
     mac_start,
     mac_stop,
     mac_stop_txrx,
+    mt76x02_configure_filter,
     mt76x02_mac_work,
     wait_for_txrx_idle,
 )
@@ -127,6 +132,7 @@ class MT76x2UDriver(Driver):
         self.nic_conf_0: Optional[dict] = None
         self.nic_conf_1: Optional[dict] = None
         self.chainmask: int = 0x0202  # mt76x02_init_device [SRC] mt76x02_util.c:193
+        self.rxfilter: int = 0   # dev->mt76.rxfilter
         self.current_channel: int = 1
         self._init_cal_done: bool = False
         self._bt_rcal_valid: bool = True   # refined from EEPROM EE_BT_RCAL_RESULT
@@ -195,6 +201,7 @@ class MT76x2UDriver(Driver):
         if not await mac_reset(self.transport, self.eeprom, is_mt7612=self.is_mt7612):
             raise BringUpError("mac-reset", "mac_reset failed")
         mac_setaddr(self.transport, bytes(int(b, 16) for b in self.mac_address.split(":")))
+        self.rxfilter = self.transport.read32(MT_RX_FILTR_CFG)
         if not await wait_for_txrx_idle(self.transport):
             raise BringUpError("mac-reset", "TX/RX not idle after setaddr")
         if progress_cb:
@@ -314,8 +321,14 @@ class MT76x2UDriver(Driver):
         # mt76x2u_start: mac_start before the first channel set. [SRC] mt76x2/usb_main.c:14
         if progress_cb:
             progress_cb(0.88, "Enabling RX (mac_start)")
-        if not await mac_start(self.transport, monitor=True):
+        if not await mac_start(self.transport, self.rxfilter):
             raise BringUpError("mac-start", "mac_start (RX enable) failed")
+        # ieee80211_configure_filter, monitor default CONTROL | OTHER_BSS. [SRC] mac80211 iface.c:1420, :1886
+        self.rxfilter = mt76x02_configure_filter(
+            self.transport, self.rxfilter, FIF_CONTROL | FIF_PSPOLL | FIF_OTHER_BSS)
+        # mt76x2u_config IEEE80211_CONF_CHANGE_MONITOR. [SRC] mt76x2/usb_main.c:60-65
+        self.rxfilter &= ~MT_RX_FILTR_CFG_PROMISC
+        self.transport.write32(MT_RX_FILTR_CFG, self.rxfilter)
         self._mac_work_task = asyncio.create_task(self._periodic_mac_work())   # usb_main.c:18
 
         # ----- Channel tune + RX drainer -----
@@ -509,14 +522,13 @@ class MT76x2UDriver(Driver):
         except asyncio.CancelledError:
             pass
 
-    def _set_ack_admit(self, admit: bool) -> int:
-        """RMW MT_RX_FILTR_CFG bit 10 (MT_RX_FILTR_CFG_ACK): clear to admit the AP's
-        link-layer ACKs into monitor RX, set to restore the drop. Returns the new value."""
-        cur = self.transport.read32(MT_RX_FILTR_CFG)
-        new = cur & ~MT_RX_FILTR_CFG_ACK if admit else cur | MT_RX_FILTR_CFG_ACK
-        if new != cur:
-            self.transport.write32(MT_RX_FILTR_CFG, new)
-        return new
+    def _set_ack_admit(self, admit: bool) -> None:
+        """Clear MT_RX_FILTR_CFG_ACK to admit link-layer ACKs into monitor RX; set it to drop them."""
+        if admit:
+            self.rxfilter &= ~MT_RX_FILTR_CFG_ACK
+        else:
+            self.rxfilter |= MT_RX_FILTR_CFG_ACK
+        self.transport.write32(MT_RX_FILTR_CFG, self.rxfilter)
 
     async def _enable_rx_acks(self) -> None:
         """Admit the AP's link-layer ACK control frames (FC=0xD4) into monitor RX by clearing
@@ -524,8 +536,8 @@ class MT76x2UDriver(Driver):
         MAC. The base arms the tally; this hook is only the chip register write. (Not active
         monitor, which makes the chip EMIT ACKs.)"""
         async with self._cal_lock:                  # kernel mt76.mutex: no interleave with a tune
-            new = self._set_ack_admit(True)
-        logger.info("MT7612U RX-ACK admit ON (RX_FILTR_CFG=0x%08x, ACK bit clear)", new)
+            self._set_ack_admit(True)
+        logger.info("MT7612U RX-ACK admit ON (RX_FILTR_CFG=0x%08x, ACK bit clear)", self.rxfilter)
 
     async def _disable_rx_acks(self) -> None:
         """Restore the default monitor RX filter (re-set MT_RX_FILTR_CFG_ACK), matching
