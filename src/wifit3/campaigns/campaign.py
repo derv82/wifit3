@@ -21,6 +21,10 @@ import asyncio
 import logging
 from typing import Optional
 
+from wifit3.models.access_point import AccessPoint
+from wifit3.wlan.array import WlanArray
+from wifit3.wlan.interface import WlanInterface
+
 logger = logging.getLogger(__name__)
 
 
@@ -43,11 +47,11 @@ class Campaign:
     idle_variant: str = "primary"
     run_variant: str = "error"
 
-    def __init__(self, ap, array):
-        self.ap = ap
-        self.array = array
-        self._iface = None                 # elected radio, resolved lazily by the `iface` property
-        self.stopped = False
+    def __init__(self, ap: AccessPoint, array: WlanArray):
+        self.ap: AccessPoint = ap
+        self.array: WlanArray = array
+        self._iface: Optional[WlanInterface] = None
+        self.stopped: bool = False
         self._task: Optional[asyncio.Task] = None
 
     @property
@@ -131,11 +135,11 @@ class Campaign:
         return False
 
     @classmethod
-    def ineligible_reason(cls, ap) -> Optional[str]:
+    def ineligible_reason(cls, ap: AccessPoint) -> Optional[str]:
         return None
 
     @classmethod
-    def button_label(cls, ap) -> str:
+    def button_label(cls, ap: AccessPoint) -> str:
         """The idle button text for this target."""
         return cls.idle_label
 
@@ -147,6 +151,6 @@ class Campaign:
         """What the card is doing right now. Return None for default/blank."""
         return None
 
-    def status_under_dash(self, array, now: float) -> Optional[list[str]]:
+    def status_under_dash(self, array: WlanArray, now: float) -> Optional[list[str]]:
         """Footer lines under the dashboard. Return None to render default encryption/WPS info."""
         return None

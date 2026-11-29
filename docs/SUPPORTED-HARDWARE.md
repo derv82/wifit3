@@ -10,37 +10,39 @@ live in each chip's `<CHIP>.md` (linked under its table).
 - **TX** (frame injection): Deauths, WPS, WEP, PMKID extraction, etc all rely on TX.
 - **ACKs**: radio HW-ACKs a forged MAC. WPS relies heavily on Auto-ACKing, PMKID less so, Deauth/WEP not at all.
 - **Port**: performance comparison to the Linux driver port (RX breadth & quality).
+- **AP**: hosts a BSS of its own (EvilTwin / FakeAP): beacons on cadence and completes a
+  client's auth, assoc and m2. The bands it manages that on are in brackets.
 - **Stress**: 30-min channel-hopping soak, only tracks RX degradation over time.
 - **Grade**: summary/rollup of the above metrics as a final letter grade.
 
 ## Matrix
 
-| Chipset | RX | TX | ACKs | Port | Stress | Grade |
-|---|:--:|:--:|:--:|:--:|:--:|:--:|
-| [AR9271](#ar9271) | ✅ | ✅ | ✅ | ✅ | ✅ | A |
-| [MT7612U](#mt7612u) | ✅ | ✅ | ✅ | ✅ | ✅ | A |
-| [MT7610U](#mt7610u) | ✅ | ✅ | ✅ | ✅ | ✅ | A |
-| [MT7921AU](#mt7921au) | ✅ | ✅ | ✅ | ✅ | ✅ | A |
-| [MT7925AU](#mt7925au) | ✅ | ✅ | ✅ | ✅ | ✅ | A |
-| [MT7601U](#mt7601u) | ✅ | ✅ | ✅ | ✅ | ✅ | A |
-| [RTL8188EUS](#rtl8188eus) | ✅ | ✅ | ✅ | ✅ | ✅ | A |
-| [RTL8192FU](#rtl8192fu) | ✅ | ✅ | ✅ | ✅ | ✅ | A |
-| [RTL8812AU](#rtl8812au) | ✅ | ✅ | ✅ | ✅ | ✅ | A |
-| [RTL8821AU](#rtl8821au) | ✅ | ✅ | ✅ | ✅ | ✅ | A |
-| [RTL8922AU](#rtl8922au) | ✅ | ✅ | ✅ | ✅ | ✅ | A |
-| [RTL8822BU](#rtl8822bu) | ✅ | ✅ | ✅ | ✅ | ✅ | A |
-| [RTL8822CU](#rtl8822cu) | ✅ | ✅ | ✅ | ✅ | ✅ | A |
-| [RT3070](#rt3070) | ✅ | ✅ | ✅ | ✅ | ✅ | A |
-| [RT5372](#rt5372) | ✅ | ✅ | ✅ | ✅ | ✅ | A |
-| [RTL8188FTV](#rtl8188ftv) | ✅ | ✅ | ✅ | ✅ | ✅ | B |
-| [RT5370](#rt5370) | ✅ | ✅ | ✅ | ✅ | ✅ | B |
-| [RT5572](#rt5572) | ✅ | ⚠️ | ✅ | ✅ | ✅ | B |
-| [RTL8821CU](#rtl8821cu) | ⚠️ | ✅ | ✅ | ⚠️ | ✅ | B |
-| [RTL8192EU](#rtl8192eu) | ✅ | ✅ | ✅ | ✅ | ✅ | B |
-| [RTL8187L](#rtl8187l) | ✅ | ✅ | ⚠️ | ✅ | ✅ | C |
-| [RTL8814AU](#rtl8814au) | ❌ | ✅ | ✅ | ⚠️ | ✅ | D |
-| [RT2500USB](#rt2500usb) | ⚠️ | ✅ | ❌ | ✅ | ⚠️ | D |
-| [RTL8192CU](#rtl8192cu) | ✅ | ✅ | ⬜ | ⬜ | ⬜ | ⬜ |
+| Chipset | RX | TX | ACKs | Port | AP | Stress | Grade |
+|---|:--:|:--:|:--:|:--:|:--:|:--:|:--:|
+| [AR9271](#ar9271) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | A |
+| [MT7612U](#mt7612u) | ✅ | ✅ | ✅ | ✅ | ⚠️ | ✅ | A |
+| [MT7610U](#mt7610u) | ✅ | ✅ | ✅ | ✅ | ⚠️ | ✅ | A |
+| [MT7921AU](#mt7921au) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | A |
+| [MT7925AU](#mt7925au) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | A |
+| [MT7601U](#mt7601u) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | A |
+| [RTL8188EUS](#rtl8188eus) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | A |
+| [RTL8192FU](#rtl8192fu) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | A |
+| [RTL8812AU](#rtl8812au) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | A |
+| [RTL8821AU](#rtl8821au) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | A |
+| [RTL8922AU](#rtl8922au) | ✅ | ✅ | ✅ | ✅ | ⚠️ | ✅ | A |
+| [RTL8822BU](#rtl8822bu) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | A |
+| [RTL8822CU](#rtl8822cu) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | A |
+| [RT3070](#rt3070) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | A |
+| [RT5372](#rt5372) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | A |
+| [RTL8188FTV](#rtl8188ftv) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | B |
+| [RT5370](#rt5370) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | B |
+| [RT5572](#rt5572) | ✅ | ⚠️ | ✅ | ✅ | ✅ | ✅ | B |
+| [RTL8821CU](#rtl8821cu) | ⚠️ | ✅ | ✅ | ⚠️ | ✅ | ✅ | B |
+| [RTL8192EU](#rtl8192eu) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | B |
+| [RTL8187L](#rtl8187l) | ✅ | ✅ | ⚠️ | ✅ | ❌ | ✅ | C |
+| [RTL8814AU](#rtl8814au) | ❌ | ✅ | ✅ | ⚠️ | ✅ | ✅ | D |
+| [RT2500USB](#rt2500usb) | ⚠️ | ✅ | ❌ | ✅ | ❌ | ⚠️ | D |
+| [RTL8192CU](#rtl8192cu) | ✅ | ✅ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ |
 
 ## Atheros Chipset
 ### AR9271
@@ -58,6 +60,7 @@ live in each chip's `<CHIP>.md` (linked under its table).
 | WEP | ✅ | 2026-07-25 | ChopChop + ARP replay ~200 IVs/s. |
 | WPS | ✅ | 2026-07-25 | PIN → M7 (5/5). |
 | ACKs | ✅ | 2026-07-25 | Auto-ACK forged MAC via active monitor (Addr2-keyed). |
+| AP | ✅ | 2026-11-28 | beacons and completes auth/assoc/m2 (2G) |
 | Stress | ✅ | 2026-07-29 | 30-min 13-ch soak, flat (trend 0.91). |
 
 → [AR9271_V2.md](../src/wifit3/chips/ar9271_v2/AR9271_V2.md)
@@ -79,6 +82,7 @@ live in each chip's `<CHIP>.md` (linked under its table).
 | PMKID | ✅ | 2026-07-25 | Passive + active. |
 | WEP | ✅ | 2026-07-25 | FakeAuth + ARP replay + ChopChop; ~100 IVs/s. |
 | WPS | ✅ | 2026-07-25 | PIN → M7 (4/5, via the silicon-MAC path). |
+| AP | ❌ | 2026-11-28 | hosts only at its own MAC (fixed MAC) and never receives the m2 |
 | Stress | ✅ | 2026-07-29 | 30-min 13-ch soak, flat (trend 1.06). |
 
 → [RTL8187L.md](../src/wifit3/chips/rtl8187/RTL8187L.md)
@@ -104,6 +108,7 @@ live in each chip's `<CHIP>.md` (linked under its table).
 | WEP | ✅ | 2026-10-27 | ChopChop + ARP replay ~150 IVs/s. |
 | WPS | ✅ | 2026-10-27 | PIN; PBC. |
 | ACKs | ✅ | 2026-10-27 | Auto-ACK forged MAC via active monitor (Addr2-keyed). |
+| AP | ✅ | 2026-11-28 | beacons and completes auth/assoc/m2 (2G) |
 | Stress | ✅ | 2026-10-27 | 30-min soak, flat (trend 1.00). |
 
 → [RTL8188EUS_DKMS.md](../src/wifit3/chips/rtl8188eus_dkms/RTL8188EUS_DKMS.md)
@@ -124,6 +129,7 @@ live in each chip's `<CHIP>.md` (linked under its table).
 | PMKID | ✅ | 2026-11-02 | Active: 3/3. |
 | WEP | ✅ | 2026-11-02 | ARP replay + ChopChop ~28-90 IVs/s; PTW key recovered. |
 | WPS | ✅ | 2026-11-02 | PIN → M7: hostapd 3/3, AirLink 1/1. |
+| AP | ✅ | 2026-11-28 | beacons and completes auth/assoc/m2 (2G) |
 | Stress | ✅ | 2026-11-02 | 20-min 13-ch soak, OK (trend 1.20), 0 USB errors. |
 
 → [RTL8188FTV_DKMS.md](../src/wifit3/chips/rtl8188ftv_dkms/RTL8188FTV_DKMS.md)
@@ -143,6 +149,7 @@ live in each chip's `<CHIP>.md` (linked under its table).
 | TX | ✅ | 2026-11-11 | User-reported: deauth → `.hc22000` ([#127](https://github.com/derv82/wifit3/issues/127)). |
 | Handshake / PMKID / WEP / WPS | ⬜ | | |
 | ACKs | ⬜ | | Active monitor (MSR infra + REG_MACID) ported; untried. |
+| AP | ⬜ | | |
 | Stress | ⬜ | | |
 
 ### RTL8192EU
@@ -163,6 +170,7 @@ live in each chip's `<CHIP>.md` (linked under its table).
 | WEP | ✅ | 2026-11-20 | ARP replay ~125 IVs/s; ChopChop. |
 | WPS | ✅ | 2026-11-20 | PIN (PixieDust); PBC untested. |
 | ACKs | ✅ | 2026-11-20 | Auto-ACK spoofed MAC via active monitor (on: ACKed, off: 0/100) & silicon. |
+| AP | ✅ | 2026-11-28 | beacons and completes auth/assoc/m2 (2G) |
 | Stress | ✅ | 2026-11-20 | 30-min 14-ch soak, flat (trend 1.16). |
 
 → [RTL8192EU.md](../src/wifit3/chips/rtl8192eu/RTL8192EU.md)
@@ -185,6 +193,7 @@ live in each chip's `<CHIP>.md` (linked under its table).
 | WEP | ✅ | 2026-10-23 | ChopChop + ARP replay ~150–200 IVs/s. |
 | WPS | ✅ | 2026-10-23 | PIN, 2–3 s per PIN; PBC untested. |
 | ACKs | ✅ | 2026-10-23 | Auto-ACK forged MAC via active monitor (Addr2-keyed) & silicon (102/100). |
+| AP | ✅ | 2026-11-28 | beacons and completes auth/assoc/m2 (2G) |
 | Stress | ✅ | 2026-10-23 | 30-min 14-ch soak, flat (trend 1.01). |
 
 → [RTL8192FU.md](../src/wifit3/chips/rtl8192fu/RTL8192FU.md)
@@ -209,6 +218,7 @@ live in each chip's `<CHIP>.md` (linked under its table).
 | WEP | ✅ | 2026-07-25 | Replay + ChopChop. |
 | WPS | ✅ | 2026-07-25 | PIN + PBC. |
 | ACKs | ✅ | 2026-07-25 | HW-ACK forged MAC (WPS/PMKID). |
+| AP | ✅ | 2026-11-28 | beacons and completes auth/assoc/m2 (2G+5G) |
 | Stress | ✅ | 2026-07-29 | 30-min 22-ch dual-band soak, flat (trend 1.08). |
 
 → [RTL8812AU_DKMS.md](../src/wifit3/chips/rtl8812au_dkms/RTL8812AU_DKMS.md)
@@ -232,6 +242,7 @@ live in each chip's `<CHIP>.md` (linked under its table).
 | WEP | ⚠️ | 2026-07-25 | Replay + ChopChop, but RX-limited to ~10-20 IVs/s. |
 | WPS | ✅ | 2026-07-25 | PIN → M7 (5/5). |
 | ACKs | ✅ | 2026-07-25 | Auto-ACK forged MAC via active monitor (Addr2-keyed). |
+| AP | ✅ | 2026-11-28 | beacons and completes auth/assoc/m2 (2G+5G) |
 | Stress | ✅ | 2026-07-29 | 30-min 22-ch flat (trend 1.04). Continuous hopping avoids wedge. |
 
 → [RTL8814AU_DKMS.md](../src/wifit3/chips/rtl8814au_dkms/RTL8814AU_DKMS.md)
@@ -251,6 +262,7 @@ live in each chip's `<CHIP>.md` (linked under its table).
 | WEP | ✅ | 2026-07-25 | Replay + ChopChop. |
 | WPS | ✅ | 2026-07-25 | PIN + PBC. |
 | ACKs | ✅ | 2026-07-25 | HW-ACK forged MAC (WPS/PMKID). |
+| AP | ✅ | 2026-11-28 | beacons and completes auth/assoc/m2 (2G+5G) |
 | Stress | ✅ | 2026-07-30 | 30-min 22-ch dual-band soak, flat (trend 1.03). |
 
 → [RTL8821AU_DKMS.md](../src/wifit3/chips/rtl8821au_dkms/RTL8821AU_DKMS.md)
@@ -270,6 +282,7 @@ live in each chip's `<CHIP>.md` (linked under its table).
 | WEP | ✅ | 2026-07-06 | 2.4 ChopChop + ARP replay ~225 IVs/s (no 5 GHz WEP target). |
 | WPS | ✅ | 2026-06-24 | PBC: ~25 EAPOLs (HW-ACK forged MAC). |
 | ACKs | ✅ | 2026-06-24 | HW-ACK forged MAC (WPS + 5 GHz PMKID/deauth). |
+| AP | ✅ | 2026-11-28 | beacons and completes auth/assoc/m2 (2G+5G) |
 | Stress | ✅ | 2026-07-29 | 30-min 22-ch soak, flat (trend 0.96, no death-detect). |
 
 → [RTL8821CU_DKMS.md](../src/wifit3/chips/rtl8821cu_dkms/RTL8821CU_DKMS.md)
@@ -290,6 +303,7 @@ live in each chip's `<CHIP>.md` (linked under its table).
 | WEP | ✅ | 2026-07-25 | ChopChop + ARP replay ~140 IVs/s. |
 | WPS | ✅ | 2026-07-25 | PIN → M7 (5/5). |
 | ACKs | ✅ | 2026-07-25 | Auto-ACK forged MAC via active monitor (spoofed + silicon). |
+| AP | ✅ | 2026-11-28 | beacons and completes auth/assoc/m2 (2G+5G) |
 | Stress | ✅ | 2026-07-30 | 30-min 22-ch soak, flat (trend 0.94, no death-detect). |
 
 → [RTL8822BU_DKMS.md](../src/wifit3/chips/rtl8822bu_dkms/RTL8822BU_DKMS.md)
@@ -310,6 +324,7 @@ live in each chip's `<CHIP>.md` (linked under its table).
 | WEP | ✅ | 2026-09-02 | ChopChop + ARP replay ~220 IVs/s. |
 | WPS | ✅ | 2026-11-05 | PIN → M7; Pixie Dust cracked. |
 | ACKs | ✅ | 2026-09-02 | Auto-ACK forged MAC in active monitor; TX stops on ACK. |
+| AP | ✅ | 2026-11-28 | beacons and completes auth/assoc/m2 (2G+5G) |
 | Stress | ✅ | 2026-11-04 | 30-min 23-ch dual-band soak (trend 0.88). |
 
 → [RTL8822CU.md](../src/wifit3/chips/rtl8822cu/RTL8822CU.md)
@@ -330,6 +345,7 @@ live in each chip's `<CHIP>.md` (linked under its table).
 | PMKID | ✅ | 2026-07-30 | Passive + active, 2.4 + 5 GHz. |
 | WEP | ✅ | 2026-07-30 | USB-A: ChopChop 32B/15s, ARP ~180 IVs/s. USB-3: ~1min/32B, ~8 IVs/s (RX-starved). |
 | WPS | ✅ | 2026-07-30 | PIN works. |
+| AP | ⚠️ | 2026-11-28 | 5 GHz only: never receives auth/assoc on 2.4 GHz (2 units) |
 | Stress | ✅ | 2026-07-29 | 30-min USB-A soak, flat (93→102 active, trend ~1.0). USB-3 drops RX to ~15 (2.4 GHz hit hardest). |
 
 → [RTL8922AU.md](../src/wifit3/chips/rtl8922au/RTL8922AU.md)
@@ -349,6 +365,7 @@ live in each chip's `<CHIP>.md` (linked under its table).
 | WEP | ✅ | 2026-10-06 | ChopChop + ARP replay ~500 IVs/s sustained; 17k IVs cracked in 1m40s. |
 | WPS | ✅ | 2026-10-06 | PIN → 10 consecutive attempts, 3–8 s each, none timed out. |
 | ACKs | ✅ | 2026-10-06 | Auto-ACKs a spoofed MAC 100/100 via active monitor; 0/100 with it off and 0/100 to an unowned MAC. |
+| AP | ✅ | 2026-11-28 | beacons and completes auth/assoc/m2 (2G) |
 | Stress | ✅ | 2026-10-06 | 24-min sustained hop, flat (73–88 APs, ~2.3k frames/min, trend ratio 0.80). |
 
 → [MT7601U.md](../src/wifit3/chips/mt7601u/MT7601U.md)
@@ -368,6 +385,7 @@ live in each chip's `<CHIP>.md` (linked under its table).
 | WEP | ✅ | 2026-07-25 | ChopChop + ARP replay ~190 IVs/s. |
 | WPS | ✅ | 2026-07-25 | PIN → M7 (5/5). |
 | ACKs | ✅ | 2026-07-25 | Auto-ACK forged MAC via active monitor (spoofed + silicon). |
+| AP | ⚠️ | 2026-11-28 | 5 GHz only: never receives auth/assoc on 2.4 GHz |
 | Stress | ✅ | 2026-07-29 | 30-min 22-ch dual-band soak, flat (trend 1.01). |
 
 → [MT76X0U.md](../src/wifit3/chips/mt76x0u/MT76X0U.md)
@@ -387,6 +405,7 @@ live in each chip's `<CHIP>.md` (linked under its table).
 | WEP | ✅ | 2026-07-25 | Replay + ChopChop ~160 IVs/s. |
 | WPS | ✅ | 2026-07-25 | PIN → M7 (4/5). |
 | ACKs | ✅ | 2026-07-25 | Auto-ACK forged MAC via active monitor (spoofed + silicon). |
+| AP | ⚠️ | 2026-11-28 | 5 GHz only: 2.4 GHz receives auth ~1 in 10 and never the m2 |
 | Stress | ✅ | 2026-07-29 | 30-min 22-ch dual-band soak, flat (trend 0.98, TSSI-on). |
 
 → [MT76X2U.md](../src/wifit3/chips/mt76x2u/MT76X2U.md)
@@ -407,6 +426,7 @@ live in each chip's `<CHIP>.md` (linked under its table).
 | WEP | ✅ | 2026-07-25 | ChopChop + ARP replay ~220 IVs/s. |
 | WPS | ✅ | 2026-07-25 | PIN → M7 (5/5, auto-ACK). |
 | ACKs | ✅ | 2026-07-25 | Auto-ACK forged MAC via active monitor (spoofed MAC). |
+| AP | ✅ | 2026-11-28 | beacons and completes auth/assoc/m2 (2G+5G) |
 | Stress | ✅ | 2026-07-29 | 30-min 22-ch dual-band soak, flat (trend 1.08). |
 
 → [MT7921AU.md](../src/wifit3/chips/mt7921au/MT7921AU.md)
@@ -427,6 +447,7 @@ live in each chip's `<CHIP>.md` (linked under its table).
 | ACKs | ✅ | 2026-07-27 | Auto-ACKs forged MACs (via Active Monitor); HW ACK-retries. |
 | WPS | ✅ | 2026-07-27 | PIN → M7, 5/5 (active monitor). |
 | WEP | ✅ | 2026-07-26 | 2.4 GHz ChopChop + ARP replay ~300 IVs/s. |
+| AP | ✅ | 2026-11-28 | beacons and completes auth/assoc/m2 (2G+5G) |
 | Stress | ✅ | 2026-07-29 | 30-min 22-ch soak, flat (trend 1.01, no death-detect). |
 
 → [MT7925AU.md](../src/wifit3/chips/mt7925au/MT7925AU.md)
@@ -450,6 +471,7 @@ live in each chip's `<CHIP>.md` (linked under its table).
 | PMKID | ✅ | 2026-07-25 | Passive + active extract. |
 | WEP | ⚠️ | 2026-07-25 | ARP ~50 IVs/s; ChopChop fails due to no ACK-based delivery. |
 | WPS | ✅ | 2026-07-25 | PIN → M7 (5/5) but slow (~4.2 s median, via AP retransmits, no auto-ACK). |
+| AP | ❌ | 2026-11-28 | cannot set a MAC, so it cannot host a BSS |
 | Stress | ⚠️ | 2026-07-29 | Solo: 30-min soak, mild late taper. Died at 2m in a 4-card soak (bus contention, not the driver). |
 
 → [RT2500USB.md](../src/wifit3/chips/rt2500usb/RT2500USB.md)
@@ -474,6 +496,7 @@ Excellent 2.4 GHz front-end (external LNA): strong range, signal, and TX rate.
 | PMKID | ✅ | 2026-07-25 | Passive + active extract. |
 | WEP | ✅ | 2026-07-25 | ChopChop + ARP replay ~136 IVs/s. |
 | WPS | ✅ | 2026-07-25 | PIN → M7 (5/5). |
+| AP | ✅ | 2026-11-28 | beacons and completes auth/assoc/m2 (2G) |
 | Stress | ✅ | 2026-07-29 | 30-min 14-ch soak, flat (trend 1.01). |
 
 → [RT3070.md](../src/wifit3/chips/rt3070/RT3070.md)
@@ -493,6 +516,7 @@ Excellent 2.4 GHz front-end (external LNA): strong range, signal, and TX rate.
 | WEP | ✅ | 2026-07-25 | 2.4 GHz ChopChop + ARP replay ~200 IVs/s. |
 | WPS | ⚠️ | 2026-07-25 | PIN → M7 but flaky (3-4/5, ~7.6 s median), imperfect stop-on-ACK. |
 | ACKs | ✅ | 2026-07-25 | Auto-ACK forged MAC via active monitor (stop-on-ACK imperfect). |
+| AP | ✅ | 2026-11-28 | beacons and completes auth/assoc/m2 (2G) |
 | Stress | ✅ | 2026-07-30 | 30-min 14-ch soak, flat (trend 1.02, no death-detect). |
 
 → [RT5370.md](../src/wifit3/chips/rt5370/RT5370.md)
@@ -513,6 +537,7 @@ Excellent 2.4 GHz front-end (external LNA): strong range, signal, and TX rate.
 | WEP | ✅ | 2026-07-25 | ARP replay + ChopChop. |
 | WPS | ✅ | 2026-07-25 | PIN + PBC. |
 | ACKs | ✅ | 2026-07-25 | WPS PIN/PBC → auto-ACK. |
+| AP | ✅ | 2026-11-28 | beacons and completes auth/assoc/m2 (2G) |
 | Stress | ✅ | 2026-07-30 | 30-min 14-ch soak, flat (PAU05 1.13, PAU06 0.91). |
 
 → [RT5372.md](../src/wifit3/chips/rt5372/RT5372.md) 
@@ -536,6 +561,7 @@ Excellent 2.4 GHz front-end (external LNA): strong range, signal, and TX rate.
 | WEP | ✅ | 2026-07-25 | 2.4 ChopChop + ARP replay ~200 IVs/s. |
 | WPS | ✅ | 2026-07-25 | PIN → M7 (5/5); 5 GHz nearby assoc limited by TX. |
 | ACKs | ✅ | 2026-07-25 | Auto-ACK forged MAC via active monitor. |
+| AP | ✅ | 2026-11-28 | beacons and completes auth/assoc/m2 (2G+5G) |
 | Stress | ✅ | 2026-07-29 | 30-min 22-ch soak, flat (trend 1.04). |
 
 → [RT5572.md](../src/wifit3/chips/rt5572/RT5572.md)

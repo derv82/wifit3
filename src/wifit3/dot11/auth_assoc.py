@@ -6,7 +6,7 @@ the campaign that drives these, ``wlan.station``.
 import struct
 from typing import Optional
 
-from wifit3.dot11.ie import ssid_ie, rates_ie, ext_rates_ie, ht_cap_ie
+from wifit3.dot11.ie import ssid_ie, rates_ie, ext_rates_ie, STATION_HT_CAP_IE
 from wifit3.dot11.mac import mac_header
 
 CAP_ESS = 0x0001
@@ -68,7 +68,7 @@ def auth_req(bssid: bytes, our_mac: bytes) -> bytes:
 
 def assoc_req(bssid: bytes, our_mac: bytes, ssid_bytes: bytes, trailer_ies: bytes = b"",
               channel: int = 1, privacy: Optional[bool] = None,
-              ht_capable: bool = True, beacon_frame: Optional[bytes] = None) -> bytes:
+              beacon_frame: Optional[bytes] = None) -> bytes:
     """Association Request: band-aware rates, 20MHz HT caps, and the capability field: ESS plus
     the AP's Privacy, Short Preamble and Short Slot bits from ``beacon_frame`` when given."""
     beacon_capability = None
@@ -94,6 +94,5 @@ def assoc_req(bssid: bytes, our_mac: bytes, ssid_bytes: bytes, trailer_ies: byte
         cap_val |= CAP_SHORT_PREAMBLE
     cap = struct.pack("<H", cap_val)
     listen = struct.pack("<H", 0x0001)
-    ht = ht_cap_ie() if ht_capable else b""
-    ies = ssid_ie(ssid_bytes) + rates_ie(channel) + ext_rates_ie(channel) + ht + trailer_ies
+    ies = (ssid_ie(ssid_bytes) + rates_ie(channel) + ext_rates_ie(channel) + STATION_HT_CAP_IE + trailer_ies)
     return _hdr(b"\x00\x00", bssid, our_mac) + cap + listen + ies
