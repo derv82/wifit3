@@ -99,12 +99,10 @@ so the mode-switch-across-power-cycles question is a non-issue for it.
 room might be a real firmware constraint; a 30-min soak hopping all 22 channels at 0.5 s dwell
 (2026-07-08) held frame rate steady with no degradation, so the driver re-tunes with no extra wait.
 
-**Don't reorder `mac_start` ahead of the channel tune to match the pcap.** The Linux cold-boot
-capture emits `mac_start` before the first tune; copying that order runs RX-DMA through the
-`SWITCH_CHANNEL` MCU commands and wedges the MT7612U MCU on Windows+WinUSB (cmd=31 timeouts
-escalating to a LOAD_CR cmd=2 wedge) within 2-3 cold boots. Bisect-confirmed: `ca6b3d41` ran 10/10
-clean, `364e6272` hit cmd=31 on boot 1. The pcap is Linux's wire: a reference for register
-*semantics*, not for host-DMA *ordering*. Tune first, then `mac_start`.
+**`mac_start` runs before the first tune, as in the C** (`mt76x2u_start`, usb_main.c:14). An older
+port ran it after the tune because `mac_start` first wedged the MCU on WinUSB (cmd=31 timeouts). The
+cause was the missing `mt76x2_mac_stop(dev, false)` / `mt76x2_mac_resume` around each tune
+(usb_main.c:40-45); with that ported (4f9db255) the C's order works.
 
 **20 MHz primary only, by design.** `set_channel_20mhz` hardcodes `bw=0` / `ch_group_index=0`; we
 deliberately skip the kernel's 40/80 MHz path. This is the project-wide posture, not a capture gap —
