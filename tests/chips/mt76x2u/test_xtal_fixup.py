@@ -92,28 +92,19 @@ class FakeTransport:
         self.rmws.append((addr, mask, value))
 
 
-def _setup_eeprom(trim_2: int, trim_1_low: int, nic_conf_2: int) -> FakeTransport:
-    """Pack EEPROM values into 4-byte words at our trim offsets.
-
-    EEPROM offsets:
-      0x09E = TRIM_2 (u16) — sits at word 0x09C (low 16 bits if 0x09C aligned)
-      0x03A = TRIM_1 (u16)
-      0x042 = NIC_CONF_2 (u16)
-    """
-    eep = {}
-    # 0x09E is aligned at 0x09C; word = (whatever) | (trim_2 << 16)
-    eep[0x09C] = (trim_2 & 0xFFFF) << 16
-    # 0x03A is aligned at 0x038; word = (low half) | (trim_1 << 16)
-    eep[0x038] = (trim_1_low & 0xFFFF) << 16
-    # 0x042 is aligned at 0x040; word = (low half) | (nic_conf_2 << 16)
-    eep[0x040] = (nic_conf_2 & 0xFFFF) << 16
-    return FakeTransport(eeprom=eep)
+def _setup_eeprom(trim_2: int, trim_1_low: int, nic_conf_2: int) -> tuple[FakeTransport, bytes]:
+    """EEPROM copy with TRIM_2 (0x09E), TRIM_1 (0x03A) and NIC_CONF_2 (0x042) set."""
+    ee = bytearray(512)
+    ee[0x09E:0x0A0] = (trim_2 & 0xFFFF).to_bytes(2, "little")
+    ee[0x03A:0x03C] = (trim_1_low & 0xFFFF).to_bytes(2, "little")
+    ee[0x042:0x044] = (nic_conf_2 & 0xFFFF).to_bytes(2, "little")
+    return FakeTransport(), bytes(ee)
 
 
 def test_mac_fixup_xtal_writes_xo_ctrl5_rmw_with_computed_c2_val():
     """TRIM_2 = 0x14_05 → c2 + offset = 0x14 + 5 = 0x19 → bits 14:8."""
-    t = _setup_eeprom(trim_2=0x1405, trim_1_low=0x00, nic_conf_2=0)
-    mac._mac_fixup_xtal(t)
+    t, ee = _setup_eeprom(trim_2=0x1405, trim_1_low=0x00, nic_conf_2=0)
+    mac._mac_fixup_xtal(t, ee)
     expected_value = (0x19 << 8) & C.MT_XO_CTRL5_C2_VAL_MASK
     matched = [
         rmw for rmw in t.rmws
@@ -125,8 +116,8 @@ def test_mac_fixup_xtal_writes_xo_ctrl5_rmw_with_computed_c2_val():
 
 def test_mac_fixup_xtal_sets_xo_ctrl6_c2_ctrl():
     """SET on XO_CTRL6.C2_CTRL → RMW with mask = value."""
-    t = _setup_eeprom(trim_2=0x1405, trim_1_low=0x00, nic_conf_2=0)
-    mac._mac_fixup_xtal(t)
+    t, ee = _setup_eeprom(trim_2=0x1405, trim_1_low=0x00, nic_conf_2=0)
+    mac._mac_fixup_xtal(t, ee)
     matched = [
         rmw for rmw in t.rmws
         if rmw == (C.MT_VEND_TYPE_CFG | C.MT_XO_CTRL6,
@@ -137,8 +128,8 @@ def test_mac_fixup_xtal_sets_xo_ctrl6_c2_ctrl():
 
 def test_mac_fixup_xtal_writes_xo_ctrl7_when_xtal_option_0():
     """NIC_CONF_2 with XTAL_OPTION=0 → XO_CTRL7 = 0x5C1FEE80 (default bus)."""
-    t = _setup_eeprom(trim_2=0x1405, trim_1_low=0x00, nic_conf_2=0)
-    mac._mac_fixup_xtal(t)
+    t, ee = _setup_eeprom(trim_2=0x1405, trim_1_low=0x00, nic_conf_2=0)
+    mac._mac_fixup_xtal(t, ee)
     assert any(
         addr == C.MT_XO_CTRL7 and val == 0x5C1FEE80
         for addr, val in t.writes
@@ -148,8 +139,8 @@ def test_mac_fixup_xtal_writes_xo_ctrl7_when_xtal_option_0():
 def test_mac_fixup_xtal_writes_xo_ctrl7_when_xtal_option_1():
     """XTAL_OPTION=1 → XO_CTRL7 = 0x5C1FEED0 (default bus)."""
     nic_conf_2 = 1 << C.MT_EE_NIC_CONF_2_XTAL_OPTION_SHIFT
-    t = _setup_eeprom(trim_2=0x1405, trim_1_low=0x00, nic_conf_2=nic_conf_2)
-    mac._mac_fixup_xtal(t)
+    t, ee = _setup_eeprom(trim_2=0x1405, trim_1_low=0x00, nic_conf_2=nic_conf_2)
+    mac._mac_fixup_xtal(t, ee)
     assert any(
         addr == C.MT_XO_CTRL7 and val == 0x5C1FEED0
         for addr, val in t.writes
@@ -159,8 +150,8 @@ def test_mac_fixup_xtal_writes_xo_ctrl7_when_xtal_option_1():
 def test_mac_fixup_xtal_skips_xo_ctrl7_when_xtal_option_2():
     """XTAL_OPTION=2 falls into the default branch → no XO_CTRL7 write."""
     nic_conf_2 = 2 << C.MT_EE_NIC_CONF_2_XTAL_OPTION_SHIFT
-    t = _setup_eeprom(trim_2=0x1405, trim_1_low=0x00, nic_conf_2=nic_conf_2)
-    mac._mac_fixup_xtal(t)
+    t, ee = _setup_eeprom(trim_2=0x1405, trim_1_low=0x00, nic_conf_2=nic_conf_2)
+    mac._mac_fixup_xtal(t, ee)
     assert not any(
         addr == C.MT_XO_CTRL7
         for addr, _ in t.writes
@@ -169,8 +160,8 @@ def test_mac_fixup_xtal_skips_xo_ctrl7_when_xtal_option_2():
 
 def test_mac_fixup_xtal_does_the_504_50c_housekeeping():
     """The four MAC-engine writes around 0x504/0x50c are still there."""
-    t = _setup_eeprom(trim_2=0x1405, trim_1_low=0x00, nic_conf_2=0)
-    mac._mac_fixup_xtal(t)
+    t, ee = _setup_eeprom(trim_2=0x1405, trim_1_low=0x00, nic_conf_2=0)
+    mac._mac_fixup_xtal(t, ee)
     addrs = [addr for addr, _ in t.writes]
     assert 0x504 in addrs
     assert 0x50c in addrs

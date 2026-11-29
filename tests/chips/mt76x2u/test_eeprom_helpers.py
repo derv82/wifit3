@@ -1,88 +1,48 @@
-"""mt76x2u EEPROM math helpers + `read_block` slicing.
-
-Covers the parts that bit us in production:
-  - `read_block` with non-4-aligned offsets (the power-info tables sit at
-    0x56 / 0x5C / 0x62 / 0x80 — the bug that crashed connect() in the
-    field).
-  - The signed-magnitude unpackers used to decode EEPROM bytes.
-  - The cal-channel-group classifier for 5 GHz high-gain table selection.
-"""
+"""mt76x2u EEPROM: `read_eeprom` (the one USB read), `read_block` slicing of the copy, and the
+signed-magnitude / cal-channel-group helpers that decode it."""
 
 import pytest
 
 from wifit3.chips.mt76x2u import eeprom
 
 
-def _word_le(b: bytes, offset: int = 0) -> int:
-    return int.from_bytes(b[offset : offset + 4], "little")
-
-
 class FakeTransport:
     """Records read32 calls + serves pre-stuffed EEPROM words."""
 
     def __init__(self, contents: bytes):
-        self._buf = bytearray(contents)
+        self._buf = bytes(contents)
         self.read_calls: list[int] = []
 
     def read32(self, addr: int) -> int:
         self.read_calls.append(addr)
-        # MT_VEND_TYPE_EEPROM marker comes through OR'd into addr; mask it.
         base = addr & 0x0FFFFFFF
-        return _word_le(bytes(self._buf), base)
+        return int.from_bytes(self._buf[base:base + 4], "little")
 
 
 # ---------------------------------------------------------------------------
-# read_block — the bug from the field
+# read_eeprom / read_block
 # ---------------------------------------------------------------------------
 
-def test_read_block_aligned_offset():
-    """Aligned offset + aligned length reads each word exactly once."""
-    t = FakeTransport(bytes(range(64)))
-    got = eeprom.read_block(t, 0x00, 8)
-    assert got == bytes(range(8))
-    assert t.read_calls == [
-        eeprom.MT_VEND_TYPE_EEPROM | 0x00,
-        eeprom.MT_VEND_TYPE_EEPROM | 0x04,
-    ]
-
-
-def test_read_block_unaligned_offset_no_crash():
-    """The bug: kernel power-info reads at 0x56 / 0x5C must work.
-    Previously raised ValueError; now slices out of the surrounding words."""
-    t = FakeTransport(bytes(range(0x80)))
-    got = eeprom.read_block(t, 0x56, 6)
-    # offsets 0x56..0x5B = bytes 0x56..0x5B inclusive
-    assert got == bytes(range(0x56, 0x5C))
-
-
-def test_read_block_unaligned_offset_and_length():
-    """Span that touches 3 words — start mid-word, end mid-word."""
-    t = FakeTransport(bytes(range(64)))
-    got = eeprom.read_block(t, 0x05, 6)   # bytes 5..10 inclusive (touches 3 words)
-    assert got == bytes(range(5, 11))
-
-
-def test_read_block_zero_length():
-    t = FakeTransport(b"")
-    assert eeprom.read_block(t, 0x100, 0) == b""
-
-
-def test_read_block_single_byte_unaligned():
-    t = FakeTransport(bytes(range(64)))
-    got = eeprom.read_block(t, 0x07, 1)
-    assert got == bytes([7])
+def test_read_eeprom_reads_512_bytes_in_order():
+    """usb_init.c:117: one 4-byte MT_VEND_READ_EEPROM read per word, 0x000..0x1fc."""
+    contents = bytes(i & 0xFF for i in range(eeprom.MT7612U_EEPROM_SIZE))
+    t = FakeTransport(contents)
+    assert eeprom.read_eeprom(t) == contents
+    assert t.read_calls == [eeprom.MT_VEND_TYPE_EEPROM | i
+                            for i in range(0, eeprom.MT7612U_EEPROM_SIZE, 4)]
 
 
 def test_read_block_5g_chain_offsets():
-    """The other field-bug magnet: 5 GHz chain offsets 0x62 + group*5 land
-    at 0x62, 0x67, 0x6C, 0x71, 0x76, 0x7B — most are NOT 4-aligned."""
-    t = FakeTransport(bytes(range(0x100)))
+    """5 GHz chain offsets 0x62 + group*5 land at 0x62, 0x67, 0x6C, 0x71, 0x76, 0x7B."""
+    ee = bytes(range(0x100))
     for group in range(6):
         offset = 0x62 + group * 5
-        got = eeprom.read_block(t, offset, 5)
-        assert got == bytes(range(offset, offset + 5)), (
-            f"group {group} @ 0x{offset:02x}: {got!r}"
-        )
+        assert eeprom.read_block(ee, offset, 5) == bytes(range(offset, offset + 5))
+
+
+def test_read_u16_unaligned():
+    ee = bytes(range(0x100))
+    assert eeprom.read_u16(ee, 0x57) == 0x5857
 
 
 # ---------------------------------------------------------------------------
@@ -176,7 +136,7 @@ def test_read_rx_high_gain_5g_group_routing():
     buf[0xFC], buf[0xFD] = 0xDE, 0xF8
     # GRP4_5 word @ 0xFE: low = UNII-2E_2 (0x6A → (2,-6)), high = UNII-3 (0x4C → (4,-4))
     buf[0xFE], buf[0xFF] = 0x6A, 0x4C
-    t = FakeTransport(bytes(buf))
+    t = bytes(buf)
     assert eeprom.read_rx_high_gain_5g(t, 190) == (2, 1)    # JAPAN
     assert eeprom.read_rx_high_gain_5g(t, 36)  == (4, 3)    # UNII-1
     assert eeprom.read_rx_high_gain_5g(t, 60)  == (6, 5)    # UNII-2
@@ -190,7 +150,7 @@ def test_read_rx_high_gain_5g_invalid_returns_zero():
     # All 0xFF → invalid for every group.
     for i in range(0xFA, 0x100):
         buf[i] = 0xFF
-    t = FakeTransport(bytes(buf))
+    t = bytes(buf)
     assert eeprom.read_rx_high_gain_5g(t, 36) == (0, 0)
 
 
@@ -204,7 +164,7 @@ def test_has_ext_lna_per_band():
     # NIC_CONF_1 is at 0x36 — set bit 2 (LNA_EXT_2G), clear bit 3.
     buf[0x36] = 0b0000_0100
     buf[0x37] = 0
-    t = FakeTransport(bytes(buf))
+    t = bytes(buf)
     assert eeprom.has_ext_lna(t, band_2g=True)
     assert not eeprom.has_ext_lna(t, band_2g=False)
 
@@ -220,12 +180,12 @@ def test_tssi_enabled_gated_by_temp_tx_alc():
     # Clear bit 15 → temp_tx_alc disabled → tssi_enabled = True.
     buf[0x54] = 0x00
     buf[0x55] = 0x00
-    t = FakeTransport(bytes(buf))
+    t = bytes(buf)
     assert eeprom.tssi_enabled(t)
 
     # Set EXT_PA_5G bit 15 + NIC_CONF_1.TEMP_TX_ALC (bit 1) → temp_tx_alc
     # enabled → tssi_enabled = False.
     buf[0x55] = 0x80
     buf[0x36] = 0x02
-    t = FakeTransport(bytes(buf))
+    t = bytes(buf)
     assert not eeprom.tssi_enabled(t)

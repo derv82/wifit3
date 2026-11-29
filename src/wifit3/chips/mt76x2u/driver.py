@@ -30,10 +30,12 @@ from .constants import (
     MT76X2_RSSI_GAIN_THRESH_2G,
     MT76X2_RSSI_GAIN_THRESH_5G,
     MT_CALIBRATE_INTERVAL_S,
-    MT_MCU_COM_REG0,
     MT_RX_FILTR_CFG,
     MT_RX_FILTR_CFG_ACK,
     MT76XX_REV_E3,
+    MT_TXOP_CTRL_CFG,
+    MT_US_CYC_CFG,
+    MT_US_CYC_CNT_MASK,
 )
 from .eeprom import (
     has_ext_lna,
@@ -42,6 +44,7 @@ from .eeprom import (
     read_mac_address,
     read_nic_conf_0,
     read_nic_conf_1,
+    read_eeprom,
     read_power_info,
     read_rate_power,
     read_rx_high_gain_2g,
@@ -58,15 +61,16 @@ from .mac import (
     init_beacon_config,
     mac_cc_reset,
     mac_reset,
+    mac_resume,
     mac_setaddr,
     mac_start,
     mac_stop,
+    mac_stop_txrx,
     wait_for_txrx_idle,
 )
 from .mcu import McuChannel, mcu_init
 from .phy import mcu_load_cr, phy_set_rxpath, phy_set_txdac
 from .power import (
-    force_power_cycle,
     init_dma,
     power_on,
     reset_wlan,
@@ -91,7 +95,7 @@ class MT76x2UDriver(Driver):
 
     SUPPORTED_CHANNELS = Driver.CHANNELS_2G + Driver.CHANNELS_5G + Driver.CHANNELS_DFS
     FAKE_MAC = FakeMacSupport.SPOOFABLE
-    LINUX_REPLUG_AFTER_MODPROBE = False   # self-colds: force_power_cycle → cold-equivalent, no replug
+    LINUX_REPLUG_AFTER_MODPROBE = False   # self-colds: USB reset + cold init, as the kernel probe does
 
     @classmethod
     def from_usb_device(cls, dev: usb.core.Device,
@@ -115,6 +119,7 @@ class MT76x2UDriver(Driver):
         # 0x7632/...). Gates the ROM-patch semaphore + COEXCFG0 clear. Refined
         # from the runtime ASIC-version read in connect(); default = reference.
         self.is_mt7612: bool = True
+        self.eeprom: bytes = b""   # dev->mt76.eeprom.data, read once in _bringup
         self.eeprom_chip_id: Optional[int] = None
         self.nic_conf_0: Optional[dict] = None
         self.nic_conf_1: Optional[dict] = None
@@ -165,71 +170,62 @@ class MT76x2UDriver(Driver):
         RxReaderThread on_fatal; resolved at call time so registration order can't strand it."""
         self._on_lost = cb
 
-    async def _cold_init_chip(
-        self, progress_cb: Optional[ProgressCallback] = None
-    ) -> bool:
-        """The kernel cold-start sequence: WLAN reset, RF/MTCMOS
-        power-on, firmware upload, DMA init, MCU init.
-
-        Extracted from connect() so the warm-reattach fallback can re-run
-        it when ``mcu_load_cr`` times out (the chip's MCU is wedged from
-        the previous session and the warm-skip path can't recover it).
-        """
+    async def _init_hardware(self, progress_cb: Optional[ProgressCallback] = None) -> None:
+        """`mt76x2u_init_hardware`. [SRC] mt76x2/usb_init.c:126."""
         if progress_cb:
             progress_cb(0.15, "WLAN reset + power_on (RF / MTCMOS)")
         reset_wlan(self.transport)
         power_on(self.transport)
         if not await wait_for_mac(self.transport):
-            logger.error("MT7612U: MAC never came alive after power_on")
-            return False
+            raise BringUpError("power-on", "MAC never came alive after power_on")
         if progress_cb:
             progress_cb(0.30, "Uploading firmware (ROM patch + main FW)")
-        if not await upload_firmware(self.transport, self.asic_rev,
-                                     is_mt7612=self.is_mt7612):
-            logger.error("MT7612U: firmware upload failed")
-            return False
-        if not await wait_for_mac(self.transport):
-            logger.error("MT7612U: MAC not ready post-FW")
-            return False
+        if not await upload_firmware(self.transport, self.asic_rev, is_mt7612=self.is_mt7612):
+            raise BringUpError("firmware", "firmware upload failed")
         if not await wait_for_wpdma_idle(self.transport, timeout_ms=100):
             logger.warning("MT7612U: WPDMA never idle (continuing)")
+        if not await wait_for_mac(self.transport):
+            raise BringUpError("firmware", "MAC not ready post-FW")
         init_dma(self.transport)
         if progress_cb:
             progress_cb(0.55, "Initializing MCU (function_select + radio on)")
         if not await mcu_init(self.mcu):
-            logger.error("MT7612U: MCU init failed")
-            return False
-        return True
-
-    async def _init_mac_tables(self, mac_bytes: bytes,
-                               progress_cb: Optional[ProgressCallback] = None) -> bool:
-        """Post-FW MAC bring-up: reset + setaddr + idle gate + WCID/SKEY
-        clears + beacon config. Idempotent and cheap (~500 ms), so the
-        warm-reattach fallback re-runs it after a forced cold reset."""
+            raise BringUpError("mcu-init", "MCU init failed")
         if progress_cb:
             progress_cb(0.75, "MAC reset + initvals + setaddr")
-        if not await mac_reset(self.transport, is_mt7612=self.is_mt7612):
-            return False
-        mac_setaddr(self.transport, mac_bytes)
+        if not await mac_reset(self.transport, self.eeprom, is_mt7612=self.is_mt7612):
+            raise BringUpError("mac-reset", "mac_reset failed")
+        mac_setaddr(self.transport, bytes(int(b, 16) for b in self.mac_address.split(":")))
         if not await wait_for_txrx_idle(self.transport):
             logger.warning(
                 "MT7612U: TX+RX did not go idle within 100ms before "
                 "WCID/SKEY clears; subsequent inject may be unreliable"
             )
         if progress_cb:
-            progress_cb(0.78, "WCID table clear (256 slots)")
+            progress_cb(0.78, "WCID + shared key table clears")
         wcid_table_clear(self.transport)
-        if progress_cb:
-            progress_cb(0.79, "Shared key table clear (64 slots)")
         shared_key_table_clear(self.transport)
         init_beacon_config(self.transport)
-        return True
+        self.transport.rmw32(MT_US_CYC_CFG, MT_US_CYC_CNT_MASK, 0x1e)
+        self.transport.write32(MT_TXOP_CTRL_CFG, 0x583f)
+        if progress_cb:
+            progress_cb(0.82, "MCU LOAD_CR (BBP coefficient table)")
+        if not await mcu_load_cr(self.mcu, self.eeprom, temp_level=0, channel=0):
+            raise BringUpError("mcu-load-cr", "LOAD_CR (BBP table) failed")
+        phy_set_rxpath(self.transport, self.chainmask)
+        phy_set_txdac(self.transport, self.chainmask)
+        if not await mac_stop(self.transport):
+            raise BringUpError("mac-stop", "mac_stop failed")
 
     # ---- Lifecycle --------------------------------------------------------
     async def connect(self, progress_cb: Optional[ProgressCallback] = None) -> bool:
         """Claims interface 0 and checks the wireless-mode endpoints."""
         if progress_cb:
             progress_cb(0.05, "Claiming MT7612U interface")
+        try:
+            self.dev.reset()   # usb_reset_device [SRC] mt76x2/usb.c:61
+        except usb.core.USBError as e:
+            logger.warning("MT7612U: dev.reset() raised %s (continuing)", e)
         try:
             self._claim_interface()
         except usb.core.USBError as e:
@@ -263,164 +259,78 @@ class MT76x2UDriver(Driver):
             "mt7612 (WiFi-only)" if self.is_mt7612 else "combo (WiFi+BT, rom_protect)",
         )
 
-        # ----- Cold/warm gate -----
-        # If FW is already running (a previous process left it in this state),
-        # skip the cold-only pre-FW work. The post-FW work (mac_reset, channel,
-        # mac_start) is idempotent so we re-run it regardless.
-        com_reg = self.transport.read32(MT_MCU_COM_REG0)
-        warm = bool(com_reg & 0x3)
-        if warm:
-            self.is_warm = True
-            logger.info(
-                "MT7612U: firmware already running (MT_MCU_COM_REG0=0x%08x). "
-                "Skipping power_on + FW upload.", com_reg,
-            )
-            # Drain any stale MCU responses left over from the previous
-            # session — the chip's MCU firmware is still running with its
-            # own internal seq counter, and any unread response in
-            # EP_IN_CMD_RESP causes a seq-mismatch on our first wait_resp
-            # command (mcu_load_cr). Symptom: ~1-in-10 warm boots fails
-            # with "MCU resp seq mismatch: got=4 want=1" → timeout. See
-            # [[idle-gate-before-table-clears]] for the similar shape.
-            try:
-                drained = await self.mcu.drain_response_queue()
-                if drained > 0:
-                    logger.info(
-                        "MT7612U: drained %d stale MCU response(s) from "
-                        "previous session", drained,
-                    )
-            except Exception as e:
-                logger.warning(
-                    "MT7612U: MCU response drain failed (continuing): %s", e,
-                )
-
-        # ----- Cold path: power_on + FW upload + MCU init -----
-        if not warm:
-            if not await self._cold_init_chip(progress_cb):
-                raise BringUpError("cold-init", "cold chip init failed")
-
-        # ----- EEPROM (idempotent — chip-side EEPROM, FW not required) -----
         if progress_cb:
-            progress_cb(0.65, "Reading EEPROM")
+            progress_cb(0.12, "Reading EEPROM")
         try:
-            self.eeprom_chip_id = read_chip_id(self.transport)
-            self.mac_address = read_mac_address(self.transport)
-            self.nic_conf_0 = read_nic_conf_0(self.transport)
-            self.nic_conf_1 = read_nic_conf_1(self.transport)
-        except Exception as e:
+            self.eeprom = read_eeprom(self.transport)
+        except usb.core.USBError as e:
             raise BringUpError("eeprom", str(e)) from e
+        self.eeprom_chip_id = read_chip_id(self.eeprom)
+        self.mac_address = read_mac_address(self.eeprom)
+        self.nic_conf_0 = read_nic_conf_0(self.eeprom)
+        self.nic_conf_1 = read_nic_conf_1(self.eeprom)
         rx_path = self.nic_conf_0["rx_path"]
         tx_path = self.nic_conf_0["tx_path"]
         self.chainmask = ((tx_path & 0xF) << 8) | (rx_path & 0xF)
-        # MCU_CAL_R is gated by EE_BT_RCAL_RESULT (0x138, 1 byte). Kernel
-        # only fires it if the EFUSE byte is NOT 0xff (i.e., burned).
-        # [SRC] mt76x2/usb_phy.c:148
-        try:
-            bt_rcal_blob = read_block(self.transport, 0x138, 4)
-            self._bt_rcal_valid = bt_rcal_blob[0] != 0xFF
-        except Exception:
-            self._bt_rcal_valid = False
-        # 2.4 GHz RX high-LNA gain offsets (kernel reads on every set_channel
-        # but the EEPROM value is static, so read once at connect).
-        try:
-            self._rx_high_gain_2g = read_rx_high_gain_2g(self.transport)
-            logger.debug(
-                "MT7612U: RX high-gain 2G offsets ch0=%d ch1=%d",
-                self._rx_high_gain_2g[0], self._rx_high_gain_2g[1],
-            )
-        except Exception as e:
-            logger.warning("MT7612U: RX high-gain read failed: %s", e)
-            self._rx_high_gain_2g = (0, 0)
-        # TSSI enable flag from EEPROM. Drives the TSSI init block in
-        # set_channel_20mhz + the periodic tssi_compensate loop. Default
-        # trusts the EEPROM (kernel behavior); ``WIFIT3_MT76X2U_TSSI=0`` is a
-        # kill switch if TSSI ever regresses TX power on this silicon. The
-        # EEPROM feeds sane, kernel-faithful slopes/offsets (verified on
-        # 0e8d:7612 2026-07-08), so the old "zeroes TX power" suspicion was
-        # never borne out at the EEPROM layer. See MT76X2U.md.
-        try:
-            eeprom_tssi = eeprom_tssi_enabled(self.transport)
-        except Exception as e:
-            logger.warning("MT7612U: TSSI read failed: %s", e)
-            eeprom_tssi = False
+        # MCU_CAL_R is gated by EE_BT_RCAL_RESULT (0x138, 1 byte): only fired when
+        # the EFUSE byte is burned (not 0xff). [SRC] mt76x2/usb_phy.c:148
+        self._bt_rcal_valid = read_block(self.eeprom, 0x138, 1)[0] != 0xFF
+        self._rx_high_gain_2g = read_rx_high_gain_2g(self.eeprom)
+        # ``WIFIT3_MT76X2U_TSSI=0`` is a kill switch over the EEPROM's TSSI flag.
         env_tssi = os.environ.get("WIFIT3_MT76X2U_TSSI", "").strip()
-        self._tssi_enabled = False if env_tssi == "0" else eeprom_tssi
-        logger.debug(
-            "MT7612U: TSSI eeprom=%s env=%r → enabled=%s",
-            eeprom_tssi, env_tssi, self._tssi_enabled,
-        )
-        logger.debug(
-            "MT7612U: phy_set_txpower gate enabled=%s",
-            self._set_txpower_enabled,
-        )
+        self._tssi_enabled = False if env_tssi == "0" else eeprom_tssi_enabled(self.eeprom)
         logger.debug(
             "MT7612U: MAC=%s eeprom_chip=0x%04x chainmask=0x%04x "
-            "(rx=%d tx=%d) pa_int_2g=%s lna_ext_2g=%s",
+            "(rx=%d tx=%d) pa_int_2g=%s lna_ext_2g=%s tssi=%s",
             self.mac_address, self.eeprom_chip_id, self.chainmask,
             rx_path, tx_path,
             self.nic_conf_0["pa_int_2g"],
             self.nic_conf_1["lna_ext_2g"],
+            self._tssi_enabled,
         )
 
-        # ----- MAC bring-up + per-station table clears -----
-        mac_bytes = bytes(int(b, 16) for b in self.mac_address.split(":"))
-        if not await self._init_mac_tables(mac_bytes, progress_cb):
-            raise BringUpError("mac-tables", "MAC table init failed")
+        # connect() is idempotent: tear down any prior cal task / RX drainer
+        # before (re)starting, so two cal threads or two drainers can never run
+        # on this instance. The manager builds a fresh driver per connect today,
+        # but this keeps a future reconnect path from reintroducing the bug.
+        if self._cal_task is not None:
+            self._cal_task.cancel()
+            try:
+                await self._cal_task
+            except asyncio.CancelledError:
+                pass
+            self._cal_task = None
+        if self._rx_drainer is not None:
+            await self._rx_drainer.stop()
+            self._rx_drainer = None
 
-        # ----- BBP CR table via MCU — first wait_resp command -----
-        # If we took the warm-skip path, this is the first command we send
-        # to the previous session's MCU. On a wedged MCU, it times out
-        # (~1-in-10 warm boots — drain helped some but not all). Fall back
-        # to a full cold reset so we always succeed.
+        # mt76u_alloc_queues posts the RX URBs before init_hardware. [SRC] mt76x2/usb_init.c:211
+        self._rx_drainer = RxDrainer(
+            self.transport,
+            frame_callback=self._on_decoded_rx,
+            raw_callback=self._on_raw_rx,
+            on_fatal=lambda e: self._on_lost and self._on_lost(e),
+        )
+        await self._rx_drainer.start()
+
+        await self._init_hardware(progress_cb)
+
+        # mt76x2u_start: mac_start before the first channel set. [SRC] mt76x2/usb_main.c:14
         if progress_cb:
-            progress_cb(0.82, "MCU LOAD_CR (BBP coefficient table)")
-        if not await mcu_load_cr(self.mcu, temp_level=0, channel=0):
-            if not warm:
-                raise BringUpError("mcu-load-cr", "LOAD_CR (BBP table) failed on the cold path")
-            # Warm path: force a HARD power cycle + cold init + redo MAC
-            # tables + retry. A plain reset_wlan + power_on isn't enough to
-            # clear the chip's MCU register state (ROM-patch-applied bit,
-            # FCE config) — without an explicit WLAN_EN off-then-on the
-            # subsequent FW upload calls `_program_fce` and times out at
-            # MT_TX_CPU_FROM_FCE_BASE_PTR (chip's FCE engine still bound
-            # to the wedged previous-session state).
-            logger.warning(
-                "MT7612U: warm-path mcu_load_cr timed out — forcing power "
-                "cycle + cold reset + firmware reload"
-            )
-            self.mcu._seq = 0
-            self.is_warm = False
-            warm = False
-            await force_power_cycle(self.transport)
-            if not await self._cold_init_chip(progress_cb):
-                raise BringUpError(
-                    "cold-init",
-                    "cold init failed after a power cycle — the chip is wedged from the "
-                    "previous session; please unplug and replug the USB device.",
-                )
-            if not await self._init_mac_tables(mac_bytes, progress_cb):
-                raise BringUpError("mac-tables", "MAC table init failed after a power cycle")
-            if not await mcu_load_cr(self.mcu, temp_level=0, channel=0):
-                raise BringUpError(
-                    "mcu-load-cr",
-                    "LOAD_CR (BBP table) failed after a power cycle + cold reset — please "
-                    "unplug and replug the USB device.",
-                )
-            logger.info("MT7612U: power-cycle + cold-reset fallback succeeded")
+            progress_cb(0.88, "Enabling RX (mac_start)")
+        if not await mac_start(self.transport, monitor=True):
+            raise BringUpError("mac-start", "mac_start (RX enable) failed")
 
-        # ----- PHY rxpath/txdac (chainmask-dependent BBP toggles) -----
-        phy_set_rxpath(self.transport, self.chainmask)
-        phy_set_txdac(self.transport, self.chainmask)
-
-        # ----- Channel tune + mac_start + RX drainer -----
+        # ----- Channel tune + RX drainer -----
         if progress_cb:
             progress_cb(0.90, f"Tuning to ch {self.current_channel}")
         ch = self.current_channel
-        rate_power = read_rate_power(self.transport, band_2g=ch < 36)
+        rate_power = read_rate_power(self.eeprom, band_2g=ch < 36)
         power_info = read_power_info(
-            self.transport, ch, band_2g=ch < 36,
+            self.eeprom, ch, band_2g=ch < 36,
             tssi_enabled=self._tssi_enabled,
         )
+        mac_stop_txrx(self.transport)   # mt76x2u_set_channel [SRC] usb_main.c:40
         if not await set_channel_20mhz(
             self.transport, self.mcu, ch,
             self.asic_rev, self.chainmask,
@@ -445,35 +355,8 @@ class MT76x2UDriver(Driver):
             ext_pa=self._ext_pa_for(ch), tssi_enabled_flag=self._tssi_enabled,
         )
         mac_cc_reset(self.transport)
+        mac_resume(self.transport)
         self._init_cal_done = True
-
-        if progress_cb:
-            progress_cb(0.95, "Enabling RX (mac_start)")
-        if not await mac_start(self.transport, monitor=True):
-            raise BringUpError("mac-start", "mac_start (RX enable) failed")
-
-        # connect() is idempotent: tear down any prior cal task / RX drainer
-        # before (re)starting, so two cal threads or two drainers can never run
-        # on this instance. The manager builds a fresh driver per connect today,
-        # but this keeps a future reconnect path from reintroducing the bug.
-        if self._cal_task is not None:
-            self._cal_task.cancel()
-            try:
-                await self._cal_task
-            except asyncio.CancelledError:
-                pass
-            self._cal_task = None
-        if self._rx_drainer is not None:
-            await self._rx_drainer.stop()
-            self._rx_drainer = None
-
-        self._rx_drainer = RxDrainer(
-            self.transport,
-            frame_callback=self._on_decoded_rx,
-            raw_callback=self._on_raw_rx,
-            on_fatal=lambda e: self._on_lost and self._on_lost(e),
-        )
-        await self._rx_drainer.start()
 
         # Periodic recalibration task — kernel's `mt76x2u_phy_calibrate`
         # delayed-work scheduled at end of set_channel. [SRC] usb_phy.c:198.
@@ -514,9 +397,9 @@ class MT76x2UDriver(Driver):
     async def set_channel(self, channel: int, scan: bool = False) -> None:
         if channel not in self.SUPPORTED_CHANNELS:
             raise SetChannelError(f"MT7612U: channel {channel} not in SUPPORTED_CHANNELS")
-        rate_power = read_rate_power(self.transport, band_2g=channel < 36)
+        rate_power = read_rate_power(self.eeprom, band_2g=channel < 36)
         power_info = read_power_info(
-            self.transport, channel, band_2g=channel < 36,
+            self.eeprom, channel, band_2g=channel < 36,
             tssi_enabled=self._tssi_enabled,
         )
         # Only the channel switch + light cals here — fast. The heavy per-channel
@@ -525,7 +408,8 @@ class MT76x2UDriver(Driver):
         # it in the background, so Focus entry isn't blocked for ~2 s. The lock
         # is the kernel's mt76.mutex — a switch never interleaves with a cal.
         async with self._cal_lock:
-            if not await set_channel_20mhz(
+            mac_stop_txrx(self.transport)   # [SRC] mt76x2/usb_main.c:40
+            tuned = await set_channel_20mhz(
                 self.transport, self.mcu, channel,
                 self.asic_rev, self.chainmask,
                 cal=self._cal,
@@ -539,11 +423,12 @@ class MT76x2UDriver(Driver):
                 txpower_conf=self._txpower_conf,
                 set_txpower_enabled=self._set_txpower_enabled,
                 scan=scan,
-            ):
-                raise SetChannelError(f"MT7612U: set_channel({channel}) failed")
-            # `mac_cc_reset` follows phy_set_channel in the kernel.
-            # [SRC] mt76x2/usb_main.c:44.
+            )
+            # cc_reset + resume run whether or not the switch failed. [SRC] mt76x2/usb_main.c:44-45
             mac_cc_reset(self.transport)
+            mac_resume(self.transport)
+            if not tuned:
+                raise SetChannelError(f"MT7612U: set_channel({channel}) failed")
             self._init_cal_done = True
             self.current_channel = channel
             self._scanning = scan
@@ -566,14 +451,7 @@ class MT76x2UDriver(Driver):
         connect for 2.4 GHz (static), but 5 GHz is channel-group-dependent
         so we re-read per channel."""
         if channel >= 36:
-            try:
-                return read_rx_high_gain_5g(self.transport, channel)
-            except Exception as e:
-                logger.warning(
-                    "MT7612U: 5 GHz RX high-gain read for ch %d failed: %s",
-                    channel, e,
-                )
-                return (0, 0)
+            return read_rx_high_gain_5g(self.eeprom, channel)
         return self._rx_high_gain_2g
 
     async def _periodic_calibrate(self) -> None:
@@ -593,8 +471,9 @@ class MT76x2UDriver(Driver):
                 # usb_phy.c:16,50). Only once settled (not hopping): a hop would
                 # discard it on the next tune. Lock = mt76.mutex, so the cal
                 # never interleaves with a concurrent re-tune.
-                if not self._scanning and not self._cal.channel_cal_done:
-                    async with self._cal_lock:
+                # All three steps under mt76.mutex, in the C's order. [SRC] usb_phy.c:48-55
+                async with self._cal_lock:
+                    if not self._scanning and not self._cal.channel_cal_done:
                         try:
                             await phy_channel_calibrate(
                                 self.transport, self.mcu, ch,
@@ -606,40 +485,40 @@ class MT76x2UDriver(Driver):
                         except Exception as e:
                             logger.debug(
                                 "MT7612U: channel_calibrate tick: %s", e)
-                try:
-                    update_channel_gain(
-                        self.transport, self._cal,
-                        band_2g=band_2g,
-                        bw_40plus=False,
-                        has_ext_lna=has_ext_lna(self.transport, band_2g),
-                        chan_radar=is_dfs_channel(ch),
-                        rssi_thresh=(
-                            MT76X2_RSSI_GAIN_THRESH_2G if band_2g
-                            else MT76X2_RSSI_GAIN_THRESH_5G
-                        ),
-                        low_rssi_thresh=(
-                            MT76X2_LOW_RSSI_GAIN_THRESH_2G if band_2g
-                            else MT76X2_LOW_RSSI_GAIN_THRESH_5G
-                        ),
-                        avg_rssi_all=-75,
-                    )
-                except Exception as e:
-                    logger.debug("MT7612U: update_channel_gain tick: %s", e)
-                try:
-                    if self._tssi_enabled:
-                        power_info = read_power_info(
-                            self.transport, ch, band_2g=band_2g,
-                            tssi_enabled=True,
-                        )
-                        await tssi_compensate(
-                            self.transport, self.mcu, self._cal,
-                            power_info=power_info,
+                    try:
+                        if self._tssi_enabled:
+                            power_info = read_power_info(
+                                self.eeprom, ch, band_2g=band_2g,
+                                tssi_enabled=True,
+                            )
+                            await tssi_compensate(
+                                self.transport, self.mcu, self._cal,
+                                power_info=power_info,
+                                band_2g=band_2g,
+                                ext_pa=self._ext_pa_for(ch),
+                                channel=ch,
+                            )
+                    except Exception as e:
+                        logger.debug("MT7612U: tssi_compensate tick: %s", e)
+                    try:
+                        update_channel_gain(
+                            self.transport, self._cal,
                             band_2g=band_2g,
-                            ext_pa=self._ext_pa_for(ch),
-                            channel=ch,
+                            bw_40plus=False,
+                            has_ext_lna=has_ext_lna(self.eeprom, band_2g),
+                            chan_radar=is_dfs_channel(ch),
+                            rssi_thresh=(
+                                MT76X2_RSSI_GAIN_THRESH_2G if band_2g
+                                else MT76X2_RSSI_GAIN_THRESH_5G
+                            ),
+                            low_rssi_thresh=(
+                                MT76X2_LOW_RSSI_GAIN_THRESH_2G if band_2g
+                                else MT76X2_LOW_RSSI_GAIN_THRESH_5G
+                            ),
+                            avg_rssi_all=-75,
                         )
-                except Exception as e:
-                    logger.debug("MT7612U: tssi_compensate tick: %s", e)
+                    except Exception as e:
+                        logger.debug("MT7612U: update_channel_gain tick: %s", e)
         except asyncio.CancelledError:
             pass
 
@@ -703,20 +582,23 @@ class MT76x2UDriver(Driver):
             mac_setaddr(self.transport, real)
 
     async def close(self) -> None:
+        # mt76x2u_stop: cal work cancelled after any in-flight pass, then mac_stop with RX still
+        # draining; the RX queues go last. [SRC] mt76x2/usb_main.c:27, usb_init.c:249
         if self._cal_task is not None:
-            self._cal_task.cancel()
-            try:
-                await self._cal_task
-            except asyncio.CancelledError:
-                pass
+            async with self._cal_lock:
+                self._cal_task.cancel()
+                try:
+                    await self._cal_task
+                except asyncio.CancelledError:
+                    pass
             self._cal_task = None
-        if self._rx_drainer is not None:
-            await self._rx_drainer.stop()
-            self._rx_drainer = None
         try:
             await mac_stop(self.transport)
         except Exception as e:
             logger.debug("MT7612U: mac_stop on close ignored: %s", e)
+        if self._rx_drainer is not None:
+            await self._rx_drainer.stop()
+            self._rx_drainer = None
         try:
             usb.util.release_interface(self.dev, 0)
         except Exception as e:

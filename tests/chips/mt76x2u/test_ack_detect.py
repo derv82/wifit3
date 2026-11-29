@@ -106,11 +106,11 @@ async def test_inject_requests_ack_and_sends_once():
 
 async def test_mac_reset_default_keeps_captured_retry(monkeypatch):
     from wifit3.chips.mt76x2u import mac as mac_mod
-    monkeypatch.setattr(mac_mod, "_mac_fixup_xtal", lambda t: None)
+    monkeypatch.setattr(mac_mod, "_mac_fixup_xtal", lambda t, ee: None)
     transport = MagicMock()
     transport.read32 = MagicMock(return_value=0)
     writes: list[tuple[int, int]] = []
     transport.write32 = lambda reg, val: writes.append((reg, val))
-    assert await mac_mod.mac_reset(transport) is True        # no override
+    assert await mac_mod.mac_reset(transport, bytes(512)) is True        # no override
     retry = [v for (r, v) in writes if r == MT_TX_RETRY_CFG]
     assert retry and retry[0] == 0x47F01F0F                  # verify_pcap cold path stays byte-exact

@@ -788,7 +788,7 @@ def phy_set_bw_20mhz(transport: MT76x2UTransport, ctrl: int = 0) -> None:
 # ---------------------------------------------------------------------------
 # MCU-side commands.
 # ---------------------------------------------------------------------------
-async def mcu_load_cr(mcu: McuChannel, cr_type: int = 2,
+async def mcu_load_cr(mcu: McuChannel, eeprom: bytes, cr_type: int = 2,
                       temp_level: int = 0, channel: int = 0) -> bool:
     """`mt76x2_mcu_load_cr` — [SRC] mt76x2/mcu.c:47. Called at init as
     `mt76x2_mcu_load_cr(MT_RF_BBP_CR, 0, 0)` ([SRC] usb_init.c:180), where
@@ -797,10 +797,10 @@ async def mcu_load_cr(mcu: McuChannel, cr_type: int = 2,
     Payload struct (8 bytes): { u8 cr_mode; u8 temp; u8 ch; u8 _pad;
     __le32 cfg }, where the chip selects the CR table from
     `cfg = BIT(31) | ((NIC_CONF_0 >> 8) & 0xff) | ((NIC_CONF_1 << 8) & 0xff00)`
-    read live from EEPROM. Sent with wait_resp=true.
+    from the EEPROM copy. Sent with wait_resp=true.
     """
-    nic_conf_0 = read_u16(mcu.transport, EE_NIC_CONF_0)
-    nic_conf_1 = read_u16(mcu.transport, EE_NIC_CONF_1)
+    nic_conf_0 = read_u16(eeprom, EE_NIC_CONF_0)
+    nic_conf_1 = read_u16(eeprom, EE_NIC_CONF_1)
     cfg = (1 << 31) | ((nic_conf_0 >> 8) & 0x00FF) | ((nic_conf_1 << 8) & 0xFF00)
     payload = struct.pack("<BBBBI", cr_type, temp_level, channel, 0,
                           cfg & 0xFFFFFFFF)

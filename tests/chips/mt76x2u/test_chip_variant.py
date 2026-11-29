@@ -59,14 +59,14 @@ def test_tp_link_2357_0137_is_claimed_as_mt7612u():
 async def test_mac_reset_clears_coex_for_mt7612_default():
     """Reference 0x7612 (default): COEXCFG0 COEX_EN is cleared."""
     t = FakeTransport()
-    assert await mac.mac_reset(t) is True
+    assert await mac.mac_reset(t, bytes(512)) is True
     assert _COEX_RMW in t.rmws
 
 
 async def test_mac_reset_skips_coex_for_combo():
     """WiFi+BT combo (is_mt7612=False): COEXCFG0 is left enabled."""
     t = FakeTransport()
-    assert await mac.mac_reset(t, is_mt7612=False) is True
+    assert await mac.mac_reset(t, bytes(512), is_mt7612=False) is True
     assert _COEX_RMW not in t.rmws
 
 

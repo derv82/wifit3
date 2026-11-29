@@ -309,6 +309,7 @@ MT_TX_SW_CFG1                  = 0x1334
 MT_TX_SW_CFG2                  = 0x1338
 MT_TXOP_CTRL_CFG               = 0x1340
 MT_TX_RTS_CFG                  = 0x1344
+MT_TX_RTS_CFG_RETRY_LIMIT      = 0xFF      # GENMASK(7, 0)
 MT_TX_TIMEOUT_CFG              = 0x1348
 MT_TX_RETRY_CFG                = 0x134C
 MT_TX_LINK_CFG                 = 0x1350
@@ -377,6 +378,8 @@ MT_BBP_TXO_R4_ADDR             = 0x2600 + 4 * 4             # 0x2610 (MT_BBP_TXO
 MT_BBP_AGC_R0                  = MT_BBP_AGC_BASE + 0 * 4    # 0x2300
 MT_BBP_TXBE_R5                 = MT_BBP_TXBE_BASE + 5 * 4   # 0x2714
 MT_BBP_CORE_R1                 = MT_BBP_CORE_BASE + 1 * 4   # 0x2004
+MT_BBP_CORE_R4                 = MT_BBP_CORE_BASE + 4 * 4   # 0x2010
+MT_BBP_IBI_R12                 = MT_BBP_IBI_BASE + 12 * 4   # 0x2130
 
 # BBP AGC regs used by mt76x2_apply_gain_adj. [SRC] mt76x2/phy.c:33-42.
 # Regs 4/5 hold high-LNA gain (chain 0/1); regs 8/9 hold AGC gain (chain 0/1).

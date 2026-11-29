@@ -280,9 +280,10 @@ async def test_mcu_load_cr_sends_8_bytes_with_cfg_dword():
     """`mcu_load_cr` matches the wire (capture-1 frame 2457): cr_mode=2,
     8-byte payload ending in cfg = BIT(31) | NIC_CONF nibbles."""
     # NIC_CONF_0=0xFF00, NIC_CONF_1=0x0000 → cfg low byte 0xFF, high 0x00.
-    word = 0x0000FF00   # low16 = NIC_CONF_0, high16 = NIC_CONF_1
-    mcu = FakeMcu({C.MT_VEND_TYPE_EEPROM | 0x034: word})
-    ok = await phy.mcu_load_cr(mcu)
+    ee = bytearray(512)
+    ee[0x034:0x038] = (0x0000FF00).to_bytes(4, "little")   # NIC_CONF_0, NIC_CONF_1
+    mcu = FakeMcu()
+    ok = await phy.mcu_load_cr(mcu, bytes(ee))
     assert ok
     assert len(mcu.sends) == 1
     cmd, payload = mcu.sends[0]
