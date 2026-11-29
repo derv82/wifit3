@@ -505,15 +505,10 @@ MT_BBP_DFS_R32                 = MT_BBP_DFS_BASE + 32 * 4    # 0x2A80
 MT_CALIBRATE_INTERVAL_S        = 1.0
 MT_MAC_WORK_INTERVAL_S         = 0.1   # HZ / 10 [SRC] mt76x02.h:22
 
-# RSSI gain threshold sentinels used by update_channel_gain's low_gain calc.
-# Kernel reads them from constant tables (mt76x02_get_rssi_gain_thresh /
-# _low_rssi_gain_thresh — chip + band specific). For 2.4 GHz mt76x2 the
-# kernel returns -68 / -55; for 5 GHz -64 / -51. We expose them here so the
-# driver can supply them per-channel.
-MT76X2_RSSI_GAIN_THRESH_2G     = -68
-MT76X2_LOW_RSSI_GAIN_THRESH_2G = -55
-MT76X2_RSSI_GAIN_THRESH_5G     = -64
-MT76X2_LOW_RSSI_GAIN_THRESH_5G = -51
+# enum nl80211_chan_width. [SRC] include/uapi/linux/nl80211.h:5238-5242
+NL80211_CHAN_WIDTH_20          = 1
+NL80211_CHAN_WIDTH_40          = 2
+NL80211_CHAN_WIDTH_80          = 3
 
 # CFG-bus power-on raw addresses (used as MT_VEND_TYPE_CFG | <addr>).
 # [SRC] mt76x2/usb_init.c:28-104

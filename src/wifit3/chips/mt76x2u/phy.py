@@ -93,6 +93,8 @@ from .constants import (
     MT_XIFS_TIME_CFG,
     MT_XIFS_TIME_CFG_OFDM_SIFS_MASK,
     MT_XIFS_TIME_CFG_OFDM_SIFS_SHIFT,
+    NL80211_CHAN_WIDTH_40,
+    NL80211_CHAN_WIDTH_80,
 )
 from .eeprom import EE_NIC_CONF_0, EE_NIC_CONF_1, read_u16
 from .mcu import (
@@ -550,34 +552,43 @@ def phy_dfs_adjust_agc(transport: MT76x2UTransport) -> None:
     transport.write32(MT_BBP_DFS_R32, 0x00040071)
 
 
+def mt76x02_get_rssi_gain_thresh(width: int) -> int:
+    """[SRC] mt76x02_phy.h:12-22"""
+    if width == NL80211_CHAN_WIDTH_80:
+        return -62
+    if width == NL80211_CHAN_WIDTH_40:
+        return -65
+    return -68
+
+
+def mt76x02_get_low_rssi_gain_thresh(width: int) -> int:
+    """[SRC] mt76x02_phy.h:24-35"""
+    if width == NL80211_CHAN_WIDTH_80:
+        return -76
+    if width == NL80211_CHAN_WIDTH_40:
+        return -79
+    return -82
+
+
 def update_channel_gain(
     transport: MT76x2UTransport,
     cal: Mt76x2CalState,
     *,
     band_2g: bool,
-    bw_40plus: bool,
+    width: int,
     has_ext_lna: bool,
     chan_radar: bool,
-    rssi_thresh: int,
-    low_rssi_thresh: int,
-    avg_rssi_all: int = -75,
 ) -> None:
-    """`mt76x2_phy_update_channel_gain` — [SRC] mt76x2/phy.c:274-348.
+    """`mt76x2_phy_update_channel_gain` — [SRC] mt76x2/phy.c:274-348."""
+    # mt76_get_min_avg_rssi is 0 with no station WCID in wcid_mask (monitor mode), so the -75
+    # fallback. [SRC] util.c:67-106, mt76x02_util.c:248, mt76x2/phy.c:283-285
+    cal.avg_rssi_all = -75
+    bw_40plus = width >= NL80211_CHAN_WIDTH_40
 
-    The periodic RX gain adapt loop. Kernel runs this every ~1 s. Wifit3
-    runs in monitor mode without an associated station, so we don't have a
-    real ``avg_rssi`` to feed; the kernel fallback is -75 which we mirror
-    by default. The function still re-issues the BBP gain writes the
-    kernel does — the static defaults are not great for arbitrary RSSI.
-
-    `bw_40plus` = True only when chandef.width >= 40 MHz. We're 20 MHz so
-    this is always False — kept as a parameter for kernel-fidelity.
-    """
-    if avg_rssi_all == 0:
-        avg_rssi_all = -75
-    cal.avg_rssi_all = avg_rssi_all
-
-    low_gain = (avg_rssi_all > rssi_thresh) + (avg_rssi_all > low_rssi_thresh)
+    low_gain = (
+        (cal.avg_rssi_all > mt76x02_get_rssi_gain_thresh(width))
+        + (cal.avg_rssi_all > mt76x02_get_low_rssi_gain_thresh(width))
+    )
     gain_change = (
         cal.low_gain < 0 or ((cal.low_gain & 2) ^ (low_gain & 2))
     )
@@ -596,7 +607,7 @@ def update_channel_gain(
             )
         return
 
-    if bw_40plus:
+    if width == NL80211_CHAN_WIDTH_80:
         transport.write32(MT_BBP_RXO_R14, 0x00560211)
         val = transport.read32(MT_BBP_AGC_R26) & ~0xF
         val |= 0x3 if low_gain == 2 else 0x5
@@ -611,7 +622,7 @@ def update_channel_gain(
         agc_35 = 0x11111516
     elif low_gain == 2:
         agc_35 = agc_37 = 0x08080808
-    elif bw_40plus:
+    elif width == NL80211_CHAN_WIDTH_80:
         agc_35 = 0x10101014
     else:
         agc_35 = 0x11111116

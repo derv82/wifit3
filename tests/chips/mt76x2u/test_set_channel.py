@@ -1,3 +1,4 @@
+import asyncio
 from unittest.mock import MagicMock
 
 import pytest
@@ -28,3 +29,25 @@ async def test_set_channel_rejects_an_unsupported_channel():
     d = MT76x2UDriver(MagicMock(), MagicMock())
     with pytest.raises(SetChannelError):
         await d.set_channel(15)
+
+
+async def test_cal_tick_reads_current_channel_under_the_cal_lock(monkeypatch):
+    """usb_phy.c:13 reads chandef.chan inside mt76.mutex (:48): a tune that holds the lock wins."""
+    seen = []
+
+    async def record_channel(_transport, _mcu, ch, **_kw):
+        seen.append(ch)
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(driver_mod, "MT_CALIBRATE_INTERVAL_S", 0)
+    monkeypatch.setattr(driver_mod, "mt76x2u_phy_channel_calibrate", record_channel)
+    d = MT76x2UDriver(MagicMock(), MagicMock())
+    monkeypatch.setattr(d, "_high_gain_for", lambda _channel: (0, 0))
+    d.current_channel = 1
+    async with d._cal_lock:
+        task = asyncio.create_task(d._periodic_calibrate())
+        for _ in range(5):
+            await asyncio.sleep(0)
+        d.current_channel = 36
+    await task
+    assert seen == [36]

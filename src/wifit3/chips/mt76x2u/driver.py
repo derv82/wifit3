@@ -25,10 +25,6 @@ from wifit3.dot11.parser import WlanFrameParser
 from .chan import mt76x2u_phy_channel_calibrate, set_channel_20mhz
 from .constants import (
     MT_ASIC_VERSION,
-    MT76X2_LOW_RSSI_GAIN_THRESH_2G,
-    MT76X2_LOW_RSSI_GAIN_THRESH_5G,
-    MT76X2_RSSI_GAIN_THRESH_2G,
-    MT76X2_RSSI_GAIN_THRESH_5G,
     MT_CALIBRATE_INTERVAL_S,
     MT_MAC_WORK_INTERVAL_S,
     FIF_CONTROL,
@@ -37,6 +33,7 @@ from .constants import (
     MT_RX_FILTR_CFG,
     MT_RX_FILTR_CFG_ACK,
     MT_RX_FILTR_CFG_PROMISC,
+    NL80211_CHAN_WIDTH_20,
     MT76XX_REV_E3,
     MT_TXOP_CTRL_CFG,
     MT_US_CYC_CFG,
@@ -461,10 +458,10 @@ class MT76x2UDriver(Driver):
         try:
             while True:
                 await asyncio.sleep(MT_CALIBRATE_INTERVAL_S)
-                ch = self.current_channel
-                band_2g = ch < 36
                 # All three steps under mt76.mutex, in the C's order. [SRC] usb_phy.c:48-55
                 async with self._cal_lock:
+                    ch = self.current_channel   # [SRC] usb_phy.c:13
+                    band_2g = ch < 36
                     try:
                         await mt76x2u_phy_channel_calibrate(
                             self.transport, self.mcu, ch, cal=self._cal,
@@ -491,18 +488,9 @@ class MT76x2UDriver(Driver):
                         update_channel_gain(
                             self.transport, self._cal,
                             band_2g=band_2g,
-                            bw_40plus=False,
+                            width=NL80211_CHAN_WIDTH_20,
                             has_ext_lna=has_ext_lna(self.eeprom, band_2g),
                             chan_radar=is_dfs_channel(ch),
-                            rssi_thresh=(
-                                MT76X2_RSSI_GAIN_THRESH_2G if band_2g
-                                else MT76X2_RSSI_GAIN_THRESH_5G
-                            ),
-                            low_rssi_thresh=(
-                                MT76X2_LOW_RSSI_GAIN_THRESH_2G if band_2g
-                                else MT76X2_LOW_RSSI_GAIN_THRESH_5G
-                            ),
-                            avg_rssi_all=-75,
                         )
                     except Exception as e:
                         logger.debug("MT7612U: update_channel_gain tick: %s", e)

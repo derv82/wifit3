@@ -196,52 +196,90 @@ def test_adjust_vga_gain_lowest_when_at_limit():
 # update_channel_gain — state machine
 # ---------------------------------------------------------------------------
 
-def test_update_channel_gain_first_call_takes_gain_change_branch():
-    """cal.low_gain = -1 (uninit) → gain_change branch → BBP RXO 14 + 18
-    get written + agc_gain_init feeds the gain_set path."""
+def test_rssi_gain_thresh_is_width_only():
+    """mt76x02_phy.h:12-35: -68 / -82 at 20 MHz, -65 / -79 at 40, -62 / -76 at 80."""
+    assert phy.mt76x02_get_rssi_gain_thresh(C.NL80211_CHAN_WIDTH_20) == -68
+    assert phy.mt76x02_get_low_rssi_gain_thresh(C.NL80211_CHAN_WIDTH_20) == -82
+    assert phy.mt76x02_get_rssi_gain_thresh(C.NL80211_CHAN_WIDTH_40) == -65
+    assert phy.mt76x02_get_low_rssi_gain_thresh(C.NL80211_CHAN_WIDTH_40) == -79
+    assert phy.mt76x02_get_rssi_gain_thresh(C.NL80211_CHAN_WIDTH_80) == -62
+    assert phy.mt76x02_get_low_rssi_gain_thresh(C.NL80211_CHAN_WIDTH_80) == -76
+
+
+def test_update_channel_gain_first_call_20mhz_2g():
+    """avg_rssi -75 (no station WCID), 20 MHz: low_gain = (-75 > -68) + (-75 > -82) = 1. phy.c:283-348"""
     cal = phy.Mt76x2CalState(agc_gain_init=(0x20, 0x21))
     t = FakeTransport()
     phy.update_channel_gain(
         t, cal,
         band_2g=True,
-        bw_40plus=False,
+        width=C.NL80211_CHAN_WIDTH_20,
         has_ext_lna=False,
         chan_radar=False,
-        rssi_thresh=C.MT76X2_RSSI_GAIN_THRESH_2G,
-        low_rssi_thresh=C.MT76X2_LOW_RSSI_GAIN_THRESH_2G,
-        avg_rssi_all=-75,
     )
-    addrs = [a for a, _ in t.writes]
-    assert C.MT_BBP_RXO_R14 in addrs
-    assert C.MT_BBP_RXO_R18 in addrs
-    assert C.MT_BBP_AGC_R35 in addrs
-    assert C.MT_BBP_AGC_R37 in addrs
-    # cal mutated.
-    assert cal.low_gain >= 0
     assert cal.avg_rssi_all == -75
+    assert cal.low_gain == 1
+    assert cal.agc_gain_adjust == 14
+    assert cal.agc_gain_cur == (0x20, 0x21)
+    base = (0x1836 << 16) | 0xF8
+    assert t.writes == [
+        (C.MT_BBP_RXO_R14, 0x00560423),
+        (C.MT_BBP_RXO_R18, 0xF000A991),
+        (C.MT_BBP_AGC_R35, 0x11111516),
+        (C.MT_BBP_AGC_R37, 0x2121262C),
+        (C.MT_BBP_AGC_R8, base | ((0x20 - 14) << 8)),
+        (C.MT_BBP_AGC_R9, base | ((0x21 - 14) << 8)),
+    ]
+
+
+def test_update_channel_gain_width_40_5g_takes_non_80_branches():
+    """phy.c:300, :322 key on WIDTH_80 only: HT40 writes RXO14 0x00560423 and agc_35 0x11111116."""
+    cal = phy.Mt76x2CalState(agc_gain_init=(0x20, 0x21))
+    t = FakeTransport()
+    phy.update_channel_gain(
+        t, cal,
+        band_2g=False,
+        width=C.NL80211_CHAN_WIDTH_40,
+        has_ext_lna=False,
+        chan_radar=False,
+    )
+    writes = dict(t.writes)
+    assert C.MT_BBP_AGC_R26 not in writes
+    assert writes[C.MT_BBP_RXO_R14] == 0x00560423
+    assert writes[C.MT_BBP_AGC_R35] == 0x11111116
+    assert writes[C.MT_BBP_AGC_R8] == (0x1E42 << 16) | 0xF8 | ((0x20 - 14) << 8)
+
+
+def test_update_channel_gain_width_80_5g():
+    """phy.c:300-307, :325-326: RXO14 0x00560211, AGC26 low nibble 0x5, agc_35 0x10101014."""
+    cal = phy.Mt76x2CalState(agc_gain_init=(0x20, 0x21))
+    t = FakeTransport({C.MT_BBP_AGC_R26: 0x1234567F})
+    phy.update_channel_gain(
+        t, cal,
+        band_2g=False,
+        width=C.NL80211_CHAN_WIDTH_80,
+        has_ext_lna=False,
+        chan_radar=False,
+    )
+    writes = dict(t.writes)
+    assert writes[C.MT_BBP_RXO_R14] == 0x00560211
+    assert writes[C.MT_BBP_AGC_R26] == 0x12345675
+    assert writes[C.MT_BBP_AGC_R35] == 0x10101014
 
 
 def test_update_channel_gain_second_call_with_stable_gain_takes_adjust_branch():
-    """Second call with same low_gain → no BBP RXO/AGC retune, just
-    `adjust_vga_gain` + (optional) `phy_set_gain_val`. With CCA in the
-    middle range nothing should write."""
-    cal = phy.Mt76x2CalState(agc_gain_init=(0x20, 0x21), low_gain=2)
-    t = FakeTransport({C.MT_RX_STAT_1: 100})   # middle range → no change
+    """Same low_gain as the last pass -> adjust_vga_gain only; mid-range false CCA writes nothing."""
+    cal = phy.Mt76x2CalState(agc_gain_init=(0x20, 0x21), low_gain=1, agc_gain_adjust=14)
+    t = FakeTransport({C.MT_RX_STAT_1: 100})
     phy.update_channel_gain(
         t, cal,
         band_2g=True,
-        bw_40plus=False,
+        width=C.NL80211_CHAN_WIDTH_20,
         has_ext_lna=False,
         chan_radar=False,
-        rssi_thresh=C.MT76X2_RSSI_GAIN_THRESH_2G,
-        low_rssi_thresh=C.MT76X2_LOW_RSSI_GAIN_THRESH_2G,
-        avg_rssi_all=-30,    # high RSSI → low_gain = 2 (unchanged)
     )
-    addrs = [a for a, _ in t.writes]
-    # Adjust branch with no CCA change → no BBP writes at all.
-    assert C.MT_BBP_RXO_R14 not in addrs
-    assert C.MT_BBP_RXO_R18 not in addrs
-
+    assert t.writes == []
+    assert cal.agc_gain_adjust == 14
 
 
 def test_set_gain_val_on_radar_channel_runs_dfs_adjust_agc():
