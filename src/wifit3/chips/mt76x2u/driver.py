@@ -27,6 +27,7 @@ from .chan import mt76x2u_phy_channel_calibrate, set_channel_20mhz
 from .constants import (
     MT_ASIC_VERSION,
     MT_CALIBRATE_INTERVAL_S,
+    MT_CH_BUSY,
     MT_MAC_WORK_INTERVAL_S,
     FIF_CONTROL,
     FIF_OTHER_BSS,
@@ -41,6 +42,8 @@ from .constants import (
     MT_US_CYC_CNT_MASK,
 )
 from .eeprom import (
+    BOARD_TYPE_2GHZ,
+    BOARD_TYPE_5GHZ,
     has_ext_lna,
     read_block,
     read_chip_id,
@@ -57,6 +60,7 @@ from .eeprom import (
 from .phy import (
     Mt76x2CalState,
     channel_txpower_conf,
+    phy_set_txpower,
     tssi_compensate,
     update_channel_gain,
 )
@@ -329,6 +333,28 @@ class MT76x2UDriver(Driver):
         # mt76x2u_config IEEE80211_CONF_CHANGE_MONITOR. [SRC] mt76x2/usb_main.c:60-65
         self.rxfilter &= ~MT_RX_FILTR_CFG_PROMISC
         self.transport.write32(MT_RX_FILTR_CFG, self.rxfilter)
+        # mt76x2u_config IEEE80211_CONF_CHANGE_POWER, from ieee80211_hw_conf_init: hw->conf.power_level
+        # is dflt_chandef's channel. [SRC] usb_main.c:68-80, mac80211 iface.c:1501, main.c:166-188, :1249-1270
+        board_type = self.nic_conf_0["board_type"]
+        dflt_chandef_chan = 36 if board_type == BOARD_TYPE_5GHZ else 1
+        self._txpower_conf = channel_txpower_conf(
+            read_rate_power(self.eeprom, band_2g=dflt_chandef_chan < 36),
+            read_power_info(self.eeprom, dflt_chandef_chan, band_2g=dflt_chandef_chan < 36,
+                            tssi_enabled=self._tssi_enabled),
+        )
+        # mphy->chandef before any set_channel: the last band's channels[0]. [SRC] mac80211.c:414, :776-778
+        mphy_chandef_chan = 1 if board_type == BOARD_TYPE_2GHZ else 36
+        if self._set_txpower_enabled:
+            phy_set_txpower(
+                self.transport,
+                rate_power=read_rate_power(self.eeprom, band_2g=mphy_chandef_chan < 36),
+                power_info=read_power_info(self.eeprom, mphy_chandef_chan, band_2g=mphy_chandef_chan < 36,
+                                           tssi_enabled=self._tssi_enabled),
+                txpower_conf=self._txpower_conf,
+            )
+        # dev_open's ndo_set_rx_mode queues reconfig_filter: ieee80211_configure_filter again. [SRC] mac80211 iface.c:856
+        self.rxfilter = mt76x02_configure_filter(
+            self.transport, self.rxfilter, FIF_CONTROL | FIF_PSPOLL | FIF_OTHER_BSS)
         self._mac_work_task = asyncio.create_task(self._periodic_mac_work())   # usb_main.c:18
 
         # ----- Channel tune + RX drainer -----
@@ -341,6 +367,7 @@ class MT76x2UDriver(Driver):
             tssi_enabled=self._tssi_enabled,
         )
         self._txpower_conf = channel_txpower_conf(rate_power, power_info)
+        self.transport.read32(MT_CH_BUSY)   # mt76_update_survey -> mt76x02_update_channel [SRC] mac80211.c:1042
         mac_stop_txrx(self.transport)   # mt76x2u_set_channel [SRC] usb_main.c:40
         if not await set_channel_20mhz(
             self.transport, self.mcu, ch,
@@ -410,6 +437,7 @@ class MT76x2UDriver(Driver):
         # [SRC] mac80211.c:1037-1041, :1061
         async with self._cal_lock, self._tx_lock:
             self._txpower_conf = channel_txpower_conf(rate_power, power_info)
+            self.transport.read32(MT_CH_BUSY)   # mt76_update_survey -> mt76x02_update_channel [SRC] mac80211.c:1042
             mac_stop_txrx(self.transport)   # [SRC] mt76x2/usb_main.c:40
             tuned = await set_channel_20mhz(
                 self.transport, self.mcu, channel,

@@ -372,13 +372,9 @@ def phy_set_txpower_low(transport: MT76x2UTransport, rate_power: dict,
                         txp_0: int, txp_1: int) -> None:
     """`mt76x02_phy_set_txpower` — [SRC] mt76x02_phy.c:93-122. The low-level
     register writer used by the per-band `phy_set_txpower` orchestrator."""
-    cur = transport.read32(MT_TX_ALC_CFG_0)
-    cur &= ~MT_TX_ALC_CFG_0_CH_INIT_0_MASK
-    cur |= txp_0 & MT_TX_ALC_CFG_0_CH_INIT_0_MASK
-    cur &= ~MT_TX_ALC_CFG_0_CH_INIT_1_MASK
-    cur |= ((txp_1 << MT_TX_ALC_CFG_0_CH_INIT_1_SHIFT)
-            & MT_TX_ALC_CFG_0_CH_INIT_1_MASK)
-    transport.write32(MT_TX_ALC_CFG_0, cur)
+    transport.rmw32(MT_TX_ALC_CFG_0, MT_TX_ALC_CFG_0_CH_INIT_0_MASK, txp_0)
+    transport.rmw32(MT_TX_ALC_CFG_0, MT_TX_ALC_CFG_0_CH_INIT_1_MASK,
+                    txp_1 << MT_TX_ALC_CFG_0_CH_INIT_1_SHIFT)
 
     cck = rate_power["cck"]
     ofdm = rate_power["ofdm"]

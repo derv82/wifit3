@@ -44,6 +44,9 @@ EE_NIC_CONF_0   = 0x034
 EE_NIC_CONF_1   = 0x036
 EE_FREQ_OFFSET  = 0x03A
 
+BOARD_TYPE_2GHZ = 1   # enum mt76x02_board_type [SRC] mt76x02_eeprom.h:126-129
+BOARD_TYPE_5GHZ = 2
+
 MT7612U_EEPROM_SIZE = 512   # [SRC] mt76x2/mt76x2u.h
 
 

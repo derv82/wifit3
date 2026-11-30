@@ -1,0 +1,96 @@
+"""mt76x2u_config on the first ieee80211_hw_conf_init, and mt76_update_survey before each tune."""
+from unittest.mock import MagicMock
+
+import pytest
+
+from wifit3.chips.mt76x2u import driver as driver_mod
+from wifit3.chips.mt76x2u.constants import (
+    MT_ASIC_VERSION,
+    MT_CH_BUSY,
+    MT_RX_FILTR_CFG,
+    MT_RX_FILTR_CFG_PROMISC,
+)
+from wifit3.chips.mt76x2u.driver import MT76x2UDriver
+
+
+class _IdleRxDrainer:
+    def __init__(self, *args, **kwargs):
+        pass
+
+    async def start(self) -> None:
+        pass
+
+    async def stop(self) -> None:
+        pass
+
+
+async def _noop(*_args, **_kwargs):
+    return True
+
+
+def _driver(monkeypatch, board_type: int) -> tuple[MT76x2UDriver, list]:
+    ops: list = []
+    eeprom = bytearray(512)
+    eeprom[0x035] = board_type << 4   # MT_EE_NIC_CONF_0_BOARD_TYPE, GENMASK(13, 12)
+
+    def read32(reg: int) -> int:
+        ops.append(("rd", reg))
+        return 0x76120044 if reg == MT_ASIC_VERSION else 0
+
+    def phy_set_txpower(_transport, rate_power, power_info, txpower_conf):
+        ops.append(("set_txpower", power_info["channel"], rate_power["band_2g"], txpower_conf))
+
+    async def set_channel_20mhz(_transport, _mcu, channel, *_args, **_kwargs):
+        ops.append(("set_channel_20mhz", channel))
+        return True
+
+    monkeypatch.setattr(driver_mod, "RxDrainer", _IdleRxDrainer)
+    monkeypatch.setattr(driver_mod, "read_eeprom", lambda _t: bytes(eeprom))
+    monkeypatch.setattr(driver_mod, "mac_start", _noop)
+    monkeypatch.setattr(driver_mod, "read_rate_power",
+                        lambda _ee, band_2g: {"band_2g": band_2g})
+    monkeypatch.setattr(driver_mod, "read_power_info",
+                        lambda _ee, channel, **_kw: {"channel": channel})
+    monkeypatch.setattr(driver_mod, "channel_txpower_conf",
+                        lambda _rate_power, power_info: power_info["channel"] * 2 - 6)
+    monkeypatch.setattr(driver_mod, "phy_set_txpower", phy_set_txpower)
+    monkeypatch.setattr(driver_mod, "mac_stop_txrx", lambda _t: ops.append(("mac_stop_txrx",)))
+    monkeypatch.setattr(driver_mod, "set_channel_20mhz", set_channel_20mhz)
+    monkeypatch.setattr(driver_mod, "mac_cc_reset", lambda _t: None)
+    monkeypatch.setattr(driver_mod, "mac_resume", lambda _t: None)
+    d = MT76x2UDriver(MagicMock(), MagicMock())
+    d.transport = MagicMock()
+    d.transport.read32 = read32
+    d.transport.write32 = lambda reg, val: ops.append(("wr", reg, val))
+    monkeypatch.setattr(d, "_init_hardware", _noop)
+    monkeypatch.setattr(d, "_periodic_mac_work", _noop)
+    monkeypatch.setattr(d, "_periodic_calibrate", _noop)
+    monkeypatch.setattr(d, "_ext_pa_for", lambda _channel: False)
+    monkeypatch.setattr(d, "_high_gain_for", lambda _channel: (0, 0))
+    return d, ops
+
+
+@pytest.mark.parametrize(("board_type", "dflt_chandef_chan", "mphy_chandef_chan"), [
+    (0, 1, 36),   # both bands
+    (1, 1, 1),    # BOARD_TYPE_2GHZ
+    (2, 36, 36),  # BOARD_TYPE_5GHZ
+])
+async def test_bringup_runs_conf_change_power_before_the_first_tune(
+        monkeypatch, board_type, dflt_chandef_chan, mphy_chandef_chan):
+    d, ops = _driver(monkeypatch, board_type)
+    await d._bringup()
+
+    rx_filter_writes = [i for i, op in enumerate(ops) if op[:2] == ("wr", MT_RX_FILTR_CFG)]
+    monitor = rx_filter_writes[1]
+    assert not ops[monitor][2] & MT_RX_FILTR_CFG_PROMISC
+    assert ops[monitor + 1] == ("set_txpower", mphy_chandef_chan, mphy_chandef_chan < 36,
+                                dflt_chandef_chan * 2 - 6)
+    assert ops[monitor + 2] == ("wr", MT_RX_FILTR_CFG, ops[monitor][2])
+    assert ops[monitor + 3:monitor + 6] == [
+        ("rd", MT_CH_BUSY), ("mac_stop_txrx",), ("set_channel_20mhz", 1)]
+
+
+async def test_set_channel_reads_ch_busy_before_mac_stop_txrx(monkeypatch):
+    d, ops = _driver(monkeypatch, 0)
+    await d.set_channel(36)
+    assert ops[:3] == [("rd", MT_CH_BUSY), ("mac_stop_txrx",), ("set_channel_20mhz", 36)]

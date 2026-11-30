@@ -121,7 +121,7 @@ def test_phy_set_txpower_low_writes_alc_cfg_0_and_nine_pwr_cfgs():
     phy.phy_set_txpower_low(t, rp, txp_0=0x1A, txp_1=0x05)
 
     addrs = [addr for addr, _ in t.writes]
-    assert C.MT_TX_ALC_CFG_0 in addrs
+    assert C.MT_TX_ALC_CFG_0 in [addr for addr, _, _ in t.rmws]
     for pwr_reg in (
         C.MT_TX_PWR_CFG_0, C.MT_TX_PWR_CFG_1, C.MT_TX_PWR_CFG_2,
         C.MT_TX_PWR_CFG_3, C.MT_TX_PWR_CFG_4, C.MT_TX_PWR_CFG_7,
@@ -135,11 +135,19 @@ def test_phy_set_txpower_low_alc_cfg_0_carries_txp_fields():
     t = FakeTransport()
     rp = _empty_rate_power()
     phy.phy_set_txpower_low(t, rp, txp_0=0x05, txp_1=0x1A)
-    alc_writes = [v for a, v in t.writes if a == C.MT_TX_ALC_CFG_0]
-    assert alc_writes, "ALC_CFG_0 must be written"
-    val = alc_writes[-1]
+    val = t.reads[C.MT_TX_ALC_CFG_0]
     assert val & C.MT_TX_ALC_CFG_0_CH_INIT_0_MASK == 0x05
     assert (val & C.MT_TX_ALC_CFG_0_CH_INIT_1_MASK) >> 8 == 0x1A
+
+
+def test_phy_set_txpower_low_alc_cfg_0_is_two_rmw():
+    """mt76x02_phy.c:97-98: one mt76_rmw_field per CH_INIT field."""
+    t = FakeTransport()
+    phy.phy_set_txpower_low(t, _empty_rate_power(), txp_0=0x05, txp_1=0x1A)
+    assert t.rmws == [
+        (C.MT_TX_ALC_CFG_0, C.MT_TX_ALC_CFG_0_CH_INIT_0_MASK, 0x05),
+        (C.MT_TX_ALC_CFG_0, C.MT_TX_ALC_CFG_0_CH_INIT_1_MASK, 0x1A << 8),
+    ]
 
 
 @pytest.mark.parametrize("tssi_enabled", [False, True])
@@ -155,8 +163,8 @@ def test_phy_set_txpower_chain_target_power_is_s8(tssi_enabled):
     phy.phy_set_txpower(t, rate_power, power_info, txpower_conf=60)
 
     writes = dict(t.writes)
-    assert writes[C.MT_TX_ALC_CFG_0] & C.MT_TX_ALC_CFG_0_CH_INIT_0_MASK == 0x00
-    assert (writes[C.MT_TX_ALC_CFG_0] & C.MT_TX_ALC_CFG_0_CH_INIT_1_MASK) >> 8 == 0x24
+    assert t.reads[C.MT_TX_ALC_CFG_0] & C.MT_TX_ALC_CFG_0_CH_INIT_0_MASK == 0x00
+    assert (t.reads[C.MT_TX_ALC_CFG_0] & C.MT_TX_ALC_CFG_0_CH_INIT_1_MASK) >> 8 == 0x24
     assert writes[C.MT_TX_PWR_CFG_0] == 0x30303030
 
 
