@@ -492,44 +492,47 @@ class MT76x2UDriver(Driver):
         try:
             while True:
                 await asyncio.sleep(MT_CALIBRATE_INTERVAL_S)
-                # All three steps under mt76.mutex, in the C's order. [SRC] usb_phy.c:48-55
-                async with self._cal_lock:
-                    ch = self.current_channel   # [SRC] usb_phy.c:13
-                    band_2g = ch < 36
-                    try:
-                        await mt76x2u_phy_channel_calibrate(
-                            self.transport, self.mcu, ch, cal=self._cal,
-                            high_gain=self._high_gain_for(ch), mac_stopped=False,
-                        )
-                    except Exception as e:
-                        logger.debug("MT7612U: channel_calibrate tick: %s", e)
-                    try:
-                        if self._tssi_enabled:
-                            power_info = read_power_info(
-                                self.eeprom, ch, band_2g=band_2g,
-                                tssi_enabled=True,
-                            )
-                            await tssi_compensate(
-                                self.transport, self.mcu, self._cal,
-                                power_info=power_info,
-                                band_2g=band_2g,
-                                ext_pa=self._ext_pa_for(ch),
-                                channel=ch,
-                            )
-                    except Exception as e:
-                        logger.debug("MT7612U: tssi_compensate tick: %s", e)
-                    try:
-                        update_channel_gain(
-                            self.transport, self._cal,
-                            band_2g=band_2g,
-                            width=NL80211_CHAN_WIDTH_20,
-                            has_ext_lna=has_ext_lna(self.eeprom, band_2g),
-                            chan_radar=is_dfs_channel(ch),
-                        )
-                    except Exception as e:
-                        logger.debug("MT7612U: update_channel_gain tick: %s", e)
+                await self._mt76x2u_phy_calibrate()
         except asyncio.CancelledError:
             pass
+
+    async def _mt76x2u_phy_calibrate(self) -> None:
+        # All three steps under mt76.mutex, in the C's order. [SRC] usb_phy.c:48-55
+        async with self._cal_lock:
+            ch = self.current_channel   # [SRC] usb_phy.c:13
+            band_2g = ch < 36
+            try:
+                await mt76x2u_phy_channel_calibrate(
+                    self.transport, self.mcu, ch, cal=self._cal,
+                    high_gain=self._high_gain_for(ch), mac_stopped=False,
+                )
+            except Exception as e:
+                logger.debug("MT7612U: channel_calibrate tick: %s", e)
+            try:
+                if self._tssi_enabled:
+                    power_info = read_power_info(
+                        self.eeprom, ch, band_2g=band_2g,
+                        tssi_enabled=True,
+                    )
+                    await tssi_compensate(
+                        self.transport, self.mcu, self._cal,
+                        power_info=power_info,
+                        band_2g=band_2g,
+                        ext_pa=self._ext_pa_for(ch),
+                        channel=ch,
+                    )
+            except Exception as e:
+                logger.debug("MT7612U: tssi_compensate tick: %s", e)
+            try:
+                update_channel_gain(
+                    self.transport, self._cal,
+                    band_2g=band_2g,
+                    width=NL80211_CHAN_WIDTH_20,
+                    has_ext_lna=has_ext_lna(self.eeprom, band_2g),
+                    chan_radar=is_dfs_channel(ch),
+                )
+            except Exception as e:
+                logger.debug("MT7612U: update_channel_gain tick: %s", e)
 
     async def _periodic_mac_work(self) -> None:
         """mt76x02_mac_work every MT_MAC_WORK_INTERVAL, under mt76.mutex. [SRC] mt76x02_mac.c:1184"""

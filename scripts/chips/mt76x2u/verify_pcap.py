@@ -1,7 +1,8 @@
 """verify_pcap for MT76x2U (MT7612U).
 
-Drives the driver's real _bringup() over one cursor via mt76_verify_replay.py and reports
-coverage plus every named waiver. CHECK D rebuilds each captured TX frame with
+Drives the driver's real _bringup(), then set_channel(), inject_frame() and the cal_work /
+mac_work / stat_work steps where the wire shows them, over one cursor via mt76_verify_replay.py,
+and reports coverage plus every named waiver. CHECK D rebuilds each captured TX frame with
 tx.assemble_tx_frame and diffs the descriptor and endpoint against the wire.
 
 Usage: uv run python scripts/chips/mt76x2u/verify_pcap.py [<pcap>]
@@ -14,6 +15,7 @@ import struct
 import sys
 import time
 from collections import Counter
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -27,9 +29,19 @@ import mt76usb_pcap_replay as rp
 from wifit3.chips.mt76x2u import SUPPORTED_IDS
 from wifit3.chips.mt76x2u import driver as mt_driver
 from wifit3.chips.mt76x2u import tx as mt_tx
-from wifit3.chips.mt76x2u.constants import MT_RX_FILTR_CFG, MT_RX_FILTR_CFG_ACK
+from wifit3.chips.mt76x2u.constants import (
+    MT_BBP_CORE_R34,
+    MT_CH_BUSY,
+    MT_RX_FILTR_CFG,
+    MT_RX_FILTR_CFG_ACK,
+    MT_TX_AGG_CNT,
+    MT_TX_STAT_FIFO_EXT,
+    MT_TXOP_CTRL_CFG,
+)
 from wifit3.chips.mt76x2u.driver import MT76x2UDriver
 from wifit3.chips.mt76x2u.eeprom import read_power_info, read_rate_power
+from wifit3.chips.mt76x2u.mac import mt76x02_mac_work
+from wifit3.chips.mt76x2u.mcu import CMD_CALIBRATION_OP, MCU_CAL_TSSI_COMP
 from wifit3.chips.mt76x2u.phy import phy_set_txpower
 from wifit3.errors import BringUpError
 
@@ -129,8 +141,38 @@ class _IdleRxDrainer:
         pass
 
 
-async def _run_bringup(walk: E.Walk, drivers: list[MT76x2UDriver]) -> None:
-    async def go(dev):
+def _txinfo_cmd_type(frame: bytes) -> int:
+    if len(frame) < 4:
+        return -1
+    return (struct.unpack_from("<I", frame, 0)[0] >> 20) & 0x7F
+
+
+def _is_read(op: E.Op | None, addr: int) -> bool:
+    return op is not None and op.cls == "ctrl" and op.is_in and op.addr == addr
+
+
+def _is_mcu_command(op: E.Op, cmd: int) -> bool:
+    return (op.cls == "bulk" and op.ep == rp.EP_MCU_OUT and len(op.data) > _TXINFO_LEN
+            and _txinfo_cmd_type(op.data) == cmd)
+
+
+def _peek_channel(ops: list[E.Op], start: int) -> int | None:
+    """The channel in the first CMD_SWITCH_CHANNEL_OP payload at or after ops[start]."""
+    for op in ops[start:]:
+        if _is_mcu_command(op, _CMD_SWITCH_CHANNEL_OP):
+            return op.data[_TXINFO_LEN]
+    return None
+
+
+async def _on_device(driver: MT76x2UDriver, dev: E.ReplayDevice,
+                     call: Callable[[], Awaitable[object]]) -> object:
+    driver.transport.dev = dev
+    return await call()
+
+
+async def _drive(walk: E.Walk, drivers: list[MT76x2UDriver]) -> None:
+    """The driver's _bringup(), then the driver call that emits each later burst, in the capture's order."""
+    async def bringup(dev):
         try:
             driver = MT76x2UDriver(dev, SUPPORTED_IDS[0])
             drivers.append(driver)
@@ -142,13 +184,52 @@ async def _run_bringup(walk: E.Walk, drivers: list[MT76x2UDriver]) -> None:
             if isinstance(e.__cause__, E.Divergence):
                 raise e.__cause__
             raise
-    await walk.run_async(go, "bringup")
+    await walk.run_async(bringup, "bringup")
 
-
-def _txinfo_cmd_type(frame: bytes) -> int:
-    if len(frame) < 4:
-        return -1
-    return (struct.unpack_from("<I", frame, 0)[0] >> 20) & 0x7F
+    driver = drivers[0]
+    # mac_work and cal_work run below where the wire shows their first op, not on a timer.
+    driver._mac_work_task.cancel()
+    driver._cal_task.cancel()
+    await asyncio.gather(driver._mac_work_task, driver._cal_task, return_exceptions=True)
+    while True:
+        op = walk.peek_matchable()
+        if op is None:
+            return
+        next_op = walk.ops[op.idx + 1] if op.idx + 1 < len(walk.ops) else None
+        if _is_read(op, MT_CH_BUSY) and _is_read(next_op, MT_TXOP_CTRL_CFG):
+            # mt76_set_channel: mt76_update_survey, then mt76x2_mac_stop's first rmw.
+            channel = _peek_channel(walk.ops, op.idx)
+            if channel is None:
+                return
+            await walk.run_async(
+                lambda dev, ch=channel: _on_device(driver, dev, lambda: driver.set_channel(ch)),
+                "set_channel")
+        elif _is_read(op, MT_CH_BUSY) and _is_read(next_op, MT_TX_AGG_CNT(0)):
+            await walk.run_async(
+                lambda dev: _on_device(driver, dev, lambda: mt76x02_mac_work(driver.transport)),
+                "mt76x02_mac_work")
+        elif (_is_read(op, MT_BBP_CORE_R34)
+              or (_is_mcu_command(op, CMD_CALIBRATION_OP)
+                  and struct.unpack_from("<I", op.data, _TXINFO_LEN)[0] == MCU_CAL_TSSI_COMP)):
+            # mt76x2u_phy_calibrate opens in mt76x2_phy_tssi_compensate on a TSSI card.
+            await walk.run_async(
+                lambda dev: _on_device(driver, dev, driver._mt76x2u_phy_calibrate),
+                "mt76x2u_phy_calibrate")
+        elif _is_read(op, MT_TX_STAT_FIFO_EXT):
+            await walk.run_async(
+                lambda dev: _on_device(driver, dev, driver._mt76u_tx_status_data),
+                "mt76u_tx_status_data")
+        elif op.cls == "bulk" and op.ep in _CAPTURED_OUT_EP[1:]:
+            frame = _tx_frame(op.data)
+            if frame is None:
+                return
+            await walk.run_async(
+                lambda dev: _on_device(driver, dev, lambda: driver.inject_frame(frame)),
+                "inject_frame")
+            # stat_work runs where the wire shows its MT_TX_STAT_FIFO_EXT read.
+            driver._stat_work.cancel()
+        else:
+            return
 
 
 # ---------------------------------------------------------------------------
@@ -187,6 +268,16 @@ def _extract_802_11(wire: bytes, frame_len: int) -> bytes:
     return body[:frame_len]
 
 
+def _tx_frame(wire: bytes) -> bytes | None:
+    """The 802.11 frame a TX bulk-OUT carries, or None if it is too short to hold one."""
+    if len(wire) < _TXINFO_LEN + _TXWI_LEN + 2:
+        return None
+    frame_len = struct.unpack_from("<H", wire, _TXINFO_LEN + 6)[0]
+    if frame_len < 10 or _TXINFO_LEN + _TXWI_LEN + frame_len > len(wire):
+        return None
+    return _extract_802_11(wire, frame_len)
+
+
 def check_tx(data: dict, driver: MT76x2UDriver) -> str:
     """STRICT: rebuild every wire TX frame via the driver's real inject builder
     (tx.assemble_tx_frame + the endpoint tx.select_out_ep picks) and
@@ -207,14 +298,10 @@ def check_tx(data: dict, driver: MT76x2UDriver) -> str:
             continue
         if not (seen_fw and ep in _CAPTURED_OUT_EP):
             continue
-        if len(wire) < _TXINFO_LEN + _TXWI_LEN + 2:
+        frame = _tx_frame(wire)
+        if frame is None:
             continue
-        txwi = wire[_TXINFO_LEN:_TXINFO_LEN + _TXWI_LEN]
-        frame_len = struct.unpack_from("<H", txwi, 6)[0]
-        ack = bool(txwi[4] & 0x01)
-        if frame_len < 10 or _TXINFO_LEN + _TXWI_LEN + frame_len > len(wire):
-            continue
-        frame = _extract_802_11(wire, frame_len)
+        ack = bool(wire[_TXINFO_LEN + 4] & 0x01)
         band_5ghz = (current_channel or 0) >= 36
         txs.append((ep, wire, frame, ack, band_5ghz))
 
@@ -295,7 +382,7 @@ def _run(cap: str | None) -> int:
     walk = E.Walk(capture, waivers=waivers(drivers), continue_responses=True)
     mt_driver.RxDrainer = _IdleRxDrainer
     try:
-        asyncio.run(_run_bringup(walk, drivers))
+        asyncio.run(_drive(walk, drivers))
     except E.Divergence:
         pass
     except Exception as e:  # noqa: BLE001
