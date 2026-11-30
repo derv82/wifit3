@@ -349,6 +349,8 @@ class MT76x2UDriver(Driver):
         if progress_cb:
             progress_cb(0.90, f"Tuning to ch {self.current_channel}")
         async with self._cal_lock, self._tx_lock:   # mt76.mutex, as set_channel
+            self._mac_work_task.cancel()   # cancel_delayed_work_sync(&phy->mac_work) [SRC] mac80211.c:1073
+            await asyncio.wait({self._mac_work_task})
             ch = self.current_channel
             rate_power = read_rate_power(self.eeprom, band_2g=ch < 36)
             power_info = read_power_info(
@@ -424,6 +426,9 @@ class MT76x2UDriver(Driver):
         # mt76.mutex, then tx_worker off and tx_pending drained until the tune ends.
         # [SRC] mac80211.c:1037-1041, :1061
         async with self._cal_lock, self._tx_lock:
+            if self._mac_work_task is not None:   # cancel_delayed_work_sync(&phy->mac_work) [SRC] mac80211.c:1073
+                self._mac_work_task.cancel()
+                await asyncio.wait({self._mac_work_task})
             self._txpower_conf = channel_txpower_conf(rate_power, power_info)
             self.transport.read32(MT_CH_BUSY)   # mt76_update_survey -> mt76x02_update_channel [SRC] mac80211.c:1042
             mac_stop_txrx(self.transport)   # [SRC] mt76x2/usb_main.c:40

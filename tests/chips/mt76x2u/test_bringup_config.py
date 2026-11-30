@@ -1,4 +1,5 @@
-"""mt76x2u_config on the first ieee80211_hw_conf_init, and mt76_update_survey before each tune."""
+"""mt76x2u_config on the first ieee80211_hw_conf_init; mt76_update_survey and the mac_work cancel before each tune."""
+import asyncio
 from unittest.mock import MagicMock
 
 import pytest
@@ -94,3 +95,21 @@ async def test_set_channel_reads_ch_busy_before_mac_stop_txrx(monkeypatch):
     d, ops = _driver(monkeypatch, 0)
     await d.set_channel(36)
     assert ops[:3] == [("rd", MT_CH_BUSY), ("mac_stop_txrx",), ("set_channel_20mhz", 36)]
+
+
+async def test_set_channel_cancels_mac_work_for_good(monkeypatch):
+    d, ops = _driver(monkeypatch, 0)
+    monkeypatch.delattr(d, "_periodic_mac_work")
+
+    async def mt76x02_mac_work(_transport):
+        ops.append(("mac_work",))
+    monkeypatch.setattr(driver_mod, "mt76x02_mac_work", mt76x02_mac_work)
+    monkeypatch.setattr(driver_mod, "MT_MAC_WORK_INTERVAL_S", 0.01)
+    d._mac_work_task = asyncio.create_task(d._periodic_mac_work())   # usb_main.c:18
+    await asyncio.sleep(0.1)
+    await d.set_channel(36)
+    await asyncio.sleep(0.1)
+
+    tune = ops.index(("set_channel_20mhz", 36))
+    assert ("mac_work",) in ops[:tune]
+    assert ("mac_work",) not in ops[tune:]
