@@ -829,8 +829,7 @@ async def mcu_load_cr(mcu: McuChannel, eeprom: bytes, cr_type: int = 2,
     cfg = (1 << 31) | ((nic_conf_0 >> 8) & 0x00FF) | ((nic_conf_1 << 8) & 0xFF00)
     payload = struct.pack("<BBBBI", cr_type, temp_level, channel, 0,
                           cfg & 0xFFFFFFFF)
-    return await mcu.send(CMD_LOAD_CR, payload, wait_resp=True,
-                          resp_timeout_ms=1000)
+    return await mcu.send(CMD_LOAD_CR, payload, wait_resp=True)
 
 
 async def mcu_set_channel(mcu: McuChannel, channel: int, bw: int,
@@ -863,12 +862,9 @@ async def mcu_set_channel(mcu: McuChannel, channel: int, bw: int,
             0,
         )
 
-    if not await mcu.send(CMD_SWITCH_CHANNEL_OP, _pack(0), wait_resp=True,
-                          resp_timeout_ms=1000):
-        return False
+    await mcu.send(CMD_SWITCH_CHANNEL_OP, _pack(0), wait_resp=True)   # return ignored [SRC] mcu.c:36-37
     await asyncio.sleep(0.005)   # kernel usleep_range(5000, 10000)
-    return await mcu.send(CMD_SWITCH_CHANNEL_OP, _pack(0xE0 + bw_index),
-                          wait_resp=True, resp_timeout_ms=1000)
+    return await mcu.send(CMD_SWITCH_CHANNEL_OP, _pack(0xE0 + bw_index), wait_resp=True)
 
 
 async def mcu_init_gain(mcu: McuChannel, channel: int,
@@ -879,5 +875,4 @@ async def mcu_init_gain(mcu: McuChannel, channel: int,
     """
     chan_field = channel | (1 << 31) if force else channel
     payload = struct.pack("<II", chan_field & 0xFFFFFFFF, gain & 0xFFFFFFFF)
-    return await mcu.send(CMD_INIT_GAIN_OP, payload, wait_resp=True,
-                          resp_timeout_ms=1000)
+    return await mcu.send(CMD_INIT_GAIN_OP, payload, wait_resp=True)

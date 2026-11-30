@@ -86,17 +86,12 @@ _MCU_RESP_URB_SIZE = 1024
 
 
 class McuChannel:
-    """Stateful MCU command channel.
-
-    Wraps the transport in a sequence counter + (later) a response-drainer.
-    For M2 we only fire commands that the kernel sends with `wait_resp=False`
-    (FUN_SET_OP + POWER_SAVING_OP), so there is no response-matching loop
-    yet — that lands when M5 / M7 start needing wait-for-ack commands.
-    """
+    """In-band MCU command channel: mt76x02u_mcu_send_msg and its wait_resp."""
 
     def __init__(self, transport: MT76x2UTransport):
         self.transport = transport
         self._seq = 0  # rolled by _next_seq when wait_resp=True
+        self.mutex = asyncio.Lock()   # dev->mcu.mutex
 
     def _next_seq(self) -> int:
         self._seq = (self._seq + 1) & 0xF
@@ -119,65 +114,56 @@ class McuChannel:
         )
         return struct.pack("<I", txinfo) + payload + b"\x00\x00\x00\x00"
 
-    async def send(self, cmd: int, payload: bytes,
-                   wait_resp: bool = False,
-                   resp_timeout_ms: int = 500) -> bool:
-        """Send an in-band MCU command. Returns True on success.
-
-        Currently only `wait_resp=False` is exercised. The wait-for-ack
-        path is wired through but not battle-tested — when M5+ start needing
-        it, verify EVT_CMD_DONE parsing against a fresh pcap.
-        """
-        seq = self._next_seq() if wait_resp else 0
-        frame = self._build_frame(cmd, payload, seq=seq)
-        try:
-            written = await self.transport.async_write_bulk(
-                self.transport.out_ep[MT_EP_OUT_INBAND_CMD], frame, timeout_ms=500,
-            )
-        except Exception as e:
-            if isinstance(e, usb.core.USBError) and is_device_gone(e):
-                raise
-            logger.error("MCU CMD cmd=%d send failed: %s", cmd, e)
-            return False
-        if written != len(frame):
-            logger.error("MCU CMD cmd=%d short write %d/%d",
-                         cmd, written, len(frame))
-            return False
-        logger.trace("MCU CMD cmd=%d seq=%d sent %d bytes", cmd, seq, len(frame))
-
-        if not wait_resp:
-            return True
-
-        # Drain EP 0x85 until we get a frame whose RX_FCE_INFO matches
-        # our seq and EVT_CMD_DONE.
-        deadline = asyncio.get_running_loop().time() + resp_timeout_ms / 1000
-        while True:
-            now = asyncio.get_running_loop().time()
-            if now >= deadline:
-                logger.error("MCU CMD cmd=%d seq=%d response timeout", cmd, seq)
-                return False
-            timeout_ms = max(10, int((deadline - now) * 1000))
+    async def send(self, cmd: int, payload: bytes, wait_resp: bool = False) -> bool:
+        """mt76x02u_mcu_send_msg [SRC] mt76x02_usb_mcu.c:110-125; True where the C returns 0."""
+        async with self.mutex:
+            if self.transport.removed:   # MT76_REMOVED [SRC] mt76x02_usb_mcu.c:77-79
+                return True
+            seq = self._next_seq() if wait_resp else 0
+            frame = self._build_frame(cmd, payload, seq=seq)
             try:
-                data = await self.transport.async_read_bulk(
-                    self.transport.in_ep[MT_EP_IN_CMD_RESP], _MCU_RESP_URB_SIZE, timeout_ms=timeout_ms,
+                written = await self.transport.async_write_bulk(
+                    self.transport.out_ep[MT_EP_OUT_INBAND_CMD], frame, timeout_ms=500,
                 )
             except Exception as e:
-                logger.debug("MCU resp read error (will retry): %s", e)
-                continue
-            if not data or len(data) < 4:
-                continue
-            rxfce = struct.unpack("<I", bytes(data[:4]))[0]
-            got_seq = (rxfce >> _RX_FCE_INFO_CMD_SEQ_SHIFT) & _RX_FCE_INFO_CMD_SEQ_MASK
-            got_evt = (rxfce >> _RX_FCE_INFO_EVT_TYPE_SHIFT) & _RX_FCE_INFO_EVT_TYPE_MASK
-            if got_seq != seq:
-                logger.debug("MCU resp seq mismatch: got=%d want=%d (ignored)",
-                             got_seq, seq)
-                continue
-            if got_evt != _EVT_CMD_DONE:
-                logger.error("MCU CMD cmd=%d got evt=%d (not EVT_CMD_DONE)",
-                             cmd, got_evt)
+                if isinstance(e, usb.core.USBError) and is_device_gone(e):
+                    raise
+                logger.error("MCU CMD cmd=%d send failed: %s", cmd, e)
                 return False
-            return True
+            if written != len(frame):
+                logger.error("MCU CMD cmd=%d short write %d/%d",
+                             cmd, written, len(frame))
+                return False
+            logger.trace("MCU CMD cmd=%d seq=%d sent %d bytes", cmd, seq, len(frame))
+
+            if not wait_resp:
+                return True
+
+            # mt76x02u_mcu_wait_resp [SRC] mt76x02_usb_mcu.c:37-67
+            ret: usb.core.USBError | None = None
+            for _ in range(5):
+                try:
+                    data = await self.transport.async_read_bulk(
+                        self.transport.in_ep[MT_EP_IN_CMD_RESP], _MCU_RESP_URB_SIZE, timeout_ms=300,
+                    )
+                except usb.core.USBTimeoutError as e:
+                    ret = e
+                    continue
+                except usb.core.USBError as e:
+                    if is_device_gone(e):
+                        raise
+                    ret = e
+                    break
+                ret = None
+                if len(data) >= 4:
+                    rxfce = struct.unpack_from("<I", data)[0]
+                    got_seq = (rxfce >> _RX_FCE_INFO_CMD_SEQ_SHIFT) & _RX_FCE_INFO_CMD_SEQ_MASK
+                    got_evt = (rxfce >> _RX_FCE_INFO_EVT_TYPE_SHIFT) & _RX_FCE_INFO_EVT_TYPE_MASK
+                    if got_seq == seq and got_evt == _EVT_CMD_DONE:
+                        return True
+                    logger.error("MCU resp evt:%x seq:%x-%x", got_evt, seq, got_seq)
+            logger.error("MCU CMD cmd=%d wait_resp failed with %s", cmd, ret)
+            return ret is None
 
 
 # ---------------------------------------------------------------------------
@@ -203,22 +189,19 @@ async def mcu_init(mcu: McuChannel) -> bool:
     return await set_radio_state(mcu, on=True)
 
 
-async def mcu_calibrate(mcu: McuChannel, cal_id: int, value: int = 0,
-                        timeout_ms: int = 1000) -> bool:
+async def mcu_calibrate(mcu: McuChannel, cal_id: int, value: int = 0) -> bool:
     """[SRC] mt76x02_mcu.c:117 (mt76x02_mcu_calibrate).
 
     Payload: `{ __le32 id; __le32 value; }` — 8 bytes total. CMD_CALIBRATION_OP
     waits for response (wait_resp=true in the kernel).
     """
     payload = struct.pack("<II", cal_id & 0xFFFFFFFF, value & 0xFFFFFFFF)
-    return await mcu.send(CMD_CALIBRATION_OP, payload, wait_resp=True,
-                          resp_timeout_ms=timeout_ms)
+    return await mcu.send(CMD_CALIBRATION_OP, payload, wait_resp=True)
 
 
 async def mcu_tssi_comp(mcu: McuChannel, pa_mode: int, cal_mode: int,
                         slope0: int, slope1: int,
-                        offset0: int, offset1: int,
-                        timeout_ms: int = 1000) -> bool:
+                        offset0: int, offset1: int) -> bool:
     """`mt76x2_mcu_tssi_comp` — [SRC] mt76x2/mcu.c:94-108.
 
     Payload: `{ __le32 id; struct mt76x2_tssi_comp data; }` — id is the
@@ -237,5 +220,4 @@ async def mcu_tssi_comp(mcu: McuChannel, pa_mode: int, cal_mode: int,
         offset0 & 0xFF,
         offset1 & 0xFF,
     )
-    return await mcu.send(CMD_CALIBRATION_OP, payload, wait_resp=True,
-                          resp_timeout_ms=timeout_ms)
+    return await mcu.send(CMD_CALIBRATION_OP, payload, wait_resp=True)

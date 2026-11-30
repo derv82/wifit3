@@ -325,13 +325,14 @@ def test_set_gain_val_on_non_radar_channel_skips_dfs_adjust_agc():
 class FakeMcu:
     """Records send() calls; transport serves EEPROM reads."""
 
-    def __init__(self, reads: dict[int, int] | None = None):
+    def __init__(self, reads: dict[int, int] | None = None, results: list[bool] | None = None):
         self.transport = FakeTransport(reads)
         self.sends: list[tuple[int, bytes]] = []
+        self.results = results or []
 
-    async def send(self, cmd, payload, wait_resp=False, resp_timeout_ms=0):
+    async def send(self, cmd, payload, wait_resp=False):
         self.sends.append((cmd, bytes(payload)))
-        return True
+        return self.results.pop(0) if self.results else True
 
 
 async def test_mcu_load_cr_sends_8_bytes_with_cfg_dword():
@@ -376,3 +377,12 @@ async def test_mcu_set_channel_ext_chan_includes_bw_index():
     await phy.mcu_set_channel(mcu, channel=36, bw=1, bw_index=2,
                               scan=False, chainmask=0x0202)
     assert mcu.sends[1][1][6] == 0xE0 + 2
+
+
+async def test_mcu_set_channel_sends_the_second_switch_when_the_first_fails():
+    """mcu.c:36-37 ignores the first send's return."""
+    mcu = FakeMcu(results=[False, True])
+    ok = await phy.mcu_set_channel(mcu, channel=6, bw=0, bw_index=0,
+                                   scan=False, chainmask=0x0202)
+    assert ok
+    assert [payload[6] for _, payload in mcu.sends] == [0x00, 0xE0]

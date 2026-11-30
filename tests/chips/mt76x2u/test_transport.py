@@ -59,6 +59,55 @@ async def test_an_unplug_during_an_mcu_command_raises_instead_of_failing_the_tun
     assert is_device_gone(excinfo.value)
 
 
+def _mcu_transport(responses) -> tuple[MagicMock, MT76x2UTransport]:
+    dev = MagicMock()
+    dev.write.side_effect = lambda ep, data, timeout: len(data)
+    dev.read.side_effect = responses
+    transport = MT76x2UTransport(dev)
+    transport.in_ep = [0x84, 0x85]
+    transport.out_ep = [0x08, 0x04, 0x05, 0x06, 0x07, 0x09]
+    return dev, transport
+
+
+def _rxfce(seq: int, evt: int) -> bytes:
+    return ((evt << 20) | (seq << 16)).to_bytes(4, "little") + bytes(4)
+
+
+async def test_mcu_wait_resp_returns_success_after_five_non_matching_reads():
+    # mt76x02_usb_mcu.c:44-66: ret is 0 after the last successful read
+    dev, transport = _mcu_transport([_rxfce(seq=2, evt=0)] * 5)
+    assert await McuChannel(transport).send(1, bytes(4), wait_resp=True)
+    assert dev.read.call_count == 5
+
+
+async def test_mcu_wait_resp_fails_after_five_timeouts():
+    timeout = usb.core.USBTimeoutError("timeout", errno=errno.ETIMEDOUT)
+    dev, transport = _mcu_transport([timeout] * 5)
+    assert not await McuChannel(transport).send(1, bytes(4), wait_resp=True)
+    assert dev.read.call_count == 5
+    assert all(c.kwargs["timeout"] == 300 for c in dev.read.call_args_list)
+
+
+async def test_mcu_wait_resp_aborts_on_a_non_timeout_error():
+    dev, transport = _mcu_transport([usb.core.USBError("pipe", errno=errno.EPIPE), _rxfce(seq=1, evt=0)])
+    assert not await McuChannel(transport).send(1, bytes(4), wait_resp=True)
+    assert dev.read.call_count == 1
+
+
+async def test_mcu_wait_resp_keeps_reading_past_a_matching_seq_with_another_evt():
+    dev, transport = _mcu_transport([_rxfce(seq=1, evt=1), _rxfce(seq=1, evt=0)])
+    assert await McuChannel(transport).send(1, bytes(4), wait_resp=True)
+    assert dev.read.call_count == 2
+
+
+async def test_mcu_send_on_a_removed_device_skips_the_send_and_succeeds():
+    dev, transport = _mcu_transport([])
+    transport.removed = True
+    assert await McuChannel(transport).send(1, bytes(4), wait_resp=True)
+    dev.write.assert_not_called()
+    dev.read.assert_not_called()
+
+
 def _endpoint(address: int, attributes: int = 0x02) -> MagicMock:
     return MagicMock(bEndpointAddress=address, bmAttributes=attributes)
 
