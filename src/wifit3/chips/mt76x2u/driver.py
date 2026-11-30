@@ -583,9 +583,11 @@ class MT76x2UDriver(Driver):
                                                          asic_rev=self.asic_rev,
                                                          chainmask=self.chainmask))
             try:
-                await asyncio.shield(send)
+                await asyncio.wait({send})
+                send.result()
             except asyncio.CancelledError:
                 await asyncio.wait({send})   # no release under a live URB [SRC] usb.c:1000
+                send.exception()   # retrieved: a failed write after cancel is dropped
                 raise
             finally:
                 # mt76u_complete_tx -> mt76u_status_worker queues stat_work. [SRC] usb.c:791-793, :830
@@ -599,10 +601,12 @@ class MT76x2UDriver(Driver):
             while True:
                 tx_status_pass = loop.run_in_executor(None, mt76u_tx_status_data_pass, self.transport)
                 try:
-                    count = await asyncio.shield(tx_status_pass)
+                    await asyncio.wait({tx_status_pass})
                 except asyncio.CancelledError:
                     await asyncio.wait({tx_status_pass})   # cancel_work_sync waits for it [SRC] usb.c:1038
+                    tx_status_pass.exception()   # retrieved: a failed pass after cancel is dropped
                     raise
+                count = tx_status_pass.result()
                 if not count:
                     return
         except Exception as e:

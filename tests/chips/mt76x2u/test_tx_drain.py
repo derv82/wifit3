@@ -1,8 +1,12 @@
 """mt76x2u TX against a channel switch and close, and the TX status drain: mac80211.c:1037-1041,
 usb_main.c:30 -> usb.c:1000, usb.c:791-819."""
 import asyncio
+import errno
+import gc
 import threading
 from unittest.mock import MagicMock
+
+import usb.core
 
 import wifit3.chips.mt76x2u.driver as driver_mod
 from wifit3.chips.mt76x2u.constants import MT_TX_STAT_FIFO, MT_TX_STAT_FIFO_EXT, MT_TX_STAT_FIFO_VALID
@@ -125,6 +129,35 @@ async def test_close_after_a_cancelled_inject_waits_for_the_write(monkeypatch):
     assert events == ["tx start", "tx end", "release", "dispose"]
 
 
+async def test_a_cancelled_inject_whose_write_fails_leaves_no_unretrieved_exception(monkeypatch):
+    loop = asyncio.get_running_loop()
+    exception_contexts = []
+    loop.set_exception_handler(lambda _loop, context: exception_contexts.append(context))
+    tx_started = asyncio.Event()
+    tx_release = asyncio.Event()
+
+    async def failing_tx(*_a, **_kw):
+        tx_started.set()
+        await tx_release.wait()
+        raise usb.core.USBError("device removed", errno=errno.ENODEV)
+
+    monkeypatch.setattr(driver_mod, "tx_inject_frame", failing_tx)
+    d = MT76x2UDriver(MagicMock(), MagicMock())
+    d.transport.read32 = lambda _reg: 0   # MT_TX_STAT_FIFO empty
+    tx = asyncio.create_task(d.inject_frame(_DEAUTH))
+    await tx_started.wait()
+    tx.cancel()
+    await _yield_to_tasks()
+    tx_release.set()
+    await asyncio.wait({tx})
+    await d._stat_work
+    gc.collect()
+    await _yield_to_tasks()
+    loop.set_exception_handler(None)
+    assert tx.cancelled()
+    assert exception_contexts == []
+
+
 async def _sent(*_a, **_kw):
     pass
 
@@ -228,3 +261,34 @@ async def test_close_waits_for_a_stat_work_pass_running_in_its_thread(monkeypatc
         pass_release.set()
     await closing
     assert events == ["pass end", "release"]
+
+
+async def test_a_cancelled_stat_work_whose_pass_fails_leaves_no_unretrieved_exception(monkeypatch):
+    loop = asyncio.get_running_loop()
+    exception_contexts = []
+    loop.set_exception_handler(lambda _loop, context: exception_contexts.append(context))
+    pass_started = threading.Event()
+    pass_release = threading.Event()
+
+    def read32(reg):
+        if reg == MT_TX_STAT_FIFO:
+            pass_started.set()
+            pass_release.wait()
+            raise usb.core.USBError("device removed", errno=errno.ENODEV)
+        return 0
+
+    monkeypatch.setattr(driver_mod, "tx_inject_frame", _sent)
+    d = MT76x2UDriver(MagicMock(), MagicMock())
+    d.transport.read32 = read32
+    await d.inject_frame(_DEAUTH)
+    stat_work = d._stat_work
+    await loop.run_in_executor(None, pass_started.wait)
+    stat_work.cancel()
+    await _yield_to_tasks()
+    pass_release.set()
+    await asyncio.wait({stat_work})
+    gc.collect()
+    await _yield_to_tasks()
+    loop.set_exception_handler(None)
+    assert stat_work.cancelled()
+    assert exception_contexts == []
