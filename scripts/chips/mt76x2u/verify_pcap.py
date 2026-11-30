@@ -26,6 +26,7 @@ import mt76usb_pcap_replay as rp
 from wifit3.chips.mt76x2u import SUPPORTED_IDS
 from wifit3.chips.mt76x2u import driver as mt_driver
 from wifit3.chips.mt76x2u import tx as mt_tx
+from wifit3.chips.mt76x2u.constants import MT_RX_FILTR_CFG, MT_RX_FILTR_CFG_ACK
 from wifit3.chips.mt76x2u.driver import MT76x2UDriver
 from wifit3.errors import BringUpError
 
@@ -51,6 +52,20 @@ def waivers() -> E.WaiverSet:
             "standard-type control requests usbcore issues while enumerating; mt76x2u sends "
             "only vendor and class requests (usb.c __mt76u_vendor_request, usb_mcu.c).",
             match=lambda op: op.cls == "ctrl" and op.reqtype == "standard",
+        ),
+        E.Waiver(
+            "RX filter: ACK bit kept set",
+            "mt76x02_configure_filter (mt76x02_util.c:204) clears MT_RX_FILTR_CFG_ACK under "
+            "FIF_CONTROL; wifit3 keeps it set so ACKs stay out of RX until _enable_rx_acks.",
+            sub=lambda port, op: (
+                not port.is_bulk and not port.is_in
+                and port.addr == MT_RX_FILTR_CFG and len(port.payload) == 4
+                and op.cls == "ctrl" and not op.is_in and op.breq == port.breq
+                and op.addr == MT_RX_FILTR_CFG and len(op.data) == 4
+                and int.from_bytes(op.data, "little") & MT_RX_FILTR_CFG_ACK == 0
+                and int.from_bytes(port.payload, "little")
+                == int.from_bytes(op.data, "little") | MT_RX_FILTR_CFG_ACK
+            ),
         ),
     )
 
