@@ -15,6 +15,7 @@ import sys
 import time
 from collections import Counter
 from pathlib import Path
+from unittest.mock import Mock
 
 REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO / "src"))
@@ -28,6 +29,8 @@ from wifit3.chips.mt76x2u import driver as mt_driver
 from wifit3.chips.mt76x2u import tx as mt_tx
 from wifit3.chips.mt76x2u.constants import MT_RX_FILTR_CFG, MT_RX_FILTR_CFG_ACK
 from wifit3.chips.mt76x2u.driver import MT76x2UDriver
+from wifit3.chips.mt76x2u.eeprom import read_power_info, read_rate_power
+from wifit3.chips.mt76x2u.phy import phy_set_txpower
 from wifit3.errors import BringUpError
 
 DEFAULT_CAP = "driver_captures/captures_mt76x2u_5g-injection/capture-1.pcap"
@@ -41,11 +44,48 @@ _CAPTURED_IN_EP = [0x84, 0x85]
 _CAPTURED_OUT_EP = [0x08, 0x04, 0x05, 0x06, 0x07, 0x09]
 # The captured card's SuperSpeed ep0: bMaxPacketSize0 = 9, so usb->data_len = 512 (usb.c:1083).
 _CAPTURED_DATA_LEN = 1 << 9
+# chan->max_reg_power (dBm) the capture machine's regdomain gave the 2.4 GHz channels.
+_CAPTURED_MAX_REG_POWER_2G = 20
 _FC_NAME = {0xc0: "deauth", 0xa0: "disassoc", 0xb0: "auth", 0x40: "probe_req",
             0x50: "probe_resp", 0x48: "null", 0x88: "qos_null", 0x80: "beacon"}
 
 
-def waivers() -> E.WaiverSet:
+def _txpower_writes(driver: MT76x2UDriver, txpower_conf: int) -> list[tuple[int, int, int]]:
+    """(addr, mask, masked value) of each register write phy_set_txpower makes on the driver's channel."""
+    ch = driver.current_channel
+    transport = Mock()
+    phy_set_txpower(
+        transport,
+        rate_power=read_rate_power(driver.eeprom, band_2g=ch < 36),
+        power_info=read_power_info(driver.eeprom, ch, band_2g=ch < 36, tssi_enabled=driver._tssi_enabled),
+        txpower_conf=txpower_conf,
+    )
+    rmws = [(c.args[0], c.args[1], c.args[2] & c.args[1]) for c in transport.rmw32.call_args_list]
+    writes = [(c.args[0], 0xFFFFFFFF, c.args[1] & 0xFFFFFFFF) for c in transport.write32.call_args_list]
+    return rmws + writes
+
+
+def _txpower_regulatory_substituted(driver: MT76x2UDriver, port: E.PortCall, op: E.Op) -> bool:
+    if port.is_bulk or port.is_in or len(port.payload) != 4:
+        return False
+    if op.cls != "ctrl" or op.is_in or op.breq != port.breq or op.addr != port.addr or len(op.data) != 4:
+        return False
+    if driver.current_channel >= 36:
+        return False
+    port_conf = driver._txpower_conf
+    regulatory_conf = min(_CAPTURED_MAX_REG_POWER_2G * 2 - 6, port_conf)
+    port_val = int.from_bytes(port.payload, "little")
+    wire_val = int.from_bytes(op.data, "little")
+    port_writes = _txpower_writes(driver, port_conf)
+    regulatory_writes = _txpower_writes(driver, regulatory_conf)
+    for (addr, mask, port_field), (_, _, regulatory_field) in zip(port_writes, regulatory_writes):
+        if (addr == port.addr and port_val & mask == port_field and wire_val & mask == regulatory_field
+                and port_val & ~mask == wire_val & ~mask):
+            return True
+    return False
+
+
+def waivers(drivers: list[MT76x2UDriver]) -> E.WaiverSet:
     return E.WaiverSet(
         E.Waiver(
             "USB enumeration",
@@ -66,6 +106,12 @@ def waivers() -> E.WaiverSet:
                 and int.from_bytes(port.payload, "little")
                 == int.from_bytes(op.data, "little") | MT_RX_FILTR_CFG_ACK
             ),
+        ),
+        E.Waiver(
+            "TX power: EEPROM cap, no regulatory limit",
+            "mt76x2_init_txpower (mt76x2/init.c:200) caps chan->max_power at the regdomain's "
+            "max_reg_power; wifit3 has no regdomain, so phy.channel_txpower_conf uses only the EEPROM cap.",
+            sub=lambda port, op: _txpower_regulatory_substituted(drivers[0], port, op),
         ),
     )
 
@@ -245,9 +291,9 @@ def _run(cap: str | None) -> int:
         print(f"FAIL: no vendor-control device found in {path}")
         return 1
     capture = E.extract(E.drop_rx_stream(pkts), dev)
-    walk = E.Walk(capture, waivers=waivers(), continue_responses=True)
-    mt_driver.RxDrainer = _IdleRxDrainer
     drivers: list[MT76x2UDriver] = []
+    walk = E.Walk(capture, waivers=waivers(drivers), continue_responses=True)
+    mt_driver.RxDrainer = _IdleRxDrainer
     try:
         asyncio.run(_run_bringup(walk, drivers))
     except E.Divergence:
