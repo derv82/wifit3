@@ -20,6 +20,7 @@ import usb.util
 from wifit3.chips.driver import DeviceID, Driver, FakeMacSupport, ProgressCallback
 from wifit3.errors import BringUpError, SetChannelError
 from wifit3.dot11.chan import is_dfs_channel
+from wifit3.dot11.mac import mac_to_str
 from wifit3.dot11.parser import WlanFrameParser
 
 from .chan import mt76x2u_phy_channel_calibrate, set_channel_20mhz
@@ -198,7 +199,8 @@ class MT76x2UDriver(Driver):
             progress_cb(0.75, "MAC reset + initvals + setaddr")
         if not await mac_reset(self.transport, self.eeprom, is_mt7612=self.is_mt7612):
             raise BringUpError("mac-reset", "mac_reset failed")
-        mac_setaddr(self.transport, bytes(int(b, 16) for b in self.mac_address.split(":")))
+        macaddr = mac_setaddr(self.transport, bytes(int(b, 16) for b in self.mac_address.split(":")))
+        self.mac_address = mac_to_str(macaddr)
         self.rxfilter = self.transport.read32(MT_RX_FILTR_CFG)
         if not await wait_for_txrx_idle(self.transport):
             raise BringUpError("mac-reset", "TX/RX not idle after setaddr")
@@ -588,8 +590,8 @@ class MT76x2UDriver(Driver):
         (mac_setaddr bakes in U2ME_MASK=0xff). RX stays promiscuous; reversed by
         exit_active_monitor."""
         async with self._cal_lock:
-            mac_setaddr(self.transport, bytes(mac))
-        return bytes(mac)
+            macaddr = mac_setaddr(self.transport, bytes(mac))
+        return macaddr
 
     async def exit_active_monitor(self) -> None:
         """Restore the card's real MAC (autoresponder back to ACKing only it)."""

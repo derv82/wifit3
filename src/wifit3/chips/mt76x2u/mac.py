@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import struct
 import time
 
@@ -439,8 +440,22 @@ def mac_set_bssid(transport: MT76x2UTransport, idx: int, addr: bytes) -> None:
     transport.rmw32(base + 4, MT_MAC_APC_BSSID_H_ADDR_MASK, hi)
 
 
-def mac_setaddr(transport: MT76x2UTransport, mac_bytes: bytes) -> None:
-    """`mt76x02_mac_setaddr` — [SRC] mt76x02_mac.c:727-758.
+def is_valid_ether_addr(addr: bytes) -> bool:
+    """[SRC] include/linux/etherdevice.h: not multicast and not all-zero."""
+    return not (addr[0] & 0x01) and any(addr)
+
+
+def eth_random_addr() -> bytes:
+    """[SRC] include/linux/etherdevice.h: random, multicast bit cleared, locally-administered bit set."""
+    addr = bytearray(os.urandom(6))
+    addr[0] &= 0xFE
+    addr[0] |= 0x02
+    return bytes(addr)
+
+
+def mac_setaddr(transport: MT76x2UTransport, mac_bytes: bytes) -> bytes:
+    """`mt76x02_mac_setaddr` — [SRC] mt76x02_mac.c:727-758. Returns the address
+    written (dev->mphy.macaddr): `mac_bytes`, or a random one when it is not valid.
 
     Kernel port. Writes ADDR_DW0/DW1 (with U2ME_MASK=0xff in
     DW1's high byte), BSSID_DW0/DW1 (with MBSS_MODE=3 + MBSS_LOCAL_BIT
@@ -451,8 +466,12 @@ def mac_setaddr(transport: MT76x2UTransport, mac_bytes: bytes) -> None:
     """
     if len(mac_bytes) != 6:
         raise ValueError(f"MAC must be 6 bytes, got {len(mac_bytes)}")
-    dw0 = struct.unpack("<I", mac_bytes[:4])[0]
-    dw1_mac = struct.unpack("<H", mac_bytes[4:6])[0]
+    macaddr = bytes(mac_bytes)
+    if not is_valid_ether_addr(macaddr):
+        macaddr = eth_random_addr()
+        logger.info("Invalid MAC address, using random address %s", macaddr.hex(":"))
+    dw0 = struct.unpack("<I", macaddr[:4])[0]
+    dw1_mac = struct.unpack("<H", macaddr[4:6])[0]
 
     # MAC_ADDR: low DW + high DW with U2ME_MASK=0xff in bits 23:16.
     transport.write32(MT_MAC_ADDR_DW0, dw0)
@@ -485,6 +504,7 @@ def mac_setaddr(transport: MT76x2UTransport, mac_bytes: bytes) -> None:
     null_addr = b"\x00" * 6
     for i in range(16):
         mac_set_bssid(transport, i, null_addr)
+    return macaddr
 
 
 async def wait_for_txrx_idle(transport: MT76x2UTransport,

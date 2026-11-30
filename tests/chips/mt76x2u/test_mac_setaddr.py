@@ -2,10 +2,14 @@
 
 Kernel reference: mt76x02_mac.c:727-758 (setaddr) and 1232-1238 (set_bssid).
 """
+from unittest.mock import MagicMock
+
 import pytest
 
+import wifit3.chips.mt76x2u.driver as driver_mod
 from wifit3.chips.mt76x2u import constants as C
 from wifit3.chips.mt76x2u import mac
+from wifit3.chips.mt76x2u.driver import MT76x2UDriver
 
 
 class FakeTransport:
@@ -154,3 +158,51 @@ def test_mac_setaddr_rejects_wrong_length():
     t = FakeTransport()
     with pytest.raises(ValueError):
         mac.mac_setaddr(t, b"\x00" * 5)
+
+
+# ---------------------------------------------------------------------------
+# mac_setaddr address selection, through _init_hardware
+# ---------------------------------------------------------------------------
+
+async def _init_hardware_with_eeprom_mac(monkeypatch, eeprom_mac: str) -> tuple[MT76x2UDriver, FakeTransport]:
+    async def ok(*_a, **_kw):
+        return True
+
+    for name in ("reset_wlan", "power_on", "init_dma", "wcid_table_clear", "shared_key_table_clear",
+                 "init_beacon_config", "phy_set_rxpath", "phy_set_txdac"):
+        monkeypatch.setattr(driver_mod, name, lambda *_a, **_kw: None)
+    for name in ("wait_for_mac", "upload_firmware", "wait_for_wpdma_idle", "mcu_init", "mac_reset",
+                 "wait_for_txrx_idle", "mcu_load_cr", "mac_stop"):
+        monkeypatch.setattr(driver_mod, name, ok)
+    d = MT76x2UDriver(MagicMock(), MagicMock())
+    t = FakeTransport()
+    d.transport = t
+    d.mac_address = eeprom_mac
+    await d._init_hardware()
+    return d, t
+
+
+def _written_addr(t: FakeTransport) -> bytes:
+    return (t.regs[C.MT_MAC_ADDR_DW0].to_bytes(4, "little")
+            + (t.regs[C.MT_MAC_ADDR_DW1] & 0xFFFF).to_bytes(2, "little"))
+
+
+@pytest.mark.parametrize("eeprom_mac", [
+    "00:00:00:00:00:00",
+    "ff:ff:ff:ff:ff:ff",
+    "01:00:5e:00:00:01",
+])
+async def test_invalid_eeprom_mac_is_replaced_by_random_unicast_local_address(monkeypatch, eeprom_mac):
+    """mt76x02_mac.c:734-735: !is_valid_ether_addr -> eth_random_addr into dev->mphy.macaddr."""
+    d, t = await _init_hardware_with_eeprom_mac(monkeypatch, eeprom_mac)
+    reported = bytes.fromhex(d.mac_address.replace(":", ""))
+    assert d.mac_address != eeprom_mac
+    assert reported[0] & 0x01 == 0
+    assert reported[0] & 0x02 == 0x02
+    assert _written_addr(t) == reported
+
+
+async def test_valid_eeprom_mac_is_reported_and_written_unchanged(monkeypatch):
+    d, t = await _init_hardware_with_eeprom_mac(monkeypatch, "00:11:22:33:44:ff")
+    assert d.mac_address == "00:11:22:33:44:ff"
+    assert _written_addr(t) == SAMPLE_MAC
