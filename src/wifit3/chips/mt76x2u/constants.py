@@ -536,13 +536,9 @@ MT_EP_OUT_AC_VO = 4
 MT_EP_OUT_HCCA = 5
 MT_EP_OUT_MAX = 6
 
-# ---------------------------------------------------------------------------
-# Firmware blob sizes (verified by extract_mt7662_fw.py from capture-1).
-# These are body sizes — no header was on the wire.
-# ---------------------------------------------------------------------------
-ROM_PATCH_BODY_SIZE = 26320
-ILM_SIZE            = 64448
-DLM_SIZE            = 17428
+# [SRC] mt76x2/mt76x2.h:19-20
+MT7662_FIRMWARE  = "mt7662.bin"
+MT7662_ROM_PATCH = "mt7662_rom_patch.bin"
 
 # Firmware upload offsets in chip SRAM.
 # [SRC] driver_sources/mt76-source-v6.18/mt76x2/usb_mcu.c:17

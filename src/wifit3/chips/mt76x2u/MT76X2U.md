@@ -107,8 +107,8 @@ everything wifit3 acts on (beacons, auth/assoc, EAPOL, WEP IVs, all legacy-rate 
 Two-stage firmware lives in `firmware.py`: a ROM patch (`mt7662_rom_patch.bin` → `0x00090000`) then
 main FW split into ILM (`0x00080000`) and DLM (`0x00110000`, or `0x00110800` on rev ≥ E3 — this card
 is E4). Chunks upload over the bulk-OUT MCU path on EP 0x08, with the dst address split across two
-no-payload control transfers per `mt76u_single_wr`. We ship header-stripped bodies (the
-linux-firmware headers never appear on the wire) and skip the header-read step.
+no-payload control transfers per `mt76u_single_wr`. We ship the linux-firmware `mt7662.bin` and
+`mt7662_rom_patch.bin` unmodified and parse their headers as `mt76x2/usb_mcu.c` does.
 
 Register access is one vendor control transfer each, with two virtual-bus marker bits at the top of
 the address selecting bRequest: none → MULTI_READ/WRITE (MAC/BB/RF), `BIT(30)` → CFG bus, `BIT(31)`
@@ -124,7 +124,7 @@ cross-reference.
 
 ## Scripts
 
-- `extract_mt7662_fw.py` — splits the bulk-OUT FW chunks out of the cold-boot pcap into `assets/`.
+- `extract_mt7662_fw.py` — splits the bulk-OUT FW chunks out of the cold-boot pcap (ILM, DLM, rom-patch body).
 - `scripts/rx/soak.py` — multi-channel RX soak / longrun stress (used for the 30-min dual-band run).
 - `verify_pcap.py` — offline cold-boot byte gate against `captures_mt76x2u/capture-1.pcap`.
 

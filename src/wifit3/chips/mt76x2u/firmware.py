@@ -25,10 +25,13 @@ import struct
 import time
 from pathlib import Path
 
+import usb.util
+
 from .constants import (
-    DLM_SIZE,
+    MT7662_FIRMWARE,
+    MT7662_ROM_PATCH,
+    MT_CMD_HDR_LEN,
     MT_EP_OUT_INBAND_CMD,
-    ILM_SIZE,
     MCU_FW_URB_MAX_PAYLOAD,
     MCU_ROM_PATCH_MAX_PAYLOAD,
     MT76U_MCU_DLM_OFFSET,
@@ -51,8 +54,8 @@ from .constants import (
     MT_USB_DMA_CFG_RX_BULK_EN,
     MT_USB_DMA_CFG_TX_BULK_EN,
     MT_USB_U3DMA_CFG,
+    MT_VEND_DEV_MODE,
     MT_VEND_TYPE_CFG,
-    ROM_PATCH_BODY_SIZE,
 )
 from .transport import MT76x2UTransport
 
@@ -69,6 +72,10 @@ _POLL_TICK_MS = 10
 
 _ASSETS = Path(__file__).parent / "assets"
 
+# struct mt76x02_fw_header / mt76x02_patch_header [SRC] mt76x02_mcu.h:71-86
+mt76x02_fw_header = struct.Struct("<IIHH4s16s")
+mt76x02_patch_header = struct.Struct("<16s4s4s4s2s")
+
 
 # ---------------------------------------------------------------------------
 # Helpers.
@@ -82,10 +89,14 @@ def _fw_info_header(chunk_len: int) -> int:
     )
 
 
-def _build_fw_chunk_frame(chunk: bytes) -> bytes:
-    """Wrap a FW chunk for the bulk-OUT path: [info][chunk][4B zero pad]."""
+def _build_fw_chunk_frame(buf: bytearray, chunk: bytes) -> bytes:
+    """Fill buf as __mt76x02u_mcu_fw_send_data; return its first 4 + roundup(len, 4) + 4 bytes."""
     info = _fw_info_header(len(chunk))
-    return struct.pack("<I", info) + chunk + b"\x00\x00\x00\x00"
+    buf[0:4] = struct.pack("<I", info)
+    buf[4:4 + len(chunk)] = chunk
+    buf[4 + len(chunk):8 + len(chunk)] = bytes(4)
+    data_len = MT_CMD_HDR_LEN + ((len(chunk) + 3) & ~3) + 4
+    return bytes(buf[:data_len])
 
 
 async def _poll_reg32_msec(transport: MT76x2UTransport, addr: int,
@@ -133,12 +144,9 @@ def _program_fce(transport: MT76x2UTransport) -> None:
 
 
 def _fw_reset(transport: MT76x2UTransport) -> None:
-    """Vendor reset (mt76x02u_mcu_fw_reset).
-
-    bmRequestType=0x40 (vendor OUT), bRequest=0x01, wValue=0x01, no payload.
-    [SRC] mt76x02_usb_mcu.c:207
-    """
-    transport.vendor_dev_mode(0x0001)
+    """mt76x02u_mcu_fw_reset [SRC] mt76x02_usb_mcu.c:207-212; the return is ignored."""
+    transport.mt76u_vendor_request(MT_VEND_DEV_MODE, usb.util.CTRL_OUT | usb.util.CTRL_TYPE_VENDOR,
+                                   0x1, 0, b"")
 
 
 async def _send_fw_chunks(
@@ -146,18 +154,9 @@ async def _send_fw_chunks(
     dst_base: int, max_payload: int,
     label: str,
 ) -> bool:
-    """Send a FW body in chunks of up to `max_payload-8` data bytes each.
-
-    Mirrors `mt76x02u_mcu_fw_send_data` from kernel C:
-      - max_len = max_payload - 8
-      - For each chunk:
-          single_wr(MT_FCE_DMA_ADDR, dst_base + offset)
-          single_wr(MT_FCE_DMA_LEN,  (len << 16))
-          bulk-OUT([info | chunk | 4B zero pad])
-          read MT_TX_CPU_FROM_FCE_CPU_DESC_IDX, increment, write back
-          sleep 5-10 ms
-    """
+    """mt76x02u_mcu_fw_send_data + __mt76x02u_mcu_fw_send_data [SRC] mt76x02_usb_mcu.c:215-277."""
     max_len = max_payload - 8
+    buf = bytearray(max_payload)
     total = len(body)
     pos = 0
     chunk_idx = 0
@@ -166,14 +165,10 @@ async def _send_fw_chunks(
         chunk = body[pos:pos + clen]
         dst = dst_base + pos
 
+        frame = _build_fw_chunk_frame(buf, chunk)
         transport.single_wr_fce(MT_FCE_DMA_ADDR, dst)
-        # Kernel rounds len up to 4. Our pcap-derived chunk sizes are
-        # already 4-byte aligned (verified: 2040, 14584, and section
-        # remainders 1840 / 5152 / 2844). Apply roundup defensively.
         rounded = (clen + 3) & ~3
         transport.single_wr_fce(MT_FCE_DMA_LEN, rounded << 16)
-
-        frame = _build_fw_chunk_frame(chunk)
         try:
             written = await transport.async_write_bulk(transport.out_ep[MT_EP_OUT_INBAND_CMD], frame,
                                                        timeout_ms=1000)
@@ -219,46 +214,28 @@ _RESET_WMT_PAYLOAD = bytes([
 
 
 def _enable_patch(transport: MT76x2UTransport) -> None:
-    """[SRC] mt76x2/usb_mcu.c:28 — vendor request, class type (0x20|OUT)."""
-    transport.dev.ctrl_transfer(
-        bmRequestType=0x20,           # USB_DIR_OUT | USB_TYPE_CLASS
-        bRequest=0x01,                # MT_VEND_DEV_MODE
-        wValue=0x0012,
-        wIndex=0,
-        data_or_wLength=_ENABLE_PATCH_PAYLOAD,
-        timeout=transport.timeout_ms,
-    )
+    """mt76x2u_mcu_enable_patch [SRC] mt76x2/usb_mcu.c:28-41."""
+    transport.mt76u_vendor_request(MT_VEND_DEV_MODE, usb.util.CTRL_OUT | usb.util.CTRL_TYPE_CLASS,
+                                   0x12, 0, _ENABLE_PATCH_PAYLOAD)
 
 
 def _reset_wmt(transport: MT76x2UTransport) -> None:
-    """[SRC] mt76x2/usb_mcu.c:43 — also class type."""
-    transport.dev.ctrl_transfer(
-        bmRequestType=0x20,
-        bRequest=0x01,
-        wValue=0x0012,
-        wIndex=0,
-        data_or_wLength=_RESET_WMT_PAYLOAD,
-        timeout=transport.timeout_ms,
-    )
+    """mt76x2u_mcu_reset_wmt [SRC] mt76x2/usb_mcu.c:43-55."""
+    transport.mt76u_vendor_request(MT_VEND_DEV_MODE, usb.util.CTRL_OUT | usb.util.CTRL_TYPE_CLASS,
+                                   0x12, 0, _RESET_WMT_PAYLOAD)
 
 
 def _load_ivb(transport: MT76x2UTransport) -> None:
-    """[SRC] mt76x2/usb_mcu.c:21 — vendor type (0x40|OUT), wValue=0x12, NO payload."""
-    transport.vendor_dev_mode(0x0012)
+    """mt76x2u_mcu_load_ivb [SRC] mt76x2/usb_mcu.c:21-26; the return is ignored."""
+    transport.mt76u_vendor_request(MT_VEND_DEV_MODE, usb.util.CTRL_OUT | usb.util.CTRL_TYPE_VENDOR,
+                                   0x12, 0, b"")
 
 
 # ---------------------------------------------------------------------------
 # Asset loading.
 # ---------------------------------------------------------------------------
-def _load_asset(name: str, expected_size: int) -> bytes:
-    p = _ASSETS / name
-    blob = p.read_bytes()
-    if len(blob) != expected_size:
-        raise RuntimeError(
-            f"FW asset size mismatch: {p} is {len(blob)} bytes, "
-            f"expected {expected_size}"
-        )
-    return blob
+def _load_asset(name: str) -> bytes:
+    return (_ASSETS / name).read_bytes()
 
 
 # ---------------------------------------------------------------------------
@@ -294,7 +271,14 @@ async def load_rom_patch(transport: MT76x2UTransport, asic_rev: int,
             logger.info("ROM patch already applied (reg 0x%04x = 0x%08x)", patch_reg, cur)
             return True
 
-    blob = _load_asset("mt7662_rom_patch_body.bin", ROM_PATCH_BODY_SIZE)
+    fw = _load_asset(MT7662_ROM_PATCH)
+    if len(fw) <= mt76x02_patch_header.size:
+        logger.error("failed to load firmware")
+        if rom_protect:
+            transport.write32(MT_MCU_SEMAPHORE_03, 1)   # release [SRC] usb_mcu.c:139
+        return False
+    build_time = mt76x02_patch_header.unpack_from(fw)[0]
+    logger.info("ROM patch build: %s", build_time[:15].decode("ascii", "replace"))
 
     _enable_usb_dma_cfg(transport)
     _fw_reset(transport)
@@ -303,7 +287,7 @@ async def load_rom_patch(transport: MT76x2UTransport, asic_rev: int,
     _program_fce(transport)
 
     ok = await _send_fw_chunks(
-        transport, blob,
+        transport, fw[mt76x02_patch_header.size:],
         dst_base=MT76U_MCU_ROM_PATCH_OFFSET,
         max_payload=MCU_ROM_PATCH_MAX_PAYLOAD,
         label="ROM patch",
@@ -331,8 +315,17 @@ async def load_rom_patch(transport: MT76x2UTransport, asic_rev: int,
 
 async def load_main_firmware(transport: MT76x2UTransport, asic_rev: int) -> bool:
     """Upload ILM + DLM, trigger IVB, poll FW-running. [SRC] mt76x2/usb_mcu.c:144."""
-    ilm = _load_asset("mt7662_ilm.bin", ILM_SIZE)
-    dlm = _load_asset("mt7662_dlm.bin", DLM_SIZE)
+    fw = _load_asset(MT7662_FIRMWARE)
+    if len(fw) < mt76x02_fw_header.size:
+        return False
+    ilm_len, dlm_len, build_ver, fw_ver, _, build_time = mt76x02_fw_header.unpack_from(fw)
+    if len(fw) != mt76x02_fw_header.size + ilm_len + dlm_len:
+        return False
+    logger.info("Firmware Version: %d.%d.%02d", (fw_ver >> 12) & 0xF, (fw_ver >> 8) & 0xF, fw_ver & 0xF)
+    logger.info("Build: %x", build_ver)
+    logger.info("Build Time: %s", build_time.decode("ascii", "replace"))
+    ilm = fw[mt76x02_fw_header.size:mt76x02_fw_header.size + ilm_len]
+    dlm = fw[mt76x02_fw_header.size + ilm_len:]
     dlm_offset = (MT76U_MCU_DLM_OFFSET_E3 if asic_rev >= MT76XX_REV_E3
                   else MT76U_MCU_DLM_OFFSET)
 

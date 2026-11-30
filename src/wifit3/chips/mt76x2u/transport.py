@@ -151,15 +151,10 @@ class MT76x2UTransport:
             self._ctrl_out_no_payload(MT_VEND_WRITE_FCE, val & 0xFFFF, addr)
             self._ctrl_out_no_payload(MT_VEND_WRITE_FCE, (val >> 16) & 0xFFFF, addr + 2)
 
-    def vendor_dev_mode(self, wvalue: int) -> None:
-        """Issue a vendor MT_VEND_DEV_MODE (bReq=0x01) with no payload.
-
-        Used for FW reset (wValue=0x0001) and IVB trigger (wValue=0x0012).
-        """
-        with self.usb_ctrl_mtx:   # mt76u_vendor_request [SRC] usb.c:55-59
-            ret = self._ctrl_out_no_payload(0x01, wvalue, 0)
-        if ret is None:
-            raise RuntimeError(f"vendor_dev_mode(0x{wvalue:04x}) failed")
+    def mt76u_vendor_request(self, req: int, req_type: int, val: int, offset: int, buf: bytes):
+        """mt76u_vendor_request [SRC] usb.c:49-62: __mt76u_vendor_request under usb_ctrl_mtx."""
+        with self.usb_ctrl_mtx:
+            return self._vendor_request(req_type, req, val, offset, buf)
 
     # ------------------------------------------------------------------
     # Bulk OUT / IN.
