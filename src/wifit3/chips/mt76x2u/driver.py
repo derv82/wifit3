@@ -642,8 +642,9 @@ class MT76x2UDriver(Driver):
             mac_setaddr(self.transport, real)
 
     async def close(self) -> None:
-        # mt76x2u_stop: pending TX drained, cal work cancelled after any in-flight pass, then mac_stop
-        # with RX still draining; the RX queues go last. [SRC] mt76x2/usb_main.c:27, usb_init.c:249
+        # mt76x2u_disconnect: MT76_REMOVED first, so mac_stop, radio_state(false) and every vendor
+        # request skip the USB I/O; then mt76x2u_stop and mt76x2u_cleanup. [SRC] mt76x2/usb.c:98-100
+        self.transport.removed = True
         async with self._tx_lock:   # mt76u_stop_tx [SRC] mt76x2/usb_main.c:30, usb.c:1000
             if self._stat_work is not None:   # cancel_work_sync(&dev->usb.stat_work) [SRC] usb.c:1038
                 self._stat_work.cancel()
@@ -668,11 +669,8 @@ class MT76x2UDriver(Driver):
                 except asyncio.CancelledError:
                     pass
             self._mac_work_task = None
-        try:
-            await mac_stop(self.transport)
-        except Exception as e:
-            logger.debug("MT7612U: mac_stop on close ignored: %s", e)
-        if self._rx_drainer is not None:
+        await mac_stop(self.transport)   # -EIO under MT76_REMOVED [SRC] mt76x2/usb_mac.c:101-102
+        if self._rx_drainer is not None:   # mt76u_queues_deinit -> mt76u_stop_rx [SRC] usb_init.c:260
             await self._rx_drainer.stop()
             self._rx_drainer = None
         try:

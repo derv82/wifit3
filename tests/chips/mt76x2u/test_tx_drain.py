@@ -3,8 +3,9 @@ usb_main.c:30 -> usb.c:1000, usb.c:791-819."""
 import asyncio
 import errno
 import gc
+import logging
 import threading
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import usb.core
 
@@ -71,11 +72,7 @@ async def test_close_waits_for_in_flight_tx_before_release(monkeypatch):
         await tx_release.wait()
         events.append("tx end")
 
-    async def mac_stop(_t):
-        return True
-
     monkeypatch.setattr(driver_mod, "tx_inject_frame", blocking_tx)
-    monkeypatch.setattr(driver_mod, "mac_stop", mac_stop)
     monkeypatch.setattr(driver_mod.usb.util, "release_interface",
                         lambda _dev, _intf: events.append("release"))
     monkeypatch.setattr(driver_mod.usb.util, "dispose_resources", lambda _dev: None)
@@ -104,11 +101,7 @@ async def test_close_after_a_cancelled_inject_waits_for_the_write(monkeypatch):
         await tx_release.wait()
         events.append("tx end")
 
-    async def mac_stop(_t):
-        return True
-
     monkeypatch.setattr(driver_mod, "tx_inject_frame", blocking_tx)
-    monkeypatch.setattr(driver_mod, "mac_stop", mac_stop)
     monkeypatch.setattr(driver_mod.usb.util, "release_interface",
                         lambda _dev, _intf: events.append("release"))
     monkeypatch.setattr(driver_mod.usb.util, "dispose_resources",
@@ -127,6 +120,38 @@ async def test_close_after_a_cancelled_inject_waits_for_the_write(monkeypatch):
     await closing
     assert tx.cancelled()
     assert events == ["tx start", "tx end", "release", "dispose"]
+
+
+async def test_close_issues_no_control_transfers_after_the_tx_drain(monkeypatch, caplog):
+    # mt76x2u_disconnect sets MT76_REMOVED first (mt76x2/usb.c:98): mac_stop returns -EIO (usb_mac.c:101)
+    events = []
+    tx_started = asyncio.Event()
+    tx_release = asyncio.Event()
+
+    async def blocking_tx(*_a, **_kw):
+        tx_started.set()
+        await tx_release.wait()
+        events.append("tx end")
+
+    monkeypatch.setattr(driver_mod, "tx_inject_frame", blocking_tx)
+    monkeypatch.setattr(driver_mod.usb.util, "release_interface",
+                        lambda _dev, _intf: events.append("release"))
+    monkeypatch.setattr(driver_mod.usb.util, "dispose_resources",
+                        lambda _dev: events.append("dispose"))
+    d = MT76x2UDriver(MagicMock(), MagicMock())
+    d.dev.ctrl_transfer.side_effect = lambda **_kw: events.append("ctrl_transfer") or bytes(4)
+    d._rx_drainer = MagicMock(stop=AsyncMock(side_effect=lambda: events.append("rx stop")))
+
+    tx = asyncio.create_task(d.inject_frame(_DEAUTH))
+    await tx_started.wait()
+    with caplog.at_level(logging.DEBUG):
+        closing = asyncio.create_task(d.close())
+        await _yield_to_tasks()
+        tx_release.set()
+        await tx
+        await closing
+    assert events == ["tx end", "rx stop", "release", "dispose"]
+    assert [r for r in caplog.records if r.levelno >= logging.WARNING] == []
 
 
 async def test_a_cancelled_inject_whose_write_fails_leaves_no_unretrieved_exception(monkeypatch):
@@ -208,11 +233,7 @@ async def test_tx_completion_while_stat_work_runs_queues_no_second_one(monkeypat
 async def test_close_cancels_stat_work_before_release(monkeypatch):
     events = []
 
-    async def mac_stop(_t):
-        return True
-
     monkeypatch.setattr(driver_mod, "tx_inject_frame", _sent)
-    monkeypatch.setattr(driver_mod, "mac_stop", mac_stop)
     monkeypatch.setattr(driver_mod.usb.util, "release_interface",
                         lambda _dev, _intf: events.append("release"))
     monkeypatch.setattr(driver_mod.usb.util, "dispose_resources", lambda _dev: None)
@@ -241,11 +262,7 @@ async def test_close_waits_for_a_stat_work_pass_running_in_its_thread(monkeypatc
             events.append("pass end")
         return 0
 
-    async def mac_stop(_t):
-        return True
-
     monkeypatch.setattr(driver_mod, "tx_inject_frame", _sent)
-    monkeypatch.setattr(driver_mod, "mac_stop", mac_stop)
     monkeypatch.setattr(driver_mod.usb.util, "release_interface",
                         lambda _dev, _intf: events.append("release"))
     monkeypatch.setattr(driver_mod.usb.util, "dispose_resources", lambda _dev: None)
