@@ -25,7 +25,17 @@ import usb.core
 
 from wifit3.errors import is_device_gone
 
-from .constants import MT_EP_OUT_AC_BE, MT_EP_OUT_AC_BK, MT_EP_OUT_AC_VI, MT_EP_OUT_AC_VO
+from .constants import (
+    MT76XX_REV_E3,
+    MT76XX_REV_E4,
+    MT_EP_OUT_AC_BE,
+    MT_EP_OUT_AC_BK,
+    MT_EP_OUT_AC_VI,
+    MT_EP_OUT_AC_VO,
+    MT_TX_STAT_FIFO,
+    MT_TX_STAT_FIFO_EXT,
+    MT_TX_STAT_FIFO_VALID,
+)
 from .rx import ieee80211_get_hdrlen_from_skb
 from .transport import MT76x2UTransport
 
@@ -63,46 +73,39 @@ _TXWI_RATE_OFDM_6MBPS = 0x2000
 # 5 GHz starts at channel 36 (UNII-1); anything below is 2.4 GHz.
 _CH_5GHZ_MIN = 36
 
-# txstream: kernel sets 0x13 for 2x2 MIMO chips at rev >= E4 (the
-# AWUS036ACM is E4 — capture-1 frame 32207 shows txstream=0x13 on the
-# wire). [SRC] mt76x02_mac.c:397. Without this the chip drops Protected
-# DATA frames even though mgmt still goes out.
-_TXWI_TXSTREAM_2X2_E4 = 0x13
-
 # TXWI flags / ack_ctl. [SRC] mt76x02_mac.h:118
 _TXWI_ACK_CTL_REQ = 1 << 0
+MT_TXWI_FLAGS_TS = 1 << 3
 
 
-def build_txwi(frame_len: int, ack: bool = False,
-               rate: int = _TXWI_RATE_CCK_1MBPS) -> bytes:
-    """Build a minimal 20-byte mt76x02_txwi for an unencrypted MGMT frame.
-
-    `frame_len` = length of the 802.11 frame body in bytes (no FCS).
-    `ack` = whether the chip should request ACK + retry. For broadcast
-    deauths use False; for unicast targeted deauth set True.
-    """
-    flags = 0
+def build_txwi(frame_802_11: bytes, ack: bool, rate: int, asic_rev: int, chainmask: int) -> bytes:
+    """mt76x02_mac_write_txwi for a wcid-less, unencrypted frame. [SRC] mt76x02_mac.c:335"""
+    txwi_flags = 0
+    rate_ht_mask = (1 << 1 | 1 << 2) << 13   # FIELD_PREP(MT_RXWI_RATE_PHY, BIT(1) | BIT(2))
+    nstreams = chainmask & 0xF
     ack_ctl = _TXWI_ACK_CTL_REQ if ack else 0
-    wcid = 0xFF        # no-station (broadcast / monitor)
+    wcid = 0xFF
     aid = 0
-    txstream = _TXWI_TXSTREAM_2X2_E4
+    txstream = 0
+    if nstreams > 1 and asic_rev >= MT76XX_REV_E4:
+        txstream = 0x13
+    elif nstreams > 1 and asic_rev >= MT76XX_REV_E3 and not rate & rate_ht_mask:
+        txstream = 0x93
     ctl2 = 0
-    # pktid stays 0 (MT_PACKET_ID_NO_ACK) for every inject frame: we always
-    # send with wcid=0xff, and the kernel returns MT_PACKET_ID_NO_ACK for a
-    # wcid-less frame regardless of the ACK request, so the chip never
-    # pushes a per-frame MT_TX_STAT_FIFO report that nothing here drains.
-    # Confirmed on the wire (capture-1 frame 32207, pktid=0x00).
-    # [SRC] tx.c:132-133.
-    pktid = 0
+    # mt76_tx_status_skb_add with no wcid. [SRC] tx.c:132-133, mt76x02_usb_core.c:83-92
+    pktid = 0   # MT_PACKET_ID_NO_ACK
     iv = 0
     eiv = 0
+    fc0 = frame_802_11[0] & 0xFC
+    if fc0 == 0x50 or fc0 == 0x80:   # ieee80211_is_probe_resp || ieee80211_is_beacon
+        txwi_flags |= MT_TXWI_FLAGS_TS
     return struct.pack(
         "<HH BB H II BBBB",
-        flags,
+        txwi_flags,
         rate & 0xFFFF,
         ack_ctl,
         wcid,
-        frame_len & 0xFFFF,
+        len(frame_802_11) & 0xFFFF,
         iv,
         eiv,
         aid,
@@ -137,15 +140,13 @@ def _txwi_rate_for_channel(channel: int) -> int:
     return _TXWI_RATE_OFDM_6MBPS if channel >= _CH_5GHZ_MIN else _TXWI_RATE_CCK_1MBPS
 
 
-def assemble_tx_frame(frame_802_11: bytes, ack: bool = False,
-                      rate: int = _TXWI_RATE_CCK_1MBPS) -> bytes:
+def assemble_tx_frame(frame_802_11: bytes, ack: bool, rate: int, asic_rev: int,
+                      chainmask: int) -> bytes:
     """Build the full bulk-OUT bytes for one TX inject.
 
-    `rate` is the 16-bit TXWI rate word — CCK 1 Mbps by default (valid on 2.4 GHz);
-    pass an OFDM rate for 5 GHz. Returns:
+    `rate` is the 16-bit TXWI rate word: CCK 1 Mbps on 2.4 GHz, OFDM on 5 GHz. Returns:
     [TXINFO 4B] + [TXWI 20B] + [hdr-pad 0 or 2B] + [802.11] + [tail-pad].
     """
-    frame_len = len(frame_802_11)
     # mt76_insert_hdr_pad [SRC] mt76.h:1462
     hdrlen = ieee80211_get_hdrlen_from_skb(frame_802_11)
     if hdrlen % 4 == 0:
@@ -153,7 +154,7 @@ def assemble_tx_frame(frame_802_11: bytes, ack: bool = False,
     else:
         frame_with_pad = frame_802_11[:hdrlen] + b"\x00\x00" + frame_802_11[hdrlen:]
 
-    txwi = build_txwi(frame_len, ack=ack, rate=rate)
+    txwi = build_txwi(frame_802_11, ack, rate, asic_rev, chainmask)
     skb_body = txwi + frame_with_pad
     rounded = (len(skb_body) + 3) & ~3
     if rounded > len(skb_body):
@@ -240,15 +241,15 @@ def select_out_ep(frame_802_11: bytes) -> int:
     return _IEEE802_1D_TO_OUT_EP[priority]
 
 
-async def inject_frame(transport: MT76x2UTransport, frame_802_11: bytes,
-                       ack: bool = False, channel: int = 0) -> None:
+async def inject_frame(transport: MT76x2UTransport, frame_802_11: bytes, ack: bool,
+                       channel: int, asic_rev: int, chainmask: int) -> None:
     """Send a raw 802.11 frame on the endpoint select_out_ep picks.
 
     `channel` is the currently-tuned channel; it selects the TXWI rate band (OFDM
-    on 5 GHz, CCK on 2.4 GHz). 0 (the default) keeps the 2.4 GHz / CCK behaviour.
+    on 5 GHz, CCK on 2.4 GHz).
     """
-    blob = assemble_tx_frame(frame_802_11, ack=ack,
-                             rate=_txwi_rate_for_channel(channel))
+    blob = assemble_tx_frame(frame_802_11, ack, _txwi_rate_for_channel(channel), asic_rev,
+                             chainmask)
     ep = transport.out_ep[select_out_ep(frame_802_11)]
     try:
         written = await transport.async_write_bulk(ep, blob, timeout_ms=500)
@@ -261,3 +262,21 @@ async def inject_frame(transport: MT76x2UTransport, frame_802_11: bytes,
         logger.error("TX inject short write %d/%d", written, len(blob))
         return
     logger.debug("TX inject sent %d bytes on EP 0x%02x", written, ep)
+
+
+def mt76x02_tx_status_data(transport: MT76x2UTransport) -> bool:
+    """mt76x02_mac_load_tx_status; False once MT_TX_STAT_FIFO is empty. [SRC] mt76x02_txrx.c:123
+    mt76x02_send_tx_status drops every entry: build_txwi's pktid is MT_PACKET_ID_NO_ACK (mt76x02_mac.c:562)."""
+    transport.read32(MT_TX_STAT_FIFO_EXT)
+    stat1 = transport.read32(MT_TX_STAT_FIFO)
+    return bool(stat1 & MT_TX_STAT_FIFO_VALID)
+
+
+def mt76u_tx_status_data_pass(transport: MT76x2UTransport) -> int:
+    """One pass of mt76u_tx_status_data's read loop; returns the entries read. [SRC] usb.c:806-812"""
+    count = 0
+    while not transport.removed:
+        if not mt76x02_tx_status_data(transport):
+            break
+        count += 1
+    return count

@@ -1,8 +1,11 @@
-"""mt76x2u TX against a channel switch and close: mac80211.c:1037-1041, usb_main.c:30 -> usb.c:1000."""
+"""mt76x2u TX against a channel switch and close, and the TX status drain: mac80211.c:1037-1041,
+usb_main.c:30 -> usb.c:1000, usb.c:791-819."""
 import asyncio
+import threading
 from unittest.mock import MagicMock
 
 import wifit3.chips.mt76x2u.driver as driver_mod
+from wifit3.chips.mt76x2u.constants import MT_TX_STAT_FIFO, MT_TX_STAT_FIFO_EXT, MT_TX_STAT_FIFO_VALID
 from wifit3.chips.mt76x2u.driver import MT76x2UDriver
 
 _DEAUTH = bytes([0xC0, 0x00]) + bytes(22)
@@ -25,7 +28,7 @@ async def test_tx_submitted_during_set_channel_waits_for_the_tune(monkeypatch):
         events.append("tune end")
         return True
 
-    async def record_tx(_transport, _frame, ack, channel):
+    async def record_tx(_transport, _frame, ack, channel, asic_rev, chainmask):
         events.append(("tx", channel))
 
     monkeypatch.setattr(driver_mod, "set_channel_20mhz", blocking_tune)
@@ -37,6 +40,7 @@ async def test_tx_submitted_during_set_channel_waits_for_the_tune(monkeypatch):
     monkeypatch.setattr(driver_mod, "mac_cc_reset", lambda _t: None)
     monkeypatch.setattr(driver_mod, "mac_resume", lambda _t: None)
     d = MT76x2UDriver(MagicMock(), MagicMock())
+    d.transport.read32 = lambda _reg: 0   # MT_TX_STAT_FIFO empty
     d.asic_rev = 0
     monkeypatch.setattr(d, "_ext_pa_for", lambda _channel: False)
     monkeypatch.setattr(d, "_high_gain_for", lambda _channel: (0, 0))
@@ -72,6 +76,7 @@ async def test_close_waits_for_in_flight_tx_before_release(monkeypatch):
                         lambda _dev, _intf: events.append("release"))
     monkeypatch.setattr(driver_mod.usb.util, "dispose_resources", lambda _dev: None)
     d = MT76x2UDriver(MagicMock(), MagicMock())
+    d.transport.read32 = lambda _reg: 0   # MT_TX_STAT_FIFO empty
 
     tx = asyncio.create_task(d.inject_frame(_DEAUTH))
     await tx_started.wait()
@@ -105,6 +110,7 @@ async def test_close_after_a_cancelled_inject_waits_for_the_write(monkeypatch):
     monkeypatch.setattr(driver_mod.usb.util, "dispose_resources",
                         lambda _dev: events.append("dispose"))
     d = MT76x2UDriver(MagicMock(), MagicMock())
+    d.transport.read32 = lambda _reg: 0   # MT_TX_STAT_FIFO empty
 
     tx = asyncio.create_task(d.inject_frame(_DEAUTH))
     await tx_started.wait()
@@ -117,3 +123,108 @@ async def test_close_after_a_cancelled_inject_waits_for_the_write(monkeypatch):
     await closing
     assert tx.cancelled()
     assert events == ["tx start", "tx end", "release", "dispose"]
+
+
+async def _sent(*_a, **_kw):
+    pass
+
+
+def _one_entry_per_pass():
+    """MT_TX_STAT_FIFO that refills between passes: valid, empty, valid, empty, ..."""
+    fifo_reads = 0
+
+    def read32(reg):
+        nonlocal fifo_reads
+        if reg != MT_TX_STAT_FIFO:
+            return 0
+        fifo_reads += 1
+        return MT_TX_STAT_FIFO_VALID if fifo_reads % 2 else 0
+    return read32
+
+
+async def test_tx_completion_drains_stat_fifo_and_requeues_until_a_pass_reads_none(monkeypatch):
+    monkeypatch.setattr(driver_mod, "tx_inject_frame", _sent)
+    d = MT76x2UDriver(MagicMock(), MagicMock())
+    fifo = [MT_TX_STAT_FIFO_VALID, MT_TX_STAT_FIFO_VALID, 0, 0]
+    reads = []
+
+    def read32(reg):
+        reads.append(reg)
+        return fifo.pop(0) if reg == MT_TX_STAT_FIFO else 0
+
+    d.transport.read32 = read32
+    await d.inject_frame(_DEAUTH)
+    await d._stat_work
+    # two entries and an empty read, then the requeued pass reads empty
+    assert reads == [MT_TX_STAT_FIFO_EXT, MT_TX_STAT_FIFO] * 4
+    assert fifo == []
+
+
+async def test_tx_completion_while_stat_work_runs_queues_no_second_one(monkeypatch):
+    monkeypatch.setattr(driver_mod, "tx_inject_frame", _sent)
+    d = MT76x2UDriver(MagicMock(), MagicMock())
+    d.transport.read32 = _one_entry_per_pass()
+    await d.inject_frame(_DEAUTH)
+    first = d._stat_work
+    await d.inject_frame(_DEAUTH)
+    assert d._stat_work is first
+    first.cancel()
+    await asyncio.wait({first})
+
+
+async def test_close_cancels_stat_work_before_release(monkeypatch):
+    events = []
+
+    async def mac_stop(_t):
+        return True
+
+    monkeypatch.setattr(driver_mod, "tx_inject_frame", _sent)
+    monkeypatch.setattr(driver_mod, "mac_stop", mac_stop)
+    monkeypatch.setattr(driver_mod.usb.util, "release_interface",
+                        lambda _dev, _intf: events.append("release"))
+    monkeypatch.setattr(driver_mod.usb.util, "dispose_resources", lambda _dev: None)
+    d = MT76x2UDriver(MagicMock(), MagicMock())
+    d.transport.read32 = _one_entry_per_pass()
+    await d.inject_frame(_DEAUTH)
+    stat_work = d._stat_work
+    await _yield_to_tasks()
+    assert not stat_work.done()          # every pass reads an entry, so it keeps requeueing
+    await d.close()
+    assert stat_work.cancelled()
+    assert d._stat_work is None
+    assert events == ["release"]
+
+
+async def test_close_waits_for_a_stat_work_pass_running_in_its_thread(monkeypatch):
+    # cancel_work_sync waits for the running stat_work (usb.c:1038)
+    events = []
+    pass_started = threading.Event()
+    pass_release = threading.Event()
+
+    def read32(reg):
+        if reg == MT_TX_STAT_FIFO:
+            pass_started.set()
+            pass_release.wait()
+            events.append("pass end")
+        return 0
+
+    async def mac_stop(_t):
+        return True
+
+    monkeypatch.setattr(driver_mod, "tx_inject_frame", _sent)
+    monkeypatch.setattr(driver_mod, "mac_stop", mac_stop)
+    monkeypatch.setattr(driver_mod.usb.util, "release_interface",
+                        lambda _dev, _intf: events.append("release"))
+    monkeypatch.setattr(driver_mod.usb.util, "dispose_resources", lambda _dev: None)
+    d = MT76x2UDriver(MagicMock(), MagicMock())
+    d.transport.read32 = read32
+    await d.inject_frame(_DEAUTH)
+    await asyncio.get_running_loop().run_in_executor(None, pass_started.wait)
+    closing = asyncio.create_task(d.close())
+    try:
+        await _yield_to_tasks()
+        assert events == []
+    finally:
+        pass_release.set()
+    await closing
+    assert events == ["pass end", "release"]

@@ -28,6 +28,7 @@ import asyncio
 import errno
 import logging
 import struct
+import threading
 import time
 from typing import Optional
 
@@ -73,6 +74,7 @@ class MT76x2UTransport:
         self.removed = False   # MT76_REMOVED
         self.in_ep: list[int] = []    # usb->in_ep, filled by set_endpoints
         self.out_ep: list[int] = []
+        self.usb_ctrl_mtx = threading.RLock()   # reentrant so rmw32 holds it across read32 + write32
 
     # ------------------------------------------------------------------
     # Register read/write — virtual-address-aware routing.
@@ -87,7 +89,8 @@ class MT76x2UTransport:
             req = MT_VEND_READ_CFG
         else:
             req = MT_VEND_MULTI_READ
-        data = self._ctrl_in(req, plain_addr >> 16, plain_addr & 0xFFFF, 4)
+        with self.usb_ctrl_mtx:   # mt76u_rr [SRC] usb.c:105-107
+            data = self._ctrl_in(req, plain_addr >> 16, plain_addr & 0xFFFF, 4)
         if data is None or len(data) < 4:
             return 0xFFFFFFFF          # ___mt76u_rr: data = ~0 unless ret == sizeof(__le32)
         return struct.unpack("<I", bytes(data))[0]
@@ -101,12 +104,14 @@ class MT76x2UTransport:
         else:
             req = MT_VEND_MULTI_WRITE
         payload = struct.pack("<I", val & 0xFFFFFFFF)
-        self._ctrl_out(req, plain_addr >> 16, plain_addr & 0xFFFF, payload)
+        with self.usb_ctrl_mtx:   # mt76u_wr [SRC] usb.c:142-144
+            self._ctrl_out(req, plain_addr >> 16, plain_addr & 0xFFFF, payload)
 
     def rmw32(self, addr: int, mask: int, val: int) -> int:
-        cur = self.read32(addr)
-        new = (cur & ~mask) | (val & mask)
-        self.write32(addr, new)
+        with self.usb_ctrl_mtx:   # mt76u_rmw [SRC] usb.c:150-153
+            cur = self.read32(addr)
+            new = (cur & ~mask) | (val & mask)
+            self.write32(addr, new)
         return new
 
     # ------------------------------------------------------------------
@@ -127,15 +132,18 @@ class MT76x2UTransport:
         program MT_FCE_DMA_ADDR (0x0230) and MT_FCE_DMA_LEN (0x0234) for
         each ROM-patch / ILM / DLM chunk.
         """
-        self._ctrl_out_no_payload(MT_VEND_WRITE_FCE, val & 0xFFFF, addr)
-        self._ctrl_out_no_payload(MT_VEND_WRITE_FCE, (val >> 16) & 0xFFFF, addr + 2)
+        with self.usb_ctrl_mtx:   # mt76u_single_wr [SRC] usb.c:218-225
+            self._ctrl_out_no_payload(MT_VEND_WRITE_FCE, val & 0xFFFF, addr)
+            self._ctrl_out_no_payload(MT_VEND_WRITE_FCE, (val >> 16) & 0xFFFF, addr + 2)
 
     def vendor_dev_mode(self, wvalue: int) -> None:
         """Issue a vendor MT_VEND_DEV_MODE (bReq=0x01) with no payload.
 
         Used for FW reset (wValue=0x0001) and IVB trigger (wValue=0x0012).
         """
-        if self._ctrl_out_no_payload(0x01, wvalue, 0) is None:
+        with self.usb_ctrl_mtx:   # mt76u_vendor_request [SRC] usb.c:55-59
+            ret = self._ctrl_out_no_payload(0x01, wvalue, 0)
+        if ret is None:
             raise RuntimeError(f"vendor_dev_mode(0x{wvalue:04x}) failed")
 
     # ------------------------------------------------------------------

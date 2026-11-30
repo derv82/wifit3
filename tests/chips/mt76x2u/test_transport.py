@@ -1,4 +1,6 @@
 import errno
+import threading
+import time
 from unittest.mock import MagicMock
 
 import pytest
@@ -79,3 +81,36 @@ def test_set_endpoints_rejects_too_few_bulk_endpoints():
     dev.get_active_configuration.return_value = {(0, 0): [_endpoint(0x81), _endpoint(0x02)]}
     with pytest.raises(RuntimeError):
         MT76x2UTransport(dev).set_endpoints()
+
+
+def test_rmw32_holds_usb_ctrl_mtx_against_a_write32_from_another_thread():
+    # mt76u_rmw reads and writes under one usb_ctrl_mtx hold (usb.c:150-153)
+    transfers = []
+    rmw_read_started = threading.Event()
+
+    def ctrl_transfer(bmRequestType, bRequest, wValue, wIndex, data_or_wLength, timeout):
+        if bmRequestType == 0xC0:
+            transfers.append(("read", wIndex))
+            rmw_read_started.set()
+            time.sleep(0.05)
+            return bytes([0xAB, 0, 0, 0])
+        transfers.append(("write", wIndex, bytes(data_or_wLength)))
+        return len(data_or_wLength)
+
+    dev = MagicMock()
+    dev.ctrl_transfer = ctrl_transfer
+    transport = MT76x2UTransport(dev)
+
+    def write_from_other_thread():
+        rmw_read_started.wait()
+        transport.write32(0x2000, 1)
+
+    other = threading.Thread(target=write_from_other_thread)
+    other.start()
+    transport.rmw32(0x1000, 0x0F, 0x01)
+    other.join()
+    assert transfers == [
+        ("read", 0x1000),
+        ("write", 0x1000, bytes([0xA1, 0, 0, 0])),
+        ("write", 0x2000, bytes([1, 0, 0, 0])),
+    ]

@@ -482,6 +482,8 @@ MT_TX_STA_0                    = 0x170c
 MT_TX_STA_1                    = 0x1710
 MT_TX_STA_2                    = 0x1714
 MT_TX_STAT_FIFO                = 0x1718
+MT_TX_STAT_FIFO_VALID          = 1 << 0
+MT_TX_STAT_FIFO_EXT            = 0x1798      # [SRC] mt76x02_regs.h:597
 
 # BBP CORE register 34 — TSSI status bit checked by tssi_compensate.
 MT_BBP_CORE_R34                = MT_BBP_CORE_BASE + 34 * 4   # 0x2088

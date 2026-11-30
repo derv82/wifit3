@@ -329,7 +329,7 @@ async def phase_deauth(driver: MT76x2UDriver, target: str,
     bcast = b"\xff" * 6
     from wifit3.chips.mt76x2u.tx import build_deauth, assemble_tx_frame
     frame = build_deauth(bcast, bssid_bytes, reason=7, from_ap=True)
-    blob = assemble_tx_frame(frame, ack=False)
+    blob = assemble_tx_frame(frame, False, 0x0000, driver.asic_rev, driver.chainmask)   # CCK 1 Mbps
     print(f"  Deauth on-wire: TXINFO+TXWI+frame+pad = {len(blob)} bytes")
     print(f"  Frame bytes:    {frame.hex()}")
 

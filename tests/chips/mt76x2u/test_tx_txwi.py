@@ -7,6 +7,7 @@ flags(le16), rate(le16), ack_ctl(u8), wcid(u8), len_ctl(le16),
 iv(le32), eiv(le32), aid(u8), txstream(u8), ctl2(u8), pktid(u8).
 """
 import struct
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -24,13 +25,22 @@ def _decode(txwi: bytes) -> dict:
     }
 
 
+_DEAUTH = bytes([0xC0, 0x00]) + bytes(24)
+_CHAINMASK_2X2 = 0x0202   # mt76x02_init_device, mt76x02_util.c:193
+
+
+def _txwi(frame=_DEAUTH, ack=False, rate=0x0000, asic_rev=C.MT76XX_REV_E4,
+          chainmask=_CHAINMASK_2X2) -> dict:
+    return _decode(tx.build_txwi(frame, ack, rate, asic_rev, chainmask))
+
+
 def test_txwi_is_20_bytes():
-    assert len(tx.build_txwi(26)) == 20
+    assert len(tx.build_txwi(_DEAUTH, False, 0x0000, C.MT76XX_REV_E4, _CHAINMASK_2X2)) == 20
 
 
 def test_txwi_matches_wire_inject_defaults():
     """Default (broadcast, no-ack) inject frame == frame 32207's txwi."""
-    d = _decode(tx.build_txwi(26))
+    d = _txwi()
     assert d["rate"] == 0x0000      # CCK 1 Mbps
     assert d["wcid"] == 0xFF        # no-station / inject
     assert d["txstream"] == 0x13    # 2x2 MIMO, rev >= E4
@@ -39,9 +49,9 @@ def test_txwi_matches_wire_inject_defaults():
 
 
 def test_txwi_pktid_stays_zero_even_when_ack_requested():
-    """Inject is always wcid=0xff, so the chip assigns MT_PACKET_ID_NO_ACK
-    regardless of the ACK request — pktid must stay 0 (matches the wire)."""
-    d = _decode(tx.build_txwi(26, ack=True))
+    """mt76_tx_status_skb_add returns MT_PACKET_ID_NO_ACK for a frame with no wcid,
+    whatever the ACK request (tx.c:132-133)."""
+    d = _txwi(ack=True)
     assert d["pktid"] == 0x00
     # ack still flips the ack_ctl REQ bit.
     assert d["ack_ctl"] == tx._TXWI_ACK_CTL_REQ
@@ -60,10 +70,10 @@ def test_assembled_txwi_rate_follows_band():
     """The rate threads all the way into the assembled bulk-OUT TXWI: CCK by
     default (2.4 GHz wire match) and OFDM 6 Mbps when a 5 GHz rate is passed."""
     frame = b"\xc0\x00" + b"\x00" * 24      # 26-byte deauth, 24B hdr (no pad)
-    rate_24 = _decode(tx.assemble_tx_frame(frame)[4:24])["rate"]
-    rate_5 = _decode(
-        tx.assemble_tx_frame(frame, rate=tx._txwi_rate_for_channel(36))[4:24]
-    )["rate"]
+    rate_24 = _decode(tx.assemble_tx_frame(frame, False, tx._txwi_rate_for_channel(1),
+                                           C.MT76XX_REV_E4, _CHAINMASK_2X2)[4:24])["rate"]
+    rate_5 = _decode(tx.assemble_tx_frame(frame, False, tx._txwi_rate_for_channel(36),
+                                          C.MT76XX_REV_E4, _CHAINMASK_2X2)[4:24])["rate"]
     assert rate_24 == 0x0000
     assert rate_5 == 0x2000
 
@@ -89,4 +99,43 @@ def test_insert_hdr_pad_after_ieee80211_hdrlen(fc, hdrlen, padded):
     hdr = bytes(fc) + bytes(range(1, hdrlen - 1))
     body = b"\xde\xad\xbe\xef"
     expected = hdr + b"\x00\x00" + body if padded else hdr + body
-    assert tx.assemble_tx_frame(hdr + body)[24:24 + len(expected)] == expected
+    blob = tx.assemble_tx_frame(hdr + body, False, 0x0000, C.MT76XX_REV_E4, _CHAINMASK_2X2)
+    assert blob[24:24 + len(expected)] == expected
+
+
+@pytest.mark.parametrize("asic_rev,chainmask,rate,txstream", [
+    (C.MT76XX_REV_E4, 0x0202, 0x0000, 0x13),      # nstreams > 1, rev >= E4
+    (C.MT76XX_REV_E4, 0x0202, 0x4000, 0x13),      # E4 ignores the rate's PHY
+    (C.MT76XX_REV_E3, 0x0202, 0x0000, 0x93),      # E3, CCK
+    (C.MT76XX_REV_E3, 0x0202, 0x2000, 0x93),      # E3, OFDM
+    (C.MT76XX_REV_E3, 0x0202, 0x4000, 0x00),      # E3, HT
+    (C.MT76XX_REV_E3, 0x0202, 0x8000, 0x00),      # E3, VHT
+    (C.MT76XX_REV_E3 - 1, 0x0202, 0x0000, 0x00),  # pre-E3
+    (C.MT76XX_REV_E4, 0x0101, 0x0000, 0x00),      # nstreams 1
+])
+def test_txstream_from_rev_nstreams_and_rate_phy(asic_rev, chainmask, rate, txstream):
+    # mt76x02_mac.c:397-401
+    assert _txwi(rate=rate, asic_rev=asic_rev, chainmask=chainmask)["txstream"] == txstream
+
+
+@pytest.mark.parametrize("fc0,flags", [
+    (0x80, tx.MT_TXWI_FLAGS_TS),   # beacon
+    (0x50, tx.MT_TXWI_FLAGS_TS),   # probe response
+    (0x40, 0),                     # probe request
+    (0xC0, 0),                     # deauth
+    (0x88, 0),                     # QoS data
+])
+def test_txwi_flags_ts_for_beacon_and_probe_resp(fc0, flags):
+    # mt76x02_mac.c:430-432
+    assert _txwi(frame=bytes([fc0, 0x00]) + bytes(24))["flags"] == flags
+
+
+def test_tx_status_data_reads_ext_then_fifo_and_returns_valid():
+    # mt76x02_mac.c:257-262
+    reads = []
+    transport = MagicMock()
+    transport.read32 = lambda reg: reads.append(reg) or C.MT_TX_STAT_FIFO_VALID
+    assert tx.mt76x02_tx_status_data(transport) is True
+    assert reads == [C.MT_TX_STAT_FIFO_EXT, C.MT_TX_STAT_FIFO]
+    transport.read32 = lambda reg: 0xFFFFFFFE
+    assert tx.mt76x02_tx_status_data(transport) is False

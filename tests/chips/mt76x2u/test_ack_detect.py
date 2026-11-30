@@ -5,6 +5,7 @@ import struct
 from unittest.mock import AsyncMock, MagicMock
 
 from wifit3.chips.mt76x2u.constants import (
+    MT76XX_REV_E4,
     MT_RX_FILTR_CFG,
     MT_RX_FILTR_CFG_ACK,
     MT_TX_RETRY_CFG,
@@ -34,7 +35,9 @@ def _mgmt_frame(ta: bytes = bytes.fromhex("020000000001")) -> bytes:
 
 def _driver() -> MT76x2UDriver:
     d = MT76x2UDriver(MagicMock(), MagicMock())
+    d.asic_rev = MT76XX_REV_E4
     d.transport.out_ep = [0x08, 0x04, 0x05, 0x06, 0x07, 0x09]
+    d.transport.read32 = lambda _reg: 0   # MT_TX_STAT_FIFO empty
     d._parsed = []
     d.register_rx_callback(d._parsed.append)
     return d

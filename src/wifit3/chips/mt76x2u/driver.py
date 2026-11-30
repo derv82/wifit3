@@ -84,7 +84,7 @@ from .power import (
 )
 from .rx import RxDrainer, ack_ra as rx_ack_ra
 from .transport import MT76x2UTransport
-from .tx import inject_frame as tx_inject_frame, stamp_seq_ctrl
+from .tx import inject_frame as tx_inject_frame, mt76u_tx_status_data_pass, stamp_seq_ctrl
 from .skey import shared_key_table_clear
 from .wcid import wcid_table_clear
 
@@ -162,6 +162,7 @@ class MT76x2UDriver(Driver):
         # no NSEQ, so the chip transmits the MPDU's seq_ctrl as-is). The base owns the ACK tally.
         self._tx_seqno: int = 0
         self._tx_lock: asyncio.Lock = asyncio.Lock()   # one bulk-OUT at a time keeps frames in order
+        self._stat_work: Optional[asyncio.Task] = None   # dev->usb.stat_work; running = MT76_READING_STATS
 
     # ---- Discovery / public state ----------------------------------------
     def register_rx_callback(self, cb: Callable[[dict], None]) -> None:
@@ -544,12 +545,34 @@ class MT76x2UDriver(Driver):
         async with self._tx_lock:
             send = asyncio.ensure_future(tx_inject_frame(self.transport, frame_bytes,
                                                          ack=not frame_bytes[4] & 0x01,
-                                                         channel=self.current_channel))
+                                                         channel=self.current_channel,
+                                                         asic_rev=self.asic_rev,
+                                                         chainmask=self.chainmask))
             try:
                 await asyncio.shield(send)
             except asyncio.CancelledError:
                 await asyncio.wait({send})   # no release under a live URB [SRC] usb.c:1000
                 raise
+            finally:
+                # mt76u_complete_tx -> mt76u_status_worker queues stat_work. [SRC] usb.c:791-793, :830
+                if self._stat_work is None or self._stat_work.done():
+                    self._stat_work = asyncio.create_task(self._mt76u_tx_status_data())
+
+    async def _mt76u_tx_status_data(self) -> None:
+        """Drain MT_TX_STAT_FIFO off the loop; requeue while a pass read an entry. [SRC] usb.c:796-819"""
+        loop = asyncio.get_running_loop()
+        try:
+            while True:
+                tx_status_pass = loop.run_in_executor(None, mt76u_tx_status_data_pass, self.transport)
+                try:
+                    count = await asyncio.shield(tx_status_pass)
+                except asyncio.CancelledError:
+                    await asyncio.wait({tx_status_pass})   # cancel_work_sync waits for it [SRC] usb.c:1038
+                    raise
+                if not count:
+                    return
+        except Exception as e:
+            logger.debug("MT7612U: tx_status_data: %s", e)
 
     def _stamp_tx_seq(self, frame_bytes: bytes) -> bytes:
         """Software-stamp an incrementing 802.11 sequence number into seq_ctrl. The 20-byte txwi
@@ -580,7 +603,13 @@ class MT76x2UDriver(Driver):
         # mt76x2u_stop: pending TX drained, cal work cancelled after any in-flight pass, then mac_stop
         # with RX still draining; the RX queues go last. [SRC] mt76x2/usb_main.c:27, usb_init.c:249
         async with self._tx_lock:   # mt76u_stop_tx [SRC] mt76x2/usb_main.c:30, usb.c:1000
-            pass
+            if self._stat_work is not None:   # cancel_work_sync(&dev->usb.stat_work) [SRC] usb.c:1038
+                self._stat_work.cancel()
+                try:
+                    await self._stat_work
+                except asyncio.CancelledError:
+                    pass
+                self._stat_work = None
         if self._cal_task is not None:
             async with self._cal_lock:
                 self._cal_task.cancel()

@@ -66,10 +66,11 @@ class _IdleRxDrainer:
         pass
 
 
-async def _run_bringup(walk: E.Walk) -> None:
+async def _run_bringup(walk: E.Walk, drivers: list[MT76x2UDriver]) -> None:
     async def go(dev):
         try:
             driver = MT76x2UDriver(dev, SUPPORTED_IDS[0])
+            drivers.append(driver)
             driver.transport.in_ep = _CAPTURED_IN_EP    # set_endpoints runs in connect(), not _bringup()
             driver.transport.out_ep = _CAPTURED_OUT_EP
             return await driver._bringup()
@@ -122,7 +123,7 @@ def _extract_802_11(wire: bytes, frame_len: int) -> bytes:
     return body[:frame_len]
 
 
-def check_tx(data: dict) -> str:
+def check_tx(data: dict, driver: MT76x2UDriver) -> str:
     """STRICT: rebuild every wire TX frame via the driver's real inject builder
     (tx.assemble_tx_frame + the endpoint tx.select_out_ep picks) and
     assert both bytes AND endpoint match. No frame type is excluded; a tally of exact
@@ -164,7 +165,7 @@ def check_tx(data: dict) -> str:
     for ep, wire, frame, ack, band_5ghz in txs:
         by_kind[_FC_NAME.get(frame[0] & 0xFC, f"0x{frame[0]:02x}")] += 1
         rate = mt_tx._TXWI_RATE_OFDM_6MBPS if band_5ghz else mt_tx._TXWI_RATE_CCK_1MBPS
-        built = bytes(mt_tx.assemble_tx_frame(frame, ack=ack, rate=rate))
+        built = bytes(mt_tx.assemble_tx_frame(frame, ack, rate, driver.asic_rev, driver.chainmask))
         wire = bytes(wire)
         built_ep = _CAPTURED_OUT_EP[mt_tx.select_out_ep(frame)]
         if ep != built_ep:
@@ -228,15 +229,16 @@ def _run(cap: str | None) -> int:
     capture = E.extract(E.drop_rx_stream(pkts), dev)
     walk = E.Walk(capture, waivers=waivers(), continue_responses=True)
     mt_driver.RxDrainer = _IdleRxDrainer
+    drivers: list[MT76x2UDriver] = []
     try:
-        asyncio.run(_run_bringup(walk))
+        asyncio.run(_run_bringup(walk, drivers))
     except E.Divergence:
         pass
     except Exception as e:  # noqa: BLE001
         print(f"\n[harness] bring-up raised {type(e).__name__}: {e}")
     boot_rc = walk.report(f"mt76x2u verify · {Path(path).name}")
     print()
-    tx_verdict = check_tx(rp.extract(pkts, rp.detect_card(pkts)))
+    tx_verdict = check_tx(rp.extract(pkts, rp.detect_card(pkts)), drivers[0])
 
     if boot_rc == 1 or tx_verdict == "fail":
         print("\n[FAIL] see localized divergence(s) above")
