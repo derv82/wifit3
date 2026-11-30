@@ -38,6 +38,8 @@ _TXINFO_LEN = 4
 # The captured 0e8d:7612's bulk endpoints, in descriptor order (mt76u_set_endpoints, usb.c:293).
 _CAPTURED_IN_EP = [0x84, 0x85]
 _CAPTURED_OUT_EP = [0x08, 0x04, 0x05, 0x06, 0x07, 0x09]
+# The captured card's SuperSpeed ep0: bMaxPacketSize0 = 9, so usb->data_len = 512 (usb.c:1083).
+_CAPTURED_DATA_LEN = 1 << 9
 _FC_NAME = {0xc0: "deauth", 0xa0: "disassoc", 0xb0: "auth", 0x40: "probe_req",
             0x50: "probe_resp", 0x48: "null", 0x88: "qos_null", 0x80: "beacon"}
 
@@ -73,6 +75,7 @@ async def _run_bringup(walk: E.Walk, drivers: list[MT76x2UDriver]) -> None:
             drivers.append(driver)
             driver.transport.in_ep = _CAPTURED_IN_EP    # set_endpoints runs in connect(), not _bringup()
             driver.transport.out_ep = _CAPTURED_OUT_EP
+            driver.transport.data_len = _CAPTURED_DATA_LEN
             return await driver._bringup()
         except BringUpError as e:
             if isinstance(e.__cause__, E.Divergence):

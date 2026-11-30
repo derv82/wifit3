@@ -74,6 +74,7 @@ class MT76x2UTransport:
         self.removed = False   # MT76_REMOVED
         self.in_ep: list[int] = []    # usb->in_ep, filled by set_endpoints
         self.out_ep: list[int] = []
+        self.data_len = 0      # usb->data_len, filled by set_endpoints
         self.usb_ctrl_mtx = threading.RLock()   # reentrant so rmw32 holds it across read32 + write32
 
     # ------------------------------------------------------------------
@@ -113,6 +114,20 @@ class MT76x2UTransport:
             new = (cur & ~mask) | (val & mask)
             self.write32(addr, new)
         return new
+
+    def mt76u_copy(self, offset: int, data: bytes) -> None:
+        """mt76u_copy [SRC] usb.c:158-188: MT_VEND_MULTI_WRITE in usb->data_len batches."""
+        length = (len(data) + 3) & ~3   # round_up(len, 4)
+        data = data.ljust(length, b"\x00")
+        i = 0
+        with self.usb_ctrl_mtx:
+            while i < length:
+                current_batch_size = min(self.data_len, length - i)
+                ret = self._vendor_request(0x40, MT_VEND_MULTI_WRITE, 0, (offset + i) & 0xFFFF,
+                                           data[i:i + current_batch_size])
+                if ret is None:
+                    break
+                i += current_batch_size
 
     # ------------------------------------------------------------------
     # FW upload helpers.
@@ -191,9 +206,7 @@ class MT76x2UTransport:
     # ------------------------------------------------------------------
     def _vendor_request(self, bmRequestType: int, bRequest: int, wValue: int, wIndex: int,
                         data_or_wLength):
-        """__mt76u_vendor_request: up to MT_VEND_REQ_MAX_RETRY tries; ENODEV marks the device
-        removed and raises, the last failure is logged and returns None. libusb reports the
-        kernel's -EPROTO as a generic EIO, which stays retryable. [SRC] usb.c:18-46."""
+        """__mt76u_vendor_request [SRC] usb.c:18-46; libusb reports -EPROTO as EIO."""
         last_error = None
         for _ in range(_VEND_REQ_MAX_RETRY):
             if self.removed:
@@ -204,7 +217,7 @@ class MT76x2UTransport:
                                               data_or_wLength=data_or_wLength,
                                               timeout=self.timeout_ms)
             except usb.core.USBError as e:
-                if is_device_gone(e):
+                if is_device_gone(e) or e.errno == errno.EIO:
                     self.removed = True
                     raise
                 last_error = e
@@ -223,7 +236,11 @@ class MT76x2UTransport:
         return self._vendor_request(0x40, bReq, wValue, wIndex, b"")
 
     def set_endpoints(self) -> None:
-        """mt76u_set_endpoints [SRC] usb.c:293: bulk endpoints in descriptor order."""
+        """mt76u_init's data_len [SRC] usb.c:1083-1085, then mt76u_set_endpoints [SRC] usb.c:293."""
+        maxpacket = self.dev.bMaxPacketSize0
+        if self.dev.speed >= usb.util.SPEED_SUPER:   # USB 3 ep0: bMaxPacketSize0 is the exponent
+            maxpacket = 1 << maxpacket
+        self.data_len = max(maxpacket, 32)
         intf = self.dev.get_active_configuration()[(0, 0)]
         in_ep: list[int] = []
         out_ep: list[int] = []

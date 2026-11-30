@@ -19,7 +19,6 @@ consult these tables. Kernel clears all entries at init
 from __future__ import annotations
 
 import logging
-import struct
 
 from .constants import (
     MT76_N_KEYS_PER_VIF,
@@ -91,20 +90,14 @@ def mt76x02_mac_shared_key_setup(
     val = (val & ~mask) | ((cipher << shift) & mask)
     transport.write32(mode_addr, val)
 
-    # 32 bytes (= 8 u32 words) of zeroed key+MICs.
     key_data = bytes(MT76_SKEY_ENTRY_BYTES)
-    skey_addr = _skey_addr(vif_idx, key_idx)
-    for word_idx in range(MT76_SKEY_ENTRY_BYTES // 4):
-        word = struct.unpack("<I", key_data[word_idx * 4:word_idx * 4 + 4])[0]
-        transport.write32(skey_addr + word_idx * 4, word)
+    transport.mt76u_copy(_skey_addr(vif_idx, key_idx), key_data)
 
 
 def shared_key_table_clear(transport: MT76x2UTransport) -> None:
     """Clear all 16×4 = 64 shared key slots — kernel ``usb_init.c:169-173``.
 
-    Per slot: 1 RMW on the mode register + 8 zero writes for the 32-byte
-    key region. Total: 64 reads + 64 + 64*8 = 64+576 = 640 register
-    transfers. Ran once per cold boot; takes ~300 ms on USB.
+    Per slot: 1 read + 1 write of the mode register + one 32-byte key copy.
     """
     for vif_idx in range(MT76_N_VIFS):
         for key_idx in range(MT76_N_KEYS_PER_VIF):
