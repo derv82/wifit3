@@ -1,6 +1,6 @@
 """verify_pcap for MT76x2U (MT7612U).
 
-Drives the driver's real _bringup(), then set_channel(), inject_frame() and the cal_work /
+Drives the driver's real _bringup(), then set_channel(), _inject_frame() and the cal_work /
 mac_work / stat_work steps where the wire shows them, over one cursor via mt76_verify_replay.py,
 and reports coverage plus every named waiver. CHECK D rebuilds each captured TX frame with
 tx.assemble_tx_frame and diffs the descriptor and endpoint against the wire.
@@ -30,6 +30,10 @@ from wifit3.chips.mt76x2u import SUPPORTED_IDS
 from wifit3.chips.mt76x2u import driver as mt_driver
 from wifit3.chips.mt76x2u import tx as mt_tx
 from wifit3.chips.mt76x2u.constants import (
+    FIF_CONTROL,
+    FIF_FCSFAIL,
+    FIF_PLCPFAIL,
+    FIF_PSPOLL,
     MT_BBP_CORE_R34,
     MT_CH_BUSY,
     MT_RX_FILTR_CFG,
@@ -40,7 +44,7 @@ from wifit3.chips.mt76x2u.constants import (
 )
 from wifit3.chips.mt76x2u.driver import MT76x2UDriver
 from wifit3.chips.mt76x2u.eeprom import read_power_info, read_rate_power
-from wifit3.chips.mt76x2u.mac import mt76x02_mac_work
+from wifit3.chips.mt76x2u.mac import mt76x02_configure_filter, mt76x02_mac_work
 from wifit3.chips.mt76x2u.mcu import CMD_CALIBRATION_OP, MCU_CAL_TSSI_COMP
 from wifit3.chips.mt76x2u.phy import phy_set_txpower
 from wifit3.errors import BringUpError
@@ -62,9 +66,8 @@ _FC_NAME = {0xc0: "deauth", 0xa0: "disassoc", 0xb0: "auth", 0x40: "probe_req",
             0x50: "probe_resp", 0x48: "null", 0x88: "qos_null", 0x80: "beacon"}
 
 
-def _txpower_writes(driver: MT76x2UDriver, txpower_conf: int) -> list[tuple[int, int, int]]:
-    """(addr, mask, masked value) of each register write phy_set_txpower makes on the driver's channel."""
-    ch = driver.current_channel
+def _txpower_writes(driver: MT76x2UDriver, ch: int, txpower_conf: int) -> list[tuple[int, int, int]]:
+    """(addr, mask, masked value) of each register write phy_set_txpower makes on channel ch."""
     transport = Mock()
     phy_set_txpower(
         transport,
@@ -77,19 +80,25 @@ def _txpower_writes(driver: MT76x2UDriver, txpower_conf: int) -> list[tuple[int,
     return rmws + writes
 
 
-def _txpower_regulatory_substituted(driver: MT76x2UDriver, port: E.PortCall, op: E.Op) -> bool:
+def _txpower_regulatory_substituted(driver: MT76x2UDriver, tuned_channels: list[int],
+                                    port: E.PortCall, op: E.Op) -> bool:
     if port.is_bulk or port.is_in or len(port.payload) != 4:
         return False
     if op.cls != "ctrl" or op.is_in or op.breq != port.breq or op.addr != port.addr or len(op.data) != 4:
         return False
-    if driver.current_channel >= 36:
+    # set_channel updates current_channel only once the tune is done.
+    if tuned_channels:
+        ch = tuned_channels[-1]
+    else:
+        ch = driver.current_channel
+    if ch >= 36:
         return False
     port_conf = driver._txpower_conf
     regulatory_conf = min(_CAPTURED_MAX_REG_POWER_2G * 2 - 6, port_conf)
     port_val = int.from_bytes(port.payload, "little")
     wire_val = int.from_bytes(op.data, "little")
-    port_writes = _txpower_writes(driver, port_conf)
-    regulatory_writes = _txpower_writes(driver, regulatory_conf)
+    port_writes = _txpower_writes(driver, ch, port_conf)
+    regulatory_writes = _txpower_writes(driver, ch, regulatory_conf)
     for (addr, mask, port_field), (_, _, regulatory_field) in zip(port_writes, regulatory_writes):
         if (addr == port.addr and port_val & mask == port_field and wire_val & mask == regulatory_field
                 and port_val & ~mask == wire_val & ~mask):
@@ -97,7 +106,7 @@ def _txpower_regulatory_substituted(driver: MT76x2UDriver, port: E.PortCall, op:
     return False
 
 
-def waivers(drivers: list[MT76x2UDriver]) -> E.WaiverSet:
+def waivers(drivers: list[MT76x2UDriver], tuned_channels: list[int]) -> E.WaiverSet:
     return E.WaiverSet(
         E.Waiver(
             "USB enumeration",
@@ -123,7 +132,7 @@ def waivers(drivers: list[MT76x2UDriver]) -> E.WaiverSet:
             "TX power: EEPROM cap, no regulatory limit",
             "mt76x2_init_txpower (mt76x2/init.c:200) caps chan->max_power at the regdomain's "
             "max_reg_power; wifit3 has no regdomain, so phy.channel_txpower_conf uses only the EEPROM cap.",
-            sub=lambda port, op: _txpower_regulatory_substituted(drivers[0], port, op),
+            sub=lambda port, op: _txpower_regulatory_substituted(drivers[0], tuned_channels, port, op),
         ),
     )
 
@@ -156,6 +165,26 @@ def _is_mcu_command(op: E.Op, cmd: int) -> bool:
             and _txinfo_cmd_type(op.data) == cmd)
 
 
+def _is_write(op: E.Op, addr: int) -> bool:
+    return op.cls == "ctrl" and not op.is_in and op.addr == addr and len(op.data) == 4
+
+
+# The total_flags bits mt76x02_configure_filter maps onto MT_RX_FILTR_CFG (MT76_FILTER).
+_CONFIGURE_FILTER_FLAGS = (FIF_FCSFAIL, FIF_PLCPFAIL, FIF_CONTROL, FIF_PSPOLL)
+
+
+def _configure_filter_flags(rxfilter: int, wire_value: int) -> int | None:
+    """The FIF_* flags for which mt76x02_configure_filter turns rxfilter into wire_value, ACK bit aside."""
+    for combination in range(1 << len(_CONFIGURE_FILTER_FLAGS)):
+        flags = 0
+        for i, flag in enumerate(_CONFIGURE_FILTER_FLAGS):
+            if combination >> i & 1:
+                flags |= flag
+        if mt76x02_configure_filter(Mock(), rxfilter, flags) == wire_value | MT_RX_FILTR_CFG_ACK:
+            return flags
+    return None
+
+
 def _peek_channel(ops: list[E.Op], start: int) -> int | None:
     """The channel in the first CMD_SWITCH_CHANNEL_OP payload at or after ops[start]."""
     for op in ops[start:]:
@@ -170,7 +199,7 @@ async def _on_device(driver: MT76x2UDriver, dev: E.ReplayDevice,
     return await call()
 
 
-async def _drive(walk: E.Walk, drivers: list[MT76x2UDriver]) -> None:
+async def _drive(walk: E.Walk, drivers: list[MT76x2UDriver], tuned_channels: list[int]) -> None:
     """The driver's _bringup(), then the driver call that emits each later burst, in the capture's order."""
     async def bringup(dev):
         try:
@@ -201,6 +230,7 @@ async def _drive(walk: E.Walk, drivers: list[MT76x2UDriver]) -> None:
             channel = _peek_channel(walk.ops, op.idx)
             if channel is None:
                 return
+            tuned_channels.append(channel)
             await walk.run_async(
                 lambda dev, ch=channel: _on_device(driver, dev, lambda: driver.set_channel(ch)),
                 "set_channel")
@@ -215,6 +245,16 @@ async def _drive(walk: E.Walk, drivers: list[MT76x2UDriver]) -> None:
             await walk.run_async(
                 lambda dev: _on_device(driver, dev, driver._mt76x2u_phy_calibrate),
                 "mt76x2u_phy_calibrate")
+        elif _is_write(op, MT_RX_FILTR_CFG):
+            # mac80211 ieee80211_configure_filter -> mt76x02_configure_filter.
+            flags = _configure_filter_flags(driver.rxfilter, int.from_bytes(op.data, "little"))
+            if flags is None:
+                return
+
+            async def configure_filter(total_flags: int = flags) -> int:
+                return mt76x02_configure_filter(driver.transport, driver.rxfilter, total_flags)
+            driver.rxfilter = await walk.run_async(
+                lambda dev: _on_device(driver, dev, configure_filter), "mt76x02_configure_filter")
         elif _is_read(op, MT_TX_STAT_FIFO_EXT):
             await walk.run_async(
                 lambda dev: _on_device(driver, dev, driver._mt76u_tx_status_data),
@@ -224,8 +264,8 @@ async def _drive(walk: E.Walk, drivers: list[MT76x2UDriver]) -> None:
             if frame is None:
                 return
             await walk.run_async(
-                lambda dev: _on_device(driver, dev, lambda: driver.inject_frame(frame)),
-                "inject_frame")
+                lambda dev: _on_device(driver, dev, lambda: driver._inject_frame(frame)),
+                "_inject_frame")
             # stat_work runs where the wire shows its MT_TX_STAT_FIFO_EXT read.
             driver._stat_work.cancel()
         else:
@@ -379,10 +419,11 @@ def _run(cap: str | None) -> int:
         return 1
     capture = E.extract(E.drop_rx_stream(pkts), dev)
     drivers: list[MT76x2UDriver] = []
-    walk = E.Walk(capture, waivers=waivers(drivers), continue_responses=True)
+    tuned_channels: list[int] = []
+    walk = E.Walk(capture, waivers=waivers(drivers, tuned_channels), continue_responses=True)
     mt_driver.RxDrainer = _IdleRxDrainer
     try:
-        asyncio.run(_drive(walk, drivers))
+        asyncio.run(_drive(walk, drivers, tuned_channels))
     except E.Divergence:
         pass
     except Exception as e:  # noqa: BLE001
