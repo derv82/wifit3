@@ -386,3 +386,19 @@ async def test_mcu_set_channel_sends_the_second_switch_when_the_first_fails():
                                    scan=False, chainmask=0x0202)
     assert ok
     assert [payload[6] for _, payload in mcu.sends] == [0x00, 0xE0]
+
+
+@pytest.mark.parametrize("band_5g, set_bit, clear_bit", [
+    (False, C.MT_TX_BAND_CFG_2G, C.MT_TX_BAND_CFG_5G),
+    (True, C.MT_TX_BAND_CFG_5G, C.MT_TX_BAND_CFG_2G),
+])
+def test_phy_set_band_is_three_rmw(band_5g, set_bit, clear_bit):
+    """mt76x02_phy.c:155-165: mt76_set / mt76_clear in band order, then rmw_field UPPER_40M."""
+    t = FakeTransport()
+    phy.phy_set_band(t, band_5g=band_5g, primary_upper=False)
+    if band_5g:
+        band_rmws = [(C.MT_TX_BAND_CFG, clear_bit, 0), (C.MT_TX_BAND_CFG, set_bit, set_bit)]
+    else:
+        band_rmws = [(C.MT_TX_BAND_CFG, set_bit, set_bit), (C.MT_TX_BAND_CFG, clear_bit, 0)]
+    assert t.rmws == band_rmws + [(C.MT_TX_BAND_CFG, C.MT_TX_BAND_CFG_UPPER_40M, 0)]
+    assert t.writes == []

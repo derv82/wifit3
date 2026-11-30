@@ -49,7 +49,6 @@ Permanently skipped (kernel paths wifit3 has no analog for):
 """
 from __future__ import annotations
 
-import asyncio
 import logging
 
 from wifit3.dot11.chan import is_dfs_channel
@@ -202,9 +201,6 @@ async def set_channel_20mhz(transport: MT76x2UTransport, mcu: McuChannel,
     if not await mcu_set_channel(mcu, channel, bw, bw_index, scan, chainmask):
         logger.error("mcu_set_channel(%d) failed", channel)
         return False
-    # Brief settle (kernel: usleep_range(5000, 10000) between switch and init_gain).
-    await asyncio.sleep(0.008)
-
     await mcu_init_gain(mcu, channel, gain=cal.rx_mcu_gain, force=True)
 
     if asic_rev >= MT76XX_REV_E3:

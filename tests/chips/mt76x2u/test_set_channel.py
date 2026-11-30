@@ -3,8 +3,10 @@ from unittest.mock import MagicMock
 
 import pytest
 
+import wifit3.chips.mt76x2u.chan as chan_mod
 import wifit3.chips.mt76x2u.driver as driver_mod
 from wifit3.chips.mt76x2u.driver import MT76x2UDriver
+from wifit3.chips.mt76x2u.phy import Mt76x2CalState
 from wifit3.errors import SetChannelError
 
 
@@ -51,3 +53,30 @@ async def test_cal_tick_reads_current_channel_under_the_cal_lock(monkeypatch):
         d.current_channel = 36
     await task
     assert seen == [36]
+
+
+async def test_set_channel_20mhz_sends_init_gain_right_after_mcu_set_channel(monkeypatch):
+    """usb_phy.c:137-141: no sleep between mt76x2_mcu_set_channel and mt76x2_mcu_init_gain."""
+    events = []
+
+    async def record_set_channel(*_a, **_kw):
+        events.append("mcu_set_channel")
+        return True
+
+    async def record_init_gain(*_a, **_kw):
+        events.append("mcu_init_gain")
+        raise asyncio.CancelledError
+
+    async def record_sleep(*_a, **_kw):
+        events.append("sleep")
+
+    monkeypatch.setattr(chan_mod, "mcu_set_channel", record_set_channel)
+    monkeypatch.setattr(chan_mod, "mcu_init_gain", record_init_gain)
+    monkeypatch.setattr(asyncio, "sleep", record_sleep)
+    with pytest.raises(asyncio.CancelledError):
+        await chan_mod.set_channel_20mhz(
+            MagicMock(), MagicMock(), 6, 0, 0x0202,
+            cal=Mt76x2CalState(), eeprom=bytes(512), rate_power={}, power_info={},
+            set_txpower_enabled=False,
+        )
+    assert events == ["mcu_set_channel", "mcu_init_gain"]

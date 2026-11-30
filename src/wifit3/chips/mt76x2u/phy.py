@@ -772,19 +772,14 @@ def phy_set_band(transport: MT76x2UTransport, band_5g: bool,
                  primary_upper: bool = False) -> None:
     """[SRC] mt76x02_phy.c:150."""
     if not band_5g:
-        # 2.4 GHz: set 2G, clear 5G.
-        cur = transport.read32(MT_TX_BAND_CFG)
-        cur = (cur | MT_TX_BAND_CFG_2G) & ~MT_TX_BAND_CFG_5G
+        transport.rmw32(MT_TX_BAND_CFG, MT_TX_BAND_CFG_2G, MT_TX_BAND_CFG_2G)
+        transport.rmw32(MT_TX_BAND_CFG, MT_TX_BAND_CFG_5G, 0)
     else:
-        # 5 GHz: clear 2G, set 5G.
-        cur = transport.read32(MT_TX_BAND_CFG)
-        cur = (cur | MT_TX_BAND_CFG_5G) & ~MT_TX_BAND_CFG_2G
+        transport.rmw32(MT_TX_BAND_CFG, MT_TX_BAND_CFG_2G, 0)
+        transport.rmw32(MT_TX_BAND_CFG, MT_TX_BAND_CFG_5G, MT_TX_BAND_CFG_5G)
 
-    if primary_upper:
-        cur |= MT_TX_BAND_CFG_UPPER_40M
-    else:
-        cur &= ~MT_TX_BAND_CFG_UPPER_40M
-    transport.write32(MT_TX_BAND_CFG, cur)
+    transport.rmw32(MT_TX_BAND_CFG, MT_TX_BAND_CFG_UPPER_40M,
+                    MT_TX_BAND_CFG_UPPER_40M if primary_upper else 0)
 
 
 def phy_set_bw_20mhz(transport: MT76x2UTransport, ctrl: int = 0) -> None:
