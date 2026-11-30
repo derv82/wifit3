@@ -403,7 +403,9 @@ class MT76x2UDriver(Driver):
             self.eeprom, channel, band_2g=channel < 36,
             tssi_enabled=self._tssi_enabled,
         )
-        async with self._cal_lock:   # mt76.mutex
+        # mt76.mutex, then tx_worker off and tx_pending drained until the tune ends.
+        # [SRC] mac80211.c:1037-1041, :1061
+        async with self._cal_lock, self._tx_lock:
             self._txpower_conf = channel_txpower_conf(rate_power, power_info)
             mac_stop_txrx(self.transport)   # [SRC] mt76x2/usb_main.c:40
             tuned = await set_channel_20mhz(
@@ -540,9 +542,14 @@ class MT76x2UDriver(Driver):
         rate band (OFDM on 5 GHz, CCK on 2.4 GHz). The sequence number is already stamped by
         ``_stamp_tx_seq`` (the base calls it before this)."""
         async with self._tx_lock:
-            await tx_inject_frame(self.transport, frame_bytes,
-                                  ack=not frame_bytes[4] & 0x01,
-                                  channel=self.current_channel)
+            send = asyncio.ensure_future(tx_inject_frame(self.transport, frame_bytes,
+                                                         ack=not frame_bytes[4] & 0x01,
+                                                         channel=self.current_channel))
+            try:
+                await asyncio.shield(send)
+            except asyncio.CancelledError:
+                await asyncio.wait({send})   # no release under a live URB [SRC] usb.c:1000
+                raise
 
     def _stamp_tx_seq(self, frame_bytes: bytes) -> bytes:
         """Software-stamp an incrementing 802.11 sequence number into seq_ctrl. The 20-byte txwi
@@ -570,8 +577,10 @@ class MT76x2UDriver(Driver):
             mac_setaddr(self.transport, real)
 
     async def close(self) -> None:
-        # mt76x2u_stop: cal work cancelled after any in-flight pass, then mac_stop with RX still
-        # draining; the RX queues go last. [SRC] mt76x2/usb_main.c:27, usb_init.c:249
+        # mt76x2u_stop: pending TX drained, cal work cancelled after any in-flight pass, then mac_stop
+        # with RX still draining; the RX queues go last. [SRC] mt76x2/usb_main.c:27, usb_init.c:249
+        async with self._tx_lock:   # mt76u_stop_tx [SRC] mt76x2/usb_main.c:30, usb.c:1000
+            pass
         if self._cal_task is not None:
             async with self._cal_lock:
                 self._cal_task.cancel()
