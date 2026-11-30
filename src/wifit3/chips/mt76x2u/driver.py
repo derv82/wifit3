@@ -149,6 +149,7 @@ class MT76x2UDriver(Driver):
         # Periodic recalibration task (kernel's `mt76x2u_phy_calibrate` work).
         self._cal_task: Optional[asyncio.Task] = None
         self._mac_work_task: Optional[asyncio.Task] = None
+        self._scanning: bool = False   # last tune was set_channel(scan=True)
         # Serialises a channel switch against the background heavy cal — the
         # kernel's mt76.mutex. Stops a re-tune interleaving MCU commands with
         # an in-flight calibration.
@@ -463,6 +464,7 @@ class MT76x2UDriver(Driver):
                 raise SetChannelError(f"MT7612U: set_channel({channel}) failed")
             self._init_cal_done = True
             self.current_channel = channel
+            self._scanning = scan
 
     def _ext_pa_for(self, channel: int) -> bool:
         """External-PA enable for ``channel`` band, derived from EEPROM.
@@ -497,6 +499,8 @@ class MT76x2UDriver(Driver):
             pass
 
     async def _mt76x2u_phy_calibrate(self) -> None:
+        if self._scanning:   # deviation: usb_phy.c:42-58 also runs during a scan
+            return
         # All three steps under mt76.mutex, in the C's order. [SRC] usb_phy.c:48-55
         async with self._cal_lock:
             ch = self.current_channel   # [SRC] usb_phy.c:13

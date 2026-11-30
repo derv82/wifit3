@@ -55,6 +55,44 @@ async def test_cal_tick_reads_current_channel_under_the_cal_lock(monkeypatch):
     assert seen == [36]
 
 
+async def test_cal_tick_is_skipped_after_a_scan_tune_and_calibrates_after_a_non_scan_tune(monkeypatch):
+    """Deviation from usb_phy.c:42-58: a scan tune leaves the cal tick with nothing to do."""
+    calls = []
+
+    async def tuned(*_a, **_kw):
+        return True
+
+    async def record_channel_calibrate(_transport, _mcu, ch, **_kw):
+        calls.append(("channel_calibrate", ch))
+
+    monkeypatch.setattr(driver_mod, "set_channel_20mhz", tuned)
+    monkeypatch.setattr(driver_mod, "read_rate_power", lambda *_a, **_kw: None)
+    monkeypatch.setattr(driver_mod, "read_power_info", lambda *_a, **_kw: None)
+    monkeypatch.setattr(driver_mod, "channel_txpower_conf", lambda *_a: 0)
+    monkeypatch.setattr(driver_mod, "mt76x2u_phy_channel_calibrate", record_channel_calibrate)
+    monkeypatch.setattr(driver_mod, "update_channel_gain", lambda *_a, **_kw: calls.append("update_channel_gain"))
+    monkeypatch.setattr(driver_mod, "has_ext_lna", lambda *_a: False)
+    d = MT76x2UDriver(MagicMock(), MagicMock())
+    d.transport = MagicMock()
+    d.mcu = MagicMock()
+    d.asic_rev = 0
+    monkeypatch.setattr(d, "_ext_pa_for", lambda _channel: False)
+    monkeypatch.setattr(d, "_high_gain_for", lambda _channel: (0, 0))
+
+    await d.set_channel(6, scan=True)
+    d.transport.reset_mock()
+    d.mcu.reset_mock()
+    async with d._cal_lock:
+        await asyncio.wait_for(d._mt76x2u_phy_calibrate(), timeout=1)
+    assert calls == []
+    assert d.transport.mock_calls == []
+    assert d.mcu.mock_calls == []
+
+    await d.set_channel(36)
+    await d._mt76x2u_phy_calibrate()
+    assert calls == [("channel_calibrate", 36), "update_channel_gain"]
+
+
 async def test_set_channel_20mhz_sends_init_gain_right_after_mcu_set_channel(monkeypatch):
     """usb_phy.c:137-141: no sleep between mt76x2_mcu_set_channel and mt76x2_mcu_init_gain."""
     events = []
