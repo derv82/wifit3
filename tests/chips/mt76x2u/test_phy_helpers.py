@@ -8,8 +8,10 @@ Coverage targets:
   - `adjust_vga_gain` false-CCA driven step logic
   - `update_channel_gain` state machine — gain_change branch + adjust-only branch
 """
+import pytest
+
 from wifit3.chips.mt76x2u import constants as C
-from wifit3.chips.mt76x2u import phy
+from wifit3.chips.mt76x2u import eeprom, phy
 
 
 def _empty_rate_power() -> dict:
@@ -138,6 +140,24 @@ def test_phy_set_txpower_low_alc_cfg_0_carries_txp_fields():
     val = alc_writes[-1]
     assert val & C.MT_TX_ALC_CFG_0_CH_INIT_0_MASK == 0x05
     assert (val & C.MT_TX_ALC_CFG_0_CH_INIT_1_MASK) >> 8 == 0x1A
+
+
+@pytest.mark.parametrize("tssi_enabled", [False, True])
+def test_phy_set_txpower_chain_target_power_is_s8(tssi_enabled):
+    """mt76x2/eeprom.h:30 chain target_power s8: 0xF0 is -16 in phy.c:160, u8 240 via eeprom.c:451."""
+    ee = bytearray(512)
+    ee[0x058] = 0xF0   # MT_EE_TX_POWER_0_START_2G + 2
+    ee[0x05E] = 0x14   # MT_EE_TX_POWER_1_START_2G + 2
+    ee[0x0F7] = 0x20   # MT_EE_RF_2G_TSSI_OFF_TXPOWER >> 8
+    rate_power = eeprom.read_rate_power(bytes(ee), band_2g=True)
+    power_info = eeprom.read_power_info(bytes(ee), 1, band_2g=True, tssi_enabled=tssi_enabled)
+    t = FakeTransport()
+    phy.phy_set_txpower(t, rate_power, power_info, txpower_conf=60)
+
+    writes = dict(t.writes)
+    assert writes[C.MT_TX_ALC_CFG_0] & C.MT_TX_ALC_CFG_0_CH_INIT_0_MASK == 0x00
+    assert (writes[C.MT_TX_ALC_CFG_0] & C.MT_TX_ALC_CFG_0_CH_INIT_1_MASK) >> 8 == 0x24
+    assert writes[C.MT_TX_PWR_CFG_0] == 0x30303030
 
 
 # ---------------------------------------------------------------------------

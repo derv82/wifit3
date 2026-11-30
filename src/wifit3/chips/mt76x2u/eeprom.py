@@ -331,7 +331,7 @@ def _read_power_info_2g(eeprom: bytes, channel: int,
     chain = {
         "tssi_slope": data[0],
         "tssi_offset": data[1],
-        "target_power": data[2],
+        "target_power": struct.unpack_from("<b", data, 2)[0],
         "delta": _sign_extend_optional(data[delta_idx], 7),
     }
     target_power = read_u16(eeprom, 0x0F6) >> 8   # MT_EE_RF_2G_TSSI_OFF_TXPOWER
@@ -372,7 +372,7 @@ def _read_power_info_5g(eeprom: bytes, channel: int,
     chain = {
         "tssi_slope": data[0],
         "tssi_offset": data[1],
-        "target_power": data[2],
+        "target_power": struct.unpack_from("<b", data, 2)[0],
         "delta": _sign_extend_optional(data[delta_idx], 7),
     }
     target_power = read_u16(eeprom, 0x0F8) & 0xFF   # MT_EE_RF_2G_RX_HIGH_GAIN low byte
@@ -402,7 +402,7 @@ def read_power_info(eeprom: bytes, channel: int,
 
     target_power = chain0["target_power"]   # kernel uses 2GHz/5GHz-specific source
     if tssi_enabled or not _field_valid(target_power):
-        target_power = chain0["chain"]["target_power"]
+        target_power = chain0["chain"]["target_power"] & 0xFF
 
     result = {
         "target_power": target_power,

@@ -326,7 +326,10 @@ def _add_rate_power_offset(rate_power: dict, offset: int) -> None:
     for arr in (rate_power["cck"], rate_power["ofdm"],
                 rate_power["ht"], rate_power["vht"]):
         for i in range(len(arr)):
-            arr[i] += offset
+            val = (arr[i] + offset) & 0xFF
+            if val & 0x80:
+                val -= 0x100
+            arr[i] = val
 
 
 def _limit_rate_power(rate_power: dict, limit: int) -> None:
