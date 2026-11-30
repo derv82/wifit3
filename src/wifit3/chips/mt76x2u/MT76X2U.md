@@ -17,7 +17,7 @@ L2PAD fix, below). 5 GHz frame injection is HW-confirmed (2026-07-08), TSSI acti
 The driver is written to run on any card in `USB_IDS_MT76X2U`, not just the Alfa `0e8d:7612`.
 MediaTek stores per-chip calibration + config in EEPROM/eFuse; nearly all of it is **values**
 consumed by computation (already card-agnostic): TX-power tables (`eeprom.read_rate_power` /
-`read_power_info`), RX LNA/high-gain offsets (`read_rx_high_gain_2g/5g`), XTAL trim
+`read_power_info`), RX gain fields (`read_rx_gain`, `read_rx_high_gain_2g/5g`), XTAL trim
 (`mac._compute_xtal_trim` + `NIC_CONF_2.XTAL_OPTION` switch), and the RSSI/temp fields. The
 EEPROM-derived **branches** are all already runtime-gated with every case ported:
 
@@ -97,10 +97,29 @@ port ran it after the tune because `mac_start` first wedged the MCU on WinUSB (c
 cause was the missing `mt76x2_mac_stop(dev, false)` / `mt76x2_mac_resume` around each tune
 (usb_main.c:40-45); with that ported (4f9db255) the C's order works.
 
-**20 MHz primary only, by design.** `set_channel_20mhz` hardcodes `bw=0` / `ch_group_index=0`; we
+**20 MHz primary only, by design.** `set_channel_20mhz` hardcodes `bw=0` / `bw_index=0` (the
+kernel's `ch_group_index` is 0 at 20 MHz, so it is not ported); we
 deliberately skip the kernel's 40/80 MHz path. This is the project-wide posture, not a capture gap —
 everything wifit3 acts on (beacons, auth/assoc, EAPOL, WEP IVs, all legacy-rate attacks) rides the
 20 MHz primary; 40/80 MHz only carries HT data payloads wifit3 never needs.
+
+## Deviations from the C
+
+- **No cal tick while scanning.** `_mt76x2u_phy_calibrate` returns when the last tune was
+  `set_channel(scan=True)`; the C's (usb_phy.c:42-58) also runs during a scan. A tick on a freshly tuned
+  channel runs a full channel calibration under `_cal_lock`, and the next hop waits behind it.
+- **`close()` is the C's disconnect path** (`mt76x2u_disconnect`, mt76x2/usb.c:98-100): the device is
+  marked removed first, so `mac_stop` and every vendor request after it skip the USB I/O. The MAC is not
+  stopped on quit; the next `connect()` resets and cold-inits it.
+- **TX power: EEPROM cap, no regulatory limit.** `phy.channel_txpower_conf` uses only the EEPROM cap;
+  `mt76x2_init_txpower` (mt76x2/init.c:200) also caps at the regdomain's `max_reg_power`. On the
+  reference card ch 1 gets `txpower_conf` 40, where the C under a 20 dBm regdomain gets 34.
+- **RX filter ACK bit kept set.** `mt76x02_configure_filter` (mt76x02_util.c:204) clears
+  `MT_RX_FILTR_CFG_ACK` under `FIF_CONTROL`; wifit3 keeps it set (ACKs dropped) until `_enable_rx_acks`
+  clears it.
+- **Control-frame header length 10.** `rx.ieee80211_hdrlen` returns 10 for every control frame, where
+  net/wireless/util.c:463-466 gives 16 except for ACK/CTS. TX header pad and RX L2PAD both use it, so an
+  injected RTS gets a 2-byte pad the C does not add.
 
 ## Orientation
 
@@ -116,8 +135,7 @@ the address selecting bRequest: none → MULTI_READ/WRITE (MAC/BB/RF), `BIT(30)`
 
 RX decode + monitor filtering: `MT_RX_FILTR_CFG` follows the C's `dev->mt76.rxfilter` (`driver.rxfilter`):
 read after setaddr, written by `mac_start`, then `mt76x02_configure_filter` with mac80211's default monitor
-flags and the `CONF_CHANGE_MONITOR` PROMISC clear. One departure: `MT_RX_FILTR_CFG_ACK` stays set (ACKs
-dropped) until `_enable_rx_acks` clears it. Endpoints are assigned positionally in descriptor
+flags and the `CONF_CHANGE_MONITOR` PROMISC clear (ACK bit: see Deviations). Endpoints are assigned positionally in descriptor
 order (`transport.set_endpoints`, `mt76u_set_endpoints`): on the reference card in_ep `0x84`/`0x85`, out_ep
 `0x08`, `0x04`–`0x07`, `0x09`; out_ep[MT_EP_OUT_INBAND_CMD] carries FW upload + MCU. Names match the kernel; grep `driver_sources/mt76-source-v6.18/` to
 cross-reference.
@@ -126,7 +144,9 @@ cross-reference.
 
 - `extract_mt7662_fw.py` — splits the bulk-OUT FW chunks out of the cold-boot pcap (ILM, DLM, rom-patch body).
 - `scripts/rx/soak.py` — multi-channel RX soak / longrun stress (used for the 30-min dual-band run).
-- `verify_pcap.py` — offline cold-boot byte gate against `captures_mt76x2u/capture-1.pcap`.
+- `verify_pcap.py` — offline replay of `captures_mt76x2u_5g-injection/capture-1.pcap`: drives `_bringup()`,
+  then `set_channel()`, `_inject_frame()` and the cal / mac / TX-status work where the wire shows them,
+  with named waivers (USB enumeration, RX filter ACK bit, TX power EEPROM cap); CHECK D diffs each TX descriptor.
 
 ## Debug log
 
@@ -160,12 +180,14 @@ target-power reads (2G `0xF6>>8`, 5G `0xF8 & 0xFF` = `MT_EE_RF_2G_RX_HIGH_GAIN`)
 `mt76x2_phy_tssi_compensate` port match kernel v6.18. Flipped the default to trust the EEPROM (kernel
 behavior) with `=0` as a kill switch. HW-confirmed: deauth burst on CH149 landed with the compensate
 loop running `tssi=True`, no errors — TX not zeroed. Clears the last mt76x2u TSSI item in `BUGS.md`.
+Since b4fea066 there is no env switch: TSSI follows the EEPROM only.
 
 ### 2026-07-08 — 5 GHz TX confirmed on HW
 
 Live 5 GHz frame injection confirmed working on hardware (AWUS036ACM, `0e8d:7612`). Clears the last
 "5 GHz inject unverified" item in `BUGS.md`. TX power is plainly not zeroed in the default TSSI-off
 config; whether *re-enabling* TSSI zeroes it stays the open question (see Gotchas / the TSSI line).
+Answered by the TSSI entry above: TSSI on does not zero TX power.
 
 ### 2026-07-08 — replug default flipped; opt-out now explicit
 
@@ -173,6 +195,7 @@ config; whether *re-enabling* TSSI zeroes it stays the open question (see Gotcha
 chip sets `= False` **explicitly** — the 06-27 note's "does not set it" is superseded; the self-cold
 reasoning (`force_power_cycle`) stands. In this family only mt7921au is replug-required (`True`);
 mt76x0u and mt76x2u self-cold and opt out with `False`.
+Since 4f9db255 there is no `force_power_cycle`: `connect()` self-colds with `dev.reset()` + the C's cold init.
 
 ### 2026-06-27 — Linux bring-up validated; no replug gate needed
 

@@ -91,7 +91,7 @@ AP (an Enterprise EvilTwin). Vault, the cracker and capture storage all assume `
 
 **Problem.** Without a lock, concurrent injects reach the device out of call order. Before mt7921au
 got one, the TX lab saw 42-46 of 500 flooded frames arrive out of order (rtl8822bu has a lock: 0).
-No lock in: mt76x0u, mt76x2u, mt7925au, rt3572, rt5572, rtl8187, rtl8922au.
+No lock in: mt76x0u, rt3572, rtl8187.
 rt3572 / rt5572 can also transmit in the middle of a retune.
 
 **Direction.** A lock per driver, written in each driver (no shared base); re-run the TX lab flood
@@ -155,13 +155,6 @@ full-suite runs, Kali, 3.14).
 Fix: a unique temp file per write (`tempfile.mkstemp`), plus a lock around read-merge-write. Callers
 that read the `.meta` before `update_meta` need the lock too, or `update_meta` takes a merge function.
 11 write call sites.
-
-## MT7612U warm bring-up wedges until a replug
-
-**Problem.** After several warm bring-ups, `connect()` fails with `BringUpError(mcu-load-cr): LOAD_CR
-(BBP table) failed after a power cycle + cold reset` (`MCU CMD cmd=2 seq=1 response timeout`), and
-every later bring-up fails until the card is replugged. 1 card, 2 runs: the first failure came on
-warm bring-up #12 and #7.
 
 ## RTL8192FU reopen in the same process is denied
 

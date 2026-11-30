@@ -398,7 +398,7 @@ live in each chip's `<CHIP>.md` (linked under its table).
 | Capability | Status | Date | Notes |
 |---|:--:|---|---|
 | **Grade** | **93% (A)** | 2026-07-25 | Faithful dual-band port, linux-parity RX, full suite. |
-| RX | ✅ | 2026-07-06 | 2G: 7.6/8.3 b/s (92%), 5G: 8.9/9.7 (92%); breadth 109/43 (matches); RSSI −1.5 dB. |
+| RX | ✅ | 2026-11-30 | 2G: 5.9–8.7/8.3 b/s (drifts by hour), 5G: 9.7/9.7 (100%); breadth 109/43 (matches), RSSI −1.5 dB. |
 | Port | ✅ | 2026-07-06 | Matches mt76x2u both bands. |
 | Handshake | ✅ | 2026-07-25 | Deauth → 4-way (M1–M4). |
 | PMKID | ✅ | 2026-07-25 | Passive + active (2.4 + 5 GHz). |
@@ -406,7 +406,7 @@ live in each chip's `<CHIP>.md` (linked under its table).
 | WPS | ✅ | 2026-07-25 | PIN → M7 (4/5). |
 | ACKs | ✅ | 2026-07-25 | Auto-ACK forged MAC via active monitor (spoofed + silicon). |
 | AP | ✅ | 2026-11-29 | beacons and completes auth/assoc/m2 (2G+5G) |
-| Stress | ✅ | 2026-07-29 | 30-min 22-ch dual-band soak, flat (trend 0.98, TSSI-on). |
+| Stress | ✅ | 2026-11-30 | 20-min dual-band soak, flat (trend 1.07). |
 
 → [MT76X2U.md](../src/wifit3/chips/mt76x2u/MT76X2U.md)
 
