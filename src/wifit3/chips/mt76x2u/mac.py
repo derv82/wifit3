@@ -727,7 +727,6 @@ async def mac_stop(transport: MT76x2UTransport) -> bool:
         val = transport.read32(MT_VEND_TYPE_CFG | MT_USB_U3DMA_CFG)
         if not val & MT_USB_DMA_CFG_TX_BUSY and i > 10:
             break
-        time.sleep(50e-6)
 
     # page count on TxQ
     for _ in range(200):
@@ -735,7 +734,6 @@ async def mac_stop(transport: MT76x2UTransport) -> bool:
                 and not transport.read32(0x0a30) & 0x000000ff
                 and not transport.read32(0x0a34) & 0xff00ff00):
             break
-        time.sleep(10e-6)
 
     transport.rmw32(MT_MAC_SYS_CTRL,
                     MT_MAC_SYS_CTRL_ENABLE_RX | MT_MAC_SYS_CTRL_ENABLE_TX, 0)
@@ -747,7 +745,6 @@ async def mac_stop(transport: MT76x2UTransport) -> bool:
                 and not transport.read32(MT_BBP_IBI_R12)):
             stopped = True
             break
-        time.sleep(10e-6)
     if not stopped:
         transport.rmw32(MT_BBP_CORE_R4, 1 << 1, 1 << 1)
         transport.rmw32(MT_BBP_CORE_R4, 1 << 1, 0)
@@ -765,11 +762,10 @@ async def mac_stop(transport: MT76x2UTransport) -> bool:
                 break
         await asyncio.sleep(0.05)
 
-    # mt76_poll(MT_MAC_STATUS, RX, 0, 2000): 201 reads 10 us apart
+    # mt76_poll(MT_MAC_STATUS, RX, 0, 2000): 201 reads
     for _ in range(201):
         if not transport.read32(MT_MAC_STATUS) & MT_MAC_STATUS_RX:
             break
-        time.sleep(10e-6)
     else:
         logger.warning("MT7612U: MAC RX failed to stop")
 
@@ -778,7 +774,6 @@ async def mac_stop(transport: MT76x2UTransport) -> bool:
         val = transport.read32(MT_VEND_TYPE_CFG | MT_USB_U3DMA_CFG)
         if not val & MT_USB_DMA_CFG_RX_BUSY and i > 10:
             break
-        time.sleep(50e-6)
 
     transport.write32(MT_TX_RTS_CFG, rts_cfg)
     return True
