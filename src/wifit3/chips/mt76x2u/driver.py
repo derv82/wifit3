@@ -360,34 +360,35 @@ class MT76x2UDriver(Driver):
         # ----- Channel tune + RX drainer -----
         if progress_cb:
             progress_cb(0.90, f"Tuning to ch {self.current_channel}")
-        ch = self.current_channel
-        rate_power = read_rate_power(self.eeprom, band_2g=ch < 36)
-        power_info = read_power_info(
-            self.eeprom, ch, band_2g=ch < 36,
-            tssi_enabled=self._tssi_enabled,
-        )
-        self._txpower_conf = channel_txpower_conf(rate_power, power_info)
-        self.transport.read32(MT_CH_BUSY)   # mt76_update_survey -> mt76x02_update_channel [SRC] mac80211.c:1042
-        mac_stop_txrx(self.transport)   # mt76x2u_set_channel [SRC] usb_main.c:40
-        if not await set_channel_20mhz(
-            self.transport, self.mcu, ch,
-            self.asic_rev, self.chainmask,
-            cal=self._cal,
-            eeprom=self.eeprom,
-            rate_power=rate_power,
-            power_info=power_info,
-            init_cal_done=self._init_cal_done,
-            bt_rcal_valid=self._bt_rcal_valid,
-            ext_pa=self._ext_pa_for(ch),
-            high_gain=self._high_gain_for(ch),
-            tssi_enabled_flag=self._tssi_enabled,
-            txpower_conf=self._txpower_conf,
-            set_txpower_enabled=self._set_txpower_enabled,
-        ):
-            raise BringUpError("channel-tune", f"set_channel({ch}) failed")
-        mac_cc_reset(self.transport)
-        mac_resume(self.transport)
-        self._init_cal_done = True
+        async with self._cal_lock, self._tx_lock:   # mt76.mutex, as set_channel
+            ch = self.current_channel
+            rate_power = read_rate_power(self.eeprom, band_2g=ch < 36)
+            power_info = read_power_info(
+                self.eeprom, ch, band_2g=ch < 36,
+                tssi_enabled=self._tssi_enabled,
+            )
+            self._txpower_conf = channel_txpower_conf(rate_power, power_info)
+            self.transport.read32(MT_CH_BUSY)   # mt76_update_survey -> mt76x02_update_channel [SRC] mac80211.c:1042
+            mac_stop_txrx(self.transport)   # mt76x2u_set_channel [SRC] usb_main.c:40
+            if not await set_channel_20mhz(
+                self.transport, self.mcu, ch,
+                self.asic_rev, self.chainmask,
+                cal=self._cal,
+                eeprom=self.eeprom,
+                rate_power=rate_power,
+                power_info=power_info,
+                init_cal_done=self._init_cal_done,
+                bt_rcal_valid=self._bt_rcal_valid,
+                ext_pa=self._ext_pa_for(ch),
+                high_gain=self._high_gain_for(ch),
+                tssi_enabled_flag=self._tssi_enabled,
+                txpower_conf=self._txpower_conf,
+                set_txpower_enabled=self._set_txpower_enabled,
+            ):
+                raise BringUpError("channel-tune", f"set_channel({ch}) failed")
+            mac_cc_reset(self.transport)
+            mac_resume(self.transport)
+            self._init_cal_done = True
 
         # Periodic recalibration task — kernel's `mt76x2u_phy_calibrate`
         # delayed-work scheduled at end of set_channel. [SRC] usb_phy.c:198.
