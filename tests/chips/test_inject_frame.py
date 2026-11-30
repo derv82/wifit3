@@ -31,6 +31,7 @@ from wifit3.chips.mt7601u.constants import MT_TXWI_ACK_CTL_REQ as MT7601U_ACK_CT
 from wifit3.chips.mt7601u.driver import MT7601UDriver
 from wifit3.chips.mt76x0u.constants import MT_TXWI_ACK_CTL_REQ as MT76X0U_ACK_CTL_REQ
 from wifit3.chips.mt76x0u.driver import MT76x0UDriver
+from wifit3.chips.mt76x2u.constants import MT76XX_REV_E4 as MT76X2U_REV_E4
 from wifit3.chips.mt76x2u.driver import MT76x2UDriver
 from wifit3.chips.mt76x2u.tx import _TXWI_ACK_CTL_REQ as MT76X2U_ACK_CTL_REQ
 from wifit3.chips.mt7921au.constants import MT_TXD3_NO_ACK as MT7921AU_TXD3_NO_ACK
@@ -156,7 +157,10 @@ def build_mt76x0u(dev: RecordingUsbDevice) -> Driver:
 
 
 def build_mt76x2u(dev: RecordingUsbDevice) -> Driver:
-    return MT76x2UDriver.from_usb_device(dev, first_id(mt76x2u.SUPPORTED_IDS))
+    driver = MT76x2UDriver.from_usb_device(dev, first_id(mt76x2u.SUPPORTED_IDS))
+    driver.asic_rev = MT76X2U_REV_E4
+    driver.transport.out_ep = [0x08, 0x04, 0x05, 0x06, 0x07, 0x09]
+    return driver
 
 
 def build_mt7921au(dev: RecordingUsbDevice) -> Driver:
