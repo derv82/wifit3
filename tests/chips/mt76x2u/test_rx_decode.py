@@ -212,3 +212,29 @@ def test_mt76_rx_signal(chain_signal, signal):
 def test_mac_get_rssi_wraps_as_s8():
     cal = Mt76x2CalState(rx_rssi_offset=(-3, 0), rx_lna_gain=5)
     assert rx.mt76x02_mac_get_rssi(cal, -125, 0) == 123    # (s8)(-133)
+
+
+# (fc0, fc1) -> ieee80211_hdrlen [SRC] net/wireless/util.c:430-454
+_HDRLEN_CASES = [
+    ((0x00, 0x03), 24),                               # mgmt with ToDS+FromDS: a4 is data only
+    ((0x00, 0x80), 28),                               # mgmt with Order: + IEEE80211_HT_CTL_LEN
+    ((0x0C, 0x00), 4),                                # ext
+    ((0x0C, 0x03), 4),                                # ext with ToDS+FromDS
+    ((0x88, 0x81), 30),                               # QoS data with Order: 24 + 2 + 4
+    ((0x08, 0x03), 30),                               # 4-addr data
+    ((0x88, 0x83), 36),                               # 4-addr QoS data with Order: 30 + 2 + 4
+]
+
+
+@pytest.mark.parametrize("fc,hdrlen", _HDRLEN_CASES)
+def test_ieee80211_hdrlen(fc, hdrlen):
+    assert rx.ieee80211_hdrlen(fc[0] | fc[1] << 8) == hdrlen
+
+
+@pytest.mark.parametrize("fc,hdrlen", _HDRLEN_CASES)
+def test_l2pad_removed_after_ieee80211_hdrlen(fc, hdrlen):
+    # mt76x02_remove_hdr_pad (mt76x02_util.c:595-605) drops the 2 bytes after ieee80211_get_hdrlen_from_skb.
+    hdr = bytes(fc) + bytes(hdrlen - 2)
+    decoded = _decode(_urb(hdr + b"\x00\x00" + _BODY + _FCS, mpdu_len=hdrlen + len(_BODY),
+                           rxinfo=_RXINFO_L2PAD))
+    assert decoded["frame_bytes"] == hdr + _BODY

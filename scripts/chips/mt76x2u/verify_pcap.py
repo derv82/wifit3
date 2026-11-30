@@ -92,7 +92,7 @@ def _txinfo_cmd_type(frame: bytes) -> int:
 
 def _kernel_hdrlen(fc0: int, fc1: int) -> int:
     """ieee80211_hdrlen, the KERNEL-correct version (used to recover the original frame
-    from the wire). Differs from tx._ieee80211_hdrlen, which returns 10 for ALL control
+    from the wire). Differs from rx.ieee80211_hdrlen, which returns 10 for ALL control
     frames — wrong for RTS/PS-Poll (16). [SRC] linux ieee80211_hdrlen()."""
     ftype = (fc0 & 0x0C) >> 2
     subtype = (fc0 & 0xF0) >> 4

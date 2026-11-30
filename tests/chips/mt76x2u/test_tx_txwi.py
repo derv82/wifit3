@@ -8,6 +8,8 @@ iv(le32), eiv(le32), aid(u8), txstream(u8), ctl2(u8), pktid(u8).
 """
 import struct
 
+import pytest
+
 from wifit3.chips.mt76x2u import constants as C
 from wifit3.chips.mt76x2u import tx
 
@@ -73,3 +75,18 @@ def test_select_out_ep_routes_frames_like_mac80211():
     assert tx.select_out_ep(deauth) == C.MT_EP_OUT_AC_VO
     assert tx.select_out_ep(null_data) == C.MT_EP_OUT_AC_BE
     assert tx.select_out_ep(qos_data_tid5) == C.MT_EP_OUT_AC_VI
+
+
+@pytest.mark.parametrize("fc,hdrlen,padded", [
+    ((0x00, 0x03), 24, False),                        # mgmt with ToDS+FromDS
+    ((0x0C, 0x00), 4, False),                         # ext
+    ((0x88, 0x81), 30, True),                         # QoS data with Order
+    ((0x08, 0x03), 30, True),                         # 4-addr data
+    ((0x88, 0x83), 36, False),                        # 4-addr QoS data with Order
+])
+def test_insert_hdr_pad_after_ieee80211_hdrlen(fc, hdrlen, padded):
+    # mt76_insert_hdr_pad (mt76.h:1462): 2 zero bytes after the header when ieee80211_hdrlen % 4.
+    hdr = bytes(fc) + bytes(range(1, hdrlen - 1))
+    body = b"\xde\xad\xbe\xef"
+    expected = hdr + b"\x00\x00" + body if padded else hdr + body
+    assert tx.assemble_tx_frame(hdr + body)[24:24 + len(expected)] == expected

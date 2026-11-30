@@ -26,6 +26,7 @@ import usb.core
 from wifit3.errors import is_device_gone
 
 from .constants import MT_EP_OUT_AC_BE, MT_EP_OUT_AC_BK, MT_EP_OUT_AC_VI, MT_EP_OUT_AC_VO
+from .rx import ieee80211_get_hdrlen_from_skb
 from .transport import MT76x2UTransport
 
 logger = logging.getLogger(__name__)
@@ -145,18 +146,12 @@ def assemble_tx_frame(frame_802_11: bytes, ack: bool = False,
     [TXINFO 4B] + [TXWI 20B] + [hdr-pad 0 or 2B] + [802.11] + [tail-pad].
     """
     frame_len = len(frame_802_11)
-    # mt76_insert_hdr_pad inserts 2 bytes between MAC hdr and body when the
-    # 802.11 hdr length isn't 4-byte aligned (the kernel calls it on every
-    # SKB before write_txwi). For a 24-byte MGMT header it's a no-op.
-    hdr_pad = 2 if (len(frame_802_11) >= 2 and _ieee80211_hdrlen(
-        frame_802_11[0], frame_802_11[1]) % 4 != 0) else 0
-    if hdr_pad:
-        hdrlen = _ieee80211_hdrlen(frame_802_11[0], frame_802_11[1])
-        frame_with_pad = (
-            frame_802_11[:hdrlen] + b"\x00\x00" + frame_802_11[hdrlen:]
-        )
-    else:
+    # mt76_insert_hdr_pad [SRC] mt76.h:1462
+    hdrlen = ieee80211_get_hdrlen_from_skb(frame_802_11)
+    if hdrlen % 4 == 0:
         frame_with_pad = frame_802_11
+    else:
+        frame_with_pad = frame_802_11[:hdrlen] + b"\x00\x00" + frame_802_11[hdrlen:]
 
     txwi = build_txwi(frame_len, ack=ack, rate=rate)
     skb_body = txwi + frame_with_pad
@@ -166,19 +161,6 @@ def assemble_tx_frame(frame_802_11: bytes, ack: bool = False,
     txinfo = struct.pack("<I", _txinfo_word(rounded, ack))
     # Tail pad: 4 trailing zero bytes per mt76_skb_adjust_pad.
     return txinfo + skb_body + b"\x00\x00\x00\x00"
-
-
-def _ieee80211_hdrlen(fc0: int, fc1: int) -> int:
-    ftype = (fc0 & 0x0C) >> 2
-    subtype = (fc0 & 0xF0) >> 4
-    if ftype == 1:
-        return 10
-    base = 24
-    if (fc1 & 0x03) == 0x03:
-        base = 30
-    if ftype == 2 and (subtype & 0x08):
-        base += 2
-    return base
 
 
 # ---------------------------------------------------------------------------

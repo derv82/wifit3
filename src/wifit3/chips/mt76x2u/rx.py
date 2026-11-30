@@ -310,28 +310,36 @@ def ack_ra(data: bytes) -> Optional[bytes]:
     return bytes(data[_HEADER_LEN + 4:_HEADER_LEN + 10])
 
 
-def _ieee80211_hdrlen(fc0: int, fc1: int) -> int:
-    """Compute the 802.11 header length from frame_control bytes."""
-    ftype = (fc0 & 0x0C) >> 2
-    subtype = (fc0 & 0xF0) >> 4
-    if ftype == 1:  # CTRL
-        # Most ctrl frames are 16 bytes (RTS/CTS/ACK).
-        return 10
-    # MGMT / DATA: 24 bytes for non-WDS, 30 for WDS (to_ds & from_ds).
-    base = 24
-    if (fc1 & 0x03) == 0x03:
-        base = 30
-    # QoS data adds 2 bytes of QoS control.
-    if ftype == 2 and (subtype & 0x08):
-        base += 2
-    return base
+def ieee80211_hdrlen(fc: int) -> int:
+    """[SRC] net/wireless/util.c:430."""
+    hdrlen = 24
+
+    if (fc & 0x000C) == 0x000C:  # ieee80211_is_ext
+        return 4
+
+    if (fc & 0x000C) == 0x0008:  # ieee80211_is_data
+        if (fc & 0x0300) == 0x0300:  # ieee80211_has_a4
+            hdrlen = 30
+        if fc & 0x0080:  # ieee80211_is_data_qos
+            hdrlen += 2  # IEEE80211_QOS_CTL_LEN
+            if fc & 0x8000:  # ieee80211_has_order
+                hdrlen += 4  # IEEE80211_HT_CTL_LEN
+        return hdrlen
+
+    if (fc & 0x000C) == 0x0000:  # ieee80211_is_mgmt
+        if fc & 0x8000:  # ieee80211_has_order
+            hdrlen += 4  # IEEE80211_HT_CTL_LEN
+        return hdrlen
+
+    # ieee80211_is_ctl: 10 for every control frame; util.c:463-466 gives 16 except ACK/CTS.
+    return 10
 
 
 def ieee80211_get_hdrlen_from_skb(skb: bytes) -> int:
     """[SRC] net/wireless/util.c:476."""
     if len(skb) < 10:
         return 0
-    hdrlen = _ieee80211_hdrlen(skb[0], skb[1])
+    hdrlen = ieee80211_hdrlen(skb[0] | skb[1] << 8)
     if hdrlen > len(skb):
         return 0
     return hdrlen
