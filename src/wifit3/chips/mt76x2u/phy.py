@@ -221,37 +221,17 @@ def phy_configure_tx_delay(transport: MT76x2UTransport, ext_pa: bool,
 
 def _adjust_high_lna_gain(transport: MT76x2UTransport, reg: int,
                           offset: int) -> None:
-    """`mt76x2_adjust_high_lna_gain` — [SRC] mt76x2/phy.c:12-21.
-
-    Reads the LNA_HIGH_GAIN field (bits 21:16) of one of the BBP AGC
-    registers, subtracts ``offset / 2``, writes back. The kernel uses C
-    integer division (truncation towards zero), so a negative odd offset
-    rounds towards zero, not towards -inf.
-    """
-    cur = transport.read32(reg)
-    gain = (cur & MT_BBP_AGC_LNA_HIGH_GAIN_MASK) >> MT_BBP_AGC_LNA_HIGH_GAIN_SHIFT
-    # Sign-extend the 6-bit field for signed arithmetic.
-    if gain & 0x20:
-        gain -= 0x40
-    gain -= int(offset / 2)   # C-style truncation towards zero
-    gain &= 0x3F
-    new = (cur & ~MT_BBP_AGC_LNA_HIGH_GAIN_MASK) | (gain << MT_BBP_AGC_LNA_HIGH_GAIN_SHIFT)
-    transport.write32(reg, new)
+    """`mt76x2_adjust_high_lna_gain` — [SRC] mt76x2/phy.c:12-21."""
+    gain = (transport.read32(reg) & MT_BBP_AGC_LNA_HIGH_GAIN_MASK) >> MT_BBP_AGC_LNA_HIGH_GAIN_SHIFT
+    gain -= int(offset / 2)   # C division truncates towards zero
+    transport.rmw32(reg, MT_BBP_AGC_LNA_HIGH_GAIN_MASK, gain << MT_BBP_AGC_LNA_HIGH_GAIN_SHIFT)
 
 
 def _adjust_agc_gain(transport: MT76x2UTransport, reg: int, offset: int) -> None:
-    """`mt76x2_adjust_agc_gain` — [SRC] mt76x2/phy.c:23-31.
-
-    Reads the AGC_GAIN field (bits 14:8), adds ``offset``, writes back.
-    """
-    cur = transport.read32(reg)
-    gain = (cur & MT_BBP_AGC_GAIN_MASK) >> MT_BBP_AGC_GAIN_SHIFT
-    if gain & 0x40:
-        gain -= 0x80
+    """`mt76x2_adjust_agc_gain` — [SRC] mt76x2/phy.c:23-31."""
+    gain = (transport.read32(reg) & MT_BBP_AGC_GAIN_MASK) >> MT_BBP_AGC_GAIN_SHIFT
     gain += offset
-    gain &= 0x7F
-    new = (cur & ~MT_BBP_AGC_GAIN_MASK) | (gain << MT_BBP_AGC_GAIN_SHIFT)
-    transport.write32(reg, new)
+    transport.rmw32(reg, MT_BBP_AGC_GAIN_MASK, gain << MT_BBP_AGC_GAIN_SHIFT)
 
 
 def apply_gain_adj(transport: MT76x2UTransport,

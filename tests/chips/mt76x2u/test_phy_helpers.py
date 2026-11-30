@@ -410,3 +410,21 @@ def test_phy_set_band_is_three_rmw(band_5g, set_bit, clear_bit):
         band_rmws = [(C.MT_TX_BAND_CFG, set_bit, set_bit), (C.MT_TX_BAND_CFG, clear_bit, 0)]
     assert t.rmws == band_rmws + [(C.MT_TX_BAND_CFG, C.MT_TX_BAND_CFG_UPPER_40M, 0)]
     assert t.writes == []
+
+
+def test_apply_gain_adj_reads_then_rmw_fields_each_register():
+    """mt76x2/phy.c:13-41: mt76_rr then mt76_rmw_field on AGC 4, 5, 8, 9."""
+    t = FakeTransport({
+        C.MT_BBP_AGC_R4: 0x20 << C.MT_BBP_AGC_LNA_HIGH_GAIN_SHIFT,
+        C.MT_BBP_AGC_R5: 0x10 << C.MT_BBP_AGC_LNA_HIGH_GAIN_SHIFT,
+        C.MT_BBP_AGC_R8: 0x40 << C.MT_BBP_AGC_GAIN_SHIFT,
+        C.MT_BBP_AGC_R9: 0x05 << C.MT_BBP_AGC_GAIN_SHIFT,
+    })
+    phy.apply_gain_adj(t, (-3, 4))
+    assert t.rmws == [
+        (C.MT_BBP_AGC_R4, C.MT_BBP_AGC_LNA_HIGH_GAIN_MASK, 0x21 << C.MT_BBP_AGC_LNA_HIGH_GAIN_SHIFT),
+        (C.MT_BBP_AGC_R5, C.MT_BBP_AGC_LNA_HIGH_GAIN_MASK, 0x0E << C.MT_BBP_AGC_LNA_HIGH_GAIN_SHIFT),
+        (C.MT_BBP_AGC_R8, C.MT_BBP_AGC_GAIN_MASK, 0x3D << C.MT_BBP_AGC_GAIN_SHIFT),
+        (C.MT_BBP_AGC_R9, C.MT_BBP_AGC_GAIN_MASK, 0x09 << C.MT_BBP_AGC_GAIN_SHIFT),
+    ]
+    assert t.writes == []
