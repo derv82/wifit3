@@ -6,6 +6,7 @@ import pytest
 import wifit3.chips.mt76x2u.chan as chan_mod
 import wifit3.chips.mt76x2u.driver as driver_mod
 from wifit3.chips.mt76x2u.driver import MT76x2UDriver
+from wifit3.chips.mt76x2u.eeprom import read_power_info, read_rate_power
 from wifit3.chips.mt76x2u.phy import Mt76x2CalState
 from wifit3.errors import SetChannelError
 
@@ -114,7 +115,8 @@ async def test_set_channel_20mhz_sends_init_gain_right_after_mcu_set_channel(mon
     with pytest.raises(asyncio.CancelledError):
         await chan_mod.set_channel_20mhz(
             MagicMock(), MagicMock(), 6, 0, 0x0202,
-            cal=Mt76x2CalState(), eeprom=bytes(512), rate_power={}, power_info={},
-            set_txpower_enabled=False,
+            cal=Mt76x2CalState(), eeprom=bytes(512),
+            rate_power=read_rate_power(bytes(512), band_2g=True),
+            power_info=read_power_info(bytes(512), 6, band_2g=True, tssi_enabled=False),
         )
     assert events == ["mcu_set_channel", "mcu_init_gain"]

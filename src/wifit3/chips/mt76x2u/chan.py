@@ -145,7 +145,6 @@ async def set_channel_20mhz(transport: MT76x2UTransport, mcu: McuChannel,
                             high_gain: tuple[int, int] = (0, 0),
                             tssi_enabled_flag: bool = False,
                             txpower_conf: int = 60,
-                            set_txpower_enabled: bool = True,
                             scan: bool = False) -> bool:
     """Tune to a 20MHz-bw channel. Caller is responsible for stopping +
     restarting MAC if calling from a running state — for the cold-bring-up
@@ -176,12 +175,8 @@ async def set_channel_20mhz(transport: MT76x2UTransport, mcu: McuChannel,
     # config when it starts emitting on the new channel.
     phy_set_txpower_regs(transport, band_2g=not band_5g, ext_pa=ext_pa)
     phy_configure_tx_delay(transport, ext_pa=ext_pa, bw=bw)
-    if set_txpower_enabled:
-        phy_set_txpower(transport, rate_power=rate_power, power_info=power_info,
-                        txpower_conf=txpower_conf)
-    else:
-        logger.info("MT7612U: phy_set_txpower SKIPPED (gate=off, falling back "
-                    "to static initvals 0x3a3a3a3a in MT_TX_PWR_CFG_0..9)")
+    phy_set_txpower(transport, rate_power=rate_power, power_info=power_info,
+                    txpower_conf=txpower_conf)
     phy_set_band(transport, band_5g=band_5g, primary_upper=False)
     phy_set_bw_20mhz(transport, ctrl=ext_chan)
 

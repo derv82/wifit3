@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import os
 from typing import Callable, Optional
 
 import usb.core
@@ -155,15 +154,6 @@ class MT76x2UDriver(Driver):
         # an in-flight calibration.
         self._cal_lock: asyncio.Lock = asyncio.Lock()
         self._txpower_conf: int = 0   # dev->txpower_conf, set per channel before each tune
-        # ``WIFIT3_MT76X2U_SET_TXPOWER=0`` skips the kernel's
-        # `mt76x2_phy_set_txpower` per-rate TX_PWR_CFG_0..9 + TX_ALC_CFG_0
-        # writes on each channel-tune, leaving the static 0x3a3a3a3a
-        # initvals in place. Default ON (the kernel default); the switch exists
-        # to isolate per-rate TX power when debugging injection on hardware.
-        env_setpwr = os.environ.get(
-            "WIFIT3_MT76X2U_SET_TXPOWER", "1"
-        ).strip()
-        self._set_txpower_enabled: bool = env_setpwr != "0"
         # Incrementing 802.11 seq software-stamped per inject via _stamp_tx_seq (build_txwi sets
         # no NSEQ, so the chip transmits the MPDU's seq_ctrl as-is). The base owns the ACK tally.
         self._tx_seqno: int = 0
@@ -279,9 +269,7 @@ class MT76x2UDriver(Driver):
         # the EFUSE byte is burned (not 0xff). [SRC] mt76x2/usb_phy.c:148
         self._bt_rcal_valid = read_block(self.eeprom, 0x138, 1)[0] != 0xFF
         self._rx_high_gain_2g = read_rx_high_gain_2g(self.eeprom)
-        # ``WIFIT3_MT76X2U_TSSI=0`` is a kill switch over the EEPROM's TSSI flag.
-        env_tssi = os.environ.get("WIFIT3_MT76X2U_TSSI", "").strip()
-        self._tssi_enabled = False if env_tssi == "0" else eeprom_tssi_enabled(self.eeprom)
+        self._tssi_enabled = eeprom_tssi_enabled(self.eeprom)
         logger.debug(
             "MT7612U: MAC=%s eeprom_chip=0x%04x pa_int_2g=%s lna_ext_2g=%s tssi=%s",
             self.mac_address, self.eeprom_chip_id,
@@ -345,14 +333,13 @@ class MT76x2UDriver(Driver):
         )
         # mphy->chandef before any set_channel: the last band's channels[0]. [SRC] mac80211.c:414, :776-778
         mphy_chandef_chan = 1 if board_type == BOARD_TYPE_2GHZ else 36
-        if self._set_txpower_enabled:
-            phy_set_txpower(
-                self.transport,
-                rate_power=read_rate_power(self.eeprom, band_2g=mphy_chandef_chan < 36),
-                power_info=read_power_info(self.eeprom, mphy_chandef_chan, band_2g=mphy_chandef_chan < 36,
-                                           tssi_enabled=self._tssi_enabled),
-                txpower_conf=self._txpower_conf,
-            )
+        phy_set_txpower(
+            self.transport,
+            rate_power=read_rate_power(self.eeprom, band_2g=mphy_chandef_chan < 36),
+            power_info=read_power_info(self.eeprom, mphy_chandef_chan, band_2g=mphy_chandef_chan < 36,
+                                       tssi_enabled=self._tssi_enabled),
+            txpower_conf=self._txpower_conf,
+        )
         # dev_open's ndo_set_rx_mode queues reconfig_filter: ieee80211_configure_filter again. [SRC] mac80211 iface.c:856
         self.rxfilter = mt76x02_configure_filter(
             self.transport, self.rxfilter, FIF_CONTROL | FIF_PSPOLL | FIF_OTHER_BSS)
@@ -384,7 +371,6 @@ class MT76x2UDriver(Driver):
                 high_gain=self._high_gain_for(ch),
                 tssi_enabled_flag=self._tssi_enabled,
                 txpower_conf=self._txpower_conf,
-                set_txpower_enabled=self._set_txpower_enabled,
             ):
                 raise BringUpError("channel-tune", f"set_channel({ch}) failed")
             mac_cc_reset(self.transport)
@@ -454,7 +440,6 @@ class MT76x2UDriver(Driver):
                 high_gain=self._high_gain_for(channel),
                 tssi_enabled_flag=self._tssi_enabled,
                 txpower_conf=self._txpower_conf,
-                set_txpower_enabled=self._set_txpower_enabled,
                 scan=scan,
             )
             # cc_reset + resume run whether or not the switch failed. [SRC] mt76x2/usb_main.c:44-45

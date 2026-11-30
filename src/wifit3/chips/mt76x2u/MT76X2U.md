@@ -66,8 +66,8 @@ order. Windowing to MPDU_LEN first drops the last 2 body bytes — it clipped EA
 (uncrackable handshake) and shrank WEP ARP from 70→68 B (flaky replay). Beacons/mgmt are unaffected
 (24-byte header, no L2PAD), which is why scanning always looked healthy.
 
-**TSSI is ON by default** (`driver.py::_tssi_enabled` trusts the EEPROM flag, matching the kernel);
-`WIFIT3_MT76X2U_TSSI=0` is a kill switch. It was gated OFF for a while on a suspicion that the periodic
+**TSSI follows the EEPROM** (`driver.py::_tssi_enabled` = `mt76x2_tssi_enabled`, eeprom.h:75-81, no
+override, as the kernel). It was gated OFF for a while on a suspicion that the periodic
 `tssi_compensate` path zeroed TX power (the flagged `tssi_slope=127` read "near max"). That was a false
 alarm: the EEPROM feeds sane, kernel-faithful slopes/offsets — the 2.4 GHz slope 127 sits right in the
 5 GHz 122–132 cluster, offsets are in range, `target_power` is 34/29 (non-zero) — and the `phy.py` port
