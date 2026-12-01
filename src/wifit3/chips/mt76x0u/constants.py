@@ -136,6 +136,8 @@ MT_CMB_CTRL_PLL_LD                = 1 << 23  # BIT(23)
 MT_COEXCFG0                       = 0x0040   # [SRC] mt76x02_regs.h:30
 MT_COEXCFG3                       = 0x004c   # [SRC] mt76x02_regs.h:38
 MT_CSR_EE_CFG1                    = 0x0104   # [SRC] mt76x02_regs.h:59
+MT_RF_BYPASS_0                    = 0x0504   # [SRC] mt76x02_regs.h:205
+MT_RF_SETTING_0                   = 0x050c   # [SRC] mt76x02_regs.h:207
 
 # RF misc — toggle external PA enable bits for A/G band.
 # [SRC] mt76x02_regs.h:209

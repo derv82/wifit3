@@ -21,6 +21,7 @@ from wifit3.chips.mt76x0u.constants import (
     MT_CSR_EE_CFG1,
     MT_EE_ANTENNA,
     MT_EE_CFG1_INIT,
+    MT_EE_NIC_CONF_1_TX_ALC_EN,
     MT_EE_PHYSICAL_READ,
     MT_EE_READ,
     MT_EFUSE_CTRL,
@@ -150,9 +151,10 @@ class WpdmaBusyAfterEnableRx(FakeTransport):
 
 
 def _start_driver(monkeypatch, t: FakeTransport, has_5ghz: bool = True,
-                  has_2ghz: bool = True) -> tuple[MT76x0UDriver, list]:
+                  has_2ghz: bool = True, nic_conf_1: int = 0) -> tuple[MT76x0UDriver, list]:
     d = _driver(monkeypatch, t)
-    d.efuse_full = SimpleNamespace(has_2ghz=has_2ghz, has_5ghz=has_5ghz, mac_bytes=bytes(6), cache=None)
+    d.efuse_full = SimpleNamespace(has_2ghz=has_2ghz, has_5ghz=has_5ghz, mac_bytes=bytes(6), cache=None,
+                                   nic_conf_1=nic_conf_1)
     calibrations: list = []
 
     def phy_calibrate(*args, **kwargs):
@@ -186,10 +188,13 @@ def test_mac_start_second_wpdma_timeout_fails_bring_up(monkeypatch):
 
 
 @pytest.mark.parametrize("has_5ghz, channel", [(True, 36), (False, 1)])
-def test_power_on_calibrate_runs_on_the_last_registered_bands_first_channel(monkeypatch, has_5ghz, channel):
-    d, calibrations = _start_driver(monkeypatch, FakeTransport({}), has_5ghz)
+@pytest.mark.parametrize("nic_conf_1, tssi_enabled", [(0xFFFF & ~MT_EE_NIC_CONF_1_TX_ALC_EN, False),
+                                                      (MT_EE_NIC_CONF_1_TX_ALC_EN, True)])
+def test_power_on_calibrate_runs_on_the_last_registered_bands_first_channel_with_nic_conf_1_tx_alc_en(
+        monkeypatch, has_5ghz, channel, nic_conf_1, tssi_enabled):
+    d, calibrations = _start_driver(monkeypatch, FakeTransport({}), has_5ghz, nic_conf_1=nic_conf_1)
     assert d._connect_init_phy()
-    assert calibrations == [{"channel": channel, "power_on": True, "is_mt7630": False}]
+    assert calibrations == [{"channel": channel, "power_on": True, "is_mt7630": False, "tssi_enabled": tssi_enabled}]
 
 
 async def test_set_channel_cancels_mac_work_and_does_not_restart_it(monkeypatch):

@@ -1,18 +1,26 @@
-"""mt76x0_phy_calibration_work (mt76x0/phy.c:1018-1114) and its mt76x02 helpers."""
+"""mt76x0_phy_calibration_work, the TSSI cals (mt76x0/phy.c:503-574, :861-911, :1018-1114) and their helpers."""
 import pytest
 
 import wifit3.chips.mt76x0u.phy as phy_mod
 from wifit3.chips.mt76x0u.constants import (
     MCU_CAL_FULL,
     MCU_CAL_LC,
+    MCU_CAL_R,
     MCU_CAL_RXDCOC,
     MCU_CAL_VCO,
     MT_BBP_AGC,
     MT_BBP_CORE,
     MT_BBP_DFS,
+    MT_BBP_TXBE,
+    MT_MAC_SYS_CTRL,
+    MT_MAC_SYS_CTRL_ENABLE_RX,
+    MT_MAC_SYS_CTRL_ENABLE_TX,
     MT_MCU_MEMMAP_RF,
     MT_RF,
+    MT_RF_BYPASS_0,
+    MT_RF_SETTING_0,
     MT_RX_STAT_1,
+    MT_TX_ALC_CFG_0,
     NL80211_CHAN_WIDTH_20,
     NL80211_CHAN_WIDTH_40,
     NL80211_CHAN_WIDTH_80,
@@ -25,7 +33,9 @@ from wifit3.chips.mt76x0u.phy import (
     mt76x02_phy_adjust_vga_gain,
     mt76x02_phy_dfs_adjust_agc,
     mt76x0_phy_temp_sensor,
+    mt76x0_phy_tssi_adc_calibrate,
     mt76x0_phy_update_channel_gain,
+    phy_calibrate,
 )
 
 
@@ -41,6 +51,10 @@ class _Transport:
     def write32(self, addr: int, val: int) -> None:
         self.ops.append(("wr", addr, val))
         self.regs[addr] = val
+
+    def set_bits(self, addr: int, mask: int) -> int:
+        self.write32(addr, self.read32(addr) | mask)
+        return self.regs[addr]
 
     def clear_bits(self, addr: int, mask: int) -> int:
         self.write32(addr, self.read32(addr) & ~mask)
@@ -187,4 +201,73 @@ def test_temp_sensor_clears_core34_bit4_and_restores_rf_when_the_poll_times_out(
         ("rr", MT_BBP_CORE(34)), ("wr", MT_BBP_CORE(34), 0x00080045),
         *[("rf_wr", reg, val) for reg, val in _RF_SAVED.items()],
     ]
+    assert sleeps == [0.010] * 21
+
+
+def _power_on_calibrate(monkeypatch, channel: int, tssi_enabled: bool) -> tuple[list, MT76x02Calibration]:
+    monkeypatch.setattr(phy_mod.time, "sleep", lambda _s: None)
+    t = _SensorReadyTransport({MT_BBP_CORE(35): 0x1F0})
+    cal = MT76x02Calibration()
+    phy_calibrate(t, _MCU(t.ops, {MT_RF(0, 67): 0x3B}), cal, channel, power_on=True, tssi_enabled=tssi_enabled)
+    return t.ops[:t.ops.index(("rr", MT_TX_ALC_CFG_0))], cal
+
+
+def test_power_on_calibrate_runs_the_tssi_dc_calibration_with_tx_off_when_tssi_is_enabled(monkeypatch):
+    bbp_sw_reset = [("rr", MT_BBP_CORE(4)), ("wr", MT_BBP_CORE(4), 1), ("rr", MT_BBP_CORE(4)), ("wr", MT_BBP_CORE(4), 0)]
+    ops, cal = _power_on_calibrate(monkeypatch, 36, tssi_enabled=True)
+    assert ops == [
+        ("cal", MCU_CAL_R, 0), ("cal", MCU_CAL_VCO, 36),
+        ("wr", MT_MAC_SYS_CTRL, MT_MAC_SYS_CTRL_ENABLE_RX),
+        ("rf_rr", MT_RF(0, 67)), ("rf_wr", MT_RF(0, 67), 0x30),
+        ("wr", MT_RF_SETTING_0, 0x60002237), ("wr", MT_RF_BYPASS_0, 0xFFFFFFFF),
+        *bbp_sw_reset,
+        ("wr", MT_BBP_CORE(34), 0x80055), ("wr", MT_BBP_TXBE(6), 1 << 31),
+        ("rr", MT_BBP_CORE(34)), ("rr", MT_BBP_CORE(35)),
+        ("wr", MT_RF_BYPASS_0, 0), ("wr", MT_BBP_TXBE(6), 0),
+        *bbp_sw_reset,
+        ("rf_rr", MT_RF(0, 67)), ("rf_wr", MT_RF(0, 67), 0x34),
+        ("wr", MT_MAC_SYS_CTRL, MT_MAC_SYS_CTRL_ENABLE_TX | MT_MAC_SYS_CTRL_ENABLE_RX),
+    ]
+    assert cal.tssi_dc == -16   # s8 of 0xF0
+
+
+def test_power_on_tssi_dc_calibration_leaves_rf_0_67_alone_on_2ghz(monkeypatch):
+    ops, _ = _power_on_calibrate(monkeypatch, 1, tssi_enabled=True)
+    assert ("wr", MT_BBP_CORE(34), 0x80050) in ops
+    assert [op for op in ops if op[0].startswith("rf_")] == []
+
+
+def test_power_on_calibrate_skips_the_tssi_dc_calibration_when_tssi_is_disabled(monkeypatch):
+    ops, cal = _power_on_calibrate(monkeypatch, 36, tssi_enabled=False)
+    assert ops == [("cal", MCU_CAL_R, 0), ("cal", MCU_CAL_VCO, 36)]
+    assert cal.tssi_dc == 0
+
+
+class _TssiAdcTransport(_SensorReadyTransport):
+    CORE35_BY_MODE = {0x80055: 0x17F, 0x80041: 0x21, 0x80042: 0x43, 0x80043: 0x65}
+
+    def write32(self, addr: int, val: int) -> None:
+        super().write32(addr, val)
+        if addr == MT_BBP_CORE(34):
+            self.regs[MT_BBP_CORE(35)] = self.CORE35_BY_MODE[val]
+
+
+def test_tssi_adc_calibrate_reads_ltssi_plus_128_on_5ghz_then_the_three_packet_info_bytes():
+    t = _TssiAdcTransport({})
+    assert mt76x0_phy_tssi_adc_calibrate(t, 36) == (0x7F + 128, [0x21, 0x43, 0x65])
+    assert t.ops == [
+        ("wr", MT_BBP_CORE(34), 0x80055), ("rr", MT_BBP_CORE(34)), ("rr", MT_BBP_CORE(35)),
+        ("wr", MT_BBP_CORE(34), 0x80041), ("rr", MT_BBP_CORE(35)),
+        ("wr", MT_BBP_CORE(34), 0x80042), ("rr", MT_BBP_CORE(35)),
+        ("wr", MT_BBP_CORE(34), 0x80043), ("rr", MT_BBP_CORE(35)),
+    ]
+
+
+def test_tssi_adc_calibrate_clears_core34_bit4_and_gives_up_when_the_poll_times_out(monkeypatch):
+    sleeps = []
+    monkeypatch.setattr(phy_mod.time, "sleep", sleeps.append)
+    t = _Transport({})
+    assert mt76x0_phy_tssi_adc_calibrate(t, 1) is None
+    assert t.ops == [("wr", MT_BBP_CORE(34), 0x80050)] + [("rr", MT_BBP_CORE(34))] * 21 + [
+        ("rr", MT_BBP_CORE(34)), ("wr", MT_BBP_CORE(34), 0x80040)]
     assert sleeps == [0.010] * 21

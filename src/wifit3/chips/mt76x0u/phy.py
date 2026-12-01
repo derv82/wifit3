@@ -37,9 +37,14 @@ from .constants import (
     MT_EE_NIC_CONF_2,
     MT_EE_NIC_CONF_2_ANT_DIV,
     MT_EE_NIC_CONF_2_ANT_OPT,
+    MT_MAC_SYS_CTRL,
+    MT_MAC_SYS_CTRL_ENABLE_RX,
+    MT_MAC_SYS_CTRL_ENABLE_TX,
     MT_MCU_MEMMAP_RF,
     MT_MCU_MEMMAP_WLAN,
     MT_RF,
+    MT_RF_BYPASS_0,
+    MT_RF_SETTING_0,
     MT_RX_STAT_1,
     MT_RX_STAT_1_CCA_ERRORS,
     MT_TX_ALC_CFG_0,
@@ -92,7 +97,7 @@ class PHYInitError(RuntimeError):
 
 @dataclass
 class MT76x02Calibration:
-    """`struct mt76x02_calibration` (mt76x02.h:37-63), the AGC gain and temperature fields."""
+    """`struct mt76x02_calibration` (mt76x02.h:37-63), the AGC gain, temperature and TSSI fields."""
     agc_gain_init: list[int] = field(default_factory=lambda: [0, 0])
     agc_gain_cur: list[int] = field(default_factory=lambda: [0, 0])
     false_cca: int = 0
@@ -102,6 +107,7 @@ class MT76x02Calibration:
     low_gain: int = 0
     temp_vco: int = 0
     temp: int = 0
+    tssi_dc: int = 0
 
 
 # ---------------------------------------------------------------------------
@@ -589,32 +595,73 @@ def init_agc_gain(transport: MT76x0UTransport, cal: MT76x02Calibration) -> None:
     cal.low_gain = -1
 
 
+def mt76x0_phy_tssi_dc_calibrate(transport: MT76x0UTransport, mcu: MCUChannel, cal: MT76x02Calibration,
+                                 channel: int) -> None:
+    """[SRC] mt76x0/phy.c:503-538"""
+    if channel > 14:
+        rf_clear(mcu, MT_RF(0, 67), 0xF)
+
+    # bypass ADDA control
+    transport.write32(MT_RF_SETTING_0, 0x60002237)
+    transport.write32(MT_RF_BYPASS_0, 0xFFFFFFFF)
+
+    # bbp sw reset; usleep_range(500, 1000) between set and clear
+    transport.set_bits(MT_BBP_CORE(4), 1 << 0)
+    transport.clear_bits(MT_BBP_CORE(4), 1 << 0)
+
+    transport.write32(MT_BBP_CORE(34), 0x80055 if channel > 14 else 0x80050)
+
+    # enable TX with DAC0 input
+    transport.write32(MT_BBP_TXBE(6), 1 << 31)
+
+    for _ in range(200 // 10 + 1):   # mt76_poll_msec(..., 200), result unchecked [SRC] util.c:27-42
+        if not transport.read32(MT_BBP_CORE(34)) & (1 << 4):
+            break
+        time.sleep(0.010)
+    cal.tssi_dc = s8(transport.read32(MT_BBP_CORE(35)) & 0xFF)
+
+    # stop bypass ADDA
+    transport.write32(MT_RF_BYPASS_0, 0)
+    # stop TX
+    transport.write32(MT_BBP_TXBE(6), 0)
+    # bbp sw reset
+    transport.set_bits(MT_BBP_CORE(4), 1 << 0)
+    transport.clear_bits(MT_BBP_CORE(4), 1 << 0)
+
+    if channel > 14:
+        rf_rmw(mcu, MT_RF(0, 67), 0xF, 0x4)
+
+
+def mt76x0_phy_tssi_adc_calibrate(transport: MT76x0UTransport, channel: int) -> tuple[int, list[int]] | None:
+    """[SRC] mt76x0/phy.c:540-574; (ltssi, info), or None where the C returns -ETIMEDOUT."""
+    transport.write32(MT_BBP_CORE(34), 0x80055 if channel > 14 else 0x80050)
+
+    ready = False
+    for _ in range(200 // 10 + 1):   # mt76_poll_msec [SRC] util.c:27-42
+        if not transport.read32(MT_BBP_CORE(34)) & (1 << 4):
+            ready = True
+            break
+        time.sleep(0.010)
+    if not ready:
+        transport.clear_bits(MT_BBP_CORE(34), 1 << 4)
+        return None
+
+    ltssi = transport.read32(MT_BBP_CORE(35)) & 0xFF
+    if channel > 14:
+        ltssi += 128
+
+    info = []
+    for mode in (0x80041, 0x80042, 0x80043):   # packet info #1, #2, #3
+        transport.write32(MT_BBP_CORE(34), mode)
+        info.append(transport.read32(MT_BBP_CORE(35)) & 0xFF)
+    return ltssi, info
+
+
 def phy_calibrate(
-    transport: MT76x0UTransport, mcu: MCUChannel,
-    channel: int, power_on: bool = False, is_mt7630: bool = False,
+    transport: MT76x0UTransport, mcu: MCUChannel, cal: MT76x02Calibration,
+    channel: int, power_on: bool = False, is_mt7630: bool = False, tssi_enabled: bool = False,
 ) -> None:
-    """Port of `mt76x0_phy_calibrate` (mt76x0/phy.c:861-911).
-
-    For `power_on=False` (per-channel cal):
-      1. Save MT_TX_ALC_CFG_0, zero it.
-      2. Sleep 500-700 us.
-      3. Save MT_BBP(IBI, 9), write 0xffffff7e.
-      4. val = 0x600 (2.4 GHz) or 0x701/0x801/0x901 (5 GHz tiered).
-      5. CMD_CALIBRATION_OP(MCU_CAL_FULL, val).
-      6. CMD_CALIBRATION_OP(MCU_CAL_LC, is_5ghz).
-      7. Sleep 15-20 ms.
-      8. Restore MT_BBP(IBI, 9) and MT_TX_ALC_CFG_0.
-      9. CMD_CALIBRATION_OP(MCU_CAL_RXDCOC, 1).
-
-    For `power_on=True` (post-firmware): adds MCU_CAL_R + MCU_CAL_VCO prelude.
-    We skip the TSSI dc-calibrate sub-block since tssi_enabled requires
-    EFUSE NIC_CONF_1 BIT(13) which is set per-card; for our card we treat
-    it as disabled (display-only field).
-
-    ``is_mt7630`` short-circuits the whole routine — the combo strap skips
-    calibration entirely. [SRC] mt76x0/phy.c:867. Default False = the captured
-    0x7650 reference (calibration runs), so its wire is unchanged.
-    """
+    """`mt76x0_phy_calibrate` (mt76x0/phy.c:861-911); ``tssi_enabled`` is mt76x0_tssi_enabled (eeprom.h:35-38)."""
     import time as _time
     from .constants import (
         MCU_CAL_FULL,
@@ -637,7 +684,11 @@ def phy_calibrate(
         mcu.calibrate(MCU_CAL_R, 0)
         mcu.calibrate(MCU_CAL_VCO, channel)
         _time.sleep(0.000020)   # usleep_range(10, 20)
-        # We skip the tssi_enabled branch — RX-only monitor mode.
+
+        if tssi_enabled:
+            transport.write32(MT_MAC_SYS_CTRL, MT_MAC_SYS_CTRL_ENABLE_RX)
+            mt76x0_phy_tssi_dc_calibrate(transport, mcu, cal, channel)
+            transport.write32(MT_MAC_SYS_CTRL, MT_MAC_SYS_CTRL_ENABLE_TX | MT_MAC_SYS_CTRL_ENABLE_RX)
 
     tx_alc = transport.read32(MT_TX_ALC_CFG_0)
     transport.write32(MT_TX_ALC_CFG_0, 0)
@@ -943,7 +994,7 @@ def set_channel_20mhz(
     init_agc_gain(transport, cal)
 
     # Step 16: mt76x0_phy_calibrate(power_on=False).
-    phy_calibrate(transport, mcu, channel=channel, power_on=False,
+    phy_calibrate(transport, mcu, cal, channel=channel, power_on=False,
                   is_mt7630=is_mt7630)
 
     # Step 17: mt76x0_phy_set_txpower. Linux runs it with the previous channel's cap, then again on
@@ -1039,7 +1090,7 @@ def mt76x0_phy_temp_sensor(transport: MT76x0UTransport, mcu: MCUChannel, cal: MT
             mcu.calibrate(MCU_CAL_VCO, channel)
             cal.temp_vco = val
         if abs(val - cal.temp) > 30:
-            phy_calibrate(transport, mcu, channel, power_on=False, is_mt7630=is_mt7630)
+            phy_calibrate(transport, mcu, cal, channel, power_on=False, is_mt7630=is_mt7630)
             cal.temp = val
 
     rf_wr(mcu, MT_RF(7, 73), rf_b7_73)

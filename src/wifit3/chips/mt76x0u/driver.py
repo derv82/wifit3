@@ -530,8 +530,9 @@ class MT76x0UDriver(Driver):
         mphy_chandef_chan = 36 if self.efuse_full.has_5ghz else 1
         try:
             from .phy import phy_calibrate
-            phy_calibrate(self.transport, self.mcu, channel=mphy_chandef_chan,
-                          power_on=True, is_mt7630=self.is_mt7630)
+            phy_calibrate(self.transport, self.mcu, self.cal, channel=mphy_chandef_chan,
+                          power_on=True, is_mt7630=self.is_mt7630,
+                          tssi_enabled=bool(self.efuse_full.nic_conf_1 & MT_EE_NIC_CONF_1_TX_ALC_EN))
             logger.debug("MT7610U: initial phy_calibrate(power_on=True) OK")
         except (MCUError, usb.core.USBError) as e:
             logger.error("MT7610U: initial phy_calibrate failed: %s", e)

@@ -18,6 +18,7 @@ from wifit3.chips.mt76x0u.constants import (
 )
 from wifit3.chips.mt76x0u.eeprom import EEPROMCache, decode_chip_cap
 from wifit3.chips.mt76x0u.phy import (
+    MT76x02Calibration,
     _apply_rf_patch_override,
     phy_calibrate,
     rf_patch_reg_array,
@@ -124,7 +125,7 @@ def test_phy_calibrate_reference_runs(monkeypatch):
     """Default (not 7630): the CAL_FULL/CAL_LC/CAL_RXDCOC chain executes."""
     monkeypatch.setattr("time.sleep", lambda *a, **k: None)
     t, mcu = _FakeTransport(), _FakeMCU()
-    phy_calibrate(t, mcu, channel=6, power_on=False)
+    phy_calibrate(t, mcu, MT76x02Calibration(), channel=6, power_on=False)
     assert mcu.calibrations, "reference card must run calibration"
     assert t.writes, "reference card must touch ALC/IBI regs"
 
@@ -133,7 +134,7 @@ def test_phy_calibrate_mt7630_skips(monkeypatch):
     """is_mt7630: return before any register or MCU op."""
     monkeypatch.setattr("time.sleep", lambda *a, **k: None)
     t, mcu = _FakeTransport(), _FakeMCU()
-    phy_calibrate(t, mcu, channel=6, power_on=False, is_mt7630=True)
+    phy_calibrate(t, mcu, MT76x02Calibration(), channel=6, power_on=False, is_mt7630=True)
     assert mcu.calibrations == []
     assert t.writes == []
     assert t.reads == []
