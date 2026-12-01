@@ -237,6 +237,14 @@ def test_power_on_tssi_dc_calibration_leaves_rf_0_67_alone_on_2ghz(monkeypatch):
     assert [op for op in ops if op[0].startswith("rf_")] == []
 
 
+def test_phy_calibrate_has_no_sub_ms_sleep(monkeypatch):
+    sleeps: list[float] = []
+    monkeypatch.setattr(phy_mod.time, "sleep", sleeps.append)
+    t = _Transport({})
+    phy_calibrate(t, _MCU(t.ops, {}), MT76x02Calibration(), 36, power_on=True)
+    assert sleeps == [0.018]   # usleep_range(15000, 20000) [SRC] mt76x0/phy.c:905
+
+
 def test_power_on_calibrate_skips_the_tssi_dc_calibration_when_tssi_is_disabled(monkeypatch):
     ops, cal = _power_on_calibrate(monkeypatch, 36, tssi_enabled=False)
     assert ops == [("cal", MCU_CAL_R, 0), ("cal", MCU_CAL_VCO, 36)]

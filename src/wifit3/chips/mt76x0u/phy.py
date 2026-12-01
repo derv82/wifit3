@@ -662,7 +662,6 @@ def phy_calibrate(
     channel: int, power_on: bool = False, is_mt7630: bool = False, tssi_enabled: bool = False,
 ) -> None:
     """`mt76x0_phy_calibrate` (mt76x0/phy.c:861-911); ``tssi_enabled`` is mt76x0_tssi_enabled (eeprom.h:35-38)."""
-    import time as _time
     from .constants import (
         MCU_CAL_FULL,
         MCU_CAL_LC,
@@ -683,7 +682,6 @@ def phy_calibrate(
     if power_on:
         mcu.calibrate(MCU_CAL_R, 0)
         mcu.calibrate(MCU_CAL_VCO, channel)
-        _time.sleep(0.000020)   # usleep_range(10, 20)
 
         if tssi_enabled:
             transport.write32(MT_MAC_SYS_CTRL, MT_MAC_SYS_CTRL_ENABLE_RX)
@@ -692,7 +690,6 @@ def phy_calibrate(
 
     tx_alc = transport.read32(MT_TX_ALC_CFG_0)
     transport.write32(MT_TX_ALC_CFG_0, 0)
-    _time.sleep(0.0007)         # usleep_range(500, 700)
 
     ibi9_reg = MT_BBP_IBI(9)
     reg_val = transport.read32(ibi9_reg)
@@ -710,7 +707,7 @@ def phy_calibrate(
     logger.debug("phy_calibrate: CMD_CAL_FULL param=0x%x", val)
     mcu.calibrate(MCU_CAL_FULL, val)
     mcu.calibrate(MCU_CAL_LC, 1 if is_5ghz else 0)
-    _time.sleep(0.018)          # usleep_range(15000, 20000) ~= 15-20 ms
+    time.sleep(0.018)   # usleep_range(15000, 20000) ~= 15-20 ms
 
     transport.write32(ibi9_reg, reg_val)
     transport.write32(MT_TX_ALC_CFG_0, tx_alc)
