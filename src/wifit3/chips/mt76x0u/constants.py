@@ -247,6 +247,7 @@ MT_CH_BUSY                        = 0x1134
 MT_ED_CCA_TIMER                   = 0x1140
 MT_RX_STAT_0                      = 0x1700
 MT_RX_STAT_1                      = 0x1704
+MT_RX_STAT_1_CCA_ERRORS           = 0xffff        # GENMASK(15, 0)
 MT_RX_STAT_2                      = 0x1708
 MT_TX_STA_0                       = 0x170c
 MT_TX_STA_1                       = 0x1710
@@ -256,6 +257,7 @@ MT_TX_AGG_CNT_BASE0               = 0x1720
 MT_TX_AGG_CNT_BASE1               = 0x174c
 def MT_TX_AGG_CNT(_id: int) -> int:
     return MT_TX_AGG_CNT_BASE0 + (_id << 2) if _id < 8 else MT_TX_AGG_CNT_BASE1 + ((_id - 8) << 2)
+MT_CALIBRATE_INTERVAL_S           = 1.0           # HZ [SRC] mt76x02.h:21
 MT_MAC_WORK_INTERVAL_S            = 0.1           # HZ / 10 [SRC] mt76x02.h:22
 
 # Power-related MAC registers — [SRC] mt76x02_regs.h:367-373
@@ -516,6 +518,7 @@ def MT_BBP_TXO(n: int)  -> int: return MT_BBP_TXO_BASE  + (n << 2)
 def MT_BBP_TXBE(n: int) -> int: return MT_BBP_TXBE_BASE + (n << 2)
 def MT_BBP_RXFE(n: int) -> int: return MT_BBP_RXFE_BASE + (n << 2)
 def MT_BBP_RXO(n: int)  -> int: return MT_BBP_RXO_BASE  + (n << 2)
+def MT_BBP_DFS(n: int)  -> int: return MT_BBP_DFS_BASE  + (n << 2)
 def MT_BBP_CAL(n: int)  -> int: return MT_BBP_CAL_BASE  + (n << 2)
 
 
@@ -621,6 +624,9 @@ MCU_CAL_FULL            = 0xFF
 # MT_BBP(AGC, 8) GAIN bit-field — [SRC] mt76x02_regs.h:636.
 MT_BBP_AGC_GAIN_MASK    = 0x7F00       # GENMASK(14, 8)
 MT_BBP_AGC_GAIN_SHIFT   = 8
+MT_BBP_AGC_LNA_HIGH_GAIN_MASK  = 0x3F0000   # GENMASK(21, 16) [SRC] mt76x02_regs.h:627
+MT_BBP_AGC_LNA_HIGH_GAIN_SHIFT = 16
+MT_DFS_CH_EN            = 0xf          # [SRC] mt76x02_dfs.h:23
 
 # MT_TX_ALC_CFG_0 already in M3a — needed here for phy_calibrate's save/restore.
 

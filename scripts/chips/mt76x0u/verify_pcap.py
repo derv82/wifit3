@@ -65,6 +65,13 @@ class _IdleRxDrainer:
         pass
 
 
+class _DriverWithoutCalTimer(MT76x0UDriver):
+    """cal_work runs where the wire shows its first tick (op #1537, past the walk), not on a timer."""
+
+    async def _periodic_calibrate(self) -> None:
+        pass
+
+
 def _fw_file() -> Path:
     return FW_FILE_PRIMARY if FW_FILE_PRIMARY.exists() else FW_FILE_FALLBACK
 
@@ -72,7 +79,7 @@ def _fw_file() -> Path:
 async def _run_bringup(walk: E.Walk) -> None:
     async def go(dev):
         try:
-            driver = MT76x0UDriver(dev, SUPPORTED_IDS[0])
+            driver = _DriverWithoutCalTimer(dev, SUPPORTED_IDS[0])
             driver.transport.data_len = _CAPTURED_DATA_LEN   # claim runs in connect(), not _bringup()
             return await driver._bringup(_fw_file())
         except BringUpError as e:

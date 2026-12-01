@@ -1,3 +1,4 @@
+import asyncio
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -35,6 +36,7 @@ from wifit3.chips.mt76x0u.phy import (
     phy_set_chan_rf_params,
     set_channel_20mhz,
 )
+from wifit3.errors import SetChannelError
 
 
 class _Transport:
@@ -202,3 +204,96 @@ def test_edcca_init_takes_the_mt76x0_ed_monitor_off_branch_and_enables_tx():
         ("rr", MT_TX_PIN_CFG), ("wr", MT_TX_PIN_CFG, 0x0005_0F0F),
         ("rr", MT_ED_CCA_TIMER),
     ]
+
+
+_real_sleep = asyncio.sleep
+
+
+def _sleep_until_the_third_wait(monkeypatch) -> list[float]:
+    sleeps: list[float] = []
+
+    async def fake_sleep(delay):
+        sleeps.append(delay)
+        if len(sleeps) == 3:
+            await asyncio.Event().wait()
+    monkeypatch.setattr(driver_mod.asyncio, "sleep", fake_sleep)
+    return sleeps
+
+
+async def _until(condition) -> None:
+    for _ in range(200):
+        if condition():
+            return
+        await _real_sleep(0.005)
+    raise AssertionError("timed out")
+
+
+@pytest.mark.parametrize("scan, ticks", [(False, [(True, False), (True, False)]), (True, [])])
+async def test_cal_work_ticks_1_s_after_start_then_every_4_s_and_not_while_scanning(monkeypatch, scan, ticks):
+    calls = []
+    monkeypatch.setattr(driver_mod, "mt76x0_phy_update_channel_gain",
+                        lambda _t, cal, chan_radar, is_mt7630: calls.append((chan_radar, is_mt7630)))
+    sleeps = _sleep_until_the_third_wait(monkeypatch)
+    d = MT76x0UDriver(MagicMock(), MagicMock())
+    d.current_channel, d._scanning = 52, scan
+    task = asyncio.create_task(d._periodic_calibrate())
+    await _until(lambda: len(sleeps) == 3)
+    task.cancel()
+    assert sleeps == [1.0, 4.0, 4.0]
+    assert calls == ticks
+
+
+async def test_the_cal_tick_waits_for_the_tune_lock(monkeypatch):
+    calls = []
+    monkeypatch.setattr(driver_mod, "mt76x0_phy_update_channel_gain", lambda *_a: calls.append(1))
+    sleeps = _sleep_until_the_third_wait(monkeypatch)
+    d = MT76x0UDriver(MagicMock(), MagicMock())
+    d.current_channel = 1
+    d._hw_lock.acquire()
+    task = asyncio.create_task(d._periodic_calibrate())
+    await _real_sleep(0.05)
+    assert calls == []
+    d._hw_lock.release()
+    await _until(lambda: len(sleeps) == 3)
+    task.cancel()
+    assert calls == [1, 1]
+
+
+async def test_bringup_starts_cal_work_before_the_first_tune_and_cancels_it_when_the_tune_fails(monkeypatch):
+    class _NoRxDrainer:
+        def __init__(self, *_a, **_kw):
+            pass
+
+        async def start(self):
+            pass
+
+        async def stop(self):
+            pass
+
+    async def failing_set_channel(channel, scan=False):
+        started.append(d._cal_task)
+        raise SetChannelError("tune failed")
+
+    started = []
+    monkeypatch.setattr("wifit3.chips.mt76x0u.rx.RxDrainer", _NoRxDrainer)
+    d = MT76x0UDriver(MagicMock(), MagicMock())
+    d._uploader = MagicMock()
+    d._connect_probe = lambda: None
+    d._connect_upload_fw = d._connect_init_mac = d._connect_clear_tables = lambda *_a: True
+    d._connect_init_phy = lambda: True
+    d._periodic_mac_work = d._periodic_calibrate = asyncio.Event().wait
+    d.set_channel = failing_set_channel
+    with pytest.raises(SetChannelError):
+        await d._bringup(MagicMock())
+    assert started[0] is not None
+    assert started[0].cancelled()
+    assert d._cal_task is None
+    d._mac_work_task.cancel()
+
+
+async def test_close_cancels_cal_work():
+    d = MT76x0UDriver(MagicMock(), MagicMock())
+    d._cal_task = task = asyncio.create_task(asyncio.Event().wait())
+    await d.close()
+    assert task.cancelled()
+    assert d._cal_task is None

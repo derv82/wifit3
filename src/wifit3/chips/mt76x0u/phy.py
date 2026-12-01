@@ -17,12 +17,18 @@ from dataclasses import dataclass, field
 
 from .constants import (
     MT_BBP_AGC,
+    MT_BBP_AGC_GAIN_MASK,
+    MT_BBP_AGC_GAIN_SHIFT,
+    MT_BBP_AGC_LNA_HIGH_GAIN_MASK,
+    MT_BBP_AGC_LNA_HIGH_GAIN_SHIFT,
     MT_BBP_CORE,
+    MT_BBP_DFS,
     MT_BBP_TXBE,
     MT_CMB_CTRL,
     MT_COEXCFG0,
     MT_COEXCFG3,
     MT_CSR_EE_CFG1,
+    MT_DFS_CH_EN,
     MT_EE_ANTENNA,
     MT_EE_CFG1_INIT,
     MT_EE_ANTENNA_DUAL,
@@ -32,6 +38,8 @@ from .constants import (
     MT_MCU_MEMMAP_RF,
     MT_MCU_MEMMAP_WLAN,
     MT_RF,
+    MT_RX_STAT_1,
+    MT_RX_STAT_1_CCA_ERRORS,
     MT_TX_ALC_CFG_0,
     MT_TX_ALC_CFG_0_CH_INIT_0,
     MT_TX_ALC_CFG_0_CH_INIT_1,
@@ -44,6 +52,9 @@ from .constants import (
     MT_TX_PWR_CFG_8,
     MT_TX_PWR_CFG_9,
     MT_WLAN_FUN_CTRL,
+    NL80211_CHAN_WIDTH_20,
+    NL80211_CHAN_WIDTH_40,
+    NL80211_CHAN_WIDTH_80,
     RF_A_BAND,
     RF_BW_20,
     RF_G_BAND,
@@ -79,9 +90,13 @@ class PHYInitError(RuntimeError):
 
 @dataclass
 class MT76x02Calibration:
-    """`struct mt76x02_calibration` (mt76x02.h:37-63), the fields mt76x02_init_agc_gain sets."""
+    """`struct mt76x02_calibration` (mt76x02.h:37-63), the AGC gain fields."""
     agc_gain_init: list[int] = field(default_factory=lambda: [0, 0])
     agc_gain_cur: list[int] = field(default_factory=lambda: [0, 0])
+    false_cca: int = 0
+    avg_rssi_all: int = 0
+    agc_gain_adjust: int = 0
+    agc_lowest_gain: bool = False
     low_gain: int = 0
 
 
@@ -574,10 +589,6 @@ def phy_set_chan_bbp_params(
 
 def init_agc_gain(transport: MT76x0UTransport, cal: MT76x02Calibration) -> None:
     """`mt76x02_init_agc_gain` (mt76x02_phy.c:193-203)."""
-    from .constants import (
-        MT_BBP_AGC_GAIN_MASK,
-        MT_BBP_AGC_GAIN_SHIFT,
-    )
     cal.agc_gain_init[0] = (transport.read32(MT_BBP_AGC(8)) & MT_BBP_AGC_GAIN_MASK) >> MT_BBP_AGC_GAIN_SHIFT
     cal.agc_gain_init[1] = (transport.read32(MT_BBP_AGC(9)) & MT_BBP_AGC_GAIN_MASK) >> MT_BBP_AGC_GAIN_SHIFT
     cal.agc_gain_cur = list(cal.agc_gain_init)
@@ -959,6 +970,103 @@ def set_channel_20mhz(
     if efuse_full is not None:
         txpower_conf = mt76x0_chan_max_power(efuse_full.cache, channel) * 2   # mt76x0/main.c:72
         mt76x0_phy_set_txpower(transport, efuse_full.cache, channel, txpower_conf)
+
+
+def mt76x02_get_rssi_gain_thresh(width: int) -> int:
+    """[SRC] mt76x02_phy.h:11-22"""
+    if width == NL80211_CHAN_WIDTH_80:
+        return -62
+    if width == NL80211_CHAN_WIDTH_40:
+        return -65
+    return -68
+
+
+def mt76x02_get_low_rssi_gain_thresh(width: int) -> int:
+    """[SRC] mt76x02_phy.h:24-35"""
+    if width == NL80211_CHAN_WIDTH_80:
+        return -76
+    if width == NL80211_CHAN_WIDTH_40:
+        return -79
+    return -82
+
+
+def mt76x02_phy_adjust_vga_gain(transport: MT76x0UTransport, cal: MT76x02Calibration) -> bool:
+    """[SRC] mt76x02_phy.c:169-191"""
+    limit = 16 if cal.low_gain > 0 else 4
+    ret = False
+
+    false_cca = transport.read32(MT_RX_STAT_1) & MT_RX_STAT_1_CCA_ERRORS
+    cal.false_cca = false_cca
+    if false_cca > 800 and cal.agc_gain_adjust < limit:
+        cal.agc_gain_adjust += 2
+        ret = True
+    elif ((false_cca < 10 and cal.agc_gain_adjust > 0)
+          or (cal.agc_gain_adjust >= limit and false_cca < 500)):
+        cal.agc_gain_adjust -= 2
+        ret = True
+
+    cal.agc_lowest_gain = cal.agc_gain_adjust >= limit
+    return ret
+
+
+def mt76x02_phy_dfs_adjust_agc(transport: MT76x0UTransport) -> None:
+    """The mt76x0 branch. [SRC] mt76x02_dfs.c:795-821"""
+    agc_r8 = transport.read32(MT_BBP_AGC(8))
+    agc_r4 = transport.read32(MT_BBP_AGC(4))
+
+    val_r8 = (agc_r8 & 0x00007E00) >> 9
+    val_r4 = agc_r4 & ~0x1F000000
+    val_r4 = (val_r4 + (((val_r8 + 1) >> 1) << 24)) & 0xFFFFFFFF
+    transport.write32(MT_BBP_AGC(4), val_r4)
+
+    dfs_r31 = (val_r4 & MT_BBP_AGC_LNA_HIGH_GAIN_MASK) >> MT_BBP_AGC_LNA_HIGH_GAIN_SHIFT
+    dfs_r31 += val_r8
+    dfs_r31 -= (agc_r8 & 0x00000038) >> 3
+    dfs_r31 = ((dfs_r31 << 16) | 0x00000307) & 0xFFFFFFFF
+    transport.write32(MT_BBP_DFS(31), dfs_r31)
+
+    transport.write32(MT_BBP_DFS(0), 0)
+    transport.write32(MT_BBP_DFS(0), MT_DFS_CH_EN << 16)
+
+
+def mt76x0_phy_set_gain_val(transport: MT76x0UTransport, cal: MT76x02Calibration,
+                            chan_radar: bool, is_mt7630: bool) -> None:
+    """[SRC] mt76x0/phy.c:1056-1065"""
+    gain = (cal.agc_gain_cur[0] - cal.agc_gain_adjust) & 0xFF
+
+    val = transport.read32(MT_BBP_AGC(8))
+    val = (val & ~MT_BBP_AGC_GAIN_MASK) | ((gain << MT_BBP_AGC_GAIN_SHIFT) & MT_BBP_AGC_GAIN_MASK)
+    transport.write32(MT_BBP_AGC(8), val)
+
+    if chan_radar and not is_mt7630:
+        mt76x02_phy_dfs_adjust_agc(transport)
+
+
+def mt76x0_phy_update_channel_gain(transport: MT76x0UTransport, cal: MT76x02Calibration,
+                                   chan_radar: bool, is_mt7630: bool) -> None:
+    """[SRC] mt76x0/phy.c:1067-1099"""
+    # mt76_get_min_avg_rssi is 0 with no station in wcid_mask (monitor mode). [SRC] util.c:67-106
+    cal.avg_rssi_all = -75
+
+    low_gain = ((cal.avg_rssi_all > mt76x02_get_rssi_gain_thresh(NL80211_CHAN_WIDTH_20))
+                + (cal.avg_rssi_all > mt76x02_get_low_rssi_gain_thresh(NL80211_CHAN_WIDTH_20)))
+
+    gain_change = cal.low_gain < 0 or bool((cal.low_gain & 2) ^ (low_gain & 2))
+    cal.low_gain = low_gain
+
+    if not gain_change:
+        if mt76x02_phy_adjust_vga_gain(transport, cal):
+            mt76x0_phy_set_gain_val(transport, cal, chan_radar, is_mt7630)
+        return
+
+    cal.agc_gain_adjust = 0 if low_gain == 2 else 10
+    gain_delta = 10 if low_gain == 2 else 0
+
+    cal.agc_gain_cur[0] = (cal.agc_gain_init[0] - gain_delta) & 0xFF
+    mt76x0_phy_set_gain_val(transport, cal, chan_radar, is_mt7630)
+
+    # clear false CCA counters
+    transport.read32(MT_RX_STAT_1)
 
 
 def phy_init(

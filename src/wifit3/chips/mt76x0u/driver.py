@@ -20,6 +20,7 @@ import usb.core
 
 from wifit3.chips.driver import DeviceID, Driver, FakeMacSupport, ProgressCallback
 from wifit3.chips.products import Panda
+from wifit3.dot11.chan import is_dfs_channel
 from wifit3.errors import BringUpError, SetChannelError
 
 from .constants import (
@@ -28,6 +29,7 @@ from .constants import (
     FIF_OTHER_BSS,
     FIF_PSPOLL,
     MT_ASIC_VERSION,
+    MT_CALIBRATE_INTERVAL_S,
     MT_CH_BUSY,
     MT_EFUSE_CTRL,
     MT_EFUSE_CTRL_SEL,
@@ -64,6 +66,7 @@ from .phy import (
     init_bbp,
     mt76x0_chan_max_power,
     mt76x0_phy_set_txpower,
+    mt76x0_phy_update_channel_gain,
     phy_init,
     set_channel_20mhz,
 )
@@ -129,6 +132,7 @@ class MT76x0UDriver(Driver):
         self._on_lost: Optional[Callable[[Exception], None]] = None
         self._rx_drainer = None   # rx.RxDrainer or None (typed late to dodge circulars)
         self._mac_work_task: Optional[asyncio.Task] = None
+        self._cal_task: Optional[asyncio.Task] = None
         # Incrementing 802.11 seq software-stamped per inject via _stamp_tx_seq (build_txwi sets
         # no NSEQ, so the chip transmits the MPDU's seq_ctrl as-is). The base owns the ACK tally.
         self._tx_seqno: int = 0
@@ -218,9 +222,14 @@ class MT76x0UDriver(Driver):
             if not await asyncio.to_thread(self._connect_init_phy):
                 raise BringUpError("phy", "PHY init/calibration failed")
             self._mac_work_task = asyncio.create_task(self._periodic_mac_work())   # [SRC] mt76x0/usb.c:112
+            self._cal_task = asyncio.create_task(self._periodic_calibrate())   # [SRC] mt76x0/usb.c:114
 
             await self.set_channel(1)
         except Exception:
+            if self._cal_task is not None:   # cancel_delayed_work_sync(&dev->cal_work) [SRC] mt76x0/usb.c:85
+                self._cal_task.cancel()
+                await asyncio.wait({self._cal_task})
+                self._cal_task = None
             # mt76x0u_cleanup [SRC] mt76x0/usb.c:208-209 -> :76-77
             try:
                 await asyncio.to_thread(self._uploader.chip_onoff, False, False)
@@ -596,6 +605,24 @@ class MT76x0UDriver(Driver):
                 await asyncio.to_thread(mac_work)
             except usb.core.USBError as e:
                 logger.debug("MT7610U: mac_work tick: %s", e)
+
+    async def _periodic_calibrate(self) -> None:
+        """cal_work: first tick 1 s after start, then every 4 s; a tune does not re-arm it. [SRC] mt76x0/phy.c:1112-1113"""
+        def calibration_work():
+            with self._hw_lock:   # deviation: the mt76x0 tick takes no mt76.mutex (phy.c:1101-1114)
+                if self._scanning or self.current_channel is None:   # deviation: phy.c:1101-1114 also ticks while scanning
+                    return
+                mt76x0_phy_update_channel_gain(self.transport, self.cal, is_dfs_channel(self.current_channel),
+                                               self.is_mt7630)
+                # TODO: mt76x0_phy_tssi_calibrate / mt76x0_phy_temp_sensor (phy.c:1107-1110) are unported
+
+        await asyncio.sleep(MT_CALIBRATE_INTERVAL_S)
+        while True:
+            try:
+                await asyncio.to_thread(calibration_work)
+            except usb.core.USBError as e:
+                logger.debug("MT7610U: cal_work tick: %s", e)
+            await asyncio.sleep(4 * MT_CALIBRATE_INTERVAL_S)
 
     def enable_trx(self) -> None:
         """M4b — enable MAC TX+RX engines. [SRC] mt76x02_mac.c:1071-1072.
@@ -976,6 +1003,10 @@ class MT76x0UDriver(Driver):
 
     async def close(self) -> None:
         WIRE_LOG.marker("close")
+        if self._cal_task is not None:   # cancel_delayed_work_sync(&dev->cal_work) [SRC] mt76x0/usb.c:85
+            self._cal_task.cancel()
+            await asyncio.wait({self._cal_task})
+            self._cal_task = None
         if self._rx_drainer is not None:
             try:
                 await self._rx_drainer.stop()
