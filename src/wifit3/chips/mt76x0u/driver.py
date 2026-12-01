@@ -31,6 +31,7 @@ from .constants import (
     MT_MAC_SYS_CTRL,
     MT_MAC_SYS_CTRL_ENABLE_RX,
     MT_MAC_SYS_CTRL_ENABLE_TX,
+    MT_MAC_WORK_INTERVAL_S,
     MT_RX_FILTR_CFG,
     MT_RX_FILTR_CFG_ACK,
 )
@@ -42,6 +43,9 @@ from .mac import (
     clear_wcids,
     init_mac_registers,
     mac_setaddr,
+    mt76x02_init_beacon_config,
+    mt76x02_mac_reset_counters,
+    mt76x02_mac_work,
     wait_for_txrx_idle,
     wait_for_wpdma,
 )
@@ -107,6 +111,7 @@ class MT76x0UDriver(Driver):
         self._rx_callback: Optional[Callable[[dict], None]] = None
         self._on_lost: Optional[Callable[[Exception], None]] = None
         self._rx_drainer = None   # rx.RxDrainer or None (typed late to dodge circulars)
+        self._mac_work_task: Optional[asyncio.Task] = None
         # Incrementing 802.11 seq software-stamped per inject via _stamp_tx_seq (build_txwi sets
         # no NSEQ, so the chip transmits the MPDU's seq_ctrl as-is). The base owns the ACK tally.
         self._tx_seqno: int = 0
@@ -194,6 +199,7 @@ class MT76x0UDriver(Driver):
             _p(0.84, "Initing & Calibrating PHY…")
             if not await asyncio.to_thread(self._connect_init_phy):
                 raise BringUpError("phy", "PHY init/calibration failed")
+            self._mac_work_task = asyncio.create_task(self._periodic_mac_work())   # [SRC] mt76x0/usb.c:112
 
             await self.set_channel(1)
         except Exception:
@@ -435,7 +441,7 @@ class MT76x0UDriver(Driver):
         return True
 
     def _connect_init_phy(self):
-        """Chunk 5: phy_init + TXOP/US_CYC + mac_start (TRX enable) + power-on calibrate."""
+        """phy_init, the end of mt76x0u_init_hardware, then mt76x0u_start's mac_start and power-on cal."""
         # ---- M3d: mt76x0_phy_init.
         # [SRC] mt76x0/phy.c:1207-1215. Wraps:
         #   phy_ant_select → phy_rf_init (RF tables + cal) → set_rxpath → set_txdac.
@@ -446,14 +452,7 @@ class MT76x0UDriver(Driver):
             logger.error("MT7610U: phy_init failed: %s", e)
             return False
 
-        # ----- M6 (TX-on-air): missing pieces at the bottom of
-        # mt76x0u_init_hardware + mt76x0u_start. Without these the chip
-        # accepts bulk-OUT but EDCA never grants TXOP, so frames queue
-        # in MAC TX FIFO but never modulate onto RF.
-        #
-        # [SRC] mt76x0/usb.c:171-174 (TXOP_CTRL_CFG + US_CYC_CFG —
-        # end of mt76x0u_init_hardware) + mt76x0/usb.c:107-115
-        # (mt76x02u_mac_start + phy_calibrate(true) — mt76x0u_start).
+        # End of mt76x0u_init_hardware, then mt76x0u_start. [SRC] mt76x0/usb.c:169-174, :102-111
         from .constants import (
             MT_TXOP_CTRL_CFG,
             MT_TXOP_EXT_CCA_DLY_DEFAULT,
@@ -465,6 +464,7 @@ class MT76x0UDriver(Driver):
             MT_US_CYC_CNT_MASK,
         )
         try:
+            mt76x02_init_beacon_config(self.transport)   # mt76x02u_init_beacon_config [SRC] mt76x0/usb.c:169
             # MT_US_CYC_CFG: RMW the low 8 bits (CNT field) to 0x1e.
             us_cyc = self.transport.read32(MT_US_CYC_CFG)
             us_cyc = (us_cyc & ~MT_US_CYC_CNT_MASK) | MT_US_CYC_CNT_DEFAULT
@@ -481,12 +481,13 @@ class MT76x0UDriver(Driver):
             logger.error("MT7610U: TXOP/US_CYC write failed: %s", e)
             return False
 
-        # mt76x02u_mac_start: staged ENABLE_TX → wait_for_wpdma → write
-        # RX_FILTR_CFG → ENABLE_TX|ENABLE_RX → wait_for_wpdma.
-        # MT_MAC_SYS_CTRL_ENABLE_RX / _ENABLE_TX already imported at top.
+        # mt76x02u_mac_start [SRC] mt76x02_usb_core.c:25-43
         try:
+            mt76x02_mac_reset_counters(self.transport)
             self.transport.write32(MT_MAC_SYS_CTRL, MT_MAC_SYS_CTRL_ENABLE_TX)
-            wait_for_wpdma(self.transport, timeout_us=200_000)   # [SRC] mt76x02_usb_core.c:30
+            if not wait_for_wpdma(self.transport, timeout_us=200_000):
+                logger.error("MT7610U: mac_start: WPDMA busy after ENABLE_TX")
+                return False
             # MONITOR-mode RX filter. Take cached default (0x00017f97) and
             # CLEAR bit 2 (MT_RX_FILTR_CFG_PROMISC). The kernel name is
             # misleading: the bit actually means "DROP unicast not
@@ -541,20 +542,19 @@ class MT76x0UDriver(Driver):
                 MT_MAC_SYS_CTRL,
                 MT_MAC_SYS_CTRL_ENABLE_TX | MT_MAC_SYS_CTRL_ENABLE_RX,
             )
-            wait_for_wpdma(self.transport, timeout_us=50)   # [SRC] mt76x02_usb_core.c:39
+            if not wait_for_wpdma(self.transport, timeout_us=50):
+                logger.error("MT7610U: mac_start: WPDMA busy after ENABLE_TX | ENABLE_RX")
+                return False
         except (usb.core.USBError, MACInitError) as e:
             logger.error("MT7610U: mac_start failed: %s", e)
             return False
 
-        # phy_calibrate(power_on=True) — runs CAL_R + CAL_VCO before the
-        # normal CAL_FULL/CAL_LC/CAL_RXDCOC chain. Required for TX RF to
-        # actually emit. Kernel calls this from mt76x0u_start after
-        # mt76x02u_mac_start. Channel: 6 (we tune properly via set_channel
-        # later; this is just the chip's first-time RF cal handshake).
+        # mt76x0_phy_calibrate(dev, true) on mphy->chandef: the last registered band's channels[0].
+        # [SRC] mt76x0/usb.c:111, phy.c:863, mac80211.c:414, :776-777
         try:
             from .phy import phy_calibrate
-            phy_calibrate(self.transport, self.mcu, channel=6, power_on=True,
-                          is_mt7630=self.is_mt7630)
+            phy_calibrate(self.transport, self.mcu, channel=36 if self.efuse_full.has_5ghz else 1,
+                          power_on=True, is_mt7630=self.is_mt7630)
             logger.debug("MT7610U: initial phy_calibrate(power_on=True) OK")
         except (MCUError, usb.core.USBError) as e:
             logger.error("MT7610U: initial phy_calibrate failed: %s", e)
@@ -599,17 +599,28 @@ class MT76x0UDriver(Driver):
             WIRE_LOG.marker(f"end set_channel({channel}) OK")
 
     async def set_channel(self, channel: int, scan: bool = False) -> None:
-        """Runs the full `mt76x0_phy_set_channel` chain for 20 MHz monitor mode.
-
-        The body is synchronous (~150 MCU commands via PyUSB), so we offload
-        to the default executor. Calling
-        the sync helper directly here would block the asyncio event loop for
-        the full set_channel duration and freeze the UI + the RX drainer.
-        """
+        """`mt76x0_phy_set_channel` for 20 MHz monitor mode, in an executor thread."""
         if channel not in self.SUPPORTED_CHANNELS:
             raise SetChannelError(f"MT7610U: channel {channel} not supported")
+        if self._mac_work_task is not None:   # cancel_delayed_work_sync(&phy->mac_work) [SRC] mac80211.c:1073
+            self._mac_work_task.cancel()
+            await asyncio.wait({self._mac_work_task})
+            self._mac_work_task = None
         loop = asyncio.get_running_loop()
         await loop.run_in_executor(None, self._set_channel_sync, channel)
+
+    async def _periodic_mac_work(self) -> None:
+        """mt76x02_mac_work every MT_MAC_WORK_INTERVAL, under mt76.mutex. [SRC] mt76x02_mac.c:1184-1211"""
+        def mac_work():
+            with self._hw_lock:
+                mt76x02_mac_work(self.transport)
+
+        while True:
+            await asyncio.sleep(MT_MAC_WORK_INTERVAL_S)
+            try:
+                await asyncio.to_thread(mac_work)
+            except usb.core.USBError as e:
+                logger.debug("MT7610U: mac_work tick: %s", e)
 
     def enable_trx(self) -> None:
         """M4b — enable MAC TX+RX engines. [SRC] mt76x02_mac.c:1071-1072.

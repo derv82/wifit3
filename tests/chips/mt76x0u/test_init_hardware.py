@@ -1,4 +1,6 @@
-"""mt76x0_init_hardware (mt76x0/init.c:171-212) and its mt76x02 / usb.c helpers."""
+"""mt76x0u_init_hardware / mt76x0u_start (mt76x0/usb.c:102-175, init.c:171-212) and their helpers."""
+import asyncio
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
@@ -6,9 +8,13 @@ import usb.core
 
 from wifit3.chips.mt76x0u import SUPPORTED_IDS
 from wifit3.chips.mt76x0u import driver as driver_mod
-from wifit3.chips.mt76x0u import eeprom, mac
+from wifit3.chips.mt76x0u import eeprom, mac, phy
 from wifit3.chips.mt76x0u.constants import (
     MT76X0_EEPROM_SIZE,
+    MT_BCN_BYPASS_MASK,
+    MT_BCN_OFFSET,
+    MT_BEACON_TIME_CFG,
+    MT_CH_BUSY,
     MT_CMB_CTRL,
     MT_COEXCFG0,
     MT_COEXCFG3,
@@ -25,8 +31,14 @@ from wifit3.chips.mt76x0u.constants import (
     MT_EFUSE_CTRL_MODE_SHIFT,
     MT_EFUSE_DATA_BASE,
     MT_MAC_STATUS,
+    MT_MAC_SYS_CTRL,
+    MT_MAC_SYS_CTRL_ENABLE_RX,
+    MT_MAC_SYS_CTRL_ENABLE_TX,
     MT_RX_FILTR_CFG,
+    MT_RX_STAT_0,
     MT_SKEY,
+    MT_TX_AGG_CNT,
+    MT_TX_STAT_FIFO,
     MT_US_CYC_CFG,
     MT_WCID_ADDR,
     MT_WPDMA_GLO_CFG,
@@ -55,6 +67,11 @@ class FakeTransport:
 
     def clear_bits(self, addr: int, mask: int) -> int:
         val = self.read32(addr) & ~mask
+        self.write32(addr, val)
+        return val
+
+    def set_bits(self, addr: int, mask: int) -> int:
+        val = self.read32(addr) | mask
         self.write32(addr, val)
         return val
 
@@ -104,12 +121,78 @@ def test_init_hardware_reads_no_register_the_c_does_not_and_sends_no_random_read
     d.mcu.random_read.assert_not_called()
 
 
-def test_phy_init_is_not_followed_by_readbacks(monkeypatch):
-    t = FakeTransport({}, fail_read=MT_US_CYC_CFG)
+def test_phy_init_is_followed_by_init_beacon_config_then_us_cyc_cfg(monkeypatch):
+    # mt76x0/usb.c:169 -> mt76x02_beacon.c:205-213; 5 slots of 1600 bytes, offset / 64 per byte
+    t = FakeTransport({MT_BEACON_TIME_CFG: 0x001F0640}, fail_read=MT_US_CYC_CFG)
     d = _driver(monkeypatch, t)
     assert not d._connect_init_phy()
-    assert t.ops == [("rd", MT_US_CYC_CFG)]
+    assert t.ops == [
+        ("rd", MT_BEACON_TIME_CFG), ("wr", MT_BEACON_TIME_CFG, 0x00060640),
+        ("rd", MT_BEACON_TIME_CFG), ("wr", MT_BEACON_TIME_CFG, 0x001F0640 | 0x00060000),
+        ("wr", MT_BCN_BYPASS_MASK, 0xFFFF),
+        ("wr", MT_BCN_OFFSET(0), 0x4B321900), ("wr", MT_BCN_OFFSET(1), 0x64),
+        ("wr", MT_BCN_OFFSET(2), 0), ("wr", MT_BCN_OFFSET(3), 0),
+        ("rd", MT_US_CYC_CFG),
+    ]
     d.mcu.random_read.assert_not_called()
+
+
+class WpdmaBusyAfterEnableRx(FakeTransport):
+    def write32(self, addr: int, val: int) -> None:
+        super().write32(addr, val)
+        if addr == MT_MAC_SYS_CTRL and val & MT_MAC_SYS_CTRL_ENABLE_RX:
+            self.regs[MT_WPDMA_GLO_CFG] = MT_WPDMA_GLO_CFG_TX_DMA_BUSY
+
+
+def _start_driver(monkeypatch, t: FakeTransport, has_5ghz: bool = True) -> tuple[MT76x0UDriver, list]:
+    d = _driver(monkeypatch, t)
+    d.efuse_full = SimpleNamespace(has_5ghz=has_5ghz, mac_bytes=bytes(6))
+    calibrations: list = []
+    monkeypatch.setattr(phy, "phy_calibrate", lambda *args, **kwargs: calibrations.append(kwargs))
+    return d, calibrations
+
+
+def test_mac_start_resets_the_counters_before_enable_tx(monkeypatch):
+    t = FakeTransport({})
+    d, _ = _start_driver(monkeypatch, t)
+    assert d._connect_init_phy()
+    enable_tx = t.ops.index(("wr", MT_MAC_SYS_CTRL, MT_MAC_SYS_CTRL_ENABLE_TX))
+    counters = t.ops.index(("rd", MT_RX_STAT_0))
+    assert t.ops[counters:enable_tx] == [
+        ("rd", MT_RX_STAT_0 + 4 * i) for i in range(6)] + [
+        ("rd", MT_TX_AGG_CNT(i)) for i in range(16)] + [("rd", MT_TX_STAT_FIFO)] * 16
+
+
+def test_mac_start_second_wpdma_timeout_fails_bring_up(monkeypatch):
+    t = WpdmaBusyAfterEnableRx({})
+    d, calibrations = _start_driver(monkeypatch, t)
+    assert not d._connect_init_phy()
+    assert t.ops[-1] == ("rd", MT_WPDMA_GLO_CFG)
+    assert calibrations == []
+
+
+@pytest.mark.parametrize("has_5ghz, channel", [(True, 36), (False, 1)])
+def test_power_on_calibrate_runs_on_the_last_registered_bands_first_channel(monkeypatch, has_5ghz, channel):
+    d, calibrations = _start_driver(monkeypatch, FakeTransport({}), has_5ghz)
+    assert d._connect_init_phy()
+    assert calibrations == [{"channel": channel, "power_on": True, "is_mt7630": False}]
+
+
+async def test_set_channel_cancels_mac_work_and_does_not_restart_it(monkeypatch):
+    d = _driver(monkeypatch, FakeTransport({}))
+    monkeypatch.setattr(d, "_set_channel_sync", lambda channel: None)
+    d._mac_work_task = task = asyncio.create_task(d._periodic_mac_work())
+    await d.set_channel(1)
+    assert task.cancelled()
+    assert d._mac_work_task is None
+    await d.set_channel(6)
+    assert d._mac_work_task is None
+
+
+def test_mac_work_reads_survey_aggregation_counters_and_mac_error_status():
+    t = FakeTransport({})
+    mac.mt76x02_mac_work(t)
+    assert t.ops == [("rd", MT_CH_BUSY)] + [("rd", MT_TX_AGG_CNT(i)) for i in range(16)] + [("rd", 0x10F4)]
 
 
 def test_mt76u_copy_sends_one_multi_write_per_data_len_batch():

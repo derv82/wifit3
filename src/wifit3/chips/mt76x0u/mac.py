@@ -17,6 +17,14 @@ import time
 
 from .constants import (
     MT76X02_CIPHER_NONE,
+    MT_BCN_BYPASS_MASK,
+    MT_BCN_OFFSET,
+    MT_BEACON_TIME_CFG,
+    MT_BEACON_TIME_CFG_BEACON_TX,
+    MT_BEACON_TIME_CFG_SYNC_MODE,
+    MT_BEACON_TIME_CFG_TBTT_EN,
+    MT_BEACON_TIME_CFG_TIMER_EN,
+    MT_CH_BUSY,
     MT_EXT_CCA_CFG,
     MT_FCE_L2_STUFF,
     MT_FCE_L2_STUFF_WR_MPDU_LEN_EN,
@@ -36,13 +44,23 @@ from .constants import (
     MT_MAC_STATUS_RX,
     MT_MAC_STATUS_TX,
     MT_MAC_SYS_CTRL,
+    MT_MAC_SYS_CTRL_ENABLE_RX,
+    MT_MAC_SYS_CTRL_ENABLE_TX,
     MT_MAC_SYS_CTRL_RESET_BBP,
     MT_MAC_SYS_CTRL_RESET_CSR,
     MT_MCU_MEMMAP_WLAN,
+    MT_RX_STAT_0,
+    MT_RX_STAT_1,
+    MT_RX_STAT_2,
     MT_SKEY,
     MT_SKEY_MODE,
     MT_SKEY_MODE_MASK,
     MT_SKEY_MODE_SHIFT,
+    MT_TX_AGG_CNT,
+    MT_TX_STA_0,
+    MT_TX_STA_1,
+    MT_TX_STA_2,
+    MT_TX_STAT_FIFO,
     MT_WCID_ADDR,
     MT_WCID_ATTR,
     MT_WCID_ATTR_BSS_IDX_EXT,
@@ -51,6 +69,7 @@ from .constants import (
     MT_WPDMA_GLO_CFG,
     MT_WPDMA_GLO_CFG_RX_DMA_BUSY,
     MT_WPDMA_GLO_CFG_TX_DMA_BUSY,
+    N_BCN_SLOTS,
 )
 from .initvals_init import COMMON_MAC_REG_TABLE, MT76X0_MAC_REG_TABLE
 from .mcu import MCUChannel
@@ -252,3 +271,67 @@ def clear_wcids(transport: MT76x0UTransport) -> None:
         if idx < 128:
             transport.mt76u_copy(MT_WCID_ADDR(idx), bytes(8))   # struct mt76_wcid_addr
     logger.debug("clear_wcids: done")
+
+
+def mt76x02_mac_reset_counters(transport: MT76x0UTransport) -> None:
+    """[SRC] mt76x02_mac.c:11-29. wifit3 keeps no aggr_stats."""
+    transport.read32(MT_RX_STAT_0)
+    transport.read32(MT_RX_STAT_1)
+    transport.read32(MT_RX_STAT_2)
+    transport.read32(MT_TX_STA_0)
+    transport.read32(MT_TX_STA_1)
+    transport.read32(MT_TX_STA_2)
+
+    for i in range(16):
+        transport.read32(MT_TX_AGG_CNT(i))
+
+    for _ in range(16):
+        transport.read32(MT_TX_STAT_FIFO)
+
+
+def mt76x02_set_beacon_offsets(transport: MT76x0UTransport) -> None:
+    """[SRC] mt76x02_beacon.c:10-23, with mt76x02u's beacon_ops (mt76x02_usb_core.c:259-261)."""
+    slot_size = (8192 // N_BCN_SLOTS) & ~63
+    regs = [0, 0, 0, 0]
+    for i in range(N_BCN_SLOTS):
+        val = i * slot_size
+        regs[i // 4] |= (val // 64) << (8 * (i % 4))
+
+    for i in range(4):
+        transport.write32(MT_BCN_OFFSET(i), regs[i])
+
+
+def mt76x02_init_beacon_config(transport: MT76x0UTransport) -> None:
+    """[SRC] mt76x02_beacon.c:205-213."""
+    transport.clear_bits(MT_BEACON_TIME_CFG, MT_BEACON_TIME_CFG_TIMER_EN
+                         | MT_BEACON_TIME_CFG_TBTT_EN
+                         | MT_BEACON_TIME_CFG_BEACON_TX)
+    transport.set_bits(MT_BEACON_TIME_CFG, MT_BEACON_TIME_CFG_SYNC_MODE)
+    transport.write32(MT_BCN_BYPASS_MASK, 0xffff)
+    mt76x02_set_beacon_offsets(transport)
+
+
+def mt76x02_check_mac_err(transport: MT76x0UTransport) -> None:
+    """[SRC] mt76x02_mac.c:1041-1072. beacon_mask is always 0: wifit3 enables no beacon slots."""
+    val = transport.read32(0x10f4)
+    if not val & (1 << 29) or not val & ((1 << 7) | (1 << 5)):
+        return
+
+    logger.error("MT7610U: MAC error detected")
+
+    transport.write32(MT_MAC_SYS_CTRL, 0)
+    if wait_for_txrx_idle(transport):
+        transport.set_bits(MT_MAC_SYS_CTRL, MT_MAC_SYS_CTRL_RESET_CSR)
+    else:
+        logger.error("MT7610U: MAC stop failed")
+
+    transport.write32(MT_MAC_SYS_CTRL, MT_MAC_SYS_CTRL_ENABLE_TX | MT_MAC_SYS_CTRL_ENABLE_RX)
+
+
+def mt76x02_mac_work(transport: MT76x0UTransport) -> None:
+    """[SRC] mt76x02_mac.c:1184-1211. Survey and aggregation counters are read but unused; ed_monitor is off."""
+    transport.read32(MT_CH_BUSY)   # mt76_update_survey -> mt76x02_update_channel [SRC] mt76x02_mac.c:1032
+    for i in range(16):
+        transport.read32(MT_TX_AGG_CNT(i))
+
+    mt76x02_check_mac_err(transport)

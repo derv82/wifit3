@@ -226,6 +226,28 @@ MT_MAC_STATUS                     = 0x1200
 MT_MAC_STATUS_TX                  = 1 << 0   # BIT(0)
 MT_MAC_STATUS_RX                  = 1 << 1   # BIT(1)
 
+# Beacon config, survey, counters — [SRC] mt76x02_regs.h:304, :336-359, :561-595; mt76x02_usb_core.c:126
+MT_BCN_BYPASS_MASK                = 0x108c
+MT_BEACON_TIME_CFG                = 0x1114
+MT_BEACON_TIME_CFG_TIMER_EN       = 1 << 16       # BIT(16)
+MT_BEACON_TIME_CFG_SYNC_MODE      = 0x3 << 17     # GENMASK(18, 17)
+MT_BEACON_TIME_CFG_TBTT_EN        = 1 << 19       # BIT(19)
+MT_BEACON_TIME_CFG_BEACON_TX      = 1 << 20       # BIT(20)
+N_BCN_SLOTS                       = 5
+MT_CH_BUSY                        = 0x1134
+MT_RX_STAT_0                      = 0x1700
+MT_RX_STAT_1                      = 0x1704
+MT_RX_STAT_2                      = 0x1708
+MT_TX_STA_0                       = 0x170c
+MT_TX_STA_1                       = 0x1710
+MT_TX_STA_2                       = 0x1714
+MT_TX_STAT_FIFO                   = 0x1718
+MT_TX_AGG_CNT_BASE0               = 0x1720
+MT_TX_AGG_CNT_BASE1               = 0x174c
+def MT_TX_AGG_CNT(_id: int) -> int:
+    return MT_TX_AGG_CNT_BASE0 + (_id << 2) if _id < 8 else MT_TX_AGG_CNT_BASE1 + ((_id - 8) << 2)
+MT_MAC_WORK_INTERVAL_S            = 0.1           # HZ / 10 [SRC] mt76x02.h:22
+
 # Power-related MAC registers — [SRC] mt76x02_regs.h:367-373
 MT_PWR_PIN_CFG                    = 0x1204
 MT_BB_PA_MODE_CFG1                = 0x1218
