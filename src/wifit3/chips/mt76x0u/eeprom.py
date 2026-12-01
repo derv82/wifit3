@@ -1,36 +1,9 @@
-"""MT76x0U EFUSE (on-die "EEPROM") reads (M2).
-
-Ports `mt76x02_efuse_read` + `mt76x02_get_efuse_data` + helpers from
-`driver_sources/mt76-source-v6.18/mt76x02_eeprom.c` and `mt76x0/eeprom.c`.
-
-EFUSE is the chip's on-die one-time-programmable memory holding per-card
-calibration data: MAC address, RF frequency offset, TX path / RX path
-config, regulatory region, etc. Reads happen via the dedicated EFUSE_CTRL
-register protocol — NOT MT_VEND_READ_EEPROM (that bRequest is for an
-external EEPROM, which our chips don't have).
-
-EFUSE read protocol (per `mt76x02_efuse_read`):
-  1. Read MT_EFUSE_CTRL (current value, so we preserve unrelated bits).
-  2. Clear AIN + MODE fields; set AIN = addr & ~0xf (16-byte aligned),
-     MODE = (MT_EE_READ | MT_EE_PHYSICAL_READ), KICK = 1.
-  3. Write MT_EFUSE_CTRL.
-  4. Poll MT_EFUSE_CTRL until KICK clears: 101 reads, 10 ms apart.
-  5. udelay(2), not slept.
-  6. Read MT_EFUSE_DATA(0..3) — 16 bytes of EFUSE content at that block.
-  7. If AOUT field of MT_EFUSE_CTRL is all 1s after the read, the block
-     is unburned — return 16 bytes of 0xff.
-
-Per [[feedback_chipset_methodology]] the kernel "logical" EFUSE field
-offsets (MT_EE_MAC_ADDR=0x004, etc.) map directly into the read buffer
-because each block returns 16 contiguous bytes — no separate cache layer
-needed for the small set of fields M2 touches.
-"""
+"""MT76x0U EFUSE reads and EEPROM decode: mt76x02_eeprom.c, mt76x0/eeprom.c."""
 from __future__ import annotations
 
 import logging
 import time
 from dataclasses import dataclass, field
-from typing import Optional
 
 from .constants import (
     BOARD_TYPE_2GHZ,
@@ -47,11 +20,6 @@ from .constants import (
     MT_EE_RSSI_OFFSET_5G_1,
     MT_EE_MAC_ADDR,
     MT_EE_NIC_CONF_0,
-    MT_EE_NIC_CONF_0_BOARD_TYPE_MASK,
-    MT_EE_NIC_CONF_0_BOARD_TYPE_SHIFT,
-    MT_EE_NIC_CONF_0_RX_PATH_MASK,
-    MT_EE_NIC_CONF_0_TX_PATH_MASK,
-    MT_EE_NIC_CONF_0_TX_PATH_SHIFT,
     MT_EE_NIC_CONF_1,
     MT_EE_NIC_CONF_1_TX_ALC_EN,
     MT_EE_PHYSICAL_READ,
@@ -92,11 +60,7 @@ class EEPROMError(RuntimeError):
 def efuse_read_block(
     transport: MT76x0UTransport, addr: int, mode: int = MT_EE_PHYSICAL_READ,
 ) -> bytes:
-    """Read a single 16-byte EFUSE block starting at `addr & ~0xf`.
-
-    Mirrors `mt76x02_efuse_read`. Returns exactly 16 bytes. If the block
-    is unburned (AOUT all-set after read), returns b"\\xff" * 16.
-    """
+    """mt76x02_efuse_read [SRC] mt76x02_eeprom.c:11-43."""
     block_addr = addr & ~0xF
     val = transport.read32(MT_EFUSE_CTRL)
     val &= ~(MT_EFUSE_CTRL_AIN_MASK | MT_EFUSE_CTRL_MODE_MASK)
@@ -133,11 +97,7 @@ def efuse_get_data(
     transport: MT76x0UTransport, base: int, length: int,
     mode: int = MT_EE_PHYSICAL_READ,
 ) -> bytes:
-    """Read a range of EFUSE bytes starting at `base`. Length must be a
-    multiple of 16 (kernel rejects non-aligned reads with `i + 16 <= len`).
-
-    Mirrors `mt76x02_get_efuse_data`.
-    """
+    """mt76x02_get_efuse_data [SRC] mt76x02_eeprom.c:57-69."""
     if length <= 0 or length % EFUSE_BLOCK_SIZE != 0:
         raise EEPROMError(
             f"efuse_get_data: length {length} must be positive multiple of "
@@ -151,11 +111,7 @@ def efuse_get_data(
 
 
 class EEPROMCache:
-    """Full 512-byte EFUSE buffer + accessor mirroring `mt76x02_eeprom_get`.
-
-    [SRC] mt76x0/eeprom.h:16 — MT76X0_EEPROM_SIZE = 512.
-    [SRC] mt76x02_eeprom.h `mt76x02_eeprom_get` returns u16 at offset.
-    """
+    """dev->mt76.eeprom.data, MT76X0_EEPROM_SIZE bytes."""
 
     def __init__(self, data: bytes):
         if len(data) != MT76X0_EEPROM_SIZE:
@@ -168,7 +124,7 @@ class EEPROMCache:
         return self.data[offset]
 
     def get_u16(self, offset: int) -> int:
-        """Equivalent of `mt76x02_eeprom_get(dev, field)`. Returns LE u16."""
+        """mt76x02_eeprom_get [SRC] mt76x02_eeprom.h:163."""
         return int.from_bytes(self.data[offset: offset + 2], "little")
 
     def get_bytes(self, offset: int, length: int) -> bytes:
@@ -224,20 +180,7 @@ def _rate_power_val(val: int) -> int:
 def decode_chip_cap(
     cache: EEPROMCache, is_mt7630: bool = False, no_2ghz: bool = False,
 ) -> dict:
-    """Port of `mt76x0_set_chip_cap` + `mt76x02_eeprom_parse_hw_cap`.
-
-    [SRC] mt76x0/eeprom.c:48-80 + mt76x02_eeprom.c:72-89.
-
-    Returns a dict with has_2ghz, has_5ghz, tx_path, rx_path,
-    nic_conf_0/1, plus a list of warnings the kernel would log.
-
-    ``is_mt7630`` / ``no_2ghz`` are the two runtime discriminators that mask a
-    band off the board-type default; both default to the captured reference
-    (0x7650, no quirk) so its decode is unchanged:
-      - ``no_2ghz`` (Archer T1U USB `driver_info=1`) masks 2 GHz. [SRC] eeprom.c:57-60
-      - ``is_mt7630`` (ASIC ver >> 16 == 0x7630, the WiFi-2.4G+BT combo strap)
-        masks 5 GHz. [SRC] eeprom.c:62-65
-    """
+    """mt76x0_set_chip_cap + mt76x02_eeprom_parse_hw_cap [SRC] mt76x0/eeprom.c:48-80, mt76x02_eeprom.c:72-88."""
     nic0 = cache.get_u16(MT_EE_NIC_CONF_0)
     nic1 = cache.get_u16(MT_EE_NIC_CONF_1)
 
@@ -247,7 +190,7 @@ def decode_chip_cap(
     elif board == BOARD_TYPE_2GHZ:
         has_2g, has_5g = True, False
     else:
-        has_2g, has_5g = True, True     # default (kernel fall-through)
+        has_2g, has_5g = True, True
 
     if no_2ghz:
         has_2g = False
@@ -487,7 +430,7 @@ def mt76x0_get_power_info(cache: EEPROMCache, channel: int, rate_power: MT76x02R
 
 @dataclass
 class EFUSEFullInfo:
-    """Decoded full EFUSE — what wifit3 actually consumes."""
+    """What mt76x0_eeprom_init leaves in dev [SRC] mt76x0/eeprom.c:312-347."""
 
     version: int                # MT_EE_VERSION high byte
     fae: int                    # MT_EE_VERSION low byte
@@ -502,26 +445,13 @@ class EFUSEFullInfo:
     temp_offset: int
     freq_offset: int
     cap_warnings: list
-    cache: EEPROMCache          # raw cache for future per-channel TX power lookups
+    cache: EEPROMCache
 
 
 def read_efuse_full(
     transport: MT76x0UTransport, is_mt7630: bool = False, no_2ghz: bool = False,
 ) -> EFUSEFullInfo:
-    """Port of `mt76x0_eeprom_init` (mt76x0/eeprom.c:312-353).
-
-    Loads the full 512-byte EFUSE into a cache, reads version/fae, extracts MAC, decodes chip_cap + temp_offset + freq_offset.
-    Returns an EFUSEFullInfo populated with all decoded fields.
-
-    ``is_mt7630`` / ``no_2ghz`` gate the band-capability masks in
-    ``decode_chip_cap`` and default to the captured reference (no mask), so its
-    decode — and therefore every downstream wire write keyed on has_2ghz/
-    has_5ghz (phy_ant_select) — is byte-identical.
-
-    Does NOT write MAC to chip registers — caller is responsible for calling
-    `mt76x02_mac_setaddr` separately (the kernel does this in eeprom_init but
-    we keep MAC-write side-effects in mac.py).
-    """
+    """mt76x0_eeprom_init [SRC] mt76x0/eeprom.c:312-347; the caller runs mt76x02_mac_setaddr (:340)."""
     cache = load_full_eeprom(transport)
 
     ver_word = cache.get_u16(MT_EE_VERSION)
@@ -554,67 +484,4 @@ def read_efuse_full(
         freq_offset=decode_freq_offset(cache),
         cap_warnings=cap["warnings"],
         cache=cache,
-    )
-
-
-@dataclass
-class EFUSEInfo:
-    """Decoded EFUSE summary — what wifit3 actually consumes from EFUSE."""
-
-    mac_address: str            # "xx:xx:xx:xx:xx:xx"
-    mac_bytes: bytes            # 6 raw bytes
-    nic_conf_0: int             # raw u16
-    nic_conf_1: int             # raw u16
-    freq_offset: Optional[int]  # signed offset, or None if unburned
-    rx_path: int                # 1 (single-stream is the only MT7610U value)
-    tx_path: int                # 1
-    has_2ghz: bool
-    has_5ghz: bool
-    raw_first_64: bytes         # for diagnostic dump
-
-
-def read_efuse_summary(transport: MT76x0UTransport) -> EFUSEInfo:
-    """Read the small block of EFUSE wifit3 actually needs and decode it.
-
-    Reads 0x000..0x040 (64 bytes = 4 blocks) which covers everything from
-    CHIP_ID through NIC_CONF_2.
-    """
-    raw = efuse_get_data(transport, 0x000, 64, mode=MT_EE_READ)
-    mac = bytes(raw[MT_EE_MAC_ADDR: MT_EE_MAC_ADDR + 6])
-    mac_str = ":".join(f"{b:02x}" for b in mac)
-
-    nic_conf_0 = int.from_bytes(raw[MT_EE_NIC_CONF_0: MT_EE_NIC_CONF_0 + 2], "little")
-    nic_conf_1 = int.from_bytes(raw[MT_EE_NIC_CONF_1: MT_EE_NIC_CONF_1 + 2], "little")
-    freq_offset_byte = raw[MT_EE_FREQ_OFFSET]
-    # Kernel: `if (!mt76x02_field_valid(val)) val = 0;` where field_valid = (val != 0xff).
-    if freq_offset_byte == 0xFF:
-        freq_offset: Optional[int] = None
-    else:
-        # Kernel sign-extends 8-bit to int.
-        freq_offset = freq_offset_byte if freq_offset_byte < 0x80 else freq_offset_byte - 0x100
-
-    rx_path = nic_conf_0 & MT_EE_NIC_CONF_0_RX_PATH_MASK
-    tx_path = (nic_conf_0 & MT_EE_NIC_CONF_0_TX_PATH_MASK) >> MT_EE_NIC_CONF_0_TX_PATH_SHIFT
-    board_type = (nic_conf_0 & MT_EE_NIC_CONF_0_BOARD_TYPE_MASK) >> MT_EE_NIC_CONF_0_BOARD_TYPE_SHIFT
-
-    # Per `mt76x02_eeprom_parse_hw_cap` — 5G-only vs 2G-only vs dual.
-    if board_type == BOARD_TYPE_5GHZ:
-        has_2ghz, has_5ghz = False, True
-    elif board_type == BOARD_TYPE_2GHZ:
-        has_2ghz, has_5ghz = True, False
-    else:
-        # 0 (BBP) / 3 (unburned) → default dual-band per kernel fall-through.
-        has_2ghz, has_5ghz = True, True
-
-    return EFUSEInfo(
-        mac_address=mac_str,
-        mac_bytes=mac,
-        nic_conf_0=nic_conf_0,
-        nic_conf_1=nic_conf_1,
-        freq_offset=freq_offset,
-        rx_path=rx_path,
-        tx_path=tx_path,
-        has_2ghz=has_2ghz,
-        has_5ghz=has_5ghz,
-        raw_first_64=raw,
     )

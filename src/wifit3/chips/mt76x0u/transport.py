@@ -1,27 +1,4 @@
-"""Synchronous USB transport for MT76x0U.
-
-Ported from Linux mt76 (kernel v6.18) for wifit3, 2026.
-Mirrors the mt76u USB-bus helpers in `driver_sources/mt76-source-v6.18/usb.c`
-(mt76u_rr / mt76u_wr / mt76u_single_wr / mt76u_bulk_msg).
-
-For M1 (FW upload → FW_READY ack) we need only:
-- `read32(addr)`  — vendor IN  bReq=0x07 MULTI_READ
-- `write32(addr, val)` — vendor OUT bReq=0x06 MULTI_WRITE
-- `single_wr(reg, val)` — vendor OUT bReq=0x42 WRITE_FCE, 16-bit halves into wValue
-- `bulk_out(ep, data)` — bulk OUT on an out_ep
-- `mt76u_vendor_request(req, req_type, val, offset, buf)` — FW reset + IVB
-- interface claim / release / dispose
-
-Register encoding (default bus): `wValue = addr >> 16, wIndex = addr & 0xFFFF,
-payload = 4 bytes little-endian`. The MT_VEND_WRITE_FCE single_wr is different —
-the 32-bit value is split into TWO control transfers, low-half into wValue
-with wIndex = reg, then high-half with wIndex = reg + 2. No payload either.
-
-Per [[feedback_prefer_fork_over_base]] this is INTENTIONALLY a sibling of
-chips/mt76x2u/transport.py — same protocol, fresh port. Don't `from
-..mt76x2u import ...`. If we ever validate that a helper is genuinely shared
-across 2+ feature-complete drivers, that's a different conversation.
-"""
+"""Synchronous USB transport for MT76x0U: the mt76u bus helpers of usb.c."""
 from __future__ import annotations
 
 import errno
@@ -49,10 +26,7 @@ from .wire_log import WIRE_LOG
 
 logger = logging.getLogger(__name__)
 
-# Match kernel __mt76u_vendor_request — [SRC] driver_sources/mt76-source-v6.18/usb.c:11-12.
-# Without retry, the first vendor xfer after mt76x02u_mcu_fw_reset stalls
-# because the chip is temporarily unresponsive (~10-50ms typical) while the
-# MCU resets. The kernel retries through it transparently.
+# [SRC] usb.c:11-12, :40
 _DEFAULT_TIMEOUT_MS = 300       # MT_VEND_REQ_TOUT_MS
 _VEND_REQ_MAX_RETRY = 10        # MT_VEND_REQ_MAX_RETRY
 _VEND_RETRY_SLEEP_MS = 7.5      # midpoint of kernel usleep_range(5000, 10000)
@@ -60,11 +34,7 @@ _BULK_TIMEOUT_MS = 2000
 
 
 class MT76x0UTransport:
-    """Synchronous USB transport for MT76x0U.
-
-    Owns the PyUSB Device handle, vendor-control encoding, and bulk
-    write primitives. Bring-up code (firmware.py) layers on top of this.
-    """
+    """The PyUSB device: vendor control requests and bulk transfers."""
 
     def __init__(self, dev: usb.core.Device, timeout_ms: int = _DEFAULT_TIMEOUT_MS):
         self.dev = dev
@@ -99,9 +69,6 @@ class MT76x0UTransport:
                      bRequest, wIndex, -(last_error.errno or errno.EIO))
         return None
 
-    # ------------------------------------------------------------------
-    # Interface lifecycle.
-    # ------------------------------------------------------------------
     def claim(self) -> None:
         """Detach the kernel driver (Linux), then claim the interface the device table matches. Idempotent."""
         if self._interface_claimed:
@@ -110,10 +77,7 @@ class MT76x0UTransport:
         if self.dev.speed >= usb.util.SPEED_SUPER:   # USB 3 ep0: bMaxPacketSize0 is the exponent
             maxpacket = 1 << maxpacket
         self.data_len = max(maxpacket, 32)
-        # On Windows + WinUSB the configuration is already set by Zadig.
-        # Skipping set_configuration here matches the mt76x2u sibling and
-        # avoids a known PyUSB pitfall on WinUSB ("device or resource busy"
-        # when the bound config matches the requested one).
+        # No set_configuration: WinUSB answers "busy" when the config is already the active one.
         try:
             cfg = self.dev.get_active_configuration()
             if (self.dev.idVendor, self.dev.idProduct) in ((0x0E8D, 0x7630), (0x0E8D, 0x7650)):
@@ -175,10 +139,6 @@ class MT76x0UTransport:
         except Exception as e:
             logger.warning("dispose_resources failed (ignored): %s", e)
 
-    # ------------------------------------------------------------------
-    # Register read/write — default bus only (mt76x0u doesn't use the
-    # virtual-address CFG / EEPROM buses in M1; add when M2+ needs them).
-    # ------------------------------------------------------------------
     def read32(self, addr: int) -> int:
         """Read a 32-bit register via MT_VEND_MULTI_READ (bReq=0x07)."""
         wValue = (addr >> 16) & 0xFFFF
@@ -238,14 +198,9 @@ class MT76x0UTransport:
                                              wLength=current_batch_size, data=batch))
                 i += current_batch_size
 
-    # ------------------------------------------------------------------
-    # MT_VEND_WRITE_FCE single_wr — 32-bit value split into two control
-    # transfers, NO payload either time.
-    # [SRC] driver_sources/mt76-source-v6.18/usb.c:215 (mt76u_single_wr).
-    # ------------------------------------------------------------------
     def single_wr(self, reg: int, val: int) -> None:
-        """Encode a 32-bit value via 2 control transfers (low half, then high)."""
-        with self.usb_ctrl_mtx:   # [SRC] usb.c:218-225
+        """mt76u_single_wr [SRC] usb.c:215-226: MT_VEND_WRITE_FCE, low half then high, no payload."""
+        with self.usb_ctrl_mtx:
             for offset, half in ((0, val & 0xFFFF), (2, (val >> 16) & 0xFFFF)):
                 self._vendor_request(0x40, MT_VEND_WRITE_FCE, half, reg + offset, None)   # no payload
                 if WIRE_LOG.enabled:
@@ -276,22 +231,13 @@ class MT76x0UTransport:
         return n
 
     def bulk_in(self, ep: int, max_len: int, timeout_ms: int = _BULK_TIMEOUT_MS) -> bytes:
-        """Read up to `max_len` bytes from a bulk-IN endpoint.
-
-        On a timeout this raises usb.core.USBError (errno 10060 / Win, 110 / Lin).
-        Callers handle that case explicitly — MCU `wait_resp` retries on timeout
-        per kernel mt76x02u_mcu_wait_resp (5 attempts).
-        """
+        """Read up to `max_len` bytes; a timeout raises usb.core.USBError (errno 110, 10060 on Windows)."""
         data = self.dev.read(ep, max_len, timeout=timeout_ms)
         out = bytes(data)
         if WIRE_LOG.enabled and ep == self.in_ep[MT_EP_IN_CMD_RESP]:
             WIRE_LOG.emit(fmt_mcu_in(out))
         return out
 
-    # ------------------------------------------------------------------
-    # Async wrappers for the asyncio RX drainer / TX inject from async
-    # contexts. PyUSB itself is sync; run on the default executor.
-    # ------------------------------------------------------------------
     async def async_bulk_in(self, ep: int, max_len: int,
                             timeout_ms: int = _BULK_TIMEOUT_MS) -> bytes:
         import asyncio

@@ -18,7 +18,7 @@ from wifit3.chips.mt76x0u.driver import MT76x0UDriver
 from wifit3.chips.mt76x0u.mac import mac_set_bssid
 from wifit3.chips.mt76x0u.mcu import MCUChannel
 from wifit3.chips.mt76x0u.transport import MT76x0UTransport
-from wifit3.chips.mt76x0u.tx import inject_80211_frame
+from wifit3.chips.mt76x0u.tx import TXWI_RATE_OFDM_6MBPS, inject_80211_frame
 from wifit3.errors import SetChannelError, is_device_gone
 
 
@@ -172,5 +172,5 @@ def test_mcu_command_and_response_use_the_inband_cmd_and_cmd_resp_endpoints():
 def test_inject_sends_on_the_ac_vo_endpoint():
     dev, transport = _transport_with_endpoints(*_SHUFFLED_ENDPOINTS)
     dev.write.side_effect = lambda ep, data, timeout: len(data)
-    inject_80211_frame(transport, bytes(24))
+    inject_80211_frame(transport, bytes(24), rate=TXWI_RATE_OFDM_6MBPS)
     assert dev.write.call_args.args[0] == transport.out_ep[MT_EP_OUT_AC_VO] == 0x05

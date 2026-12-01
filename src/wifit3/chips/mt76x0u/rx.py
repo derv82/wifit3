@@ -1,36 +1,4 @@
-"""MT76x0U RX-descriptor decode — strips the bulk-IN packet header to
-hand a raw 802.11 frame + RSSI to `WlanFrameParser`.
-
-[SRC] dma.h:44-47 (MT_DMA_HDR_LEN=4, MT_RX_RXWI_LEN=32, MT_FCE_INFO_LEN=4)
-[SRC] mt76x02_mac.h:97-108 (struct mt76x02_rxwi — 32 bytes total)
-[SRC] mt76x02_mac.c:771-873 (mt76x02_mac_process_rx)
-[SRC] mt76x02_mac.h:46-74 (MT_RXINFO_* bit defs)
-[SRC] mt76x02_txrx.c:35-53 (mt76x02_queue_rx_skb — `skb_pull(sizeof rxwi)`
-       i.e. 32 bytes before the 802.11 frame, confirmed against kernel)
-[SRC] usb.c:454-470 (mt76u_get_rx_entry_len — dma_len is le16 of first 2B)
-
-Each bulk-IN packet on EP 0x84 looks like:
-
-  Offset  Size  Field
-  0       2     dma_len (le16) — length of the rest of the buffer (RXWI +
-                  frame + FCE trailer + alignment pad). Always 4-byte aligned.
-  2       2     reserved (kernel doesn't decode these — zero on our card)
-  4       4     rxwi.rxinfo (le32) — BEACON/UNICAST/AMPDU/L2PAD/etc flags
-  8       4     rxwi.ctl (le32) — WCID (b0-7), MPDU_LEN (b16-29)
-  12      2     rxwi.tid_sn (le16) — TID (b0-3), SN (b4-15)
-  14      2     rxwi.rate (le16) — rate index + PHY/BW/SGI/STBC
-  16      4     rxwi.rssi[4] — per-chain raw RSSI (s8 each)
-  20      16    rxwi.bbp_rxinfo[4] (le32 ×4) — BBP-derived metadata
-  36      ...   802.11 frame (MPDU_LEN bytes; if MT_RXINFO_L2PAD bit is set
-                  there are 2 padding bytes BETWEEN the 802.11 header and
-                  body — removed before trimming to MPDU_LEN, mirroring
-                  mt76x02_remove_hdr_pad → pskb_trim.)
-  ...     4     FCE info trailer (le32) — at the end, NOT the beginning
-  END     ...   alignment padding to 4-byte boundary
-
-Total header size before the 802.11 frame = MT_DMA_HDR_LEN + MT_RX_RXWI_LEN
-= 4 + 32 = 36 bytes.
-"""
+"""MT76x0U RX: the bulk-IN packet to an 802.11 frame, as mt76u_process_rx_entry -> mt76x02_mac_process_rx."""
 from __future__ import annotations
 
 import asyncio
@@ -48,8 +16,7 @@ from ..rx_reader import RxReaderThread
 logger = logging.getLogger(__name__)
 
 
-# --- bit-field masks (from kernel mt76x02_dma.h + mt76x02_mac.h) -------------
-
+# [SRC] mt76x02_mac.h:46-74
 MT_RXINFO_BA               = 1 << 0
 MT_RXINFO_DATA             = 1 << 1
 MT_RXINFO_NULL             = 1 << 2
@@ -120,7 +87,6 @@ RATE_INFO_BW_80            = 4
 NL80211_BAND_2GHZ          = 0
 NL80211_BAND_5GHZ          = 1
 
-# Header sizes — kernel dma.h constants.
 MT_DMA_HDR_LEN             = 4    # [SRC] dma.h:44
 MT_RX_RXWI_LEN             = 32   # [SRC] dma.h:47 (sizeof struct mt76x02_rxwi)
 MT_FCE_INFO_LEN            = 4    # [SRC] dma.h:46
@@ -326,9 +292,7 @@ def decode_rx_packet(data: bytes, cal: MT76x02RxFreqCal, channel: Optional[int])
 
 
 def ack_ra(data: bytes) -> Optional[bytes]:
-    """RA (addr1) of a 10-byte 0xD4 802.11 ACK carried in a bulk-IN buffer, else None.
-    The MPDU begins at HEADER_SIZE; ctl.MPDU_LEN gives its length. Used by the driver's
-    TX-ACK tap, which runs before the parser (which drops control frames)."""
+    """RA (addr1) of a 10-byte 0xD4 ACK in a bulk-IN buffer, else None."""
     if len(data) < HEADER_SIZE + 10:
         return None
     ctl = struct.unpack_from("<I", data, MT_DMA_HDR_LEN + 4)[0]
@@ -375,15 +339,7 @@ def ieee80211_get_hdrlen_from_skb(skb: bytes) -> int:
 
 
 def decode_rx_inventory(data: bytes) -> Optional[dict]:
-    """Diagnostic decoder — returns a structured dict with EVERY field of the
-    RX descriptor + the first 32 bytes of the 802.11 frame, without filtering
-    or stripping ANYTHING. Used by --phase rx_inventory to figure out what
-    the chip is actually delivering and what we're (mis)dropping.
-
-    Returns None only for buffers too small to contain a header. Specifically
-    does NOT drop on CRCERR / L2PAD / MPDU_LEN out of range — those are
-    reported as fields so the caller can decide.
-    """
+    """Every RX descriptor field and the first 32 frame bytes, unfiltered."""
     if len(data) < MT_DMA_HDR_LEN + MT_RX_RXWI_LEN:
         return {"too_short": True, "raw_len": len(data)}
 
@@ -439,19 +395,8 @@ def decode_rx_inventory(data: bytes) -> Optional[dict]:
     }
 
 
-# ---------------------------------------------------------------------------
-# Async RX drainer — background asyncio task that pulls bulk-IN chunks off
-# EP 0x84, decodes each, and pushes the parsed dict to a callback. Required
-# for WlanInterface integration (which expects driver.register_rx_callback).
-# Pattern mirrored from mt76x2u sibling driver.
-# ---------------------------------------------------------------------------
-
 class RxDrainer:
-    """Background reader on EP 0x84. For each URB: decode → parse → callback.
-
-    The callback receives a dict shaped like WlanFrameParser.parse_80211_frame
-    (which is what WlanInterface._on_frame_parsed expects).
-    """
+    """Reads EP 0x84 on a thread; each packet is decoded, parsed and passed to frame_callback on the loop."""
 
     def __init__(self, transport, cal: MT76x02RxFreqCal,
                  current_channel: Callable[[], Optional[int]],
@@ -467,7 +412,6 @@ class RxDrainer:
         self.max_urb_bytes = max_urb_bytes
         self.on_fatal = on_fatal
         self._reader: Optional[RxReaderThread] = None
-        # Stats (helpful for debugging)
         self.rx_count = 0
         self.decoded = 0
         self.decode_failures = 0
@@ -492,8 +436,7 @@ class RxDrainer:
     # read_once runs on the reader thread; dispatch runs on the event loop.
 
     def _read_once(self) -> Optional[bytes]:
-        """One blocking bulk-IN read; None on a benign timeout (bulk_in raises
-        usb.core.USBError on timeout, which the reader thread must NOT count)."""
+        """One blocking bulk-IN read; None on a timeout, which the reader thread must not count as an error."""
         try:
             return self.transport.bulk_in(
                 self.transport.in_ep[MT_EP_IN_PKT_RX], self.max_urb_bytes, timeout_ms=100,
@@ -507,7 +450,6 @@ class RxDrainer:
 
     def _dispatch(self, buf: bytes) -> None:
         """Decode one RX packet → parse → frame callback (on the loop)."""
-        # Defer the WlanFrameParser import to avoid a circular at module load.
         from wifit3.dot11.parser import WlanFrameParser
 
         self.rx_count += 1

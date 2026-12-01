@@ -1,13 +1,4 @@
-"""MT76x0U BBP init-value tables — ported 1:1 from kernel.
-
-[SRC] mt76x0/initvals_init.h:86-157 — `mt76x0_bbp_init_tab` + `mt76x0_dcoc_tab`
-[SRC] mt76x0/initvals.h:14-83        — `mt76x0_bbp_switch_tab`
-
-The two MCU-loaded tables (init + dcoc) are written via CMD_RANDOM_WRITE
-through the MCU channel. The switch tab is iterated host-side; only
-entries matching the current band/bandwidth get written via direct
-vendor xfers (mt76_wr).
-"""
+"""MT76x0U BBP tables: mt76x0/initvals_init.h:86-157, mt76x0/initvals.h:14-83."""
 from __future__ import annotations
 
 from .constants import (
@@ -106,11 +97,7 @@ DCOC_TAB: list[tuple[int, int]] = [
 ]
 
 
-# [SRC] initvals.h:14-83 — 48 entries, each tagged with band/bw mask.
-# Format: (bw_band_mask, reg, value). The host filters by:
-#   `((RF_G_BAND | RF_BW_20) & item.bw_band) == (RF_G_BAND | RF_BW_20)`
-# (or other band/bw combo). On the 2.4 GHz / 20 MHz default we use, exactly
-# 20 of these 48 entries qualify — confirmed by [WIRE] capture-2:f465-503.
+# [SRC] initvals.h:14-83 — (bw_band, reg, value), 48 entries.
 BBP_SWITCH_TAB: list[tuple[int, int, int]] = [
     (RF_G_BAND | RF_BW_20 | RF_BW_40,         MT_BBP_AGC(4),  0x1FEDA049),
     (RF_A_BAND | RF_BW_20 | RF_BW_40 | RF_BW_80, MT_BBP_AGC(4),  0x1FECA054),
@@ -184,16 +171,7 @@ BBP_SWITCH_TAB: list[tuple[int, int, int]] = [
 
 
 def filter_bbp_switch_tab(want_mask: int) -> list[tuple[int, int]]:
-    """Return the (reg, value) pairs from BBP_SWITCH_TAB whose bw_band mask
-    matches `want_mask`. Mirrors the kernel:
-
-        if (((RF_G_BAND | RF_BW_20) & item->bw_band) == (RF_G_BAND | RF_BW_20))
-            mt76_wr(...)
-
-    [SRC] mt76x0/init.c:97-103. For initial init the kernel passes
-    `RF_G_BAND | RF_BW_20`. For per-channel switches the relevant band/bw
-    is passed at the call site.
-    """
+    """(reg, value) of the BBP_SWITCH_TAB entries whose bw_band covers want_mask. [SRC] mt76x0/init.c:97-103"""
     return [
         (reg, val)
         for bw_band, reg, val in BBP_SWITCH_TAB

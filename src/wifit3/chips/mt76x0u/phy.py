@@ -1,15 +1,4 @@
-"""MT76x0U PHY (BBP + RF) bring-up.
-
-M3b scope: `mt76x0_init_bbp` + `mt76x0_phy_wait_bbp_ready`.
-M3d.1 adds RF access primitives + `mt76x0_phy_ant_select`.
-M3d.2 will add `mt76x0_phy_rf_init` + `set_rxpath` + `set_txdac` +
-`mt76x0_phy_init`.
-
-[SRC] mt76x0/init.c:87-108 (`mt76x0_init_bbp`)
-[SRC] mt76x0/phy.c:185-203 (`mt76x0_phy_wait_bbp_ready`)
-[SRC] mt76x0/phy.c:103-165 (rf_wr/rr/rmw/set/clear)
-[SRC] mt76x0/phy.c:426-470 (mt76x0_phy_ant_select)
-"""
+"""MT76x0U PHY (BBP + RF): mt76x0/phy.c, mt76x02_phy.c, and mt76x0_init_bbp (mt76x0/init.c)."""
 from __future__ import annotations
 
 import errno
@@ -69,6 +58,7 @@ from .constants import (
 )
 from .eeprom import (
     EEPROMCache,
+    EFUSEFullInfo,
     MT76x02RatePower,
     MT76x02RxFreqCal,
     mt76x02_add_rate_power_offset,
@@ -111,16 +101,6 @@ class MT76x02Calibration:
     tssi_dc: int = 0
 
 
-# ---------------------------------------------------------------------------
-# RF register access — [SRC] mt76x0/phy.c:103-165.
-#
-# On USB, mt76x0_rf_wr / _rr route through the MCU command channel with
-# base=MT_MCU_MEMMAP_RF (0x80000000). The "offset" is MT_RF(bank, reg) =
-# (bank << 16) | reg. rmw/set/clear are read-modify-write wrappers around
-# rf_wr+rr.
-# ---------------------------------------------------------------------------
-
-
 def rf_wr(mcu: MCUChannel, offset: int, val: int) -> bool:
     """`mt76x0_rf_wr` [SRC] mt76x0/phy.c:103-117; True where the C returns 0."""
     return mcu.random_write(MT_MCU_MEMMAP_RF, [(offset, val & 0xFF)])
@@ -136,9 +116,7 @@ def rf_rr(mcu: MCUChannel, offset: int) -> int:
 
 
 def rf_rmw(mcu: MCUChannel, offset: int, mask: int, val: int) -> int:
-    """`mt76x0_rf_rmw` — read, AND with ~mask, OR with `val`, write.
-    [SRC] mt76x0/phy.c:140-153.
-    """
+    """`mt76x0_rf_rmw` [SRC] mt76x0/phy.c:140-153."""
     cur = rf_rr(mcu, offset)
     if cur < 0:
         return cur
@@ -148,16 +126,12 @@ def rf_rmw(mcu: MCUChannel, offset: int, mask: int, val: int) -> int:
 
 
 def rf_set(mcu: MCUChannel, offset: int, val: int) -> int:
-    """`mt76x0_rf_set` — OR `val` into the RF register (no clear).
-    [SRC] mt76x0/phy.c:155-159 — `mt76x0_rf_rmw(offset, 0, val)`.
-    """
+    """`mt76x0_rf_set` [SRC] mt76x0/phy.c:155-159."""
     return rf_rmw(mcu, offset, 0, val)
 
 
 def rf_clear(mcu: MCUChannel, offset: int, mask: int) -> int:
-    """`mt76x0_rf_clear` — clear bits in `mask` from the RF register.
-    [SRC] mt76x0/phy.c:161-165 — `mt76x0_rf_rmw(offset, mask, 0)`.
-    """
+    """`mt76x0_rf_clear` [SRC] mt76x0/phy.c:161-165."""
     return rf_rmw(mcu, offset, mask, 0)
 
 
@@ -209,32 +183,12 @@ def phy_ant_select(
                 "COEXCFG3=0x%08x", ee_ant, ee_cfg1, nic_conf2, wlan, coex3)
 
 
-# ---------------------------------------------------------------------------
-# M3d.2: mt76x0_phy_rf_init + set_rxpath + set_txdac + phy_init.
-# ---------------------------------------------------------------------------
-
-
 def _apply_rf_patch_override(reg: int, val: int, is_mt7630: bool = False) -> int:
-    """Port of kernel mt76x0_rf_patch_reg_array's per-entry switch
-    ([SRC] mt76x0/phy.c:1116-1155).
-
-    Overrides the table value for three specific RF registers based on
-    chip variant:
-      - MT_RF(0, 3): the 0x70(7630)/0x63 split is inside `if mt76_is_mmio` —
-        USB always takes the else, 0x73, for every strap incl. 0x7630.
-      - MT_RF(0, 21): 0x10(mt7610e)/0x12; is_mt7610e requires mmio so USB is
-        always 0x12.
-      - MT_RF(5, 2): 0x1d(7630)/0x00(mt7610e)/0x0c — the is_mt7630 arm is the
-        one USB-live strap branch. [SRC] mt76x0/phy.c:1143-1146.
-
-    ``is_mt7630`` defaults False (the captured 0x7650 reference), so the RF(5,2)
-    write is 0x0c and the whole override is byte-identical to the recorded card.
-    """
-    # USB (not mmio) → is_mt7610e is always false; only is_mt7630 is USB-live.
+    """The switch in mt76x0_rf_patch_reg_array [SRC] mt76x0/phy.c:1116-1155; is_mt7610e is mmio-only."""
     if reg == MT_RF(0, 3):
-        return 0x73        # USB else-branch (mmio-only 7630/else split above)
+        return 0x73        # the !mt76_is_mmio arm
     if reg == MT_RF(0, 21):
-        return 0x12        # not-mt7610e branch (mt7610e is mmio-only)
+        return 0x12        # !is_mt7610e
     if reg == MT_RF(5, 2):
         return 0x1D if is_mt7630 else 0x0C
     return val
@@ -243,28 +197,14 @@ def _apply_rf_patch_override(reg: int, val: int, is_mt7630: bool = False) -> int
 def rf_patch_reg_array(
     mcu: MCUChannel, table: list[tuple[int, int]], is_mt7630: bool = False,
 ) -> None:
-    """Port of `mt76x0_rf_patch_reg_array` (mt76x0/phy.c:1116-1155).
-
-    Iterates the table writing each entry via rf_wr after applying the
-    chip-variant override. Per-entry write (NOT batched via RF_RANDOM_WRITE)
-    because the kernel writes one at a time. ``is_mt7630`` gates the RF(5,2)
-    value; default False = reference.
-    """
+    """`mt76x0_rf_patch_reg_array` (mt76x0/phy.c:1116-1155)."""
     for reg, raw_val in table:
         val = _apply_rf_patch_override(reg, raw_val, is_mt7630=is_mt7630)
         rf_wr(mcu, reg, val)
 
 
 def _filter_bw_switch_default(bw_band: int) -> bool:
-    """`mt76x0_phy_rf_init`'s bw_switch_tab filter ([SRC] mt76x0/phy.c:1168-1176).
-
-    Kernel:
-      if (item->bw_band == RF_BW_20) write;
-      else if (((RF_G_BAND | RF_BW_20) & item->bw_band) == (RF_G_BAND | RF_BW_20)) write;
-
-    Captures both bare-BW_20 entries AND entries that have both G_BAND and BW_20
-    in their mask.
-    """
+    """`mt76x0_phy_rf_init`'s bw_switch_tab filter [SRC] mt76x0/phy.c:1168-1176."""
     if bw_band == RF_BW_20:
         return True
     want = RF_G_BAND | RF_BW_20
@@ -274,22 +214,7 @@ def _filter_bw_switch_default(bw_band: int) -> bool:
 def phy_rf_init(
     mcu: MCUChannel, freq_offset: int, is_mt7630: bool = False,
 ) -> None:
-    """Port of `mt76x0_phy_rf_init` (mt76x0/phy.c:1157-1205).
-
-    ``is_mt7630`` is forwarded to the RF-patch overrides (RF(5,2)); default
-    False = the captured 0x7650 reference.
-
-    Steps in kernel order:
-      1. rf_patch_reg_array(RF_CENTRAL_TAB)            — bank 0 init
-      2. rf_patch_reg_array(RF_2G_CHANNEL_0_TAB)       — bank 5 init
-      3. RF_RANDOM_WRITE(RF_5G_CHANNEL_0_TAB)          — bank 6 init via MCU
-      4. RF_RANDOM_WRITE(RF_VGA_CHANNEL_0_TAB)         — bank 7 init via MCU
-      5. Filter+write RF_BW_SWITCH_TAB                 — per `_filter_bw_switch_default`
-      6. Filter+write RF_BAND_SWITCH_TAB               — only entries with RF_G_BAND
-      7. Freq cal: rf_wr(MT_RF(0, 22), min(freq_offset, 0xbf)) + readback
-      8. DAC reset: rf_set / rf_clear / rf_set MT_RF(0, 73) BIT(7)
-      9. VCO cal trigger: rf_set(MT_RF(0, 4), 0x80)
-    """
+    """`mt76x0_phy_rf_init` (mt76x0/phy.c:1157-1205)."""
     logger.debug("phy_rf_init: rf_central_tab (%d entries, patched)",
                 len(RF_CENTRAL_TAB))
     rf_patch_reg_array(mcu, RF_CENTRAL_TAB, is_mt7630=is_mt7630)
@@ -322,41 +247,29 @@ def phy_rf_init(
         if bw_band & RF_G_BAND:
             rf_wr(mcu, reg, value)
 
-    # Freq cal — kernel: `min_t(u8, dev->cal.rx.freq_offset, 0xbf)`.
-    # Coerce to unsigned u8 (matches `min_t(u8, ...)` truncation) then min.
+    # min_t(u8, dev->cal.rx.freq_offset, 0xbf)
     clamped = min(freq_offset & 0xFF, 0xBF)
     logger.debug("phy_rf_init: freq cal MT_RF(0,22) = 0x%02x (freq_offset=%d)",
                 clamped, freq_offset)
     rf_wr(mcu, MT_RF(0, 22), clamped)
-    rf_rr(mcu, MT_RF(0, 22))   # kernel reads back for sync
+    rf_rr(mcu, MT_RF(0, 22))
 
-    # DAC reset: set / clear / set BIT(7) of MT_RF(0, 73). [SRC] phy.c:1199-1201.
     logger.debug("phy_rf_init: DAC reset (toggle MT_RF(0,73) BIT(7))")
     rf_set(mcu, MT_RF(0, 73), 0x80)
     rf_clear(mcu, MT_RF(0, 73), 0x80)
     rf_set(mcu, MT_RF(0, 73), 0x80)
 
-    # VCO calibration trigger. [SRC] phy.c:1204.
     logger.debug("phy_rf_init: VCO cal trigger (set MT_RF(0,4) bit 7)")
     rf_set(mcu, MT_RF(0, 4), 0x80)
 
 
-# Default chainmask for MT7610U = 1T1R. Stored as (tx<<8)|rx — 0x0101.
-DEFAULT_CHAINMASK = 0x0101
+DEFAULT_CHAINMASK = 0x0101   # dev->mphy.chainmask, tx << 8 | rx: 1T1R
 
 
 def phy_set_rxpath(
     transport: MT76x0UTransport, chainmask: int = DEFAULT_CHAINMASK,
 ) -> None:
-    """Port of `mt76x02_phy_set_rxpath` (mt76x02_phy.c:12-31).
-
-    Reads MT_BBP(AGC, 0), clears BIT(4), then per `chainmask & 0xf` sets
-    BIT(3) for 2-stream RX (only `case 2`) or clears it (default). Re-reads
-    for ordering sync.
-
-    For MT7610U (1T1R, chainmask=0x0101 → rx_path=1) we always take the
-    default branch — BIT(3) cleared.
-    """
+    """`mt76x02_phy_set_rxpath` (mt76x02_phy.c:12-31)."""
     val = transport.read32(MT_BBP_AGC(0))
     val &= ~(1 << 4)
     if (chainmask & 0xF) == 2:
@@ -364,21 +277,13 @@ def phy_set_rxpath(
     else:
         val &= ~(1 << 3)
     transport.write32(MT_BBP_AGC(0), val)
-    # Kernel `mb(); mt76_rr()` — read for ordering. No-op semantically on USB.
     transport.read32(MT_BBP_AGC(0))
 
 
 def phy_set_txdac(
     transport: MT76x0UTransport, chainmask: int = DEFAULT_CHAINMASK,
 ) -> None:
-    """Port of `mt76x02_phy_set_txdac` (mt76x02_phy.c:34-47).
-
-    For `txpath = (chainmask >> 8) & 0xf`:
-      - case 2: set BIT(0)|BIT(1) of MT_BBP(TXBE, 5).
-      - default: clear those bits.
-
-    For MT7610U (1T1R → txpath=1) we take the default branch.
-    """
+    """`mt76x02_phy_set_txdac` (mt76x02_phy.c:34-47)."""
     txpath = (chainmask >> 8) & 0xF
     if txpath == 2:
         transport.set_bits(MT_BBP_TXBE(5), 0x3)
@@ -386,18 +291,8 @@ def phy_set_txdac(
         transport.clear_bits(MT_BBP_TXBE(5), 0x3)
 
 
-# ---------------------------------------------------------------------------
-# M4a.1: set_channel scaffolding + low-level helpers.
-# ---------------------------------------------------------------------------
-
-
 def phy_bbp_set_bw(mcu: MCUChannel, width: int) -> None:
-    """Port of `mt76x0_phy_bbp_set_bw` (mt76x0/phy.c:472-501).
-
-    Maps the nl80211 channel-width to a BW_SETTING int (0=BW20, 1=BW40,
-    2=BW80, 4=BW10) and sends it via CMD_FUN_SET_OP(BW_SETTING, ...) with
-    wait=True.
-    """
+    """`mt76x0_phy_bbp_set_bw` (mt76x0/phy.c:472-501)."""
     from .constants import (
         BW_SETTING,
         BW_SETTING_BW10,
@@ -420,25 +315,13 @@ def phy_bbp_set_bw(mcu: MCUChannel, width: int) -> None:
         bw = BW_SETTING_BW10
     else:
         raise PHYInitError(f"phy_bbp_set_bw: unsupported width {width}")
-    # function_select uses CMD_FUN_SET_OP; for BW_SETTING wait=True
-    # (kernel `mt76x02_mcu_function_select` line 94: `if (func != Q_SELECT) wait=true`).
     mcu.function_select(BW_SETTING, bw)
 
 
 def phy_set_bw(
     transport: MT76x0UTransport, width: int, ctrl: int,
 ) -> None:
-    """Port of `mt76x02_phy_set_bw` (mt76x02_phy.c:124-147).
-
-    Per-width: writes (core_val, agc_val) into BBP(CORE, 1).R1_BW and
-    BBP(AGC, 0).R0_BW, plus `ctrl` into AGC(0).R0_CTRL_CHAN and
-    TXBE(0).R0_CTRL_CHAN.
-
-    Width → (core_val, agc_val):
-      WIDTH_80  → (3, 7)
-      WIDTH_40  → (2, 3)
-      default   → (0, 1)
-    """
+    """`mt76x02_phy_set_bw` (mt76x02_phy.c:124-147)."""
     from .constants import (
         MT_BBP_AGC_R0_BW_MASK,
         MT_BBP_AGC_R0_BW_SHIFT,
@@ -472,11 +355,7 @@ def phy_set_bw(
 def phy_set_band_common(
     transport: MT76x0UTransport, band: int, primary_upper: bool,
 ) -> None:
-    """Port of `mt76x02_phy_set_band` (mt76x02_phy.c:150-167).
-
-    Sets MT_TX_BAND_CFG bit 2 (2G) or bit 1 (5G), clears the other; then
-    RMW-field MT_TX_BAND_CFG.UPPER_40M (BIT 0) to `primary_upper`.
-    """
+    """`mt76x02_phy_set_band` (mt76x02_phy.c:150-167)."""
     from .constants import (
         MT_TX_BAND_CFG,
         MT_TX_BAND_CFG_2G,
@@ -522,8 +401,7 @@ def phy_set_band_mt76x0(
         raise PHYInitError(f"phy_set_band_mt76x0: invalid band {band}")
 
 
-# ext_cca_chan[4] table — [SRC] mt76x0/phy.c:916-937.
-# Each entry packs CCA0..CCA3 + CCA_MASK fields for a given group_index.
+# ext_cca_chan [SRC] mt76x0/phy.c:916-937
 def _build_ext_cca_chan() -> list[int]:
     from .constants import (
         MT_EXT_CCA_CFG_CCA0_SHIFT,
@@ -541,7 +419,7 @@ def _build_ext_cca_chan() -> list[int]:
             | ((1 << mask_bit) << MT_EXT_CCA_CFG_CCA_MASK_SHIFT)
         )
     return [
-        pack(0, 1, 2, 3, 0),   # group_index 0
+        pack(0, 1, 2, 3, 0),
         pack(1, 0, 2, 3, 1),
         pack(2, 3, 1, 0, 2),
         pack(3, 2, 1, 0, 3),
@@ -554,15 +432,7 @@ EXT_CCA_CHAN = _build_ext_cca_chan()
 def phy_set_chan_bbp_params(
     transport: MT76x0UTransport, rf_bw_band: int, lna_gain: int = 0,
 ) -> int:
-    """Port of `mt76x0_phy_set_chan_bbp_params` (mt76x0/phy.c:399-424).
-
-    Iterates BBP_SWITCH_TAB; writes each entry where `(rf_bw_band & item.bw_band)
-    == rf_bw_band` (item's mask is a SUPERSET of rf_bw_band). Special-case
-    for MT_BBP(AGC, 8): adjusts the AGC_GAIN field by `lna_gain * 2`
-    before writing.
-
-    Returns the count of writes performed.
-    """
+    """`mt76x0_phy_set_chan_bbp_params` (mt76x0/phy.c:399-424); returns the write count."""
     from .constants import (
         MT_BBP_AGC_GAIN_MASK,
         MT_BBP_AGC_GAIN_SHIFT,
@@ -575,8 +445,6 @@ def phy_set_chan_bbp_params(
         if (bw_band & rf_bw_band) != rf_bw_band:
             continue
         if reg == agc8_reg:
-            # Kernel: gain = FIELD_GET(MT_BBP_AGC_GAIN, val); gain -= lna_gain*2;
-            #         val &= ~MT_BBP_AGC_GAIN; val |= FIELD_PREP(...);
             gain = (value & MT_BBP_AGC_GAIN_MASK) >> MT_BBP_AGC_GAIN_SHIFT
             gain = (gain - lna_gain * 2) & 0x7F   # u8 wrap to GAIN field width
             adjusted = (value & ~MT_BBP_AGC_GAIN_MASK) | (gain << MT_BBP_AGC_GAIN_SHIFT)
@@ -675,7 +543,6 @@ def phy_calibrate(
     )
 
     if is_mt7630:
-        # [SRC] mt76x0/phy.c:866-867 — `if (is_mt7630(dev)) return;`
         logger.info("phy_calibrate: is_mt7630 → skipped (combo strap)")
         return
 
@@ -718,7 +585,7 @@ def phy_calibrate(
 
 def phy_set_chan_rf_params(
     transport: MT76x0UTransport, mcu: MCUChannel,
-    channel: int, rf_bw_band: int, efuse_full=None,
+    channel: int, rf_bw_band: int, efuse_full: EFUSEFullInfo,
 ) -> None:
     """`mt76x0_phy_set_chan_rf_params` (mt76x0/phy.c:232-397)."""
     from .constants import (
@@ -751,8 +618,6 @@ def phy_set_chan_rf_params(
         raise PHYInitError(
             f"phy_set_chan_rf_params: no freq_item for channel {channel}"
         )
-    # Per kernel: `rf_band = mt76x0_frequency_plan[i].band;` — overrides
-    # the rf_bw_band-derived band with the per-channel-specific band tag.
     rf_band = fi.band
     logger.debug("phy_set_chan_rf_params: ch=%d sdm=%s pll_n=0x%04x "
                 "pll_sdm_k=0x%05x rf_band=0x%04x",
@@ -815,16 +680,12 @@ def phy_set_chan_rf_params(
 
     # Ext PA branch — only if EFUSE PA_INT_X bit is CLEAR for this band.
     is_2g = bool(rf_band & RF_G_BAND)
-    if efuse_full is not None:
-        nic0 = efuse_full.nic_conf_0
-        if is_2g:
-            pa_int = bool(nic0 & MT_EE_NIC_CONF_0_PA_INT_2G)
-        else:
-            pa_int = bool(nic0 & MT_EE_NIC_CONF_0_PA_INT_5G)
-        ext_pa_enabled = not pa_int
+    nic0 = efuse_full.nic_conf_0
+    if is_2g:
+        pa_int = bool(nic0 & MT_EE_NIC_CONF_0_PA_INT_2G)
     else:
-        # Caller didn't pass efuse_full — assume ext PA off (conservative).
-        ext_pa_enabled = False
+        pa_int = bool(nic0 & MT_EE_NIC_CONF_0_PA_INT_5G)
+    ext_pa_enabled = not pa_int
 
     if ext_pa_enabled:
         if rf_band & RF_A_BAND:
@@ -901,8 +762,7 @@ def mt76x0_chan_max_power(cache: EEPROMCache, channel: int) -> int:
 def mt76x0_phy_set_txpower(
     transport: MT76x0UTransport, cache: EEPROMCache, channel: int, txpower_conf: int,
 ) -> None:
-    """[SRC] mt76x0/phy.c:844-859. txpower_cur (:854) only feeds mac80211's reported txpower, and
-    target_power (:857) only the TXWI power adjust, which is 0 for an inject (mt76x02_mac.c:347-395)."""
+    """[SRC] mt76x0/phy.c:844-859; txpower_cur (:854) and target_power (:857) feed nothing an inject uses."""
     t = mt76x0_get_tx_power_per_rate(cache, channel)
     info = mt76x0_get_power_info(cache, channel, t)
 
@@ -916,7 +776,7 @@ def mt76x0_phy_set_txpower(
 def set_channel_20mhz(
     transport: MT76x0UTransport, mcu: MCUChannel, channel: int,
     cal_rx: MT76x02RxFreqCal, cal: MT76x02Calibration, scan: bool,
-    efuse_full=None, is_mt7630: bool = False,
+    efuse_full: EFUSEFullInfo, is_mt7630: bool = False,
 ) -> None:
     """`mt76x0_phy_set_channel` (mt76x0/phy.c:913-1016) for a 20 MHz chandef."""
     from .constants import (
@@ -935,7 +795,7 @@ def set_channel_20mhz(
         raise PHYInitError(f"set_channel_20mhz: unsupported channel {channel}")
 
     band = NL80211_BAND_2GHZ if channel <= 14 else NL80211_BAND_5GHZ
-    rf_band = RF_G_BAND if band == NL80211_BAND_2GHZ else 0x0200  # RF_A_BAND
+    rf_band = RF_G_BAND if band == NL80211_BAND_2GHZ else RF_A_BAND
     rf_bw_band = rf_band | RF_BW_20
     ch_group_index = 0
     width = NL80211_CHAN_WIDTH_20
@@ -944,17 +804,10 @@ def set_channel_20mhz(
                 channel, "2.4G" if band == NL80211_BAND_2GHZ else "5G",
                 rf_bw_band)
 
-    # Step 4 (USB branch): mt76x0_phy_bbp_set_bw via MCU CMD_FUN_SET_OP.
     phy_bbp_set_bw(mcu, width)
-
-    # Step 5: mt76x02_phy_set_bw — BBP CORE/AGC/TXBE bit fields.
     phy_set_bw(transport, width, ch_group_index)
-
-    # Step 6: mt76x02_phy_set_band — MT_TX_BAND_CFG 2G/5G + UPPER_40M.
-    # primary_upper = ch_group_index & 1 = 0 for our default.
     phy_set_band_common(transport, band, primary_upper=bool(ch_group_index & 1))
 
-    # Step 7: MT_EXT_CCA_CFG RMW with ext_cca_chan[group_index].
     cca_mask = (
         MT_EXT_CCA_CFG_CCA0_MASK | MT_EXT_CCA_CFG_CCA1_MASK
         | MT_EXT_CCA_CFG_CCA2_MASK | MT_EXT_CCA_CFG_CCA3_MASK
@@ -962,45 +815,34 @@ def set_channel_20mhz(
     )
     transport.rmw32(MT_EXT_CCA_CFG, cca_mask, EXT_CCA_CHAN[ch_group_index])
 
-    # Step 8: mt76x0_phy_set_band — RF table + per-band tweaks.
     phy_set_band_mt76x0(transport, mcu, band)
-
-    # Step 9: mt76x0_phy_set_chan_rf_params — PLL programming for the
-    # target frequency. [SRC] mt76x0/phy.c:232-397.
     phy_set_chan_rf_params(
         transport, mcu, channel, rf_bw_band, efuse_full=efuse_full,
     )
 
-    # Step 10: Japan TX filter at channel 14.
+    # Japan filter [SRC] mt76x0/phy.c:995-999
     if channel == 14:
         transport.set_bits(MT_BBP_CORE(1), 0x20)
     else:
         transport.clear_bits(MT_BBP_CORE(1), 0x20)
 
-    # Step 11: mt76x0_read_rx_gain. [SRC] mt76x0/phy.c:1002
-    if efuse_full is not None:
-        mt76x0_read_rx_gain(efuse_full.cache, channel, cal_rx)
-
-    # Step 12: mt76x0_phy_set_chan_bbp_params — per-channel BBP tweaks, incl.
-    # AGC,8 gain -= lna_gain*2. [SRC] mt76x0/phy.c:400-418.
+    mt76x0_read_rx_gain(efuse_full.cache, channel, cal_rx)
     phy_set_chan_bbp_params(transport, rf_bw_band, lna_gain=cal_rx.lna_gain)
 
-    # Step 13: enable VCO. [SRC] mt76x0/phy.c:1006.
+    # enable vco [SRC] mt76x0/phy.c:1005-1006
     rf_set(mcu, MT_RF(0, 4), 0x80)
     if scan:   # MT76_SCANNING [SRC] mt76x0/phy.c:938, :1007
         return
 
     init_agc_gain(transport, cal)
 
-    # Step 16: mt76x0_phy_calibrate(power_on=False).
     phy_calibrate(transport, mcu, cal, channel=channel, power_on=False,
                   is_mt7630=is_mt7630)
 
-    # Step 17: mt76x0_phy_set_txpower. Linux runs it with the previous channel's cap, then again on
-    # mac80211's CHANGE_POWER with this channel's (mt76x0/main.c:70-77): one run with this cap ends the same.
-    if efuse_full is not None:
-        txpower_conf = mt76x0_chan_max_power(efuse_full.cache, channel) * 2   # mt76x0/main.c:72
-        mt76x0_phy_set_txpower(transport, efuse_full.cache, channel, txpower_conf)
+    # Linux runs it with the previous channel's cap, then again on mac80211's CHANGE_POWER with this
+    # channel's (mt76x0/main.c:70-77): one run with this cap ends the same.
+    txpower_conf = mt76x0_chan_max_power(efuse_full.cache, channel) * 2   # mt76x0/main.c:72
+    mt76x0_phy_set_txpower(transport, efuse_full.cache, channel, txpower_conf)
 
 
 def mt76x02_get_rssi_gain_thresh(width: int) -> int:
@@ -1138,24 +980,9 @@ def mt76x0_phy_update_channel_gain(transport: MT76x0UTransport, cal: MT76x02Cali
 
 
 def phy_init(
-    transport: MT76x0UTransport, mcu: MCUChannel, efuse_full, is_mt7630: bool = False,
+    transport: MT76x0UTransport, mcu: MCUChannel, efuse_full: EFUSEFullInfo, is_mt7630: bool = False,
 ) -> None:
-    """Port of `mt76x0_phy_init` (mt76x0/phy.c:1207-1215).
-
-    Wraps the four PHY init steps:
-      1. phy_ant_select
-      2. phy_rf_init
-      3. phy_set_rxpath
-      4. phy_set_txdac
-
-    ``is_mt7630`` is forwarded to phy_ant_select and phy_rf_init (RF(5,2) override); default False =
-    the captured 0x7650 reference. The band caps (has_2ghz/has_5ghz) that drive
-    phy_ant_select already carry any is_mt7630/no_2ghz mask applied when the
-    efuse was decoded.
-
-    Skips the kernel's `INIT_DELAYED_WORK(&dev->cal_work, ...)` — that
-    schedules periodic calibration, which is a wifit3 monitor-mode no-op.
-    """
+    """`mt76x0_phy_init` (mt76x0/phy.c:1207-1215); cal_work (:1209) is the driver's calibration tick."""
     phy_ant_select(
         transport,
         has_2ghz=efuse_full.has_2ghz,
@@ -1169,20 +996,11 @@ def phy_init(
 
 
 def phy_wait_bbp_ready(transport: MT76x0UTransport) -> int:
-    """Port of `mt76x0_phy_wait_bbp_ready` (mt76x0/phy.c:185-203).
-
-    Polls `MT_BBP(CORE, 0)` up to 20 times, breaking when the value is
-    neither 0 nor all-1s. Kernel busy-polls — on USB each
-    read is a control transfer (~ms), so the wall-clock is ~20 ms worst-case.
-
-    Returns the BBP version (the read value). Raises PHYInitError on
-    failure.
-    """
+    """`mt76x0_phy_wait_bbp_ready` (mt76x0/phy.c:185-203); returns the BBP version."""
     bbp_core0 = MT_BBP_CORE(0)
     val = 0
     for _ in range(20):
         val = transport.read32(bbp_core0)
-        # Kernel: `if (val && ~val)` — val is not 0 AND not all-1s.
         if val and (val & 0xFFFFFFFF) != 0xFFFFFFFF:
             logger.debug("phy_wait_bbp_ready: BBP version 0x%08x", val)
             return val
@@ -1192,17 +1010,7 @@ def phy_wait_bbp_ready(transport: MT76x0UTransport) -> int:
 
 
 def init_bbp(transport: MT76x0UTransport, mcu: MCUChannel) -> int:
-    """Port of `mt76x0_init_bbp` (mt76x0/init.c:87-108).
-
-    Steps in kernel order:
-      1. phy_wait_bbp_ready
-      2. RANDOM_WRITE(bbp_init_tab) — 54 pairs via MCU.
-      3. For each switch_tab entry matching `RF_G_BAND | RF_BW_20`, write
-         directly via mt76_wr (20 entries on the dev card). [WIRE] f465-503.
-      4. RANDOM_WRITE(dcoc_tab) — 9 pairs via MCU.
-
-    Returns the BBP version from step 1.
-    """
+    """`mt76x0_init_bbp` (mt76x0/init.c:87-108); returns the BBP version."""
     bbp_version = phy_wait_bbp_ready(transport)
     logger.debug("init_bbp: BBP version = 0x%08x", bbp_version)
 
@@ -1210,8 +1018,6 @@ def init_bbp(transport: MT76x0UTransport, mcu: MCUChannel) -> int:
                 len(BBP_INIT_TAB))
     mcu.random_write(MT_MCU_MEMMAP_WLAN, BBP_INIT_TAB)
 
-    # Switch-tab: filter by RF_G_BAND | RF_BW_20 default mask, then direct-write.
-    # [SRC] mt76x0/init.c:97-103.
     want = RF_G_BAND | RF_BW_20
     switch_pairs = filter_bbp_switch_tab(want)
     logger.debug("init_bbp: writing %d filtered bbp_switch_tab entries "

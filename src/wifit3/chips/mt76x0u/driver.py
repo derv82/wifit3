@@ -1,13 +1,4 @@
-"""MT76x0U / MT7610U driver — Driver Protocol implementation (M1).
-
-Ported from Linux mt76 (kernel v6.18) for wifit3, 2026.
-
-M1 scope: claim USB interface, upload mt7610e.bin firmware, ack FW_READY.
-PHY init / RX / TX land in M2..M4.
-
-Per [[feedback_prefer_fork_over_base]] this is a fresh sibling of
-chips/mt76x2u/driver.py — same family, no shared imports.
-"""
+"""MT76x0U (MT7610U family) driver: mt76x0/usb.c, mt76x0/main.c and the mt76x02 / mac80211 paths they run."""
 from __future__ import annotations
 
 import asyncio
@@ -80,7 +71,7 @@ logger = logging.getLogger(__name__)
 
 
 class MT76x0UDriver(Driver):
-    """Driver for MT7610U-family USB cards (e.g. Alfa AWUS036ACHM). WIRE-verified on 0e8d:7610."""
+    """Driver for MT7610U-family USB cards (e.g. Alfa AWUS036ACHM)."""
 
     SUPPORTED_CHANNELS = Driver.CHANNELS_2G + Driver.CHANNELS_5G + Driver.CHANNELS_DFS
     FAKE_MAC = FakeMacSupport.SPOOFABLE
@@ -105,11 +96,9 @@ class MT76x0UDriver(Driver):
         # mt76_chip = ASIC_VERSION >> 16 (0x7610 / 0x7630 combo 2.4G+BT / 0x7650), read in _connect_probe.
         self.chip_id: Optional[int] = None
         self.is_mt7630: bool = False
-        # Archer T1U USB `driver_info = 1` quirk → mask out 2 GHz. Keyed on the
-        # matched USB id, not EEPROM. [SRC] mt76x0/usb.c:245-246 + usb.c:35.
+        # Archer T1U driver_info = 1 [SRC] mt76x0/usb.c:35, :245-246
         self.no_2ghz: bool = (id_entry.vid, id_entry.pid) == (0x2357, 0x0105)
         self._rx_callback: Optional[Callable[[dict], None]] = None
-        # M1 + M2 + M3a + M3b + M3c + M3d results, populated by connect().
         self.fw_info: Optional[dict] = None
         self.efuse_full: Optional[EFUSEFullInfo] = None
         self.bbp_version: Optional[int] = None
@@ -118,54 +107,39 @@ class MT76x0UDriver(Driver):
         self.cal = MT76x02Calibration()   # dev->cal
         self.current_channel: Optional[int] = None
         self._scanning: bool = False   # last tune was set_channel(scan=True)
-        # M6 — WlanInterface RX hook + background drainer (set in connect()).
         self._rx_callback: Optional[Callable[[dict], None]] = None
         self._on_lost: Optional[Callable[[Exception], None]] = None
         self._rx_drainer = None   # rx.RxDrainer or None (typed late to dodge circulars)
         self._mac_work_task: Optional[asyncio.Task] = None
         self._cal_task: Optional[asyncio.Task] = None
-        # Incrementing 802.11 seq software-stamped per inject via _stamp_tx_seq (build_txwi sets
-        # no NSEQ, so the chip transmits the MPDU's seq_ctrl as-is). The base owns the ACK tally.
         self._tx_seqno: int = 0
         self._tx_lock: asyncio.Lock = asyncio.Lock()   # one bulk-OUT at a time, FIFO: mt76_tx's tx_pending (tx.c:370)
         self._stat_work: Optional[asyncio.Task] = None   # dev->usb.stat_work; running = MT76_READING_STATS
 
     # ---- Hooks --------------------------------------------------------
     def register_rx_callback(self, cb: Callable[[dict], None]) -> None:
-        """WlanInterface hook (Protocol). Stored and used by the RxDrainer
-        background task started in `connect()`."""
+        """Receives each parsed RX frame from the RxDrainer."""
         self._rx_callback = cb
 
     def register_disconnect_callback(self, cb: Callable[[Exception], None]) -> None:
-        """Sink for a terminal RX-reader failure (unplug). Forwarded to the RxDrainer's
-        RxReaderThread on_fatal; resolved at call time so registration order can't strand it."""
+        """Receives a terminal RX-reader failure (unplug); read at call time, so any registration order works."""
         self._on_lost = cb
 
     def _on_decoded_rx(self, parsed: dict) -> None:
-        """Bridge: each parsed frame from the RxDrainer → the WlanInterface
-        callback (if any)."""
+        """RxDrainer frame_callback: forwards to the registered RX callback."""
         cb = self._rx_callback
         if cb is not None:
             cb(parsed)
 
     def _on_raw_rx(self, data: bytes) -> None:
-        """Pre-parse tap for TX-ACK detection (RxDrainer raw_callback). ``ack_ra`` confirms the
-        bulk-IN buffer carries a 10-byte 0xD4 ACK and returns its RA; the base ``record_ack``
-        tallies it when the tally is armed and the RA is a MAC we inject as (record_ack reads the
-        RA at frame[4:10], so the 4 leading bytes are immaterial). The parser drops control
-        frames later, so this tap is the only place they are seen."""
+        """RxDrainer raw_callback: an ACK's RA to record_ack, which reads frame[4:10]; the parser drops ACKs."""
         ra = rx_mod.ack_ra(data)
         if ra is not None:
             self.record_ack(b"\x00\x00\x00\x00" + ra)
 
     # ---- Lifecycle ----------------------------------------------------
     async def connect(self, progress_cb: Optional[ProgressCallback] = None) -> bool:
-        """M1: USB reset + claim + FW upload to FW_READY, then post-FW MAC/PHY bring-up.
-
-        Each blocking phase runs in a worker thread (``asyncio.to_thread``) so the bring-up
-        never freezes the Textual event loop; progress is reported on the loop thread at the
-        chunk boundaries. The RX drainer wires into the loop, so it stays here (not offloaded).
-        """
+        """mt76x0u_probe and mt76x0u_start; each blocking step runs in a worker thread."""
         WIRE_LOG.marker("begin connect")
         line = "mt76x0u: Resetting & Claiming device…"
         if progress_cb:
@@ -243,28 +217,18 @@ class MT76x0UDriver(Driver):
         return True
 
     def _connect_reset_claim(self) -> None:
-        """Chunk 1: USB reset + claim + endpoints."""
-        # ---- usb_reset_device equivalent. [SRC] mt76x0/usb.c:249
-        # The kernel probe path does this BEFORE any chip access. On Linux
-        # the implicit usb open often triggers a similar reset; on Windows +
-        # WinUSB it doesn't, so we must call it explicitly. Without this the
-        # first vendor write after mt76x02u_mcu_fw_reset stalls — the chip's
-        # MCU enters a state it never properly recovers from.
+        """USB reset, claim and endpoints."""
         try:
-            self.dev.reset()
+            self.dev.reset()   # usb_reset_device [SRC] mt76x0/usb.c:249
             logger.info("MT7610U: dev.reset() OK")
         except usb.core.USBError as e:
-            # On some platforms / kernels the reset returns ENODEV briefly as
-            # the device re-enumerates. Log and continue — if the chip is
-            # truly gone, the next claim will fail loudly.
+            # ENODEV while the device re-enumerates; a gone chip fails the claim.
             logger.warning("MT7610U: dev.reset() raised %s (continuing)", e)
 
         try:
             self.transport.claim()
         except RuntimeError as e:
-            # The transport wraps the libusb claim error (EACCES/EBUSY on Linux, etc.) in this
-            # RuntimeError; keep it on the cause chain so WlanInterface.connect can classify a fixable
-            # permission failure instead of dropping it to a bare "reset/claim failed".
+            # On the cause chain: WlanInterface.connect tells a fixable permission failure apart.
             logger.error("MT7610U: %s", e)
             raise BringUpError("reset/claim", str(e)) from e
         try:
@@ -317,47 +281,29 @@ class MT76x0UDriver(Driver):
         return True
 
     def _connect_init_mac(self):
-        """Chunk 3: post-FW MAC/BBP init (init_usb_dma .. init_bbp + RX_FILTR cache)."""
-        # Post-FW driver flow mirrors mt76x0u_init_hardware (mt76x0/usb.c:151)
-        # which after mcu_init does:
-        #   init_usb_dma → wait_for_wpdma → wait_for_mac → reset_csr_bbp →
-        #   Q_SELECT → init_mac_registers → wait_for_txrx_idle → init_bbp → ...
-        # M1 covered through mcu_init. M2 added init_usb_dma + reset_csr_bbp +
-        # Q_SELECT (out of strict kernel order; works because USB chip has no
-        # WPDMA busy state to wait on). M3a inserts the missing waits + the
-        # MAC reg init + wait_for_txrx_idle.
-
-        # ---- Post-FW step 6: init_usb_dma (kernel mt76x0_init_usb_dma).
+        """mt76x0u_init_hardware from init_usb_dma through the rxfilter read. [SRC] mt76x0/usb.c:163-164, init.c:171-196"""
         try:
             self._uploader.init_usb_dma()
         except usb.core.USBError as e:
             logger.error("MT7610U: init_usb_dma failed: %s", e)
             return False
 
-        # ---- M3a step 7: wait_for_wpdma [SRC] mt76x0/init.c:175.
         if not wait_for_wpdma(self.transport, timeout_us=1000):
             logger.error("MT7610U: wait_for_wpdma timed out")
             return False
 
-        # ---- M3a step 8: wait_for_mac (second time, post-FW upload).
-        # Kernel does this in init_hardware:179. Already done once during M1
-        # (after chip_onoff), but the kernel re-checks here too — ported as-is.
         try:
             self._uploader.wait_for_mac()
         except FirmwareError as e:
             logger.error("MT7610U: wait_for_mac (post-FW) failed: %s", e)
             return False
 
-        # ---- Post-FW step 9: reset_csr_bbp [SRC] mt76x0/init.c:182.
         try:
             self._uploader.reset_csr_bbp()
         except usb.core.USBError as e:
             logger.error("MT7610U: reset_csr_bbp failed: %s", e)
             return False
 
-        # ---- Post-FW step 10: Q_SELECT [SRC] mt76x0/init.c:183 —
-        # `mt76x02_mcu_function_select(dev, Q_SELECT, 1)`.
-        # [WIRE] capture-2.pcap:423 payload `01000000 01000000`.
         try:
             from .constants import Q_SELECT
             if not self.mcu.function_select(Q_SELECT, 1):
@@ -366,24 +312,16 @@ class MT76x0UDriver(Driver):
             logger.error("MT7610U: MCU Q_SELECT failed: %s", e)
             return False
 
-        # ---- M3a step 11: init_mac_registers [SRC] mt76x0/init.c:187.
-        # Uploads common_mac_reg_table + mt76x0_mac_reg_table via MCU, then
-        # 4 direct register tweaks (release MAC reset, EXT_CCA_CFG, FCE_L2_STUFF,
-        # WMM_CTRL).
         try:
             init_mac_registers(self.transport, self.mcu)
         except (MACInitError, usb.core.USBError) as e:
             logger.error("MT7610U: init_mac_registers failed: %s", e)
             return False
 
-        # ---- M3a step 12: wait_for_txrx_idle [SRC] mt76x0/init.c:189.
         if not wait_for_txrx_idle(self.transport):
             logger.error("MT7610U: wait_for_txrx_idle timed out")
             return False
 
-        # ---- M3b: init_bbp [SRC] mt76x0/init.c:192.
-        # phy_wait_bbp_ready, then bbp_init_tab (58 pairs MCU), then 20
-        # filtered switch_tab entries direct-write, then dcoc_tab (9 pairs MCU).
         try:
             self.bbp_version = init_bbp(self.transport, self.mcu)
         except (PHYInitError, usb.core.USBError) as e:
@@ -391,8 +329,6 @@ class MT76x0UDriver(Driver):
             return False
         logger.debug("MT7610U: BBP version = 0x%08x", self.bbp_version)
 
-        # ---- M3c step 13: cache RX_FILTR_CFG. [SRC] mt76x0/init.c:196 —
-        # `dev->mt76.rxfilter = mt76_rr(dev, MT_RX_FILTR_CFG);`
         try:
             self.rxfilter = self.transport.read32(MT_RX_FILTR_CFG)
             logger.debug("MT7610U: RX_FILTR_CFG default = 0x%08x", self.rxfilter)
@@ -402,25 +338,19 @@ class MT76x0UDriver(Driver):
         return True
 
     def _connect_clear_tables(self):
-        """Chunk 4: clear shared keys + WCIDs, read EEPROM, set MAC address."""
-        # ---- M3c step 14: clear all 16x4 shared keys.
-        # [SRC] mt76x0/init.c:198-200.
+        """mt76x0_init_hardware's key / wcid clears and mt76x0_eeprom_init. [SRC] mt76x0/init.c:198-207"""
         try:
             clear_shared_keys(self.transport)
         except usb.core.USBError as e:
             logger.error("MT7610U: clear_shared_keys failed: %s", e)
             return False
 
-        # ---- M3c step 15: clear all 256 WCIDs.
-        # [SRC] mt76x0/init.c:202-203.
         try:
             clear_wcids(self.transport)
         except usb.core.USBError as e:
             logger.error("MT7610U: clear_wcids failed: %s", e)
             return False
 
-        # ---- M3c step 16: full eeprom_init.
-        # [SRC] mt76x0/init.c:205 + mt76x0/eeprom.c:312-353.
         try:
             self.efuse_full = read_efuse_full(
                 self.transport, is_mt7630=self.is_mt7630, no_2ghz=self.no_2ghz,
@@ -452,9 +382,7 @@ class MT76x0UDriver(Driver):
             self.efuse_full.nic_conf_0, self.efuse_full.nic_conf_1,
         )
 
-        # ---- M3c step 17: mt76x02_mac_setaddr.
-        # [SRC] mt76x02_mac.c:727-758. Writes MAC + BSSID regs and clears
-        # 16 per-vif BSSID slots.
+        # mt76x02_mac_setaddr [SRC] mt76x0/eeprom.c:340
         try:
             macaddr = mac_setaddr(self.transport, self.efuse_full.mac_bytes)
         except (MACInitError, usb.core.USBError) as e:
@@ -465,9 +393,6 @@ class MT76x0UDriver(Driver):
 
     def _connect_init_phy(self):
         """phy_init, the end of mt76x0u_init_hardware, then mt76x0u_start's mac_start and power-on cal."""
-        # ---- M3d: mt76x0_phy_init.
-        # [SRC] mt76x0/phy.c:1207-1215. Wraps:
-        #   phy_ant_select → phy_rf_init (RF tables + cal) → set_rxpath → set_txdac.
         try:
             phy_init(self.transport, self.mcu, self.efuse_full,
                      is_mt7630=self.is_mt7630)
@@ -489,14 +414,12 @@ class MT76x0UDriver(Driver):
         try:
             mt76x02_init_beacon_config(self.transport)   # mt76x02u_init_beacon_config [SRC] mt76x0/usb.c:169
             self.transport.rmw32(MT_US_CYC_CFG, MT_US_CYC_CNT_MASK, MT_US_CYC_CNT_DEFAULT)
-            # MT_TXOP_CTRL_CFG: full overwrite (kernel uses mt76_wr, not rmw).
             self.transport.write32(
                 MT_TXOP_CTRL_CFG,
                 (MT_TXOP_TRUN_EN_DEFAULT << MT_TXOP_TRUN_EN_SHIFT)
                 | (MT_TXOP_EXT_CCA_DLY_DEFAULT << MT_TXOP_EXT_CCA_DLY_SHIFT),
             )
-            logger.debug("MT7610U: TXOP_CTRL_CFG + US_CYC_CFG written "
-                        "(EDCA TXOP grants now possible)")
+            logger.debug("MT7610U: TXOP_CTRL_CFG + US_CYC_CFG written")
         except usb.core.USBError as e:
             logger.error("MT7610U: TXOP/US_CYC write failed: %s", e)
             return False
@@ -557,9 +480,6 @@ class MT76x0UDriver(Driver):
         """Sync core of `set_channel`; mac80211 skips an unchanged chandef and scan state (main.c:151-152)."""
         if channel == self.current_channel and scan == self._scanning:
             return
-        # Block until any in-flight (incl. cancelled-but-draining) tune on
-        # another executor thread finishes, so the two never interleave their
-        # register batches on the USB control endpoint. See _hw_lock in __init__.
         with self._hw_lock:
             WIRE_LOG.marker(f"begin set_channel({channel})")
             try:
@@ -634,14 +554,7 @@ class MT76x0UDriver(Driver):
             await asyncio.sleep(4 * MT_CALIBRATE_INTERVAL_S)
 
     def enable_trx(self) -> None:
-        """M4b — enable MAC TX+RX engines. [SRC] mt76x02_mac.c:1071-1072.
-
-        The kernel always writes ENABLE_TX | ENABLE_RX together (the chip
-        misbehaves if only one is set). RX filter stays at the cached
-        default (0x00017f97 — drop CRC/PHY/VER errors, accept everything
-        else; OTHER_BSS bit is already 0 in the default, so we'll see
-        frames from any BSS).
-        """
+        """MAC_SYS_CTRL = ENABLE_TX | ENABLE_RX, as mt76x02_mac.c:1071-1072."""
         self.transport.write32(
             MT_MAC_SYS_CTRL,
             MT_MAC_SYS_CTRL_ENABLE_TX | MT_MAC_SYS_CTRL_ENABLE_RX,
@@ -651,9 +564,7 @@ class MT76x0UDriver(Driver):
 
     def _drain_bulk_in_to_empty(self, max_iters: int = 32,
                                 bufsize: int = 2048) -> int:
-        """Drain EP 0x84 with a tight 20ms timeout until empty. Returns the
-        number of bytes drained. Used between channel changes to keep the
-        chip's RX-DMA from backing up while we're issuing MCU commands."""
+        """Read EP 0x84 with a 20 ms timeout until empty; returns the bytes drained."""
         bytes_drained = 0
         for _ in range(max_iters):
             try:
@@ -674,21 +585,7 @@ class MT76x0UDriver(Driver):
     def scan_channels(
         self, channels: list[int], dwell_ms: int = 400, bufsize: int = 2048,
     ) -> dict:
-        """M5 — synchronously hop through `channels`, drain + parse on each
-        for `dwell_ms` ms, return per-channel + per-BSSID summary.
-
-        Returns a dict with `per_channel` + `bssids` (per-BSSID aggregate
-        across all channels). Caller decides whether to print BSSIDs/SSIDs
-        ([[no-ssids-in-commits]] applies to GIT artifacts, not interactive
-        test output).
-
-        Robustness:
-          - Disables RX (clears MAC_SYS_CTRL ENABLE_RX) before each
-            `set_channel`, re-enables after. Necessary because the chip
-            wedges if MCU commands run while RX-DMA is backed up — observed
-            on hops past ch 6 with TRX always-on.
-          - Drains EP 0x84 to empty before set_channel as belt-and-suspenders.
-        """
+        """Tune each channel with RX off, read EP 0x84 for dwell_ms; returns per-channel and per-BSSID stats."""
         import time as _time
 
         from wifit3.dot11.parser import WlanFrameParser
@@ -701,21 +598,16 @@ class MT76x0UDriver(Driver):
         )
         from .rx import decode_rx_packet
 
-        # Per-BSSID aggregate across all channels.
-        # bssid -> {ssid, channel_seen, encryption, beacons, rssi_dbm_max, last_ch}
         bssids_seen: dict[str, dict] = {}
 
         per_channel: dict[int, dict] = {}
         total_beacons = 0
         dwell_seconds = dwell_ms / 1000.0
 
-        # Start with TRX disabled. We'll toggle around set_channel.
         self.transport.write32(MT_MAC_SYS_CTRL, MT_MAC_SYS_CTRL_ENABLE_TX)
 
         for ch in channels:
-            # Pause RX before channel change. TX stays on (kernel pattern).
             self.transport.write32(MT_MAC_SYS_CTRL, MT_MAC_SYS_CTRL_ENABLE_TX)
-            # Drain anything the chip already pushed before we paused.
             self._drain_bulk_in_to_empty()
 
             t0 = _time.monotonic()
@@ -735,7 +627,6 @@ class MT76x0UDriver(Driver):
                 }
                 continue
 
-            # Re-enable RX for the dwell.
             self.transport.write32(
                 MT_MAC_SYS_CTRL,
                 MT_MAC_SYS_CTRL_ENABLE_TX | MT_MAC_SYS_CTRL_ENABLE_RX,
@@ -786,7 +677,6 @@ class MT76x0UDriver(Driver):
                     if rx.rssi_dbm > entry["rssi_dbm_max"]:
                         entry["rssi_dbm_max"] = rx.rssi_dbm
                     entry["channels"].add(ch)
-                    # Track the first non-empty SSID we get.
                     if not entry["ssid"] and parsed.ssid:
                         entry["ssid"] = parsed.ssid
 
@@ -799,7 +689,6 @@ class MT76x0UDriver(Driver):
             }
             total_beacons += ch_beacons
 
-        # Park with RX disabled (caller can re-enable if it wants more).
         self.transport.write32(MT_MAC_SYS_CTRL, MT_MAC_SYS_CTRL_ENABLE_TX)
 
         return {
@@ -814,15 +703,7 @@ class MT76x0UDriver(Driver):
         self, duration_seconds: float, bufsize: int = 2048,
         timeout_ms: int = 200,
     ) -> dict:
-        """M4c — drain EP 0x84, decode each packet via `rx.decode_rx_packet`,
-        feed the 802.11 frame to `WlanFrameParser`. Returns aggregated stats
-        WITHOUT leaking SSIDs/BSSIDs (per [[no-ssids-in-commits]]):
-          - total bytes / xfers / timeouts / errors / decode_failures
-          - count by frame type/subtype (beacon / probe_req / probe_resp /
-            data / other_mgmt / ctrl)
-          - unique BSSID count (set size, not the values)
-          - parsed RSSI min/max/mean
-        """
+        """Read, decode and parse EP 0x84 for duration_seconds; returns counts only, no SSIDs or BSSIDs."""
         import time as _time
 
         from wifit3.dot11.parser import WlanFrameParser
@@ -906,14 +787,7 @@ class MT76x0UDriver(Driver):
         self, duration_seconds: float, bufsize: int = 2048,
         timeout_ms: int = 200,
     ) -> dict:
-        """M4b — drain EP 0x84 bulk-IN for N seconds. Returns stats dict
-        with `bytes`, `xfers`, `timeouts`, `errors`.
-
-        Each bulk-IN response is a `[mt76 RX desc][802.11 frame][padding]`
-        blob; we don't decode it here (M4c will). Goal is to confirm raw
-        bytes are flowing — i.e., the chip is actually receiving on the
-        configured channel.
-        """
+        """Read EP 0x84 undecoded for duration_seconds; returns bytes / xfers / timeouts / errors."""
         import time as _time
         stats = {"bytes": 0, "xfers": 0, "timeouts": 0, "errors": 0,
                  "first_chunk": None}
@@ -954,8 +828,7 @@ class MT76x0UDriver(Driver):
         logger.debug("MT7610U RX-ACK admit ON (RX_FILTR_CFG=0x%08x, ACK bit clear)", self.rxfilter)
 
     async def _disable_rx_acks(self) -> None:
-        """Restore the default monitor RX filter (re-set MT_RX_FILTR_CFG_ACK), matching
-        ``_enable_rx_acks``."""
+        """Set MT_RX_FILTR_CFG_ACK again: the default monitor RX filter."""
         loop = asyncio.get_running_loop()
         await loop.run_in_executor(None, self._set_ack_admit, False)
 
@@ -1009,10 +882,7 @@ class MT76x0UDriver(Driver):
             logger.debug("MT7610U: tx_status_data: %s", e)
 
     def _stamp_tx_seq(self, frame_bytes: bytes) -> bytes:
-        """Software-stamp an incrementing 802.11 sequence number into seq_ctrl. build_txwi sets
-        no NSEQ, so the mt76x02 chip transmits the MPDU's seq_ctrl as-is; without this every
-        inject reuses seq 0 and the AP dedups a multi-frame run as retransmissions. The base
-        calls this once before ``_inject_frame`` (a resend transmits the identical frame)."""
+        """tx.stamp_seq_ctrl; the base calls it once per frame, so a resend repeats the seqno."""
         from .tx import stamp_seq_ctrl
         buf = bytearray(frame_bytes)
         self._tx_seqno = stamp_seq_ctrl(buf, self._tx_seqno)

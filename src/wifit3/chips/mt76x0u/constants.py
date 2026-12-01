@@ -1,21 +1,8 @@
-"""MT76x0U register addresses, vendor requests, and bit masks.
-
-Every constant here is grepped verbatim from driver_sources/mt76-source-v6.18/
-and cross-checked against capture-2.pcap WIRE evidence. See MT76X0U.md for
-the verification table. Do NOT add a symbol here without a corresponding
-[SRC] line in the kernel and (where applicable) a [WIRE] confirmation.
-
-Per [[feedback_prefer_fork_over_base]] this module is INTENTIONALLY a sibling
-of chips/mt76x2u/constants.py — duplication is fine, do NOT extract to a
-shared `mt76x02_base/` module until 2+ feature-complete siblings exist.
-"""
+"""MT76x0U register addresses, vendor requests and bit masks, from the mt76 headers."""
 from __future__ import annotations
 from wifit3.chips.products import ALFA, ASUS, AVM, AboCom, Comcast, DLink, Devolo, Edimax, IODATA, Linksys, Planex, Sitecom, TPLink, TRENDnet, Zyxel
 
-# ============================================================
-# USB device id_table — ported 1:1 from driver_sources/mt76-source-v6.18/
-# mt76x0/usb.c:14-43. Format matches what test_hw_mt76x0u.py uses.
-# ============================================================
+# mt76x0u_device_table [SRC] mt76x0/usb.c:14-43
 USB_IDS_MT76X0U: list[tuple[int, int, str, str | None, str | None]] = [
     (0x148F, 0x7610, "MT7610U", None, None),  # Generic https://linux-hardware.org/?id=usb:148f-7610
     (0x13B1, 0x003E, "MT7610U", None, Linksys.AE6000),
@@ -58,10 +45,7 @@ MT_EP_OUT_AC_VO = 4
 MT_EP_OUT_HCCA = 5
 MT_EP_OUT_MAX = 6
 
-# ---------------------------------------------------------------------------
-# M6: TX descriptor bit-fields.
-# ---------------------------------------------------------------------------
-# DMA-info word ([SRC] mt76x02_dma.h:12-21).
+# DMA-info word [SRC] mt76x02_dma.h:12-21
 MT_TXD_INFO_LEN_MASK       = 0xFFFF       # GENMASK(15, 0)
 MT_TXD_INFO_LEN_SHIFT      = 0
 MT_TXD_INFO_NEXT_VLD       = 1 << 16
@@ -95,13 +79,9 @@ MT_TXWI_ACK_CTL_BA_WIN_SHIFT = 2
 
 MT_TXWI_FLAGS_TS           = 1 << 3       # [SRC] mt76x02_mac.h:121
 
-# TXWI sizes.
 MT_TXWI_SIZE               = 20           # sizeof(struct mt76x02_txwi)
 
-# Bottom of mt76x0u_init_hardware ([SRC] mt76x0/usb.c:171-174) — written
-# at the end of init_hardware, AFTER mt76x0_init_hardware (full PHY init).
-# Without these the TX engine queues frames but never actually transmits:
-# TXOP_TRUN_EN gates TX opportunity grants from the EDCA scheduler.
+# [SRC] mt76x0/usb.c:171-174
 MT_US_CYC_CFG              = 0x02a4       # [SRC] mt76x02_regs.h:166
 MT_US_CYC_CNT_MASK         = 0xFF         # GENMASK(7, 0)
 MT_US_CYC_CNT_DEFAULT      = 0x1e
@@ -111,13 +91,10 @@ MT_TXOP_TRUN_EN_MASK       = 0x3F         # GENMASK(5, 0)
 MT_TXOP_TRUN_EN_SHIFT      = 0
 MT_TXOP_EXT_CCA_DLY_MASK   = 0xFF00       # GENMASK(15, 8)
 MT_TXOP_EXT_CCA_DLY_SHIFT  = 8
-MT_TXOP_TRUN_EN_DEFAULT    = 0x3F         # all 6 TX rings eligible for TXOP
+MT_TXOP_TRUN_EN_DEFAULT    = 0x3F
 MT_TXOP_EXT_CCA_DLY_DEFAULT = 0x58
 
-# ============================================================
-# Vendor bRequest codes — mt76 family shared.
-# [SRC] driver_sources/mt76-source-v6.18/mt76x02_usb_core.c
-# ============================================================
+# enum mt_vendor_req [SRC] mt76.h:603
 MT_VEND_DEV_MODE      = 0x01   # control: FW reset / IVB trigger via wValue
 MT_VEND_MULTI_WRITE   = 0x06   # default-bus register write (4 bytes payload)
 MT_VEND_MULTI_READ    = 0x07   # default-bus register read  (4 bytes payload)
@@ -160,19 +137,12 @@ MT_TX_CPU_FROM_FCE_MAX_COUNT      = 0x09a4
 MT_TX_CPU_FROM_FCE_CPU_DESC_IDX   = 0x09a8
 MT_FCE_PDMA_GLOBAL_CONF           = 0x09c4
 MT_FCE_SKIP_FS                    = 0x0a6c
-# ============================================================
-# WPDMA — present on USB even though it's mostly a PCIe-path concept;
-# kernel still polls it during init_hardware. [SRC] mt76x02_regs.h:125-135
-# ============================================================
+# WPDMA, polled by mt76x0_init_hardware on USB too [SRC] mt76x02_regs.h:125-135
 MT_WPDMA_GLO_CFG                  = 0x0208
 MT_WPDMA_GLO_CFG_TX_DMA_BUSY      = 1 << 1   # BIT(1)
 MT_WPDMA_GLO_CFG_RX_DMA_BUSY      = 1 << 3   # BIT(3)
 
-# ============================================================
-# M3a — registers touched by init_mac_registers (mt76x0/init.c:110-134).
-# Most addresses live in mt76x02_regs.h. The two tables under
-# initvals_init.py reference all of these.
-# ============================================================
+# Registers of the initvals_init.py tables (mt76x0/init.c:110-134)
 # Beacon offset table base, [SRC] mt76x02_regs.h:193-194
 MT_BCN_OFFSET_BASE                = 0x041c
 def MT_BCN_OFFSET(n: int) -> int:
@@ -197,9 +167,7 @@ MT_IOCFG_6                        = 0x0124
 MT_TSO_CTRL                       = 0x0250
 MT_HEADER_TRANS_CTRL_REG          = 0x0260
 
-# WMM (MT76x0-only alias of FCE_DMA_ADDR address space; bit 11:0 controls
-# tx ring rules for queues 8/9). [SRC] mt76x02_regs.h:158 — note this
-# shares 0x0230 with FCE_DMA_ADDR but post-FW the chip treats it as WMM.
+# [SRC] mt76x02_regs.h:158; the same address as MT_FCE_DMA_ADDR
 MT_WMM_CTRL                       = 0x0230
 
 # ASIC version — [SRC] mt76x02_regs.h:9. `mt76_chip = rev >> 16` [SRC] mt76.h:1231,
@@ -447,7 +415,7 @@ MT_TX_BAND_CFG_2G                 = 1 << 2     # BIT(2)
 # Per-band TX correction + VGA — [SRC] mt76x02_regs.h:482, 504
 MT_TX0_RF_GAIN_CORR               = 0x13a0
 MT_TX0_RF_GAIN_ATTEN              = 0x13a8     # MT76x0-only — [SRC] mt76x02_regs.h:485
-MT_TX_ALC_CFG_1                   = 0x13b4     # already in M3a but re-declare for clarity
+MT_TX_ALC_CFG_1                   = 0x13b4
 MT_TX_ALC_VGA3                    = 0x13c8
 
 # EFUSE NIC_CONF_0 PA-internal bits — [SRC] mt76x02_eeprom.h:103-104
@@ -470,8 +438,7 @@ BW_SETTING_BW40                   = 1
 BW_SETTING_BW80                   = 2
 BW_SETTING_BW10                   = 4
 
-# 802.11 channel-width enum (subset; only what wifit3 cares about).
-# Maps to nl80211_chan_width — we just use these as opaque tags.
+# enum nl80211_chan_width [SRC] include/uapi/linux/nl80211.h
 NL80211_CHAN_WIDTH_20_NOHT        = 0
 NL80211_CHAN_WIDTH_20             = 1
 NL80211_CHAN_WIDTH_40             = 2
@@ -481,7 +448,7 @@ NL80211_CHAN_WIDTH_160            = 5
 NL80211_CHAN_WIDTH_5              = 6
 NL80211_CHAN_WIDTH_10             = 7
 
-# nl80211 band — [SRC] nl80211.h, used as int tags.
+# enum nl80211_band [SRC] include/uapi/linux/nl80211.h
 NL80211_BAND_2GHZ                 = 0
 NL80211_BAND_5GHZ                 = 1
 
@@ -543,8 +510,6 @@ MT_MAC_SYS_CTRL_RESET_BBP         = 1 << 1
 MT_MAC_SYS_CTRL_ENABLE_TX         = 1 << 2
 MT_MAC_SYS_CTRL_ENABLE_RX         = 1 << 3
 MT_MAC_SYS_CTRL_PRE_FW_VALUE      = 0x2c     # [SRC] mt76x0/usb_mcu.c:125
-
-# (MT_CMB_CTRL above replaced the misnamed MT_PROBE_REG_0X20.)
 
 # MT_USB_DMA_CFG bit fields — [SRC] mt76x02_regs.h:78-87
 MT_USB_DMA_CFG_RX_BULK_AGG_TOUT_MASK = 0xFF  # GENMASK(7,0)
@@ -629,8 +594,6 @@ MT_BBP_AGC_LNA_HIGH_GAIN_MASK  = 0x3F0000   # GENMASK(21, 16) [SRC] mt76x02_regs
 MT_BBP_AGC_LNA_HIGH_GAIN_SHIFT = 16
 MT_DFS_CH_EN            = 0xf          # [SRC] mt76x02_dfs.h:23
 
-# MT_TX_ALC_CFG_0 already in M3a — needed here for phy_calibrate's save/restore.
-
 # CMD_FUN_SET_OP sub-functions — [SRC] mt76x02_mcu.h:62-72 (enum mcu_function)
 Q_SELECT          = 1
 BW_SETTING        = 2
@@ -645,30 +608,22 @@ MCU_RESP_TIMEOUT_MS = 300       # [SRC] mt76x02_usb_mcu.c:46
 MCU_RESP_MAX_RETRY = 5          # [SRC] mt76x02_usb_mcu.c:44
 MCU_SEND_TIMEOUT_MS = 500       # [SRC] mt76x02_usb_mcu.c:95
 
-# Base address used by every MCU register access. Kernel `mt76x02u_mcu_wr_rp`
-# / `_rd_rp` send `base + reg` on the wire (e.g. reg 0x1000 → wire 0x00411000).
-# [SRC] mt76x02_mcu.h:19, [SRC] mt76x0/init.c:84 (RANDOM_WRITE macro).
-# [WIRE] capture-2.pcap:427 — every addr in the payload is 0x00411xxx.
+# mt76x02u_mcu_wr_rp / _rd_rp send base + reg [SRC] mt76x02_mcu.h:19, mt76x0/init.c:84
 MT_MCU_MEMMAP_WLAN = 0x410000
 
-# Max payload bytes per CMD_RANDOM_WRITE / CMD_RANDOM_READ. [SRC] mt76x02_mcu.h:18.
-# Random-write helpers chunk pairs at MT_INBAND_PACKET_MAX_LEN / 8 = 24 pairs.
+# [SRC] mt76x02_mcu.h:18
 MT_INBAND_PACKET_MAX_LEN = 192
 MT_MCU_REG_PAIRS_PER_CMD = MT_INBAND_PACKET_MAX_LEN // 8   # = 24
 
-# RF register MCU base. [SRC] mt76x0/mcu.h:20.
-# rf_wr/rr go through CMD_RANDOM_WRITE/READ with base=MT_MCU_MEMMAP_RF
-# instead of MT_MCU_MEMMAP_WLAN. The "offset" within the RF space is
-# `MT_RF(bank, reg) = (bank << 16) | reg`.
+# [SRC] mt76x0/mcu.h:20
 MT_MCU_MEMMAP_RF = 0x80000000
 
 
 def MT_RF(bank: int, reg: int) -> int:
-    """[SRC] mt76x0/phy.h:21 — `MT_RF(bank, reg) = (bank << 16) | reg`."""
+    """[SRC] mt76x0/phy.h:21."""
     return (bank << 16) | reg
 
 
-# RF register bit-field masks used by mt76x0_phy_set_chan_rf_params.
 # [SRC] mt76x0/phy.h:32-40
 MT_RF_PLL_DEN_MASK                = 0x1F       # GENMASK(4, 0)
 MT_RF_PLL_K_MASK                  = 0x1F       # GENMASK(4, 0)
@@ -753,10 +708,7 @@ MT_EE_NIC_CONF_0_BOARD_TYPE_SHIFT = 12
 BOARD_TYPE_2GHZ = 1
 BOARD_TYPE_5GHZ = 2
 
-# ============================================================
-# Bring-up timing (from usb_mcu.c kernel comments).
-# ============================================================
-POST_FW_RESET_SLEEP_MS       = 6     # kernel usleep_range(5000, 6000)
-INTER_CHUNK_SLEEP_MS         = 10    # kernel usleep_range(5000, 10000)
+POST_FW_RESET_SLEEP_MS       = 6     # usleep_range(5000, 6000)
+INTER_CHUNK_SLEEP_MS         = 10    # usleep_range(5000, 10000)
 FW_READY_POLL_INTERVAL_MS    = 10    # mt76_poll_msec tick [SRC] mt76.h:1222
-FW_READY_POLL_TIMEOUT_MS     = 1000  # kernel mt76_poll_msec timeout
+FW_READY_POLL_TIMEOUT_MS     = 1000

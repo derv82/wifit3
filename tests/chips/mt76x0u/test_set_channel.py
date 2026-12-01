@@ -27,15 +27,24 @@ from wifit3.chips.mt76x0u.constants import (
     MT_TX_ALC_CFG_0,
     MT_TX_LINK_CFG,
     MT_TX_PIN_CFG,
+    MT_TX_PWR_CFG_0,
+    MT_TX_PWR_CFG_1,
+    MT_TX_PWR_CFG_2,
+    MT_TX_PWR_CFG_3,
+    MT_TX_PWR_CFG_4,
+    MT_TX_PWR_CFG_7,
+    MT_TX_PWR_CFG_8,
+    MT_TX_PWR_CFG_9,
     MT_TXOP_CTRL_CFG,
     MT_TXOP_HLDR_ET,
     MT_RF,
+    MT76X0_EEPROM_SIZE,
     NL80211_BAND_2GHZ,
     RF_A_BAND,
     RF_BW_20,
 )
 from wifit3.chips.mt76x0u.driver import MT76x0UDriver
-from wifit3.chips.mt76x0u.eeprom import MT76x02RxFreqCal
+from wifit3.chips.mt76x0u.eeprom import EEPROMCache, MT76x02RxFreqCal
 from wifit3.chips.mt76x0u.initvals_rf import RF_2G_CHANNEL_0_TAB
 from wifit3.chips.mt76x0u.mac import mt76x02_edcca_init, mt76x02_mac_cc_reset
 from wifit3.chips.mt76x0u.mcu import MCUChannel, MCUError
@@ -50,6 +59,8 @@ from wifit3.chips.mt76x0u.phy import (
     set_channel_20mhz,
 )
 from wifit3.errors import BringUpError, SetChannelError
+
+EFUSE_FULL = SimpleNamespace(nic_conf_0=0, cache=EEPROMCache(bytes(MT76X0_EEPROM_SIZE)))
 
 
 class _Transport:
@@ -101,7 +112,8 @@ def _tune(monkeypatch, scan: bool) -> tuple[list, MT76x02Calibration]:
     monkeypatch.setattr("time.sleep", lambda _s: None)
     ops: list = []
     cal = MT76x02Calibration()
-    set_channel_20mhz(_Transport(ops), _Mcu(ops), 1, MT76x02RxFreqCal(), cal=cal, scan=scan)
+    set_channel_20mhz(_Transport(ops), _Mcu(ops), 1, MT76x02RxFreqCal(), cal=cal, scan=scan,
+                      efuse_full=EFUSE_FULL)
     return ops, cal
 
 
@@ -111,9 +123,13 @@ def test_a_scan_tune_returns_after_the_vco_enable(monkeypatch):
     assert cal.low_gain == 0
 
 
-def test_a_non_scan_tune_ends_with_the_rxdcoc_calibration_and_reads_nothing_back(monkeypatch):
+def test_a_non_scan_tune_ends_with_the_rxdcoc_calibration_then_only_the_txpower_registers(monkeypatch):
     ops, cal = _tune(monkeypatch, scan=False)
-    assert ops[-1] == ("calibrate", MCU_CAL_RXDCOC, 1)
+    after_rxdcoc = ops[ops.index(("calibrate", MCU_CAL_RXDCOC, 1)) + 1:]
+    assert {op[1] for op in after_rxdcoc} == {
+        MT_TX_ALC_CFG_0, MT_TX_PWR_CFG_0, MT_TX_PWR_CFG_1, MT_TX_PWR_CFG_2, MT_TX_PWR_CFG_3,
+        MT_TX_PWR_CFG_4, MT_TX_PWR_CFG_7, MT_TX_PWR_CFG_8, MT_TX_PWR_CFG_9,
+    }
     assert cal.low_gain == -1
 
 
@@ -138,8 +154,7 @@ def test_phy_set_band_writes_rf_5_0_and_rf_6_0_as_two_rf_writes():
 
 def test_chan_rf_params_sends_one_rf_write_per_register():
     ops: list = []
-    phy_set_chan_rf_params(_Transport(ops), _Mcu(ops), 36, RF_A_BAND | RF_BW_20,
-                           efuse_full=SimpleNamespace(nic_conf_0=0))
+    phy_set_chan_rf_params(_Transport(ops), _Mcu(ops), 36, RF_A_BAND | RF_BW_20, efuse_full=EFUSE_FULL)
     writes = [op[2] for op in ops if op[0] == "random_write"]
     assert all(len(pairs) == 1 for pairs in writes)
     assert [pairs[0][0] for pairs in writes[:5]] == [MT_RF(0, r) for r in (37, 36, 35, 34, 33)]
@@ -170,7 +185,8 @@ def test_a_failed_full_calibration_still_restores_ibi9_and_tx_alc_and_sends_lc_a
 def test_a_tune_with_every_mcu_response_timing_out_runs_to_the_rxdcoc_calibration(monkeypatch):
     monkeypatch.setattr("time.sleep", lambda _s: None)
     mcu = _TimingOutMcu()
-    set_channel_20mhz(_Transport([]), mcu, 1, MT76x02RxFreqCal(), cal=MT76x02Calibration(), scan=False)
+    set_channel_20mhz(_Transport([]), mcu, 1, MT76x02RxFreqCal(), cal=MT76x02Calibration(), scan=False,
+                      efuse_full=EFUSE_FULL)
     assert mcu.sent[-1] == (CMD_CALIBRATION_OP, struct.pack("<II", MCU_CAL_RXDCOC, 1))
     rf_wr_regs = [struct.unpack("<II", p)[0] - MT_MCU_MEMMAP_RF for c, p in mcu.sent
                   if c == CMD_RANDOM_WRITE and len(p) == 8]

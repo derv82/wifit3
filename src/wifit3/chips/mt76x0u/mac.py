@@ -1,15 +1,4 @@
-"""MT76x0U MAC bring-up (M3a).
-
-Ports `mt76x0_init_mac_registers` + `mt76x02_wait_for_wpdma` +
-`mt76x02_wait_for_txrx_idle` from kernel v6.18.
-
-[SRC] mt76x0/init.c:110-134 (`mt76x0_init_mac_registers`)
-[SRC] mt76x02_dma.h:54-60 (`mt76x02_wait_for_wpdma`)
-[SRC] mt76x02.h:252-258 (`mt76x02_wait_for_txrx_idle`)
-
-These are the steps `mt76x0_init_hardware` runs in order between
-`mt76x0u_load_firmware` (M1) and `mt76x0_init_bbp` (M3b).
-"""
+"""MT76x0U MAC init and the mt76x02 MAC helpers: mt76x0/init.c, mt76x02_mac.c."""
 from __future__ import annotations
 
 import logging
@@ -136,12 +125,7 @@ def wait_for_wpdma(transport: MT76x0UTransport, timeout_us: int) -> bool:
 def wait_for_txrx_idle(
     transport: MT76x0UTransport, timeout_ms: int = 100,
 ) -> bool:
-    """`mt76x02_wait_for_txrx_idle` — poll MT_MAC_STATUS until TX and RX
-    bits are both clear.
-
-    [SRC] mt76x02.h:252-258. Kernel uses `__mt76_poll_msec` (per-10ms poll)
-    with timeout 100 ms.
-    """
+    """mt76x02_wait_for_txrx_idle [SRC] mt76x02.h:252-258."""
     mask = MT_MAC_STATUS_TX | MT_MAC_STATUS_RX
     deadline = time.monotonic() + timeout_ms / 1000
     while time.monotonic() < deadline:
@@ -159,20 +143,7 @@ def wait_for_txrx_idle(
 def init_mac_registers(
     transport: MT76x0UTransport, mcu: MCUChannel,
 ) -> None:
-    """Port of `mt76x0_init_mac_registers` (mt76x0/init.c:110-134).
-
-    Steps in kernel order:
-      1. RANDOM_WRITE(common_mac_reg_table) — 31 (reg, value) pairs via MCU.
-      2. RANDOM_WRITE(mt76x0_mac_reg_table) — 35 pairs via MCU.
-      3. mt76_clear(MT_MAC_SYS_CTRL, 0x3) — release CSR+BBP reset.
-      4. mt76_set(MT_EXT_CCA_CFG, 0xf000) — set ED_CCA_MASK to 0xF.
-      5. mt76_clear(MT_FCE_L2_STUFF, BIT(4)) — disable WR_MPDU_LEN_EN.
-      6. mt76_rmw(MT_WMM_CTRL, 0x3ff, 0x201) — WMM RG0/RG1 TXQMA rules.
-
-    The two table writes go through the MCU command channel — the wire
-    address is `MT_MCU_MEMMAP_WLAN + reg`. The 4 explicit writes go via
-    direct vendor xfers (transport.write32 / set_bits / clear_bits).
-    """
+    """mt76x0_init_mac_registers [SRC] mt76x0/init.c:110-134."""
     logger.debug("init_mac_registers: uploading common_mac_reg_table (%d pairs)",
                 len(COMMON_MAC_REG_TABLE))
     mcu.random_write(MT_MCU_MEMMAP_WLAN, COMMON_MAC_REG_TABLE)
@@ -181,16 +152,9 @@ def init_mac_registers(
                 len(MT76X0_MAC_REG_TABLE))
     mcu.random_write(MT_MCU_MEMMAP_WLAN, MT76X0_MAC_REG_TABLE)
 
-    # Step 3: release BBP and MAC reset (clear RESET_CSR | RESET_BBP).
-    # Kernel comment: "Release BBP and MAC reset MAC_SYS_CTRL[1:0] = 0x0".
     transport.clear_bits(MT_MAC_SYS_CTRL,
                          MT_MAC_SYS_CTRL_RESET_CSR | MT_MAC_SYS_CTRL_RESET_BBP)
-
-    # Step 4: set MT_EXT_CCA_CFG[15:12] = 0xF (ED_CCA_MASK).
-    # Kernel comment: "Set 0x141C[15:12]=0xF".
     transport.set_bits(MT_EXT_CCA_CFG, 0xf000)
-
-    # Step 5: disable MT_FCE_L2_STUFF_WR_MPDU_LEN_EN.
     transport.clear_bits(MT_FCE_L2_STUFF, MT_FCE_L2_STUFF_WR_MPDU_LEN_EN)
 
     transport.rmw32(MT_WMM_CTRL, 0x3ff, 0x201)
@@ -199,18 +163,10 @@ def init_mac_registers(
                 len(COMMON_MAC_REG_TABLE) + len(MT76X0_MAC_REG_TABLE))
 
 
-# ---------------------------------------------------------------------------
-# M3c: per-vif BSSID + MAC writes + key/WCID clearing.
-# ---------------------------------------------------------------------------
-
 def mac_set_bssid(
     transport: MT76x0UTransport, idx: int, addr: bytes,
 ) -> None:
-    """`mt76x02_mac_set_bssid` — write one of 8 per-vif BSSID slots.
-
-    [SRC] mt76x02_mac.c:1232-1238. The kernel masks `idx &= 7` so only 8
-    unique slots exist; the outer 16-iteration loop writes each slot twice.
-    """
+    """mt76x02_mac_set_bssid [SRC] mt76x02_mac.c:1232-1238."""
     if len(addr) < 6:
         raise MACInitError(f"mac_set_bssid: addr must be 6 bytes, got {len(addr)}")
     idx &= 7
@@ -245,11 +201,9 @@ def mac_setaddr(transport: MT76x0UTransport, mac: bytes) -> bytes:
     mac_lo = int.from_bytes(macaddr[:4], "little")
     mac_hi = int.from_bytes(macaddr[4:6], "little")
 
-    # MT_MAC_ADDR_DW0/DW1 — DW1 also carries U2ME_MASK = 0xff.
     transport.write32(MT_MAC_ADDR_DW0, mac_lo)
     transport.write32(MT_MAC_ADDR_DW1, mac_hi | MT_MAC_ADDR_DW1_U2ME_MASK)
 
-    # MT_MAC_BSSID_DW0/DW1 — DW1 also carries MBSS config.
     transport.write32(MT_MAC_BSSID_DW0, mac_lo)
     bssid_dw1 = (
         mac_hi
@@ -261,7 +215,6 @@ def mac_setaddr(transport: MT76x0UTransport, mac: bytes) -> bytes:
     transport.rmw32(MT_MAC_BSSID_DW1, MT_MAC_BSSID_DW1_MBEACON_N_MASK,
                     (7 << MT_MAC_BSSID_DW1_MBEACON_N_SHIFT) & MT_MAC_BSSID_DW1_MBEACON_N_MASK)
 
-    # Clear all 16 per-vif BSSID slots (kernel loops 16x; first 8 are unique).
     null_addr = b"\x00" * 6
     for i in range(16):
         mac_set_bssid(transport, i, null_addr)
@@ -269,21 +222,12 @@ def mac_setaddr(transport: MT76x0UTransport, mac: bytes) -> bytes:
 
 
 def clear_shared_keys(transport: MT76x0UTransport) -> None:
-    """Port of `for (i=0..16; for k=0..4) mt76x02_mac_shared_key_setup(NULL)`.
-
-    [SRC] mt76x02_mac.c:58-77 (`mt76x02_mac_shared_key_setup`) when called
-    with key=NULL: cipher=MT76X02_CIPHER_NONE=0, key_data=32 zero bytes.
-
-    Per (vif_idx, key_idx) iteration:
-      1. RMW MT_SKEY_MODE(vif_idx): clear the 4 cipher bits for this key.
-      2. Copy 32 zero bytes to MT_SKEY(vif_idx, key_idx).
-    """
+    """mt76x0/init.c:198-200: mt76x02_mac_shared_key_setup(NULL) (mt76x02_mac.c:58-78) for 16 vifs x 4 keys."""
     logger.debug("clear_shared_keys: 16 vifs × 4 keys = 64 entries")
     zero32 = b"\x00" * 32
     for vif_idx in range(16):
         skey_mode_reg = MT_SKEY_MODE(vif_idx)
         for key_idx in range(4):
-            # mt76_rr + mask-out cipher field for this key_idx + mt76_wr.
             shift = MT_SKEY_MODE_SHIFT(vif_idx, key_idx)
             val = transport.read32(skey_mode_reg)
             val &= ~(MT_SKEY_MODE_MASK << shift)
@@ -294,17 +238,9 @@ def clear_shared_keys(transport: MT76x0UTransport) -> None:
 
 
 def clear_wcids(transport: MT76x0UTransport) -> None:
-    """Port of `for (i=0..256) mt76x02_mac_wcid_setup(i, 0, NULL)`.
-
-    [SRC] mt76x02_mac.c:148-167 (`mt76x02_mac_wcid_setup`) when called with
-    vif_idx=0, mac=NULL:
-      - attr = (BSS_IDX=0, BSS_IDX_EXT=0) = 0.
-      - mt76_wr(MT_WCID_ATTR(idx), 0).
-      - If idx < 128: copy a zero mt76_wcid_addr (8 bytes) to MT_WCID_ADDR(idx).
-    """
+    """mt76x0/init.c:202-203: mt76x02_mac_wcid_setup(i, 0, NULL) (mt76x02_mac.c:148-166) for 256 wcids."""
     logger.debug("clear_wcids: 256 entries")
     for idx in range(256):
-        # attr = 0 (BSS_IDX=0, no BSS_IDX_EXT bit, etc.)
         attr = (
             ((0 & 7) << MT_WCID_ATTR_BSS_IDX_SHIFT)
             | (0 & MT_WCID_ATTR_BSS_IDX_EXT)

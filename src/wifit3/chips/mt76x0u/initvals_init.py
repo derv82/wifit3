@@ -1,16 +1,4 @@
-"""MT76x0U init-value tables — ported 1:1 from kernel `initvals_init.h`.
-
-[SRC] driver_sources/mt76-source-v6.18/mt76x0/initvals_init.h
-
-These are the two MAC register tables uploaded via the MCU
-`CMD_RANDOM_WRITE` command during `mt76x0_init_mac_registers`. Each entry
-is a (reg, value) pair; the wire address sent to the chip is
-`MT_MCU_MEMMAP_WLAN + reg`.
-
-Per [[feedback_milestone_sizing]] tables are hard-coded as Python lists
-(not JSON) — load-time visibility, no parse cost, easy to diff against
-the kernel header.
-"""
+"""MT76x0U MAC register tables: mt76x0/initvals_init.h:14-84."""
 from __future__ import annotations
 
 from .constants import (
@@ -109,8 +97,7 @@ COMMON_MAC_REG_TABLE: list[tuple[int, int]] = [
 ]
 
 # [SRC] initvals_init.h:48-84 — 35 entries.
-# Three literal-hex addresses (0xa44, 0x150C, 0x1238) match the kernel verbatim;
-# they're undocumented registers without symbolic names in mt76x02_regs.h.
+# 0xa44, 0x150C and 0x1238 have no name in mt76x02_regs.h.
 MT76X0_MAC_REG_TABLE: list[tuple[int, int]] = [
     (MT_IOCFG_6,             0xa0040080),
     (MT_PBF_SYS_CTRL,        0x00080c00),

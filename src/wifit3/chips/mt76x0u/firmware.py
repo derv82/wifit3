@@ -1,17 +1,4 @@
-"""MT76x0U firmware upload (M1).
-
-Ports `mt76x0u_load_firmware` + `mt76x02u_mcu_fw_send_data` from
-`driver_sources/mt76-source-v6.18/mt76x0/usb_mcu.c` and the surrounding
-`mt76x0_chip_onoff` + `mt76x02_wait_for_mac` helpers.
-
-See `MT76X0U.md` for the wire-confirmed 15-step sequence and the
-constants verification table.
-
-Per [[feedback_port_full_helper]] every `mt76_wr` in the kernel function
-is preserved here. Per [[feedback_port_init_then_start]] the "arm the
-radio" writes that live in `start` are NOT in this milestone — M1 ends
-at FW_READY ack.
-"""
+"""MT76x0U firmware upload: mt76x0/usb_mcu.c, mt76x02_usb_mcu.c, and the chip on/off of mt76x0/init.c."""
 from __future__ import annotations
 
 import logging
@@ -108,7 +95,7 @@ def mt76x0_get_firmware() -> bytes:
 
 
 class FirmwareUploader:
-    """Stateful M1 driver: parses the linux-firmware mt7610e.bin (or mt7610u.bin) and uploads it."""
+    """mt76x0u_load_firmware and the mt76x0_init_hardware steps around it."""
 
     def __init__(self, transport: MT76x0UTransport,
                  progress_cb: ProgressCb = None):
@@ -123,11 +110,7 @@ class FirmwareUploader:
 
     # ---- Sub-steps ------------------------------------------------------
     def _set_wlan_state(self, val: int, enable: bool) -> None:
-        """Port of `mt76x0_set_wlan_state`. [SRC] mt76x0/init.c:16-42.
-
-        Sets WLAN_EN | WLAN_CLK_EN if enable, clears WLAN_EN otherwise,
-        writes MT_WLAN_FUN_CTRL, then polls MT_CMB_CTRL XTAL_RDY|PLL_LD.
-        """
+        """mt76x0_set_wlan_state [SRC] mt76x0/init.c:16-42."""
         if enable:
             val |= MT_WLAN_FUN_CTRL_WLAN_EN | MT_WLAN_FUN_CTRL_WLAN_CLK_EN
         else:
@@ -143,13 +126,7 @@ class FirmwareUploader:
             logger.error("PLL and XTAL check failed")
 
     def chip_onoff(self, enable: bool, reset: bool, label: str = "") -> None:
-        """Full port of `mt76x0_chip_onoff(enable, reset)`.
-
-        [SRC] mt76x0/init.c:44-69. Branches on initial WLAN_EN state when
-        reset=True. With reset=False, just preserves val and (de)asserts WLAN_EN.
-
-        Per [[feedback_port_all_cases]] all branches are ported here.
-        """
+        """mt76x0_chip_onoff [SRC] mt76x0/init.c:44-69."""
         val = self.t.read32(MT_WLAN_FUN_CTRL)
         logger.debug("chip_onoff(enable=%s, reset=%s) %s: initial WLAN_FUN_CTRL=0x%08x  "
                     "(WLAN_EN=%d, WLAN_CLK_EN=%d)",
@@ -175,10 +152,7 @@ class FirmwareUploader:
         self._set_wlan_state(val, enable=enable)
 
     def wait_for_mac(self) -> int:
-        """`mt76x02_wait_for_mac` — poll MAC_CSR0 until non-zero/non-~0.
-
-        [SRC] mt76x02_mac.h:149-168.
-        """
+        """mt76x02_wait_for_mac [SRC] mt76x02_mac.h:149-168."""
         for _ in range(WAIT_FOR_MAC_MAX_ITERS):
             val = self.t.read32(MT_MAC_CSR0)
             if val not in (0, 0xFFFFFFFF):
@@ -361,39 +335,23 @@ class FirmwareUploader:
         self._report(1.00, f"FW_READY ack after {polls} poll(s)")
         return {"skipped": False, "polls": polls, "header": header}
 
-    # ------------------------------------------------------------------
-    # Post-FW init (steps run by mt76x0u_init_hardware AFTER mcu_init).
-    # These are M2 prerequisites — without them the MCU response path is
-    # not armed and MCU bulk-IN reads on EP 0x85 time out.
-    # ------------------------------------------------------------------
     def init_usb_dma(self) -> None:
-        """`mt76x0_init_usb_dma` — [SRC] mt76x0/usb.c:46-71. [WIRE] f401-411.
-
-        1. read DMA_CFG, set RX_BULK_EN|TX_BULK_EN, clear RX_BULK_AGG_EN, write.
-        2. read MT_MCU_COM_REG0 (MCU-ready warning only — kernel doesn't fail).
-        3. RX_DROP_OR_PAD set then clear (toggle).
-        """
+        """mt76x0_init_usb_dma [SRC] mt76x0/usb.c:46-71."""
         val = self.t.read32(MT_USB_DMA_CFG)
         val |= MT_USB_DMA_CFG_RX_BULK_EN | MT_USB_DMA_CFG_TX_BULK_EN
         val &= ~MT_USB_DMA_CFG_RX_BULK_AGG_EN
         self.t.write32(MT_USB_DMA_CFG, val)
 
-        mcu_status = self.t.read32(MT_MCU_COM_REG0)
-        if not (mcu_status & MT_MCU_COM_REG0_FW_READY):
-            logger.warning("init_usb_dma: MT_MCU_COM_REG0 FW_READY bit cleared "
-                           "(0x%08x) — kernel only warns; continuing", mcu_status)
+        val = self.t.read32(MT_MCU_COM_REG0)
+        if val & 1:
+            logger.debug("MCU not ready")
 
         val = self.t.read32(MT_USB_DMA_CFG)
         self.t.write32(MT_USB_DMA_CFG, val | MT_USB_DMA_CFG_RX_DROP_OR_PAD)
         self.t.write32(MT_USB_DMA_CFG, val & ~MT_USB_DMA_CFG_RX_DROP_OR_PAD)
 
     def reset_csr_bbp(self) -> None:
-        """`mt76x0_reset_csr_bbp` — [SRC] mt76x0/init.c:72-81. [WIRE] f417-421.
-
-        Writes MAC_SYS_CTRL = RESET_CSR | RESET_BBP, sleeps 200 ms, then
-        clears those bits via RMW. This is the MAC reset cycle that arms
-        the MCU response DMA — MCU bulk-IN reads stall until this runs.
-        """
+        """mt76x0_reset_csr_bbp [SRC] mt76x0/init.c:72-81."""
         from .constants import (
             MT_MAC_SYS_CTRL_RESET_BBP,
             MT_MAC_SYS_CTRL_RESET_CSR,
