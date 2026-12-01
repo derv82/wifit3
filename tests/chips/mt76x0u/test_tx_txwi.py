@@ -1,9 +1,11 @@
 """mt76x0u build_inject_packet against mt76x02u_tx_prepare_skb (mt76x02_usb_core.c:64-117)."""
 import struct
+from types import SimpleNamespace
 
 import pytest
 
 from wifit3.chips.mt76x0u import tx
+from wifit3.chips.mt76x0u.constants import MT_EP_OUT_AC_BE, MT_EP_OUT_AC_VI, MT_EP_OUT_AC_VO
 
 
 @pytest.mark.parametrize("fc,hdrlen,padded", [
@@ -27,3 +29,17 @@ def test_len_ctl_is_the_unpadded_frame_length():
     packet = tx.build_inject_packet(frame)
     assert struct.unpack_from("<H", packet, 4 + 6)[0] == len(frame)
     assert struct.unpack_from("<I", packet, 0)[0] & 0xFFFF == 20 + len(frame) + 2
+
+
+def test_inject_sends_on_the_out_ep_ieee80211_select_queue_80211_picks():
+    # wme.c:132-144, usb.c:935: non-data on AC_VO, non-QoS (incl. null) data on AC_BE, QoS data by TID.
+    sent = []
+    transport = SimpleNamespace(out_ep=[0x08, 0x04, 0x05, 0x06, 0x07, 0x09],
+                                bulk_out=lambda ep, _pkt, timeout_ms: sent.append(ep))
+    deauth = bytes([0xC0, 0x00]) + bytes(24)
+    null_data = bytes([0x48, 0x01]) + bytes(22)
+    qos_data_tid5 = bytes([0x88, 0x01]) + bytes(22) + bytes([0x05, 0x00])
+    for frame in (deauth, null_data, qos_data_tid5):
+        tx.inject_80211_frame(transport, frame)
+    assert sent == [transport.out_ep[MT_EP_OUT_AC_VO], transport.out_ep[MT_EP_OUT_AC_BE],
+                    transport.out_ep[MT_EP_OUT_AC_VI]]

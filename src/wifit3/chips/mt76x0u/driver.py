@@ -138,6 +138,7 @@ class MT76x0UDriver(Driver):
         # Incrementing 802.11 seq software-stamped per inject via _stamp_tx_seq (build_txwi sets
         # no NSEQ, so the chip transmits the MPDU's seq_ctrl as-is). The base owns the ACK tally.
         self._tx_seqno: int = 0
+        self._tx_lock: asyncio.Lock = asyncio.Lock()   # one bulk-OUT at a time, FIFO: mt76_tx's tx_pending (tx.c:370)
 
     # ---- Hooks --------------------------------------------------------
     def register_rx_callback(self, cb: Callable[[dict], None]) -> None:
@@ -597,7 +598,15 @@ class MT76x0UDriver(Driver):
             await asyncio.wait({self._mac_work_task})
             self._mac_work_task = None
         loop = asyncio.get_running_loop()
-        await loop.run_in_executor(None, self._set_channel_sync, channel, scan)
+        async with self._tx_lock:   # tx_worker off, tx_pending drained until the tune ends [SRC] mac80211.c:1037-1041, :1061
+            tune = loop.run_in_executor(None, self._set_channel_sync, channel, scan)
+            try:
+                await asyncio.wait({tune})
+            except asyncio.CancelledError:
+                await asyncio.wait({tune})   # the tune thread runs on; TX waits for it
+                tune.exception()   # retrieved: a failed tune after cancel is dropped
+                raise
+        tune.result()
 
     async def _periodic_mac_work(self) -> None:
         """mt76x02_mac_work every MT_MAC_WORK_INTERVAL, under mt76.mutex. [SRC] mt76x02_mac.c:1184-1211"""
@@ -961,23 +970,26 @@ class MT76x0UDriver(Driver):
         await loop.run_in_executor(None, self._set_ack_admit, False)
 
     async def _inject_frame(self, frame_bytes: bytes) -> None:
-        """Build the mt76x02 DMA-info + TXWI for ``frame_bytes`` and bulk-OUT it once over
-        EP 0x07 (AC_VO). A unicast addr1 requests ACK, so the chip's own HW retry (limit set
-        globally in TX_RTY_CFG at connect) retransmits it un-ACKed. The sequence number
-        is already stamped by ``_stamp_tx_seq`` (the base calls it before this)."""
+        """Bulk-OUT ``frame_bytes`` once; a unicast addr1 requests ACK (HW retry limit in MT_TX_RETRY_CFG)."""
         from .tx import TXWI_RATE_CCK_1MBPS, TXWI_RATE_OFDM_6MBPS, TXError, inject_80211_frame
-        if self.current_channel is not None and self.current_channel <= 14:
-            rate = TXWI_RATE_CCK_1MBPS
-        else:
-            rate = TXWI_RATE_OFDM_6MBPS
         loop = asyncio.get_running_loop()
-        try:
-            # Offload the blocking build+bulk-OUT so a sync write can't stall the event loop.
-            # No _hw_lock here: the bulk-OUT endpoint, not the control-register batches it guards.
-            n = await loop.run_in_executor(
+        async with self._tx_lock:   # mt76_tx queues on tx_pending; one tx_worker sends in order [SRC] tx.c:344, usb.c:853
+            if self.current_channel is not None and self.current_channel <= 14:
+                rate = TXWI_RATE_CCK_1MBPS
+            else:
+                rate = TXWI_RATE_OFDM_6MBPS
+            send = loop.run_in_executor(
                 None, lambda: inject_80211_frame(self.transport, frame_bytes,
                                                  request_ack=not frame_bytes[4] & 0x01,
                                                  wcid=0xFF, rate=rate))
+            try:
+                await asyncio.wait({send})
+            except asyncio.CancelledError:
+                await asyncio.wait({send})   # no release under a live URB [SRC] usb.c:994
+                send.exception()   # retrieved: a failed write after cancel is dropped
+                raise
+        try:
+            n = send.result()
         except TXError as e:
             logger.error("MT7610U: inject_frame failed: %s", e)
             return
@@ -1017,6 +1029,8 @@ class MT76x0UDriver(Driver):
             self._cal_task.cancel()
             await asyncio.wait({self._cal_task})
             self._cal_task = None
+        async with self._tx_lock:   # mt76u_stop_tx [SRC] mt76x0/usb.c:87, usb.c:994
+            pass
         if self._rx_drainer is not None:
             try:
                 await self._rx_drainer.stop()

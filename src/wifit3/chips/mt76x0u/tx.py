@@ -1,13 +1,4 @@
-"""MT76x0U TX path — builds the bulk-OUT packet for an 802.11 frame.
-
-**Endpoint choice**: mac80211-driven mt76 USB sends MGMT through AC_VO
-(EP 0x07), not HCCA (EP 0x09). HCCA is the kernel's reserved endpoint for
-beacon broadcast and power-save delivery — no normal MAC TX queue is
-bound to it for user-driven inject, so bulk-OUT to EP 0x09 just sits in
-the USB stack until WinUSB times out. mt76x2u (sibling driver, proven on
-hw) uses AC_VO + QSEL=EDCA; we match that. The kernel's
-`mt76x02u_tx_prepare_skb` only sets QSEL=MGMT when the ep == HCCA, which
-in practice happens only for chip-internal beacon TX, not host inject.
+"""MT76x0U TX path: the bulk-OUT packet for an 802.11 frame, on the endpoint select_out_ep picks.
 
 [SRC] mt76x02_mac.h:135-147     (struct mt76x02_txwi)
 [SRC] mt76x02_mac.c:335-437     (mt76x02_mac_write_txwi)
@@ -23,7 +14,7 @@ Bulk-OUT packet layout (on the wire):
                     including the 4-byte DMA hdr itself.
                   - bit  19:    INFO_80211 (1 = 802.11 frame, not Ethernet)
                   - bit  24:    INFO_WIV  (1 = wcid invalid / no HW key)
-                  - bits 25-26: QSEL (EDCA=2 for AC_VO route)
+                  - bits 25-26: QSEL (EDCA=2)
                   - bits 27-29: DPORT (WLAN_PORT=0)
   4       20    mt76x02_txwi:
                   - flags    (le16) -- AMPDU / MMPS / TS flags
@@ -53,6 +44,9 @@ import usb.core
 from wifit3.errors import is_device_gone
 
 from .constants import (
+    MT_EP_OUT_AC_BE,
+    MT_EP_OUT_AC_BK,
+    MT_EP_OUT_AC_VI,
     MT_EP_OUT_AC_VO,
     MT_QSEL_EDCA,
     MT_TXD_INFO_80211,
@@ -179,6 +173,26 @@ def build_inject_packet(
     return dma_info + payload + b"\x00" * (pad_to_align + zero_tail)
 
 
+# ieee802_1d_to_ac (mac80211 wme.c:23), then mt76_ac_to_hwq (tx.c:780) + 1 (usb.c:935)
+_IEEE802_1D_TO_OUT_EP = [
+    MT_EP_OUT_AC_BE, MT_EP_OUT_AC_BK, MT_EP_OUT_AC_BK, MT_EP_OUT_AC_BE,
+    MT_EP_OUT_AC_VI, MT_EP_OUT_AC_VI, MT_EP_OUT_AC_VO, MT_EP_OUT_AC_VO,
+]
+
+
+def select_out_ep(frame: bytes) -> int:
+    """out_ep index for an injected frame: ieee80211_select_queue_80211 (mac80211 wme.c:117)."""
+    fc0, fc1 = frame[0], frame[1]
+    if (fc0 & 0x0C) != 0x08:        # !ieee80211_is_data
+        priority = 7
+    elif not fc0 & 0x80:            # !ieee80211_is_data_qos
+        priority = 0
+    else:
+        qos_ctl = 30 if (fc1 & 0x03) == 0x03 else 24   # ieee80211_get_qos_ctl
+        priority = frame[qos_ctl] & 0x07               # IEEE80211_QOS_CTL_TAG1D_MASK
+    return _IEEE802_1D_TO_OUT_EP[priority]
+
+
 def inject_80211_frame(
     transport: MT76x0UTransport,
     frame: bytes,
@@ -188,16 +202,17 @@ def inject_80211_frame(
     rate: int = TXWI_RATE_OFDM_6MBPS,
     timeout_ms: int = 1000,
 ) -> int:
-    """Send `frame` on out_ep[MT_EP_OUT_AC_VO]; returns the packet length, TXError on USB failure."""
+    """Send `frame` on the endpoint select_out_ep picks; returns the packet length, TXError on USB failure."""
     pkt = build_inject_packet(frame, request_ack=request_ack, wcid=wcid, rate=rate)
+    ep = transport.out_ep[select_out_ep(frame)]
     logger.trace("inject_80211_frame: %d-byte 802.11 frame -> %d-byte bulk-OUT",
                  len(frame), len(pkt))
     try:
-        transport.bulk_out(transport.out_ep[MT_EP_OUT_AC_VO], pkt, timeout_ms=timeout_ms)
+        transport.bulk_out(ep, pkt, timeout_ms=timeout_ms)
     except Exception as e:
         if isinstance(e, usb.core.USBError) and is_device_gone(e):
             raise
-        raise TXError(f"bulk-OUT to EP 0x{transport.out_ep[MT_EP_OUT_AC_VO]:02x} failed: {e}") from e
+        raise TXError(f"bulk-OUT to EP 0x{ep:02x} failed: {e}") from e
     return len(pkt)
 
 

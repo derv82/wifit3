@@ -26,7 +26,6 @@ import mt76usb_pcap_replay as rp
 from wifit3.chips.mt76x0u import SUPPORTED_IDS
 from wifit3.chips.mt76x0u import rx as mt_rx
 from wifit3.chips.mt76x0u import tx as mt_tx
-from wifit3.chips.mt76x0u.constants import MT_EP_OUT_AC_VO
 from wifit3.chips.mt76x0u.driver import FW_FILE_FALLBACK, FW_FILE_PRIMARY, MT76x0UDriver
 from wifit3.errors import BringUpError
 
@@ -109,7 +108,7 @@ def check_tx(data: dict) -> str:
         if ep == rp.EP_MCU_OUT:
             seen_fw = True       # MCU/FW traffic precedes any inject
             continue
-        if not (seen_fw and ep in (0x07, 0x04)):
+        if not (seen_fw and ep in _CAPTURED_OUT_EP):
             continue
         if len(wire) < _DMA_INFO_LEN + _TXWI_LEN + 2:
             continue
@@ -127,7 +126,7 @@ def check_tx(data: dict) -> str:
         return "skip"
 
     # STRICT: rebuild every wire TX frame via the driver's real build_inject_packet +
-    # the out_ep[MT_EP_OUT_AC_VO] inject_80211_frame always uses; assert bytes AND endpoint.
+    # the endpoint tx.select_out_ep picks; assert bytes AND endpoint.
     # No frame type and no byte (incl. the TXWI rate field) is excused.
     exact = byte_div = ep_div = 0
     by_kind = Counter()
@@ -138,11 +137,12 @@ def check_tx(data: dict) -> str:
         built = bytes(mt_tx.build_inject_packet(frame, request_ack=ack, wcid=0xFF,
                                                 rate=mt_tx.TXWI_RATE_CCK_1MBPS))
         wire = bytes(wire)
-        if ep != _CAPTURED_OUT_EP[MT_EP_OUT_AC_VO]:
+        built_ep = _CAPTURED_OUT_EP[mt_tx.select_out_ep(frame)]
+        if ep != built_ep:
             ep_div += 1
             if first_ep is None:
                 first_ep = (f"fc0=0x{frame[0]:02x} wire ep=0x{ep:02x}, wifit3 "
-                            f"inject_80211_frame would send on EP 0x{_CAPTURED_OUT_EP[MT_EP_OUT_AC_VO]:02x}")
+                            f"inject_80211_frame would send on EP 0x{built_ep:02x}")
             continue
         if built == wire:
             exact += 1
