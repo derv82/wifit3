@@ -29,7 +29,7 @@ from __future__ import annotations
 
 import logging
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Optional
 
 from .constants import (
@@ -41,7 +41,9 @@ from .constants import (
     MT_EE_5G_TARGET_POWER,
     MT_EE_FREQ_OFFSET,
     MT_EE_LNA_GAIN,
+    MT_EE_RSSI_OFFSET_2G_0,
     MT_EE_RSSI_OFFSET_2G_1,
+    MT_EE_RSSI_OFFSET_5G_0,
     MT_EE_RSSI_OFFSET_5G_1,
     MT_EE_MAC_ADDR,
     MT_EE_NIC_CONF_0,
@@ -292,20 +294,7 @@ def decode_freq_offset(cache: EEPROMCache) -> int:
 
 
 def lna_gain_for_channel(cache: EEPROMCache, channel: int) -> int:
-    """Per-channel RX LNA gain (signed dB) — the value the AGC gain register is
-    corrected by (`AGC,8 gain -= lna_gain*2`) for sensitivity on this channel.
-
-    Ports `mt76x02_get_rx_gain` (LNA extraction) + `mt76x02_get_lna_gain` (band /
-    5 GHz-subband select) [SRC] mt76x02_eeprom.c:102-147, as driven per-tune by
-    `mt76x0_read_rx_gain` [SRC] mt76x0/eeprom.c:110. Only the LNA-gain half is
-    ported; the `rssi_offset[]` half is RSSI-display-only and unused here.
-
-    Subband map by channel number (`chan->hw_value`): 2.4 GHz → lna_2g; 5 GHz
-    ch≤64 → lna_5g[0], ch≤128 → lna_5g[1], else → lna_5g[2]. An invalid 5 GHz
-    subband entry (`mt76x02_field_valid` = ``!= 0 and != 0xff``) falls back to
-    lna_5g[0]; a 0xff selection yields 0. The result is sign-extended because the
-    kernel stores it in an ``s8`` (`mt76x02_rx_freq_cal.lna_gain`).
-    """
+    """`mt76x02_get_rx_gain` LNA half + `mt76x02_get_lna_gain` (mt76x02_eeprom.c:102-147), as s8."""
     lna_word = cache.get_u16(MT_EE_LNA_GAIN)
     lna_2g = lna_word & 0xFF
     lna_5g = [
@@ -329,6 +318,31 @@ def lna_gain_for_channel(cache: EEPROMCache, channel: int) -> int:
         lna = lna_5g[2]
 
     return 0 if lna == 0xFF else _sign_extend(lna, 8)
+
+
+@dataclass
+class MT76x02RxFreqCal:
+    """`struct mt76x02_rx_freq_cal` (mt76x02.h:28-35), the fields RX reads."""
+    rssi_offset: list[int] = field(default_factory=lambda: [0, 0])
+    lna_gain: int = 0
+
+
+def mt76x0_read_rx_gain(cache: EEPROMCache, channel: int, caldata: MT76x02RxFreqCal) -> None:
+    """[SRC] mt76x0/eeprom.c:110-128."""
+    caldata.lna_gain = lna_gain_for_channel(cache, channel)
+
+    # mt76x02_eeprom.c:123-126
+    if channel <= 14:
+        rssi_offset = cache.get_u16(MT_EE_RSSI_OFFSET_2G_0)
+    else:
+        rssi_offset = cache.get_u16(MT_EE_RSSI_OFFSET_5G_0)
+
+    for i in range(len(caldata.rssi_offset)):
+        val = s8(rssi_offset >> (8 * i))
+        if val < -10 or val > 10:
+            val = 0
+
+        caldata.rssi_offset[i] = val
 
 
 def s8(val: int) -> int:

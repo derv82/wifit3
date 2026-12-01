@@ -36,11 +36,12 @@ from __future__ import annotations
 import asyncio
 import logging
 import struct
-from typing import Callable, Iterator, NamedTuple, Optional
+from typing import Callable, NamedTuple, Optional
 
 import usb.core
 
 from .constants import EP_IN_PKT_RX
+from .eeprom import MT76x02RxFreqCal
 from ..rx_reader import RxReaderThread
 
 logger = logging.getLogger(__name__)
@@ -80,7 +81,7 @@ HEADER_SIZE                = MT_DMA_HDR_LEN + MT_RX_RXWI_LEN   # 36 bytes
 class RxFrame(NamedTuple):
     """A decoded mt76x0u bulk-IN packet, ready for the parser."""
     frame: bytes        # raw 802.11 bytes (length == mpdu_len)
-    rssi_dbm: int       # raw rxwi.rssi[0] interpreted as signed int8
+    rssi_dbm: int       # mt76_rx_signal of chain 0
     mpdu_len: int
     rxinfo: int         # MT_RXINFO_* bitmap
     wcid: int           # MT_RXWI_CTL_WCID field
@@ -90,7 +91,38 @@ class RxDecodeError(Exception):
     """Raised when a bulk-IN chunk can't be decoded into a frame."""
 
 
-def decode_rx_packet(data: bytes) -> Optional[RxFrame]:
+def mt76x02_mac_get_rssi(cal: MT76x02RxFreqCal, rssi: int, chain: int) -> int:
+    """[SRC] mt76x02_mac.c:761, in s8 arithmetic."""
+    rssi += cal.rssi_offset[chain]
+    rssi -= cal.lna_gain
+    return (rssi + 128) % 256 - 128
+
+
+def mt76_rx_signal(chain_mask: int, chain_signal: list[int]) -> int:
+    """[SRC] mac80211.c:1208."""
+    signal = -128
+    chains = chain_mask
+    i = 0
+    while chains:
+        cur = chain_signal[i]
+        if (chains & 1) and cur <= 0:
+            if cur > signal:
+                cur, signal = signal, cur
+
+            diff = signal - cur
+            if diff == 0:
+                signal += 3
+            elif diff <= 2:
+                signal += 2
+            elif diff <= 6:
+                signal += 1
+        chains >>= 1
+        i += 1
+
+    return signal
+
+
+def decode_rx_packet(data: bytes, cal: MT76x02RxFreqCal) -> Optional[RxFrame]:
     """Decode a single bulk-IN packet from EP 0x84.
 
     Returns None for packets we can't / shouldn't parse:
@@ -126,9 +158,7 @@ def decode_rx_packet(data: bytes) -> Optional[RxFrame]:
 
     frame_start = HEADER_SIZE
 
-    # rssi[0] within rxwi is at byte offset 12 (after rxinfo 4 + ctl 4 +
-    # tid_sn 2 + rate 2). Global offset = MT_DMA_HDR_LEN + 12 = 16.
-    # Kernel treats raw value as s8.
+    # rxwi.rssi[0] (s8) at rxwi offset 12.
     rssi_raw = struct.unpack_from("<b", data, MT_DMA_HDR_LEN + 12)[0]
 
     # Everything after the RXWI prefix: [802.11 hdr][L2 pad?][body][FCS?].
@@ -152,9 +182,12 @@ def decode_rx_packet(data: bytes) -> Optional[RxFrame]:
     # Trim to MPDU_LEN; excludes the trailing FCS (and any AMPDU tail padding).
     frame = body[:mpdu_len]
 
+    # mt76x02_mac.c:856-858; chainmask 0x101 (mt76x02_util.c:196): nstreams 1, chain 0 only.
+    signal = mt76x02_mac_get_rssi(cal, rssi_raw, 0)
+
     return RxFrame(
         frame=frame,
-        rssi_dbm=rssi_raw,
+        rssi_dbm=mt76_rx_signal(1 << 0, [signal]),   # mt76_rx_convert, mac80211.c:1272
         mpdu_len=len(frame),    # post-pad-strip + FCS-strip
         rxinfo=rxinfo,
         wcid=wcid,
@@ -255,15 +288,6 @@ def decode_rx_inventory(data: bytes) -> Optional[dict]:
     }
 
 
-def iter_rx_frames(chunks: Iterator[bytes]) -> Iterator[RxFrame]:
-    """Convenience: filter `decode_rx_packet` over an iterable of bulk-IN
-    chunks, dropping the Nones."""
-    for chunk in chunks:
-        rx = decode_rx_packet(chunk)
-        if rx is not None:
-            yield rx
-
-
 # ---------------------------------------------------------------------------
 # Async RX drainer — background asyncio task that pulls bulk-IN chunks off
 # EP 0x84, decodes each, and pushes the parsed dict to a callback. Required
@@ -278,11 +302,13 @@ class RxDrainer:
     (which is what WlanInterface._on_frame_parsed expects).
     """
 
-    def __init__(self, transport, frame_callback: Optional[Callable] = None,
+    def __init__(self, transport, cal: MT76x02RxFreqCal,
+                 frame_callback: Optional[Callable] = None,
                  raw_callback: Optional[Callable] = None,
                  max_urb_bytes: int = 2048,
                  on_fatal: Optional[Callable] = None):
         self.transport = transport
+        self.cal = cal
         self.frame_callback = frame_callback
         self.raw_callback = raw_callback
         self.max_urb_bytes = max_urb_bytes
@@ -337,7 +363,7 @@ class RxDrainer:
                 self.raw_callback(bytes(buf))
             except Exception as e:
                 logger.debug("RxDrainer raw_callback error: %s", e)
-        rx = decode_rx_packet(bytes(buf))
+        rx = decode_rx_packet(bytes(buf), self.cal)
         if rx is None:
             self.decode_failures += 1
             return

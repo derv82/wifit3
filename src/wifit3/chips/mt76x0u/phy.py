@@ -51,8 +51,10 @@ from .constants import (
 from .eeprom import (
     EEPROMCache,
     MT76x02RatePower,
+    MT76x02RxFreqCal,
     mt76x0_get_power_info,
     mt76x0_get_tx_power_per_rate,
+    mt76x0_read_rx_gain,
     s8,
 )
 from .initvals_bbp import BBP_INIT_TAB, DCOC_TAB, filter_bbp_switch_tab
@@ -928,7 +930,7 @@ def mt76x0_phy_set_txpower(
 
 def set_channel_20mhz(
     transport: MT76x0UTransport, mcu: MCUChannel, channel: int,
-    efuse_full=None, is_mt7630: bool = False,
+    cal_rx: MT76x02RxFreqCal, efuse_full=None, is_mt7630: bool = False,
 ) -> dict:
     """Port of `mt76x0_phy_set_channel` for 20 MHz monitor RX.
 
@@ -1002,18 +1004,13 @@ def set_channel_20mhz(
     else:
         transport.clear_bits(MT_BBP_CORE(1), 0x20)
 
-    # Step 11: mt76x0_read_rx_gain — read this channel's RX LNA gain from EEPROM
-    # so the AGC,8 gain is corrected per-band/subband (the kernel's per-tune RX
-    # sensitivity cal). [SRC] mt76x0/phy.c:1002. With no cache (caller passed no
-    # efuse_full) lna_gain stays 0 — the pre-fix behaviour.
-    from .eeprom import lna_gain_for_channel
-    lna_gain = 0
+    # Step 11: mt76x0_read_rx_gain. [SRC] mt76x0/phy.c:1002
     if efuse_full is not None:
-        lna_gain = lna_gain_for_channel(efuse_full.cache, channel)
+        mt76x0_read_rx_gain(efuse_full.cache, channel, cal_rx)
 
     # Step 12: mt76x0_phy_set_chan_bbp_params — per-channel BBP tweaks, incl.
     # AGC,8 gain -= lna_gain*2. [SRC] mt76x0/phy.c:400-418.
-    phy_set_chan_bbp_params(transport, rf_bw_band, lna_gain=lna_gain)
+    phy_set_chan_bbp_params(transport, rf_bw_band, lna_gain=cal_rx.lna_gain)
 
     # Step 13: enable VCO. [SRC] mt76x0/phy.c:1006.
     rf_set(mcu, MT_RF(0, 4), 0x80)

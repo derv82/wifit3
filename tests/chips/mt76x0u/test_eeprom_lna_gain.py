@@ -8,10 +8,17 @@ sign-extension (the kernel stores the result in `mt76x02_rx_freq_cal.lna_gain`).
 from wifit3.chips.mt76x0u.constants import (
     MT76X0_EEPROM_SIZE,
     MT_EE_LNA_GAIN,
+    MT_EE_RSSI_OFFSET_2G_0,
     MT_EE_RSSI_OFFSET_2G_1,
+    MT_EE_RSSI_OFFSET_5G_0,
     MT_EE_RSSI_OFFSET_5G_1,
 )
-from wifit3.chips.mt76x0u.eeprom import EEPROMCache, lna_gain_for_channel
+from wifit3.chips.mt76x0u.eeprom import (
+    EEPROMCache,
+    MT76x02RxFreqCal,
+    lna_gain_for_channel,
+    mt76x0_read_rx_gain,
+)
 
 
 def _cache(*, lna_2g=0, lna_5g0=0, lna_5g1=0, lna_5g2=0) -> EEPROMCache:
@@ -51,3 +58,16 @@ def test_high_bit_byte_sign_extends():
     # cal.rx.lna_gain is s8; a high-bit byte is a (rare but genuine) negative gain.
     assert lna_gain_for_channel(_cache(lna_2g=0xFE), 6) == -2
     assert lna_gain_for_channel(_cache(lna_2g=0x80), 6) == -128
+
+
+def test_read_rx_gain_rssi_offset_outside_10_is_0():
+    data = bytearray(MT76X0_EEPROM_SIZE)
+    data[MT_EE_LNA_GAIN] = 4
+    data[MT_EE_RSSI_OFFSET_2G_0:MT_EE_RSSI_OFFSET_2G_0 + 2] = bytes([0x05, 0x0B])
+    data[MT_EE_RSSI_OFFSET_5G_0:MT_EE_RSSI_OFFSET_5G_0 + 2] = bytes([0xFB, 0x0A])
+    cache = EEPROMCache(bytes(data))
+    cal = MT76x02RxFreqCal()
+    mt76x0_read_rx_gain(cache, 6, cal)
+    assert (cal.rssi_offset, cal.lna_gain) == ([5, 0], 4)
+    mt76x0_read_rx_gain(cache, 36, cal)
+    assert (cal.rssi_offset, cal.lna_gain) == ([-5, 10], 0)

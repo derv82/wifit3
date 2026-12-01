@@ -39,7 +39,7 @@ from .constants import (
     MT_RX_FILTR_CFG_ACK,
     MT_RX_FILTR_CFG_PROMISC,
 )
-from .eeprom import EEPROMError, EFUSEFullInfo, read_efuse_full
+from .eeprom import EEPROMError, EFUSEFullInfo, MT76x02RxFreqCal, read_efuse_full
 from .firmware import FirmwareError, FirmwareUploader
 from .mac import (
     MACInitError,
@@ -116,6 +116,7 @@ class MT76x0UDriver(Driver):
         self.efuse_full: Optional[EFUSEFullInfo] = None
         self.bbp_version: Optional[int] = None
         self.rxfilter: int = 0   # dev->mt76.rxfilter
+        self.cal_rx = MT76x02RxFreqCal()   # dev->cal.rx
         # M4a.1 result from set_channel().
         self.current_channel: Optional[int] = None
         self.last_set_channel_state: Optional[dict] = None
@@ -190,7 +191,7 @@ class MT76x0UDriver(Driver):
                 await self._rx_drainer.stop()
             from .rx import RxDrainer
             self._rx_drainer = RxDrainer(
-                self.transport, frame_callback=self._on_decoded_rx,
+                self.transport, self.cal_rx, frame_callback=self._on_decoded_rx,
                 raw_callback=self._on_raw_rx,
                 on_fatal=lambda e: self._on_lost and self._on_lost(e),
             )
@@ -570,7 +571,7 @@ class MT76x0UDriver(Driver):
                 # against driver_captures/captures_mt76x0u/capture-2.pcap.
                 for _invocation in (1, 2):
                     self.last_set_channel_state = set_channel_20mhz(
-                        self.transport, self.mcu, channel,
+                        self.transport, self.mcu, channel, self.cal_rx,
                         efuse_full=self.efuse_full, is_mt7630=self.is_mt7630,
                     )
             except (PHYInitError, MCUError, usb.core.USBError) as e:
@@ -731,7 +732,7 @@ class MT76x0UDriver(Driver):
                 if not chunk:
                     continue
                 ch_bytes += len(chunk)
-                rx = decode_rx_packet(bytes(chunk))
+                rx = decode_rx_packet(bytes(chunk), self.cal_rx)
                 if rx is None:
                     continue
                 if ch_rssi_max is None or rx.rssi_dbm > ch_rssi_max:
@@ -831,7 +832,7 @@ class MT76x0UDriver(Driver):
             counters["bytes"] += len(chunk)
             counters["xfers"] += 1
 
-            rx = decode_rx_packet(bytes(chunk))
+            rx = decode_rx_packet(bytes(chunk), self.cal_rx)
             if rx is None:
                 counters["decode_failures"] += 1
                 continue
