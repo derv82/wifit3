@@ -35,9 +35,8 @@ the verification detail, frame ranges, and hashes; this file is the licensing su
 | `WIFI_RAM_CODE_MT7925_1_1.bin` | MT7925AU | `linux-firmware` `mediatek/mt7925/WIFI_RAM_CODE_MT7925_1_1.bin` | MediaTek redistributable (`LICENCE.mediatek`) | ✅ FW download byte-exact in `verify_pcap` (1246968 B, sha256 `f156ca10…`) |
 | `mt7662.bin` | MT7612U (MT76x2U) | `linux-firmware` `mediatek/mt7662.bin` | Ralink/MediaTek redistributable (`LICENCE.ralink_a_mediatek_company_firmware`) | ✅ shipped unmodified (file SHA-256 `f7e52492…`); ILM + DLM == the pcap bulk payload |
 | `mt7662_rom_patch.bin` | MT7612U (MT76x2U) | `linux-firmware` `mediatek/mt7662_rom_patch.bin` | Ralink/MediaTek redistributable (`LICENCE.ralink_a_mediatek_company_firmware`) | ✅ shipped unmodified (file SHA-256 `6f0e8712…`); `[30:]` == the pcap bulk payload |
-| `mt7610e_linux-firmware.bin` | MT7610U (MT76x0U) | `linux-firmware` `mediatek/mt7610e.bin` | MediaTek redistributable (`LICENCE.mediatek`) | ✅ pcap body == `mt7610e.bin[32:]` |
-| `mt7610u_linux-firmware.bin` | MT7610U (MT76x0U) | `linux-firmware` `mediatek/mt7610u.bin` | MediaTek redistributable (`LICENCE.mediatek`) | ✅ shipped verbatim (kernel fallback variant) |
-| `mt7610u_pcap_body.bin` | MT7610U (MT76x0U) | extracted from cold-boot pcap; == `mt7610e.bin[32:]` | MediaTek redistributable (`LICENCE.mediatek`) | ✅ byte-for-byte vs `mt7610e.bin[32:]` |
+| `mt7610e.bin` | MT7610U (MT76x0U) | `linux-firmware` `mediatek/mt7610e.bin` | MediaTek redistributable (`LICENCE.mediatek`) | ✅ pcap body == `mt7610e.bin[32:]` |
+| `mt7610u.bin` | MT7610U (MT76x0U) | `linux-firmware` `mediatek/mt7610u.bin` | MediaTek redistributable (`LICENCE.mediatek`) | ✅ shipped verbatim (kernel fallback variant) |
 | `rt5572.bin` | RT5572 / RT3572 (RT2800USB) | `linux-firmware` `rt2870.bin` (USB half, offset 4096) | Ralink redistributable (`LICENCE.ralink-firmware.txt`) | ✅ md5 `8d98ca9f…`, second 4 KB of `rt2870.bin` |
 | `rt3070_fw.bin` | RT3070 | `linux-firmware` `rt2870.bin` (first 4 KB, offset 0) | Ralink redistributable (`LICENCE.ralink-firmware.txt`) | ✅ md5 `d94f0280…`, wire multiwrite == `rt2870.bin[:4096]` |
 | `rt5372_fw.bin` | RT5372 | `linux-firmware` `rt2870.bin` (USB half, offset 4096) | Ralink redistributable (`LICENCE.ralink-firmware.txt`) | ✅ md5 `8d98ca9f…`, `rt2870.bin[4096:]` |

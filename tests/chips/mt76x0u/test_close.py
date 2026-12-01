@@ -28,7 +28,7 @@ from wifit3.chips.mt76x0u.constants import (
     MT_WLAN_FUN_CTRL_WLAN_CLK_EN,
     MT_WLAN_FUN_CTRL_WLAN_EN,
 )
-from wifit3.chips.mt76x0u.driver import FW_FILE_PRIMARY, MT76x0UDriver
+from wifit3.chips.mt76x0u.driver import MT76x0UDriver
 
 
 def _usb_device(monkeypatch, regs: dict[int, int]) -> tuple[MagicMock, list]:
@@ -77,7 +77,7 @@ async def test_connect_close_connect_on_a_warm_chip_skips_the_upload_and_close_w
     drivers = []
     for _ in range(2):
         d = MT76x0UDriver(dev, SUPPORTED_IDS[0])
-        d._connect_reset_claim = lambda: FW_FILE_PRIMARY
+        d._connect_reset_claim = lambda: None
         d._connect_init_mac = d._connect_clear_tables = d._connect_init_phy = lambda: True
         assert await d.connect()
         assert d.is_warm

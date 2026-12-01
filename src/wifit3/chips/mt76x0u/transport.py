@@ -9,7 +9,7 @@ For M1 (FW upload → FW_READY ack) we need only:
 - `write32(addr, val)` — vendor OUT bReq=0x06 MULTI_WRITE
 - `single_wr(reg, val)` — vendor OUT bReq=0x42 WRITE_FCE, 16-bit halves into wValue
 - `bulk_out(ep, data)` — bulk OUT on an out_ep
-- `vendor_request_out(bReq, wValue, payload)` — generic for FW_RESET + IVB_TRIGGER
+- `mt76u_vendor_request(req, req_type, val, offset, buf)` — FW reset + IVB
 - interface claim / release / dispose
 
 Register encoding (default bus): `wValue = addr >> 16, wIndex = addr & 0xFFFF,
@@ -29,7 +29,6 @@ import logging
 import struct
 import threading
 import time
-from typing import Optional
 
 import usb.core
 import usb.util
@@ -41,7 +40,6 @@ from .constants import (
     MT_EP_IN_MAX,
     MT_EP_OUT_INBAND_CMD,
     MT_EP_OUT_MAX,
-    MT_VEND_DEV_MODE,
     MT_VEND_MULTI_READ,
     MT_VEND_MULTI_WRITE,
     MT_VEND_WRITE_FCE,
@@ -247,26 +245,14 @@ class MT76x0UTransport:
                                              wValue=half, wIndex=reg + offset,
                                              wLength=0, data=b""))
 
-    # ------------------------------------------------------------------
-    # MT_VEND_DEV_MODE generic — FW reset and IVB trigger share this
-    # bRequest; difference is wValue + payload size.
-    # ------------------------------------------------------------------
-    def vendor_dev_mode(self, wValue: int, payload: Optional[bytes] = None) -> None:
-        data = payload if payload is not None else b""
-        wLen = len(data)
-        with self.usb_ctrl_mtx:   # mt76u_vendor_request [SRC] usb.c:55-59
-            n = self._vendor_request(0x40, MT_VEND_DEV_MODE, wValue, 0, data if wLen else None)
-        # When payload supplied, n is bytes written; when None it's 0.
-        expected = wLen
-        if n != expected:
-            raise RuntimeError(
-                f"vendor_dev_mode(wVal=0x{wValue:04x}, wLen=0x{wLen:04x}) "
-                f"transferred {n} bytes, expected {expected}"
-            )
-        if WIRE_LOG.enabled:
-            WIRE_LOG.emit(fmt_vendor(MT_VEND_DEV_MODE, is_in=False,
-                                     wValue=wValue, wIndex=0,
-                                     wLength=wLen, data=data))
+    def mt76u_vendor_request(self, req: int, req_type: int, val: int, offset: int, buf: bytes):
+        """mt76u_vendor_request [SRC] usb.c:49-62: __mt76u_vendor_request under usb_ctrl_mtx."""
+        with self.usb_ctrl_mtx:
+            ret = self._vendor_request(req_type, req, val, offset, buf)
+            if WIRE_LOG.enabled:
+                WIRE_LOG.emit(fmt_vendor(req, is_in=False, wValue=val, wIndex=offset,
+                                         wLength=len(buf), data=buf))
+        return ret
 
     def bulk_out(self, ep: int, data: bytes, timeout_ms: int = _BULK_TIMEOUT_MS) -> int:
         if self.removed:

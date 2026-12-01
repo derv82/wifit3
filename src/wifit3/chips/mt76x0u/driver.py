@@ -13,7 +13,6 @@ from __future__ import annotations
 import asyncio
 import logging
 import threading
-from pathlib import Path
 from typing import Callable, Optional
 
 import usb.core
@@ -77,11 +76,6 @@ from .transport import MT76x0UTransport
 from .wire_log import WIRE_LOG
 
 logger = logging.getLogger(__name__)
-
-# FW lives next to this module in assets/.
-ASSETS_DIR = Path(__file__).parent / "assets"
-FW_FILE_PRIMARY = ASSETS_DIR / "mt7610e_linux-firmware.bin"
-FW_FILE_FALLBACK = ASSETS_DIR / "mt7610u_linux-firmware.bin"
 
 
 class MT76x0UDriver(Driver):
@@ -176,12 +170,10 @@ class MT76x0UDriver(Driver):
         if progress_cb:
             progress_cb(0.02, line)
         logger.info(line)
-        fw_file = await asyncio.to_thread(self._connect_reset_claim)
-        if fw_file is None:
-            raise BringUpError("reset/claim", "USB reset/claim failed, or the firmware blob is missing")
-        return await self._bringup(fw_file, progress_cb)
+        await asyncio.to_thread(self._connect_reset_claim)
+        return await self._bringup(progress_cb)
 
-    async def _bringup(self, fw_file: Path, progress_cb: Optional[ProgressCallback] = None) -> bool:
+    async def _bringup(self, progress_cb: Optional[ProgressCallback] = None) -> bool:
         def _p(pct: float, msg: str) -> None:
             line = f"mt76x0u: {msg}"
             if progress_cb:
@@ -209,7 +201,7 @@ class MT76x0UDriver(Driver):
             await self._rx_drainer.start()
 
             _p(0.06, "Uploading Firmware…")
-            if not await asyncio.to_thread(self._connect_upload_fw, fw_file):
+            if not await asyncio.to_thread(self._connect_upload_fw):
                 raise BringUpError("firmware", "firmware upload failed")
 
             _p(0.45, "Initializing MAC…")
@@ -249,8 +241,8 @@ class MT76x0UDriver(Driver):
         WIRE_LOG.marker("end connect")
         return True
 
-    def _connect_reset_claim(self):
-        """Chunk 1: USB reset + claim + locate FW file. Returns the FW path, or None."""
+    def _connect_reset_claim(self) -> None:
+        """Chunk 1: USB reset + claim + endpoints."""
         # ---- usb_reset_device equivalent. [SRC] mt76x0/usb.c:249
         # The kernel probe path does this BEFORE any chip access. On Linux
         # the implicit usb open often triggers a similar reset; on Windows +
@@ -279,22 +271,6 @@ class MT76x0UDriver(Driver):
         except RuntimeError as e:
             raise BringUpError("endpoints", str(e)) from e
 
-        # Locate FW file. Prefer mt7610e (WIRE-verified); fall back to mt7610u
-        # only if mt7610e is missing. Refuse to start without either.
-        fw_file = FW_FILE_PRIMARY
-        if not fw_file.exists():
-            if FW_FILE_FALLBACK.exists():
-                logger.warning(
-                    "MT7610U: %s missing, falling back to %s "
-                    "(WIRE-verified blob is the mt7610e variant — verify before relying)",
-                    fw_file.name, FW_FILE_FALLBACK.name,
-                )
-                fw_file = FW_FILE_FALLBACK
-            else:
-                logger.error("MT7610U: no FW file in %s", ASSETS_DIR)
-                return None
-        return fw_file
-
     def _connect_probe(self) -> None:
         """`mt76x0u_probe` after mt76u_init. [SRC] mt76x0/usb.c:258-277"""
         self._uploader.chip_onoff(enable=False, reset=False)
@@ -314,12 +290,12 @@ class MT76x0UDriver(Driver):
         if not self.transport.read32(MT_EFUSE_CTRL) & MT_EFUSE_CTRL_SEL:
             logger.warning("MT7610U: eFUSE not present")
 
-    def _connect_upload_fw(self, fw_file):
+    def _connect_upload_fw(self):
         """`mt76x0u_init_hardware` through mt76x0u_mcu_init. [SRC] mt76x0/usb.c:155-162"""
         try:
             self._uploader.chip_onoff(enable=True, reset=True)
             self._uploader.wait_for_mac()
-            result = self._uploader.load_firmware(fw_file)
+            result = self._uploader.load_firmware()
         except FirmwareError as e:
             logger.error("MT7610U FW upload failed: %s", e)
             return False

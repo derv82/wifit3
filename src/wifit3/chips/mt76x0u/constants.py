@@ -122,10 +122,6 @@ MT_VEND_MULTI_WRITE   = 0x06   # default-bus register write (4 bytes payload)
 MT_VEND_MULTI_READ    = 0x07   # default-bus register read  (4 bytes payload)
 MT_VEND_WRITE_FCE     = 0x42   # FCE single_wr (value in wValue, no payload)
 
-# DEV_MODE wValue constants
-MT_DEV_MODE_FW_RESET     = 0x0001
-MT_DEV_MODE_IVB_TRIGGER  = 0x0012
-
 # ============================================================
 # Register addresses — [SRC] mt76x02_regs.h + mt76x02_mcu.h + mt76x0/mcu.h
 # ============================================================
@@ -689,7 +685,11 @@ MT_RF_XO_DIV_MASK                 = 0x03       # GENMASK(1, 0)
 MT_MCU_IVB_SIZE              = 0x40          # bytes — first 0x40 of FW body is IVB
 MT_MCU_DLM_OFFSET            = 0x80000       # DLM upload base address
 MCU_FW_URB_MAX_PAYLOAD       = 0x38f8        # 14584 — total URB size cap
-MCU_FW_CHUNK_DATA_MAX        = 14584 - 8     # 14576 — info(4)+pad(4) deducted
+MT_CMD_HDR_LEN               = 4             # [SRC] mt76x02_usb_mcu.c:13
+
+# [SRC] mt76x0/mt76x0.h:23, :26
+MT7610E_FIRMWARE = "mt7610e.bin"
+MT7610U_FIRMWARE = "mt7610u.bin"
 
 # mt76x02_fw_header structure (32 bytes). [SRC] mt76x02_mcu.h:71-78
 #   __le32 ilm_len

@@ -364,7 +364,7 @@ async def test_bringup_starts_cal_work_before_the_first_tune_and_a_failed_tune_r
     d.set_channel = failing_set_channel
     d.transport = MagicMock()
     with pytest.raises(BringUpError) as excinfo:
-        await d._bringup(MagicMock())
+        await d._bringup()
     assert excinfo.value.stage == "channel-tune"
     d._uploader.chip_onoff.assert_called_once_with(False, False)
     d.transport.dispose.assert_called_once()
@@ -383,7 +383,7 @@ async def test_a_failed_probe_disposes_the_transport_without_a_second_chip_off()
     d.transport = MagicMock()
     d._connect_probe = failing_probe
     with pytest.raises(BringUpError):
-        await d._bringup(MagicMock())
+        await d._bringup()
     d.transport.dispose.assert_called_once()
     d._uploader.chip_onoff.assert_not_called()
 

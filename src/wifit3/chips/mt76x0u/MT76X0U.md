@@ -109,7 +109,6 @@ Names match the kernel C (sources under `driver_sources/mt76-source-v6.18/`), so
 ## Scripts
 
 - `find_fw_window.py` — counts FW-reset / IVB-trigger frames to tell a cold pcap from a warm one.
-- `extract_mt7610u_fw.py` — byte-verified FW extraction from capture-2.
 - `probe_hw.py` — USB descriptor + endpoint + silicon-id dump.
 - `beacon_watch.py` — per-channel beacon-rate soak; this is what measured the 5 GHz desense.
 

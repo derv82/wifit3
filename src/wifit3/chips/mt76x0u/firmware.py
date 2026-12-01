@@ -20,19 +20,22 @@ import time
 from pathlib import Path
 from typing import Callable, Optional
 
+import usb.util
+
 from .constants import (
     CPU_TX_PORT,
     FW_READY_POLL_INTERVAL_MS,
     FW_READY_POLL_TIMEOUT_MS,
     INTER_CHUNK_SLEEP_MS,
-    MCU_FW_CHUNK_DATA_MAX,
+    MCU_FW_URB_MAX_PAYLOAD,
+    MT7610E_FIRMWARE,
+    MT7610U_FIRMWARE,
     MT76X02_FW_HEADER_SIZE,
     MT_CMB_CTRL,
     MT_CMB_CTRL_PLL_LD,
     MT_CMB_CTRL_XTAL_RDY,
-    MT_DEV_MODE_FW_RESET,
+    MT_CMD_HDR_LEN,
     MT_EP_OUT_INBAND_CMD,
-    MT_DEV_MODE_IVB_TRIGGER,
     MT_FCE_DMA_ADDR,
     MT_FCE_DMA_LEN,
     MT_FCE_PDMA_GLOBAL_CONF,
@@ -45,6 +48,7 @@ from .constants import (
     MT_MCU_COM_REG0_FW_READY,
     MT_MCU_DLM_OFFSET,
     MT_MCU_IVB_SIZE,
+    MT_MCU_MSG_LEN_MASK,
     MT_MCU_MSG_PORT_SHIFT,
     MT_MCU_MSG_TYPE_CMD,
     MT_TX_CPU_FROM_FCE_BASE_PTR,
@@ -57,6 +61,7 @@ from .constants import (
     MT_USB_DMA_CFG_RX_DROP_OR_PAD,
     MT_USB_DMA_CFG_TX_BULK_EN,
     MT_USB_DMA_CFG_UDMA_TX_WL_DROP,
+    MT_VEND_DEV_MODE,
     MT_WLAN_FUN_CTRL,
     MT_WLAN_FUN_CTRL_FRC_WL_ANT_SEL,
     MT_WLAN_FUN_CTRL_GPIO_OUT_EN,
@@ -71,6 +76,8 @@ from .transport import MT76x0UTransport
 logger = logging.getLogger(__name__)
 
 ProgressCb = Optional[Callable[[float, str], None]]
+
+ASSETS_DIR = Path(__file__).parent / "assets"
 
 
 # `mt76x02_wait_for_mac` budget: 500 iterations × 5-10ms = ~3.75 s max.
@@ -89,13 +96,19 @@ class FirmwareError(RuntimeError):
     """Bring-up failed somewhere in mt76x0u_load_firmware."""
 
 
-class FirmwareUploader:
-    """Stateful M1 driver: parses a linux-firmware mt7610e.bin and uploads it.
+def mt76x0_get_firmware() -> bytes:
+    """mt76x0_get_firmware [SRC] mt76x0/usb_mcu.c:67-83: mt7610e.bin, else mt7610u.bin."""
+    fw_file = ASSETS_DIR / MT7610E_FIRMWARE
+    if not fw_file.exists():
+        logger.info("%s not found, switching to %s", MT7610E_FIRMWARE, MT7610U_FIRMWARE)
+        fw_file = ASSETS_DIR / MT7610U_FIRMWARE
+        if not fw_file.exists():
+            raise FirmwareError(f"{MT7610U_FIRMWARE} not found in {ASSETS_DIR}")
+    return fw_file.read_bytes()
 
-    Usage:
-        uploader = FirmwareUploader(transport)
-        result = uploader.load_firmware(path_to_mt7610e_bin)
-    """
+
+class FirmwareUploader:
+    """Stateful M1 driver: parses the linux-firmware mt7610e.bin (or mt7610u.bin) and uploads it."""
 
     def __init__(self, transport: MT76x0UTransport,
                  progress_cb: ProgressCb = None):
@@ -179,59 +192,44 @@ class FirmwareUploader:
         return self.t.read32(MT_MCU_COM_REG0) == 1
 
     def fw_reset(self) -> None:
-        """`mt76x02u_mcu_fw_reset` — DEV_MODE wValue=0x1, no payload."""
-        self.t.vendor_dev_mode(MT_DEV_MODE_FW_RESET)
+        """mt76x02u_mcu_fw_reset [SRC] mt76x02_usb_mcu.c:207-212; the return is ignored."""
+        self.t.mt76u_vendor_request(MT_VEND_DEV_MODE, usb.util.CTRL_OUT | usb.util.CTRL_TYPE_VENDOR,
+                                    0x1, 0, b"")
 
     # ---- Per-chunk upload --------------------------------------------
-    def _upload_chunk(self, chunk_data: bytes, dst_addr: int) -> None:
-        """Mirror of `__mt76x02u_mcu_fw_send_data` for one chunk.
+    def _upload_chunk(self, buf: bytearray, chunk_data: bytes, dst_addr: int) -> None:
+        """__mt76x02u_mcu_fw_send_data [SRC] mt76x02_usb_mcu.c:215-251; a failed bulk write raises."""
+        length = len(chunk_data)
+        info = ((CPU_TX_PORT << MT_MCU_MSG_PORT_SHIFT)
+                | (length & MT_MCU_MSG_LEN_MASK)
+                | MT_MCU_MSG_TYPE_CMD)
+        buf[0:4] = struct.pack("<I", info)
+        buf[4:4 + length] = chunk_data
+        buf[4 + length:8 + length] = bytes(4)
 
-        Steps (4 control transfers + 1 bulk-OUT + 1 RMW):
-          1. single_wr(MT_FCE_DMA_ADDR, dst_addr)         (-> 2 ctrl xfers)
-          2. single_wr(MT_FCE_DMA_LEN, padded_len << 16)  (-> 2 ctrl xfers)
-          3. bulk-OUT EP 0x08: [4B info][padded chunk][4B zero pad]
-          4. RMW increment of MT_TX_CPU_FROM_FCE_CPU_DESC_IDX
-        """
-        # Kernel rounds chunk length up to multiple of 4. Pad with zeros.
-        padded_len = (len(chunk_data) + 3) & ~3
-        if padded_len != len(chunk_data):
-            chunk_data = chunk_data + b"\x00" * (padded_len - len(chunk_data))
-
-        # Info header: PORT|LEN|TYPE_CMD.
-        info = (
-            (CPU_TX_PORT << MT_MCU_MSG_PORT_SHIFT)
-            | MT_MCU_MSG_TYPE_CMD
-            | padded_len
-        )
-
-        # 4 control transfers via single_wr (each splits into 2).
         self.t.single_wr(MT_FCE_DMA_ADDR, dst_addr)
-        self.t.single_wr(MT_FCE_DMA_LEN, padded_len << 16)
+        length = (length + 3) & ~3
+        self.t.single_wr(MT_FCE_DMA_LEN, length << 16)
 
-        # Bulk-OUT: [info hdr][chunk][zero pad]
-        packet = struct.pack("<I", info) + chunk_data + b"\x00\x00\x00\x00"
-        self.t.bulk_out(self.t.out_ep[MT_EP_OUT_INBAND_CMD], packet)
+        data_len = MT_CMD_HDR_LEN + length + 4
+        self.t.bulk_out(self.t.out_ep[MT_EP_OUT_INBAND_CMD], bytes(buf[:data_len]), timeout_ms=1000)
 
-        # RMW increment of CPU_DESC_IDX.
         idx = self.t.read32(MT_TX_CPU_FROM_FCE_CPU_DESC_IDX)
         self.t.write32(MT_TX_CPU_FROM_FCE_CPU_DESC_IDX, idx + 1)
 
     def _upload_section(self, data: bytes, base_addr: int,
                         section_name: str, section_pct_start: float,
                         section_pct_end: float) -> None:
-        """Chunk a section and call _upload_chunk for each piece.
-
-        Mirrors `mt76x02u_mcu_fw_send_data` outer loop. Inter-chunk sleep
-        per kernel `usleep_range(5000, 10000)`.
-        """
-        max_len = MCU_FW_CHUNK_DATA_MAX
+        """mt76x02u_mcu_fw_send_data [SRC] mt76x02_usb_mcu.c:253-277."""
+        buf = bytearray(MCU_FW_URB_MAX_PAYLOAD)
+        max_len = MCU_FW_URB_MAX_PAYLOAD - 8
         offset = 0
         chunk_n = 0
         total = len(data)
         while offset < total:
             this_len = min(max_len, total - offset)
             chunk = data[offset:offset + this_len]
-            self._upload_chunk(chunk, base_addr + offset)
+            self._upload_chunk(buf, chunk, base_addr + offset)
             chunk_n += 1
             offset += this_len
             pct = section_pct_start + (
@@ -241,13 +239,12 @@ class FirmwareUploader:
                          f"{section_name} chunk {chunk_n}: {offset}/{total} bytes")
             time.sleep(INTER_CHUNK_SLEEP_MS / 1000)
 
-    def trigger_ivb(self, ivb_body: bytes) -> None:
-        """`MT_VEND_DEV_MODE wValue=0x12` with the 64-byte IVB body."""
-        if len(ivb_body) != MT_MCU_IVB_SIZE:
-            raise FirmwareError(
-                f"IVB body must be {MT_MCU_IVB_SIZE} bytes, got {len(ivb_body)}"
-            )
-        self.t.vendor_dev_mode(MT_DEV_MODE_IVB_TRIGGER, ivb_body)
+    def trigger_ivb(self, ivb: bytes) -> None:
+        """[SRC] mt76x0/usb_mcu.c:47-51: only err < 0 fails, not a short count."""
+        ret = self.t.mt76u_vendor_request(MT_VEND_DEV_MODE, usb.util.CTRL_OUT | usb.util.CTRL_TYPE_VENDOR,
+                                          0x12, 0, ivb)
+        if ret is None:
+            raise FirmwareError("IVB vendor request failed")
 
     def wait_fw_ready(self) -> int:
         """`mt76_poll_msec(MT_MCU_COM_REG0, 1, 1, 1000)`; returns the read count. [SRC] util.c:32-39"""
@@ -288,10 +285,10 @@ class FirmwareUploader:
             "build_ver": build_ver,
             "fw_ver": fw_ver,
             "build_time": build_time,
-            "fw_ver_str": f"{(fw_ver >> 12) & 0xf}.{(fw_ver >> 8) & 0xf}.{fw_ver & 0xff:02d}",
+            "fw_ver_str": f"{(fw_ver >> 12) & 0xf}.{(fw_ver >> 8) & 0xf}.{fw_ver & 0xf:02d}",
         }
 
-    def load_firmware(self, fw_file: Path) -> dict:
+    def load_firmware(self) -> dict:
         """`mt76x0u_load_firmware`. Returns {skipped, polls, header}; raises FirmwareError."""
         self.t.write32(MT_USB_DMA_CFG,
                        MT_USB_DMA_CFG_RX_BULK_EN | MT_USB_DMA_CFG_TX_BULK_EN)
@@ -300,10 +297,7 @@ class FirmwareUploader:
             self._report(1.00, "Firmware already running")
             return {"skipped": True, "polls": 0, "header": None}
 
-        fw_path = Path(fw_file)
-        if not fw_path.exists():
-            raise FirmwareError(f"FW file not found: {fw_path}")
-        fw_bytes = fw_path.read_bytes()
+        fw_bytes = mt76x0_get_firmware()
         header = self.parse_fw_header(fw_bytes)
         body = fw_bytes[MT76X02_FW_HEADER_SIZE:]
         ivb = body[:MT_MCU_IVB_SIZE]

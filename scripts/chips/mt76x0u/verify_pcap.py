@@ -26,7 +26,7 @@ import mt76usb_pcap_replay as rp
 from wifit3.chips.mt76x0u import SUPPORTED_IDS
 from wifit3.chips.mt76x0u import rx as mt_rx
 from wifit3.chips.mt76x0u import tx as mt_tx
-from wifit3.chips.mt76x0u.driver import FW_FILE_FALLBACK, FW_FILE_PRIMARY, MT76x0UDriver
+from wifit3.chips.mt76x0u.driver import MT76x0UDriver
 from wifit3.errors import BringUpError
 
 DEFAULT_CAP = "driver_captures/captures_mt76x0u_2/capture-1.pcap"
@@ -75,10 +75,6 @@ class _DriverWithoutCalTimer(MT76x0UDriver):
         pass
 
 
-def _fw_file() -> Path:
-    return FW_FILE_PRIMARY if FW_FILE_PRIMARY.exists() else FW_FILE_FALLBACK
-
-
 async def _run_bringup(walk: E.Walk) -> None:
     async def go(dev):
         try:
@@ -86,7 +82,7 @@ async def _run_bringup(walk: E.Walk) -> None:
             driver.transport.data_len = _CAPTURED_DATA_LEN   # claim runs in connect(), not _bringup()
             driver.transport.in_ep = _CAPTURED_IN_EP    # set_endpoints runs in connect(), not _bringup()
             driver.transport.out_ep = _CAPTURED_OUT_EP
-            return await driver._bringup(_fw_file())
+            return await driver._bringup()
         except BringUpError as e:
             if isinstance(e.__cause__, E.Divergence):
                 raise e.__cause__
