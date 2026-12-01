@@ -17,6 +17,9 @@ import time
 
 from .constants import (
     MT76X02_CIPHER_NONE,
+    MT_AUTO_RSP_CFG,
+    MT_AUTO_RSP_EN,
+    MT_BBP_AGC,
     MT_BCN_BYPASS_MASK,
     MT_BCN_OFFSET,
     MT_BEACON_TIME_CFG,
@@ -25,6 +28,16 @@ from .constants import (
     MT_BEACON_TIME_CFG_TBTT_EN,
     MT_BEACON_TIME_CFG_TIMER_EN,
     MT_CH_BUSY,
+    MT_CH_CCA_RC_EN,
+    MT_CH_IDLE,
+    MT_CH_TIME_CFG,
+    MT_CH_TIME_CFG_CH_TIMER_CLR,
+    MT_CH_TIME_CFG_EIFS_AS_BUSY,
+    MT_CH_TIME_CFG_NAV_AS_BUSY,
+    MT_CH_TIME_CFG_RX_AS_BUSY,
+    MT_CH_TIME_CFG_TIMER_EN,
+    MT_CH_TIME_CFG_TX_AS_BUSY,
+    MT_ED_CCA_TIMER,
     FIF_CONTROL,
     FIF_FCSFAIL,
     FIF_PLCPFAIL,
@@ -72,10 +85,21 @@ from .constants import (
     MT_SKEY_MODE_MASK,
     MT_SKEY_MODE_SHIFT,
     MT_TX_AGG_CNT,
+    MT_TX_CFACK_EN,
+    MT_TX_LINK_CFG,
+    MT_TX_PIN_CFG,
+    MT_TX_PIN_CFG_RXANT,
+    MT_TX_PIN_CFG_TXANT,
+    MT_TX_PIN_RFTR_EN,
+    MT_TX_PIN_TRSW_EN,
     MT_TX_STA_0,
     MT_TX_STA_1,
     MT_TX_STA_2,
     MT_TX_STAT_FIFO,
+    MT_TXOP_CTRL_CFG,
+    MT_TXOP_ED_CCA_EN,
+    MT_TXOP_HLDR_ET,
+    MT_TXOP_HLDR_TX40M_BLK_EN,
     MT_WCID_ADDR,
     MT_WCID_ATTR,
     MT_WCID_ATTR_BSS_IDX_EXT,
@@ -371,6 +395,23 @@ def mt76x02_check_mac_err(transport: MT76x0UTransport) -> None:
     transport.write32(MT_MAC_SYS_CTRL, MT_MAC_SYS_CTRL_ENABLE_TX | MT_MAC_SYS_CTRL_ENABLE_RX)
 
 
+def mt76x02_edcca_init(transport: MT76x0UTransport) -> None:
+    """[SRC] mt76x02_mac.c:1100-1133, mt76x0 with ed_monitor off."""
+    transport.set_bits(MT_TX_LINK_CFG, MT_TX_CFACK_EN)
+    transport.clear_bits(MT_TXOP_CTRL_CFG, MT_TXOP_ED_CCA_EN)
+    transport.write32(MT_BBP_AGC(2), 0x003a6464)
+    transport.clear_bits(MT_TXOP_HLDR_ET, MT_TXOP_HLDR_TX40M_BLK_EN)
+
+    # mt76x02_edcca_tx_enable(dev, true) [SRC] mt76x02_mac.c:1078-1087
+    transport.set_bits(MT_MAC_SYS_CTRL, MT_MAC_SYS_CTRL_ENABLE_TX)
+    transport.set_bits(MT_AUTO_RSP_CFG, MT_AUTO_RSP_EN)
+    data = transport.read32(MT_TX_PIN_CFG)
+    data |= MT_TX_PIN_CFG_TXANT | MT_TX_PIN_CFG_RXANT | MT_TX_PIN_RFTR_EN | MT_TX_PIN_TRSW_EN
+    transport.write32(MT_TX_PIN_CFG, data)
+
+    transport.read32(MT_ED_CCA_TIMER)
+
+
 def mt76x02_mac_work(transport: MT76x0UTransport) -> None:
     """[SRC] mt76x02_mac.c:1184-1211. Survey and aggregation counters are read but unused; ed_monitor is off."""
     transport.read32(MT_CH_BUSY)   # mt76_update_survey -> mt76x02_update_channel [SRC] mt76x02_mac.c:1032
@@ -378,3 +419,18 @@ def mt76x02_mac_work(transport: MT76x0UTransport) -> None:
         transport.read32(MT_TX_AGG_CNT(i))
 
     mt76x02_check_mac_err(transport)
+
+
+def mt76x02_mac_cc_reset(transport: MT76x0UTransport) -> None:
+    """[SRC] mt76x02_mac.c:1213-1229."""
+    transport.write32(MT_CH_TIME_CFG,
+                      MT_CH_TIME_CFG_TIMER_EN
+                      | MT_CH_TIME_CFG_TX_AS_BUSY
+                      | MT_CH_TIME_CFG_RX_AS_BUSY
+                      | MT_CH_TIME_CFG_NAV_AS_BUSY
+                      | MT_CH_TIME_CFG_EIFS_AS_BUSY
+                      | MT_CH_CCA_RC_EN
+                      | ((1 << 8) & MT_CH_TIME_CFG_CH_TIMER_CLR))   # FIELD_PREP(MT_CH_TIME_CFG_CH_TIMER_CLR, 1)
+
+    transport.read32(MT_CH_BUSY)
+    transport.read32(MT_CH_IDLE)

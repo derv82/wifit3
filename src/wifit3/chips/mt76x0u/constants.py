@@ -226,7 +226,7 @@ MT_MAC_STATUS                     = 0x1200
 MT_MAC_STATUS_TX                  = 1 << 0   # BIT(0)
 MT_MAC_STATUS_RX                  = 1 << 1   # BIT(1)
 
-# Beacon config, survey, counters — [SRC] mt76x02_regs.h:304, :336-359, :561-595; mt76x02_usb_core.c:126
+# Beacon config, survey, counters — [SRC] mt76x02_regs.h:304, :323-361, :561-595; mt76x02_usb_core.c:126
 MT_BCN_BYPASS_MASK                = 0x108c
 MT_BEACON_TIME_CFG                = 0x1114
 MT_BEACON_TIME_CFG_TIMER_EN       = 1 << 16       # BIT(16)
@@ -234,7 +234,17 @@ MT_BEACON_TIME_CFG_SYNC_MODE      = 0x3 << 17     # GENMASK(18, 17)
 MT_BEACON_TIME_CFG_TBTT_EN        = 1 << 19       # BIT(19)
 MT_BEACON_TIME_CFG_BEACON_TX      = 1 << 20       # BIT(20)
 N_BCN_SLOTS                       = 5
+MT_CH_TIME_CFG                    = 0x110c
+MT_CH_TIME_CFG_TIMER_EN           = 1 << 0        # BIT(0)
+MT_CH_TIME_CFG_TX_AS_BUSY         = 1 << 1        # BIT(1)
+MT_CH_TIME_CFG_RX_AS_BUSY         = 1 << 2        # BIT(2)
+MT_CH_TIME_CFG_NAV_AS_BUSY        = 1 << 3        # BIT(3)
+MT_CH_TIME_CFG_EIFS_AS_BUSY       = 1 << 4        # BIT(4)
+MT_CH_CCA_RC_EN                   = 1 << 6        # BIT(6)
+MT_CH_TIME_CFG_CH_TIMER_CLR       = 0x3 << 8      # GENMASK(9, 8)
+MT_CH_IDLE                        = 0x1130
 MT_CH_BUSY                        = 0x1134
+MT_ED_CCA_TIMER                   = 0x1140
 MT_RX_STAT_0                      = 0x1700
 MT_RX_STAT_1                      = 0x1704
 MT_RX_STAT_2                      = 0x1708
@@ -343,15 +353,24 @@ MT_EE_NIC_CONF_1_TX_ALC_EN        = 1 << 13        # BIT(13)
 # World regdom max EIRP on every 2.4/5 GHz rule (dBm) — [SRC] net/wireless/reg.c:249-276
 WORLD_REGDOM_MAX_EIRP             = 20
 
+# TX pin config — [SRC] mt76x02_regs.h:392-396
+MT_TX_PIN_CFG                     = 0x1328
+MT_TX_PIN_CFG_TXANT               = 0xf << 0      # GENMASK(3, 0)
+MT_TX_PIN_CFG_RXANT               = 0xf << 8      # GENMASK(11, 8)
+MT_TX_PIN_RFTR_EN                 = 1 << 16       # BIT(16)
+MT_TX_PIN_TRSW_EN                 = 1 << 18       # BIT(18)
+
 # TX SW/CTRL — [SRC] mt76x02_regs.h:410-428
 MT_TX_SW_CFG0                     = 0x1330
 MT_TX_SW_CFG1                     = 0x1334
 MT_TX_SW_CFG2                     = 0x1338
 MT_TXOP_CTRL_CFG                  = 0x1340
+MT_TXOP_ED_CCA_EN                 = 1 << 20       # BIT(20)
 MT_TX_RTS_CFG                     = 0x1344
 MT_TX_TIMEOUT_CFG                 = 0x1348
 MT_TX_RETRY_CFG                   = 0x134c
 MT_TX_LINK_CFG                    = 0x1350
+MT_TX_CFACK_EN                    = 1 << 12       # BIT(12)
 MT_VHT_HT_FBK_CFG1                = 0x1358
 
 # Protection rate configs — [SRC] mt76x02_regs.h:441-446
@@ -396,6 +415,7 @@ FIF_CONTROL                       = 1 << 5
 FIF_OTHER_BSS                     = 1 << 6
 FIF_PSPOLL                        = 1 << 7
 MT_AUTO_RSP_CFG                   = 0x1404
+MT_AUTO_RSP_EN                    = 1 << 0        # BIT(0), mt76x02_regs.h:533
 MT_LEGACY_BASIC_RATE              = 0x1408
 MT_HT_BASIC_RATE                  = 0x140c
 MT_HT_CTRL_CFG                    = 0x1410
@@ -465,6 +485,7 @@ NL80211_BAND_5GHZ                 = 1
 # PN pad mode + TXOP holder — [SRC] mt76x02_regs.h:552-555
 MT_PN_PAD_MODE                    = 0x150c
 MT_TXOP_HLDR_ET                   = 0x1608
+MT_TXOP_HLDR_TX40M_BLK_EN         = 1 << 1        # BIT(1)
 
 # ============================================================
 # BBP register groups — [SRC] mt76x02_regs.h:604-617.

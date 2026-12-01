@@ -6,8 +6,18 @@ import pytest
 import wifit3.chips.mt76x0u.driver as driver_mod
 from wifit3.chips.mt76x0u.constants import (
     MCU_CAL_RXDCOC,
+    MT_AUTO_RSP_CFG,
     MT_BBP_AGC,
+    MT_CH_BUSY,
+    MT_CH_IDLE,
+    MT_CH_TIME_CFG,
+    MT_ED_CCA_TIMER,
+    MT_MAC_SYS_CTRL,
     MT_MCU_MEMMAP_RF,
+    MT_TX_LINK_CFG,
+    MT_TX_PIN_CFG,
+    MT_TXOP_CTRL_CFG,
+    MT_TXOP_HLDR_ET,
     MT_RF,
     NL80211_BAND_2GHZ,
     RF_A_BAND,
@@ -16,6 +26,7 @@ from wifit3.chips.mt76x0u.constants import (
 from wifit3.chips.mt76x0u.driver import MT76x0UDriver
 from wifit3.chips.mt76x0u.eeprom import MT76x02RxFreqCal
 from wifit3.chips.mt76x0u.initvals_rf import RF_2G_CHANNEL_0_TAB
+from wifit3.chips.mt76x0u.mac import mt76x02_edcca_init, mt76x02_mac_cc_reset
 from wifit3.chips.mt76x0u.mcu import MCUError
 from wifit3.chips.mt76x0u.phy import (
     MT76x02Calibration,
@@ -158,3 +169,36 @@ def test_same_channel_is_skipped_only_when_the_scan_state_is_unchanged(monkeypat
     d._set_channel_sync(1, scan=False)
     d._set_channel_sync(1, scan=False)
     assert tuned == [(1, True), (1, False)]
+
+
+def test_set_channel_reads_ch_busy_before_the_tune_then_runs_cc_reset_and_edcca_init(monkeypatch):
+    ops: list = []
+    monkeypatch.setattr(driver_mod, "set_channel_20mhz", lambda *_a, **_kw: ops.append(("tune",)))
+    monkeypatch.setattr(driver_mod, "mt76x02_mac_cc_reset", lambda _t: ops.append(("cc_reset",)))
+    monkeypatch.setattr(driver_mod, "mt76x02_edcca_init", lambda _t: ops.append(("edcca_init",)))
+    d = MT76x0UDriver(MagicMock(), MagicMock())
+    d.transport = _Transport(ops)
+    d._set_channel_sync(1, scan=True)
+    assert ops == [("rr", MT_CH_BUSY), ("tune",), ("cc_reset",), ("edcca_init",)]
+
+
+def test_cc_reset_writes_ch_time_cfg_then_reads_busy_and_idle():
+    ops: list = []
+    mt76x02_mac_cc_reset(_Transport(ops))
+    assert ops == [("wr", MT_CH_TIME_CFG, 0x15F), ("rr", MT_CH_BUSY), ("rr", MT_CH_IDLE)]
+
+
+def test_edcca_init_takes_the_mt76x0_ed_monitor_off_branch_and_enables_tx():
+    ops: list = []
+    regs = {MT_TXOP_CTRL_CFG: 0x0010_0000, MT_TXOP_HLDR_ET: 0x3, MT_TX_PIN_CFG: 0x0000_0500}
+    mt76x02_edcca_init(_Transport(ops, regs))
+    assert ops == [
+        ("rr", MT_TX_LINK_CFG), ("wr", MT_TX_LINK_CFG, 0x1000),
+        ("rr", MT_TXOP_CTRL_CFG), ("wr", MT_TXOP_CTRL_CFG, 0),
+        ("wr", MT_BBP_AGC(2), 0x003A6464),
+        ("rr", MT_TXOP_HLDR_ET), ("wr", MT_TXOP_HLDR_ET, 0x1),
+        ("rr", MT_MAC_SYS_CTRL), ("wr", MT_MAC_SYS_CTRL, 0x4),
+        ("rr", MT_AUTO_RSP_CFG), ("wr", MT_AUTO_RSP_CFG, 0x1),
+        ("rr", MT_TX_PIN_CFG), ("wr", MT_TX_PIN_CFG, 0x0005_0F0F),
+        ("rr", MT_ED_CCA_TIMER),
+    ]

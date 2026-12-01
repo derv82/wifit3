@@ -28,6 +28,7 @@ from .constants import (
     FIF_OTHER_BSS,
     FIF_PSPOLL,
     MT_ASIC_VERSION,
+    MT_CH_BUSY,
     MT_EFUSE_CTRL,
     MT_EFUSE_CTRL_SEL,
     MT_MAC_CSR0,
@@ -48,7 +49,9 @@ from .mac import (
     init_mac_registers,
     mac_setaddr,
     mt76x02_configure_filter,
+    mt76x02_edcca_init,
     mt76x02_init_beacon_config,
+    mt76x02_mac_cc_reset,
     mt76x02_mac_reset_counters,
     mt76x02_mac_work,
     wait_for_txrx_idle,
@@ -557,8 +560,11 @@ class MT76x0UDriver(Driver):
             self.current_channel = None
             WIRE_LOG.marker(f"begin set_channel({channel})")
             try:
+                self.transport.read32(MT_CH_BUSY)   # mt76_update_survey -> mt76x02_update_channel [SRC] mac80211.c:1042
                 set_channel_20mhz(self.transport, self.mcu, channel, self.cal_rx, cal=self.cal, scan=scan,
                                   efuse_full=self.efuse_full, is_mt7630=self.is_mt7630)
+                mt76x02_mac_cc_reset(self.transport)   # [SRC] mt76x0/main.c:21-22
+                mt76x02_edcca_init(self.transport)
             except (PHYInitError, MCUError, usb.core.USBError) as e:
                 WIRE_LOG.marker(f"end set_channel({channel}) FAIL: {e!r}")
                 raise
