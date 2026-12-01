@@ -64,7 +64,7 @@ def sleeps(monkeypatch) -> list[float]:
 
 
 class FakeRxDrainer:
-    def __init__(self, transport: FakeTransport, cal, **kwargs):
+    def __init__(self, transport: FakeTransport, cal, current_channel, **kwargs):
         self.transport = transport
 
     async def start(self) -> None:

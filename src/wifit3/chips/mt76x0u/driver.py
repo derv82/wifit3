@@ -151,8 +151,8 @@ class MT76x0UDriver(Driver):
         """Pre-parse tap for TX-ACK detection (RxDrainer raw_callback). ``ack_ra`` confirms the
         bulk-IN buffer carries a 10-byte 0xD4 ACK and returns its RA; the base ``record_ack``
         tallies it when the tally is armed and the RA is a MAC we inject as (record_ack reads the
-        RA at frame[4:10], so the 4 leading bytes are immaterial). decode_rx_packet drops these
-        short control frames later, so this tap is the only place they are seen."""
+        RA at frame[4:10], so the 4 leading bytes are immaterial). The parser drops control
+        frames later, so this tap is the only place they are seen."""
         ra = rx_mod.ack_ra(data)
         if ra is not None:
             self.record_ack(b"\x00\x00\x00\x00" + ra)
@@ -191,7 +191,8 @@ class MT76x0UDriver(Driver):
                 await self._rx_drainer.stop()
             from .rx import RxDrainer
             self._rx_drainer = RxDrainer(
-                self.transport, self.cal_rx, frame_callback=self._on_decoded_rx,
+                self.transport, self.cal_rx, lambda: self.current_channel,
+                frame_callback=self._on_decoded_rx,
                 raw_callback=self._on_raw_rx,
                 on_fatal=lambda e: self._on_lost and self._on_lost(e),
             )
@@ -732,7 +733,7 @@ class MT76x0UDriver(Driver):
                 if not chunk:
                     continue
                 ch_bytes += len(chunk)
-                rx = decode_rx_packet(bytes(chunk), self.cal_rx)
+                rx = decode_rx_packet(bytes(chunk), self.cal_rx, ch)
                 if rx is None:
                     continue
                 if ch_rssi_max is None or rx.rssi_dbm > ch_rssi_max:
@@ -832,7 +833,7 @@ class MT76x0UDriver(Driver):
             counters["bytes"] += len(chunk)
             counters["xfers"] += 1
 
-            rx = decode_rx_packet(bytes(chunk), self.cal_rx)
+            rx = decode_rx_packet(bytes(chunk), self.cal_rx, self.current_channel)
             if rx is None:
                 counters["decode_failures"] += 1
                 continue
