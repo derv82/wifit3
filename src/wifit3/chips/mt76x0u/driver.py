@@ -60,7 +60,7 @@ from .mac import (
     wait_for_txrx_idle,
     wait_for_wpdma,
 )
-from .mcu import MCUChannel, MCUError
+from .mcu import MCUChannel
 from .phy import (
     MT76x02Calibration,
     PHYInitError,
@@ -189,7 +189,11 @@ class MT76x0UDriver(Driver):
             logger.info(line)
 
         _p(0.04, "Probing chip…")
-        await asyncio.to_thread(self._connect_probe)
+        try:
+            await asyncio.to_thread(self._connect_probe)
+        except Exception:
+            self.transport.dispose()   # usb_put_dev [SRC] mt76x0/usb.c:285-286
+            raise
 
         try:
             # mt76u_alloc_queues posts the RX URBs before init_hardware. [SRC] mt76x0/usb.c:190-194
@@ -222,7 +226,10 @@ class MT76x0UDriver(Driver):
             self._mac_work_task = asyncio.create_task(self._periodic_mac_work())   # [SRC] mt76x0/usb.c:112
             self._cal_task = asyncio.create_task(self._periodic_calibrate())   # [SRC] mt76x0/usb.c:114
 
-            await self.set_channel(1)
+            try:
+                await self.set_channel(1)
+            except SetChannelError as e:
+                raise BringUpError("channel-tune", str(e)) from e
         except Exception:
             if self._cal_task is not None:   # cancel_delayed_work_sync(&dev->cal_work) [SRC] mt76x0/usb.c:85
                 self._cal_task.cancel()
@@ -236,6 +243,7 @@ class MT76x0UDriver(Driver):
             if self._rx_drainer is not None:
                 await self._rx_drainer.stop()
                 self._rx_drainer = None
+            self.transport.dispose()   # usb_put_dev [SRC] mt76x0/usb.c:285-286
             raise
 
         WIRE_LOG.marker("end connect")
@@ -375,8 +383,9 @@ class MT76x0UDriver(Driver):
         # [WIRE] capture-2.pcap:423 payload `01000000 01000000`.
         try:
             from .constants import Q_SELECT
-            self.mcu.function_select(Q_SELECT, 1)
-        except (MCUError, usb.core.USBError) as e:
+            if not self.mcu.function_select(Q_SELECT, 1):
+                return False
+        except usb.core.USBError as e:
             logger.error("MT7610U: MCU Q_SELECT failed: %s", e)
             return False
 
@@ -386,7 +395,7 @@ class MT76x0UDriver(Driver):
         # WMM_CTRL).
         try:
             init_mac_registers(self.transport, self.mcu)
-        except (MCUError, MACInitError, usb.core.USBError) as e:
+        except (MACInitError, usb.core.USBError) as e:
             logger.error("MT7610U: init_mac_registers failed: %s", e)
             return False
 
@@ -400,7 +409,7 @@ class MT76x0UDriver(Driver):
         # filtered switch_tab entries direct-write, then dcoc_tab (9 pairs MCU).
         try:
             self.bbp_version = init_bbp(self.transport, self.mcu)
-        except (PHYInitError, MCUError, usb.core.USBError) as e:
+        except (PHYInitError, usb.core.USBError) as e:
             logger.error("MT7610U: init_bbp failed: %s", e)
             return False
         logger.debug("MT7610U: BBP version = 0x%08x", self.bbp_version)
@@ -534,7 +543,7 @@ class MT76x0UDriver(Driver):
                           power_on=True, is_mt7630=self.is_mt7630,
                           tssi_enabled=bool(self.efuse_full.nic_conf_1 & MT_EE_NIC_CONF_1_TX_ALC_EN))
             logger.debug("MT7610U: initial phy_calibrate(power_on=True) OK")
-        except (MCUError, usb.core.USBError) as e:
+        except usb.core.USBError as e:
             logger.error("MT7610U: initial phy_calibrate failed: %s", e)
             return False
 
@@ -566,19 +575,18 @@ class MT76x0UDriver(Driver):
         # another executor thread finishes, so the two never interleave their
         # register batches on the USB control endpoint. See _hw_lock in __init__.
         with self._hw_lock:
-            self.current_channel = None
             WIRE_LOG.marker(f"begin set_channel({channel})")
             try:
                 self.transport.read32(MT_CH_BUSY)   # mt76_update_survey -> mt76x02_update_channel [SRC] mac80211.c:1042
+                self.current_channel = channel   # phy->chandef = *chandef [SRC] mac80211.c:1048
+                self._scanning = scan
                 set_channel_20mhz(self.transport, self.mcu, channel, self.cal_rx, cal=self.cal, scan=scan,
                                   efuse_full=self.efuse_full, is_mt7630=self.is_mt7630)
                 mt76x02_mac_cc_reset(self.transport)   # [SRC] mt76x0/main.c:21-22
                 mt76x02_edcca_init(self.transport)
-            except (PHYInitError, MCUError, usb.core.USBError) as e:
+            except (PHYInitError, usb.core.USBError) as e:
                 WIRE_LOG.marker(f"end set_channel({channel}) FAIL: {e!r}")
                 raise
-            self.current_channel = channel
-            self._scanning = scan
             logger.debug("MT7610U: set_channel(%d) OK", channel)
             WIRE_LOG.marker(f"end set_channel({channel}) OK")
 
@@ -599,7 +607,10 @@ class MT76x0UDriver(Driver):
                 await asyncio.wait({tune})   # the tune thread runs on; TX waits for it
                 tune.exception()   # retrieved: a failed tune after cancel is dropped
                 raise
-        tune.result()
+        try:
+            tune.result()
+        except PHYInitError as e:
+            raise SetChannelError(f"MT7610U: {e}") from e
 
     async def _periodic_mac_work(self) -> None:
         """mt76x02_mac_work every MT_MAC_WORK_INTERVAL, under mt76.mutex. [SRC] mt76x02_mac.c:1184-1211"""
@@ -632,7 +643,7 @@ class MT76x0UDriver(Driver):
         while True:
             try:
                 await asyncio.to_thread(calibration_work)
-            except (MCUError, usb.core.USBError) as e:
+            except usb.core.USBError as e:
                 logger.debug("MT7610U: cal_work tick: %s", e)
             await asyncio.sleep(4 * MT_CALIBRATE_INTERVAL_S)
 
@@ -967,7 +978,7 @@ class MT76x0UDriver(Driver):
         from .tx import TXWI_RATE_CCK_1MBPS, TXWI_RATE_OFDM_6MBPS, TXError, inject_80211_frame
         loop = asyncio.get_running_loop()
         async with self._tx_lock:   # mt76_tx queues on tx_pending; one tx_worker sends in order [SRC] tx.c:344, usb.c:853
-            if self.current_channel is not None and self.current_channel <= 14:
+            if self.current_channel <= 14:
                 rate = TXWI_RATE_CCK_1MBPS
             else:
                 rate = TXWI_RATE_OFDM_6MBPS

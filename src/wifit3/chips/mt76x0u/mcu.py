@@ -125,30 +125,26 @@ class MCUChannel:
             self._send_msg(cmd, payload, wait_resp)
 
     # ---- CMD_CALIBRATION_OP convenience -----------------------------
-    def calibrate(self, cal_type: int, param: int) -> None:
-        """Port of `mt76x02_mcu_calibrate` ([SRC] mt76x02_mcu.c:117-143).
-
-        Sends `CMD_CALIBRATION_OP` with payload `<le32 type, le32 param>`,
-        wait=True. The is_mt76x2e branch is mmio-only — never taken on USB.
-        """
+    def calibrate(self, cal_type: int, param: int) -> bool:
+        """mt76x02_mcu_calibrate [SRC] mt76x02_mcu.c:117-143; True where the C returns 0."""
         from .constants import CMD_CALIBRATION_OP
         payload = struct.pack("<II", cal_type & 0xFFFFFFFF, param & 0xFFFFFFFF)
-        self.send_msg(CMD_CALIBRATION_OP, payload, wait_resp=True)
+        try:
+            self.send_msg(CMD_CALIBRATION_OP, payload, wait_resp=True)
+        except MCUError:
+            return False
+        return True
 
     # ---- CMD_FUN_SET_OP convenience ---------------------------------
-    def function_select(self, func: int, value: int) -> None:
-        """Port of `mt76x02_mcu_function_select` — [SRC] mt76x02_mcu.c:82-99.
-
-        Sends `CMD_FUN_SET_OP` with payload `<le32 func, le32 value>`.
-        wait=False for Q_SELECT, True otherwise (per kernel:94).
-
-        This is the FIRST MCU command Kali sends after MAC reset (Q_SELECT,
-        value=1) — without it, the chip's MCU doesn't respond to subsequent
-        commands. [WIRE] capture-2.pcap:423 payload `01000000 01000000`.
-        """
+    def function_select(self, func: int, value: int) -> bool:
+        """mt76x02_mcu_function_select [SRC] mt76x02_mcu.c:82-99; True where the C returns 0."""
         payload = struct.pack("<II", func & 0xFFFFFFFF, value & 0xFFFFFFFF)
         wait = func != Q_SELECT
-        self.send_msg(CMD_FUN_SET_OP, payload, wait_resp=wait)
+        try:
+            self.send_msg(CMD_FUN_SET_OP, payload, wait_resp=wait)
+        except MCUError:
+            return False
+        return True
 
     # ---- CMD_RANDOM_WRITE / CMD_RANDOM_READ convenience --------------
     # Payload format for both is N×(u32 addr, u32 value) pairs. The wire
@@ -157,20 +153,10 @@ class MCUChannel:
     # (e.g. MT_MAC_CSR0 = 0x1000) plus `base = MT_MCU_MEMMAP_WLAN`. For
     # READ the value field is ignored on send; the response carries
     # [base+reg, value] back.
-    def random_write(
-        self, base: int, reg_pairs: list[tuple[int, int]],
-    ) -> None:
-        """Write N (reg, value) pairs via CMD_RANDOM_WRITE.
-
-        Chunks at MT_MCU_REG_PAIRS_PER_CMD (= MT_INBAND_PACKET_MAX_LEN / 8 = 24)
-        pairs per command, matching kernel `mt76x02u_mcu_wr_rp`
-        ([SRC] mt76x02_usb_mcu.c:132-163). Only the LAST chunk uses `wait_resp=true`
-        (kernel: `cnt == n`); intermediate chunks fire-and-forget.
-
-        Wire address = `base + reg` for each pair.
-        """
+    def random_write(self, base: int, reg_pairs: list[tuple[int, int]]) -> bool:
+        """mt76x02u_mcu_wr_rp [SRC] mt76x02_usb_mcu.c:132-163; True where the C returns 0."""
         if not reg_pairs:
-            return
+            return True
         n = len(reg_pairs)
         i = 0
         while i < n:
@@ -181,7 +167,11 @@ class MCUChannel:
                 struct.pack("<II", (base + reg) & 0xFFFFFFFF, val & 0xFFFFFFFF)
                 for reg, val in chunk
             )
-            self.send_msg(CMD_RANDOM_WRITE, payload, wait_resp=is_last)
+            try:
+                self.send_msg(CMD_RANDOM_WRITE, payload, wait_resp=is_last)
+            except MCUError:
+                return False
+        return True
 
     def random_read(self, base: int, regs: list[int]) -> list[int]:
         """mt76x02u_mcu_rd_rp [SRC] mt76x02_usb_mcu.c:165-205; values start at 0, as the callers' pairs."""

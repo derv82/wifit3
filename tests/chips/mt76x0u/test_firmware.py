@@ -57,6 +57,9 @@ class FakeTransport:
     def vendor_dev_mode(self, wvalue: int, data: bytes = b"") -> None:
         self.ops.append(("dev_mode", wvalue))
 
+    def dispose(self) -> None:
+        self.ops.append(("dispose",))
+
     def bulk_out(self, ep: int, data: bytes) -> int:
         self.ops.append(("bulk_out", ep))
         return len(data)
@@ -132,14 +135,14 @@ async def test_a_failed_bringup_turns_the_chip_off(monkeypatch, sleeps):
     assert not t.regs[MT_WLAN_FUN_CTRL] & MT_WLAN_FUN_CTRL_WLAN_EN
 
 
-async def test_rx_drainer_starts_before_init_hardware_and_stops_on_a_failed_bringup(monkeypatch, sleeps):
+async def test_rx_drainer_starts_before_init_hardware_and_a_failed_bringup_stops_it_then_disposes(monkeypatch, sleeps):
     t = FakeTransport({MT_MCU_COM_REG0: 1})
     d = _driver(monkeypatch, t)
     await _bringup_to_init_mac(d)
     start = t.ops.index(("rx_drainer_start",))
     assert t.ops[start - 1] == ("rd", MT_EFUSE_CTRL)
     assert t.ops[start + 1] == ("rd", MT_WLAN_FUN_CTRL)
-    assert t.ops[-1] == ("rx_drainer_stop",)
+    assert t.ops[-2:] == [("rx_drainer_stop",), ("dispose",)]
     assert d._rx_drainer is None
 
 

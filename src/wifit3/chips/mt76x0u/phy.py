@@ -12,6 +12,7 @@ M3d.2 will add `mt76x0_phy_rf_init` + `set_rxpath` + `set_txdac` +
 """
 from __future__ import annotations
 
+import errno
 import logging
 import time
 from dataclasses import dataclass, field
@@ -85,7 +86,7 @@ from .initvals_rf import (
     RF_CENTRAL_TAB,
     RF_VGA_CHANNEL_0_TAB,
 )
-from .mcu import MCUChannel
+from .mcu import MCUChannel, MCUError
 from .transport import MT76x0UTransport
 
 logger = logging.getLogger(__name__)
@@ -120,18 +121,17 @@ class MT76x02Calibration:
 # ---------------------------------------------------------------------------
 
 
-def rf_wr(mcu: MCUChannel, offset: int, val: int) -> None:
-    """`mt76x0_rf_wr` — write u8 `val` to RF register at `offset`.
-    [SRC] mt76x0/phy.c:103-117.
-    """
-    mcu.random_write(MT_MCU_MEMMAP_RF, [(offset, val & 0xFF)])
+def rf_wr(mcu: MCUChannel, offset: int, val: int) -> bool:
+    """`mt76x0_rf_wr` [SRC] mt76x0/phy.c:103-117; True where the C returns 0."""
+    return mcu.random_write(MT_MCU_MEMMAP_RF, [(offset, val & 0xFF)])
 
 
 def rf_rr(mcu: MCUChannel, offset: int) -> int:
-    """`mt76x0_rf_rr` — read u8 from RF register at `offset`.
-    [SRC] mt76x0/phy.c:119-138.
-    """
-    vals = mcu.random_read(MT_MCU_MEMMAP_RF, [offset])
+    """`mt76x0_rf_rr` [SRC] mt76x0/phy.c:119-138; the u8 value, or a negative errno."""
+    try:
+        vals = mcu.random_read(MT_MCU_MEMMAP_RF, [offset])
+    except MCUError:
+        return -errno.ETIMEDOUT
     return vals[0] & 0xFF
 
 
@@ -140,6 +140,8 @@ def rf_rmw(mcu: MCUChannel, offset: int, mask: int, val: int) -> int:
     [SRC] mt76x0/phy.c:140-153.
     """
     cur = rf_rr(mcu, offset)
+    if cur < 0:
+        return cur
     new = (cur & ~mask) | val
     rf_wr(mcu, offset, new)
     return new & 0xFF

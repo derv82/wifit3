@@ -37,6 +37,7 @@ class _Transport:
 def _driver(bulk_out) -> MT76x0UDriver:
     d = MT76x0UDriver(MagicMock(), MagicMock())
     d.transport = _Transport(bulk_out)
+    d.current_channel = 6
     return d
 
 
@@ -50,7 +51,6 @@ async def test_two_concurrent_injects_reach_bulk_out_in_submission_order():
         sent.append(addr1_first_byte)
 
     d = _driver(bulk_out)
-    d.current_channel = 1
     await asyncio.gather(d.inject_frame(_deauth(0x01)), d.inject_frame(_deauth(0x03)))
     assert sent == [0x01, 0x03]
 

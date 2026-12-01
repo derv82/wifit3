@@ -1,14 +1,22 @@
 import asyncio
+import struct
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
+import usb.core
 
 import wifit3.chips.mt76x0u.driver as driver_mod
 from wifit3.chips.mt76x0u.constants import (
+    CMD_CALIBRATION_OP,
+    CMD_RANDOM_READ,
+    CMD_RANDOM_WRITE,
+    MCU_CAL_FULL,
+    MCU_CAL_LC,
     MCU_CAL_RXDCOC,
     MT_AUTO_RSP_CFG,
     MT_BBP_AGC,
+    MT_BBP_IBI,
     MT_CH_BUSY,
     MT_CH_IDLE,
     MT_CH_TIME_CFG,
@@ -16,6 +24,7 @@ from wifit3.chips.mt76x0u.constants import (
     MT_ED_CCA_TIMER,
     MT_MAC_SYS_CTRL,
     MT_MCU_MEMMAP_RF,
+    MT_TX_ALC_CFG_0,
     MT_TX_LINK_CFG,
     MT_TX_PIN_CFG,
     MT_TXOP_CTRL_CFG,
@@ -29,15 +38,18 @@ from wifit3.chips.mt76x0u.driver import MT76x0UDriver
 from wifit3.chips.mt76x0u.eeprom import MT76x02RxFreqCal
 from wifit3.chips.mt76x0u.initvals_rf import RF_2G_CHANNEL_0_TAB
 from wifit3.chips.mt76x0u.mac import mt76x02_edcca_init, mt76x02_mac_cc_reset
-from wifit3.chips.mt76x0u.mcu import MCUError
+from wifit3.chips.mt76x0u.mcu import MCUChannel, MCUError
 from wifit3.chips.mt76x0u.phy import (
     MT76x02Calibration,
+    PHYInitError,
     init_agc_gain,
+    phy_calibrate,
+    phy_rf_init,
     phy_set_band_mt76x0,
     phy_set_chan_rf_params,
     set_channel_20mhz,
 )
-from wifit3.errors import SetChannelError
+from wifit3.errors import BringUpError, SetChannelError
 
 
 class _Transport:
@@ -134,28 +146,68 @@ def test_chan_rf_params_sends_one_rf_write_per_register():
     assert len(writes) > 25
 
 
-def test_a_failed_tune_does_not_skip_the_retune_to_the_previous_channel(monkeypatch):
-    tuned = []
+class _TimingOutMcu(MCUChannel):
+    """Every MCU response times out; records (cmd, payload) per send."""
+    def __init__(self):
+        super().__init__(MagicMock())
+        self.sent: list[tuple[int, bytes]] = []
 
-    def recording_set_channel_20mhz(_t, _mcu, channel, _cal_rx, **_kw):
-        tuned.append(channel)
+    def _send_msg(self, cmd: int, payload: bytes, wait_resp: bool) -> None:
+        self.sent.append((cmd, payload))
+        if wait_resp:
+            raise MCUError("timeout")
+
+
+def test_a_failed_full_calibration_still_restores_ibi9_and_tx_alc_and_sends_lc_and_rxdcoc(monkeypatch):
+    monkeypatch.setattr("time.sleep", lambda _s: None)
+    ops: list = []
+    mcu = _TimingOutMcu()
+    phy_calibrate(_Transport(ops, {MT_BBP_IBI(9): 0x11, MT_TX_ALC_CFG_0: 0x22}), mcu, MT76x02Calibration(), channel=1)
+    assert [struct.unpack_from("<I", p)[0] for _c, p in mcu.sent] == [MCU_CAL_FULL, MCU_CAL_LC, MCU_CAL_RXDCOC]
+    assert ops[-2:] == [("wr", MT_BBP_IBI(9), 0x11), ("wr", MT_TX_ALC_CFG_0, 0x22)]
+
+
+def test_a_tune_with_every_mcu_response_timing_out_runs_to_the_rxdcoc_calibration(monkeypatch):
+    monkeypatch.setattr("time.sleep", lambda _s: None)
+    mcu = _TimingOutMcu()
+    set_channel_20mhz(_Transport([]), mcu, 1, MT76x02RxFreqCal(), cal=MT76x02Calibration(), scan=False)
+    assert mcu.sent[-1] == (CMD_CALIBRATION_OP, struct.pack("<II", MCU_CAL_RXDCOC, 1))
+    rf_wr_regs = [struct.unpack("<II", p)[0] - MT_MCU_MEMMAP_RF for c, p in mcu.sent
+                  if c == CMD_RANDOM_WRITE and len(p) == 8]
+    assert MT_RF(0, 37) in rf_wr_regs
+    assert MT_RF(0, 32) not in rf_wr_regs   # rf_rmw: no write after a failed read
+
+
+def test_phy_rf_init_runs_to_the_vco_calibration_trigger_when_every_mcu_response_times_out():
+    mcu = _TimingOutMcu()
+    phy_rf_init(mcu, freq_offset=0)
+    assert mcu.sent[-1][0] == CMD_RANDOM_READ   # rf_set(MT_RF(0, 4)): read failed, no write
+
+
+def test_the_tune_sets_current_channel_first_and_keeps_it_after_a_failure(monkeypatch):
+    seen = []
 
     def failing_set_channel_20mhz(*_a, **_kw):
-        raise MCUError("timeout")
+        seen.append(d.current_channel)
+        raise usb.core.USBError("no device")
 
     d = MT76x0UDriver(MagicMock(), MagicMock())
-    monkeypatch.setattr(driver_mod, "set_channel_20mhz", recording_set_channel_20mhz)
-    d._set_channel_sync(1, scan=False)
+    d.current_channel = 1
     monkeypatch.setattr(driver_mod, "set_channel_20mhz", failing_set_channel_20mhz)
-    with pytest.raises(MCUError):
+    with pytest.raises(usb.core.USBError):
         d._set_channel_sync(36, scan=False)
-    assert d.current_channel is None
+    assert seen == [36]
+    assert d.current_channel == 36
 
-    tuned.clear()
-    monkeypatch.setattr(driver_mod, "set_channel_20mhz", recording_set_channel_20mhz)
-    d._set_channel_sync(1, scan=False)
-    assert tuned == [1]
-    assert d.current_channel == 1
+
+async def test_a_phy_error_in_the_tune_raises_set_channel_error(monkeypatch):
+    def failing_set_channel_20mhz(*_a, **_kw):
+        raise PHYInitError("no freq_item")
+
+    monkeypatch.setattr(driver_mod, "set_channel_20mhz", failing_set_channel_20mhz)
+    d = MT76x0UDriver(MagicMock(), MagicMock())
+    with pytest.raises(SetChannelError):
+        await d.set_channel(1)
 
 
 def test_set_channel_tunes_once_with_the_cal_rx_the_rx_decode_reads(monkeypatch):
@@ -286,7 +338,7 @@ async def test_the_cal_tick_reads_the_temperature_sensor_unless_tssi_is_enabled(
     assert calls == temp_sensor_calls
 
 
-async def test_bringup_starts_cal_work_before_the_first_tune_and_cancels_it_when_the_tune_fails(monkeypatch):
+async def test_bringup_starts_cal_work_before_the_first_tune_and_a_failed_tune_runs_mt76x0u_cleanup(monkeypatch):
     class _NoRxDrainer:
         def __init__(self, *_a, **_kw):
             pass
@@ -310,12 +362,30 @@ async def test_bringup_starts_cal_work_before_the_first_tune_and_cancels_it_when
     d._connect_init_phy = lambda: True
     d._periodic_mac_work = d._periodic_calibrate = asyncio.Event().wait
     d.set_channel = failing_set_channel
-    with pytest.raises(SetChannelError):
+    d.transport = MagicMock()
+    with pytest.raises(BringUpError) as excinfo:
         await d._bringup(MagicMock())
+    assert excinfo.value.stage == "channel-tune"
+    d._uploader.chip_onoff.assert_called_once_with(False, False)
+    d.transport.dispose.assert_called_once()
     assert started[0] is not None
     assert started[0].cancelled()
     assert d._cal_task is None
     d._mac_work_task.cancel()
+
+
+async def test_a_failed_probe_disposes_the_transport_without_a_second_chip_off():
+    def failing_probe():
+        raise BringUpError("asic-version", "not mt76x0")
+
+    d = MT76x0UDriver(MagicMock(), MagicMock())
+    d._uploader = MagicMock()
+    d.transport = MagicMock()
+    d._connect_probe = failing_probe
+    with pytest.raises(BringUpError):
+        await d._bringup(MagicMock())
+    d.transport.dispose.assert_called_once()
+    d._uploader.chip_onoff.assert_not_called()
 
 
 async def test_close_cancels_cal_work():
