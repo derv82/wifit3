@@ -59,6 +59,7 @@ from .constants import (
     MT_EE_TSSI_BOUND4,
     MT_EE_TX_POWER_0_GRP4_TSSI_SLOPE,
     MT_EE_TX_POWER_BYRATE_BASE,
+    MT_EE_TX_POWER_DELTA_BW40,
     MT_EE_TX_POWER_DELTA_BW80,
     MT_EE_USAGE_MAP_START,
     MT_EE_VERSION,
@@ -71,6 +72,9 @@ from .constants import (
     MT_EFUSE_CTRL_MODE_SHIFT,
     MT_EFUSE_DATA_BASE,
     MT_EFUSE_USAGE_MAP_SIZE,
+    NL80211_CHAN_WIDTH_20,
+    NL80211_CHAN_WIDTH_40,
+    NL80211_CHAN_WIDTH_80,
 )
 from .transport import MT76x0UTransport
 
@@ -203,6 +207,18 @@ def _sign_extend(val: int, size: int) -> int:
     sign = val & (1 << (size - 1))
     val &= (1 << (size - 1)) - 1
     return val if sign else -val
+
+
+def _sign_extend_optional(val: int, size: int) -> int:
+    """`mt76x02_sign_extend_optional` [SRC] mt76x02_eeprom.h:146-152."""
+    return _sign_extend(val, size) if val & (1 << size) else 0
+
+
+def _rate_power_val(val: int) -> int:
+    """`mt76x02_rate_power_val` [SRC] mt76x02_eeprom.h:154-160."""
+    if not _field_valid_u8(val):
+        return 0
+    return _sign_extend_optional(val, 7)
 
 
 def decode_chip_cap(
@@ -359,9 +375,31 @@ class MT76x02RatePower:
         return [self.cck, self.ofdm, self.ht, self.vht]
 
 
+def mt76x02_add_rate_power_offset(r: MT76x02RatePower, offset: int) -> None:
+    """[SRC] mt76x02_phy.c:84-91, here for mt76x0_get_tx_power_per_rate (eeprom.c:197). The entries are s8."""
+    for rates in r.all():
+        for i in range(len(rates)):
+            rates[i] = s8(rates[i] + offset)
+
+
+def mt76x0_get_delta(cache: EEPROMCache, channel: int, width: int) -> int:
+    """[SRC] mt76x0/eeprom.c:130-150. ``channel`` and ``width`` are dev->mphy.chandef's."""
+    if width == NL80211_CHAN_WIDTH_80:
+        val = cache.get_u16(MT_EE_5G_TARGET_POWER) >> 8
+    elif width == NL80211_CHAN_WIDTH_40:
+        data = cache.get_u16(MT_EE_TX_POWER_DELTA_BW40)
+        if channel > 14:
+            val = data >> 8
+        else:
+            val = data & 0xFF
+    else:
+        return 0
+
+    return _rate_power_val(val)
+
+
 def mt76x0_get_tx_power_per_rate(cache: EEPROMCache, channel: int) -> MT76x02RatePower:
-    """[SRC] mt76x0/eeprom.c:152-198. `mt76x0_get_delta` returns 0 at 20 MHz (eeprom.c:145-146),
-    so the delta offset (eeprom.c:196-197) is a no-op here."""
+    """[SRC] mt76x0/eeprom.c:152-198."""
     is_2ghz = channel <= 14
     t = MT76x02RatePower(cck=[0] * 4, ofdm=[0] * 8, ht=[0] * 16, vht=[0] * 2)
 
@@ -394,6 +432,13 @@ def mt76x0_get_tx_power_per_rate(cache: EEPROMCache, channel: int) -> MT76x02Rat
     val = cache.get_u16(0x12C)
     t.vht[0] = s6_to_s8(val)
     t.vht[1] = s6_to_s8(val >> 8)
+
+    # chandef is 20 MHz: phy.set_channel_20mhz, and mt76_register_device's HT20 (mac80211.c:414).
+    if cache.get_u16(MT_EE_NIC_CONF_1) & MT_EE_NIC_CONF_1_TX_ALC_EN:   # mt76x0_tssi_enabled
+        delta = 0
+    else:
+        delta = mt76x0_get_delta(cache, channel, NL80211_CHAN_WIDTH_20)
+    mt76x02_add_rate_power_offset(t, delta)
     return t
 
 
@@ -410,8 +455,7 @@ _POWER_INFO_CHAN_MAP = [
 
 
 def mt76x0_get_power_info(cache: EEPROMCache, channel: int, rate_power: MT76x02RatePower) -> int:
-    """[SRC] mt76x0/eeprom.c:200-271. ``rate_power`` is ``dev->rate_power``, which the TSSI branch
-    reads (eeprom.c:226). `mt76x0_get_delta` is 0 at 20 MHz (eeprom.c:145-146)."""
+    """[SRC] mt76x0/eeprom.c:200-271. ``rate_power`` is ``dev->rate_power``, read by the TSSI branch (:226)."""
     if cache.get_u16(MT_EE_NIC_CONF_1) & MT_EE_NIC_CONF_1_TX_ALC_EN:   # mt76x0_tssi_enabled
         # TODO: verify, untested here, needs a TSSI (NIC_CONF_1 TX_ALC_EN) card
         if channel > 14:

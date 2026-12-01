@@ -1,5 +1,6 @@
 """mt76x0_phy_set_txpower against the Linux driver's writes for one card's EEPROM (AWUS036ACHM)."""
-from wifit3.chips.mt76x0u.eeprom import EEPROMCache
+from wifit3.chips.mt76x0u.constants import NL80211_CHAN_WIDTH_20, NL80211_CHAN_WIDTH_40, NL80211_CHAN_WIDTH_80
+from wifit3.chips.mt76x0u.eeprom import EEPROMCache, mt76x0_get_delta
 from wifit3.chips.mt76x0u.phy import mt76x0_chan_max_power, mt76x0_phy_set_txpower
 
 # The card's TX power EEPROM words only; everything else unburned.
@@ -61,3 +62,27 @@ def test_ch40_matches_linux_capture():
 def test_ch3_cap_matches_linux_iw_txpower():
     # `iw dev` under the Linux driver on this card, ch 3: "txpower 2.00 dBm".
     assert mt76x0_chan_max_power(_awus_cache(), 3) == 2
+
+
+def _cache(words: dict[int, int]) -> EEPROMCache:
+    data = bytearray(b"\xff" * 512)
+    for offset, word in words.items():
+        data[offset:offset + 2] = word.to_bytes(2, "little")
+    return EEPROMCache(bytes(data))
+
+
+def test_cap_is_eeprom_orig_mpwr_above_20_dbm():
+    # cck 30 + ch 1 power info 16 = 46 half-dB: orig_mpwr 23 dBm, txpower_conf 46 (init.c:229-232, main.c:72).
+    cache = _cache({0x036: 0x0000, 0x0de: 0x1E1E, 0x052: 0x0010})
+    assert mt76x0_chan_max_power(cache, 1) == 23
+    transport = _RecordingTransport(alc_cfg_0=0)
+    mt76x0_phy_set_txpower(transport, cache, 1, mt76x0_chan_max_power(cache, 1) * 2)
+    assert transport.regs[0x1314] == 0x3F3F1E1E
+
+
+def test_get_delta_by_width_and_band():
+    cache = _cache({0x050: 0x83C2, 0x0d2: 0x81FF})
+    assert mt76x0_get_delta(cache, 1, NL80211_CHAN_WIDTH_20) == 0
+    assert mt76x0_get_delta(cache, 1, NL80211_CHAN_WIDTH_40) == 2
+    assert mt76x0_get_delta(cache, 36, NL80211_CHAN_WIDTH_40) == -3
+    assert mt76x0_get_delta(cache, 36, NL80211_CHAN_WIDTH_80) == -1

@@ -350,14 +350,12 @@ MT_TX_PWR_CFG_7                   = 0x13d4
 MT_TX_PWR_CFG_8                   = 0x13d8
 MT_TX_PWR_CFG_9                   = 0x13dc
 
-# TX power EEPROM fields — [SRC] mt76x02_eeprom.h:38, 52, 76, 112
+# TX power EEPROM fields — [SRC] mt76x02_eeprom.h:37, 38, 52, 76, 112
+MT_EE_TX_POWER_DELTA_BW40         = 0x050
 MT_EE_TX_POWER_DELTA_BW80         = 0x052
 MT_EE_TX_POWER_0_GRP4_TSSI_SLOPE  = 0x076
 MT_EE_TX_POWER_BYRATE_BASE        = 0x0de
 MT_EE_NIC_CONF_1_TX_ALC_EN        = 1 << 13        # BIT(13)
-
-# World regdom max EIRP on every 2.4/5 GHz rule (dBm) — [SRC] net/wireless/reg.c:249-276
-WORLD_REGDOM_MAX_EIRP             = 20
 
 # TX pin config — [SRC] mt76x02_regs.h:392-396
 MT_TX_PIN_CFG                     = 0x1328

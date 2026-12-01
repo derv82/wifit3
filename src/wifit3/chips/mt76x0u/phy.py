@@ -60,12 +60,12 @@ from .constants import (
     RF_A_BAND,
     RF_BW_20,
     RF_G_BAND,
-    WORLD_REGDOM_MAX_EIRP,
 )
 from .eeprom import (
     EEPROMCache,
     MT76x02RatePower,
     MT76x02RxFreqCal,
+    mt76x02_add_rate_power_offset,
     mt76x0_get_power_info,
     mt76x0_get_tx_power_per_rate,
     mt76x0_read_rx_gain,
@@ -814,13 +814,6 @@ def mt76x02_limit_rate_power(r: MT76x02RatePower, limit: int) -> None:
                 rates[i] = limit
 
 
-def mt76x02_add_rate_power_offset(r: MT76x02RatePower, offset: int) -> None:
-    """[SRC] mt76x02_phy.c:84-91. The entries are s8 and wrap."""
-    for rates in r.all():
-        for i in range(len(rates)):
-            rates[i] = s8(rates[i] + offset)
-
-
 def mt76x02_tx_power_mask(v1: int, v2: int, v3: int, v4: int) -> int:
     """[SRC] mt76x02_phy.c:50-60."""
     return (v1 & 0x3F) | (v2 & 0x3F) << 8 | (v3 & 0x3F) << 16 | (v4 & 0x3F) << 24
@@ -844,8 +837,7 @@ def mt76x02_phy_set_txpower(
 
 
 def mt76x0_chan_max_power(cache: EEPROMCache, channel: int) -> int:
-    """`chan->max_power` in dBm: `mt76x0_init_txpower` (mt76x0/init.c:216-234), capped by the world
-    regdom's max_reg_power (net/wireless/reg.c:1819). mac80211 hands it to the driver as power_level."""
+    """`chan->max_power` in dBm (mt76x0/init.c:229-232): orig_mpwr, as wifit3 has no regulatory max_reg_power."""
     t = mt76x0_get_tx_power_per_rate(cache, channel)
     # init.c:227 passes the stale dev->rate_power, still zero at register time.
     zero = MT76x02RatePower(cck=[0] * 4, ofdm=[0] * 8, ht=[0] * 16, vht=[0] * 2)
@@ -853,7 +845,7 @@ def mt76x0_chan_max_power(cache: EEPROMCache, channel: int) -> int:
     total = mt76x02_get_max_rate_power(t) + tp
     # C int division truncates toward zero.
     orig_mpwr = total // 2 if total >= 0 else -(-total // 2)
-    return min(WORLD_REGDOM_MAX_EIRP, orig_mpwr)
+    return orig_mpwr
 
 
 def mt76x0_phy_set_txpower(
