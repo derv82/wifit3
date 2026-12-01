@@ -13,9 +13,11 @@ M3d.2 will add `mt76x0_phy_rf_init` + `set_rxpath` + `set_txdac` +
 from __future__ import annotations
 
 import logging
+import time
 from dataclasses import dataclass, field
 
 from .constants import (
+    MCU_CAL_VCO,
     MT_BBP_AGC,
     MT_BBP_AGC_GAIN_MASK,
     MT_BBP_AGC_GAIN_SHIFT,
@@ -90,7 +92,7 @@ class PHYInitError(RuntimeError):
 
 @dataclass
 class MT76x02Calibration:
-    """`struct mt76x02_calibration` (mt76x02.h:37-63), the AGC gain fields."""
+    """`struct mt76x02_calibration` (mt76x02.h:37-63), the AGC gain and temperature fields."""
     agc_gain_init: list[int] = field(default_factory=lambda: [0, 0])
     agc_gain_cur: list[int] = field(default_factory=lambda: [0, 0])
     false_cca: int = 0
@@ -98,6 +100,8 @@ class MT76x02Calibration:
     agc_gain_adjust: int = 0
     agc_lowest_gain: bool = False
     low_gain: int = 0
+    temp_vco: int = 0
+    temp: int = 0
 
 
 # ---------------------------------------------------------------------------
@@ -1027,6 +1031,43 @@ def mt76x02_phy_dfs_adjust_agc(transport: MT76x0UTransport) -> None:
 
     transport.write32(MT_BBP_DFS(0), 0)
     transport.write32(MT_BBP_DFS(0), MT_DFS_CH_EN << 16)
+
+
+def mt76x0_phy_temp_sensor(transport: MT76x0UTransport, mcu: MCUChannel, cal: MT76x02Calibration,
+                           temp_offset: int, channel: int, is_mt7630: bool) -> None:
+    """[SRC] mt76x0/phy.c:1018-1054; ``temp_offset`` is dev->cal.rx.temp_offset."""
+    rf_b7_73 = rf_rr(mcu, MT_RF(7, 73))
+    rf_b0_66 = rf_rr(mcu, MT_RF(0, 66))
+    rf_b0_67 = rf_rr(mcu, MT_RF(0, 67))
+
+    rf_wr(mcu, MT_RF(7, 73), 0x02)
+    rf_wr(mcu, MT_RF(0, 66), 0x23)
+    rf_wr(mcu, MT_RF(0, 67), 0x01)
+
+    transport.write32(MT_BBP_CORE(34), 0x00080055)
+    ready = False
+    for _ in range(200 // 10 + 1):   # mt76_poll_msec: tick 10 ms, timeout / tick + 1 reads [SRC] util.c:27-42
+        if not transport.read32(MT_BBP_CORE(34)) & (1 << 4):
+            ready = True
+            break
+        time.sleep(0.010)
+
+    if not ready:
+        transport.clear_bits(MT_BBP_CORE(34), 1 << 4)
+    else:
+        val = s8(transport.read32(MT_BBP_CORE(35)))
+        val = s8(int(35 * (val - temp_offset) / 10) + 25)   # C int division truncates toward zero
+
+        if abs(val - cal.temp_vco) > 20:
+            mcu.calibrate(MCU_CAL_VCO, channel)
+            cal.temp_vco = val
+        if abs(val - cal.temp) > 30:
+            phy_calibrate(transport, mcu, channel, power_on=False, is_mt7630=is_mt7630)
+            cal.temp = val
+
+    rf_wr(mcu, MT_RF(7, 73), rf_b7_73)
+    rf_wr(mcu, MT_RF(0, 66), rf_b0_66)
+    rf_wr(mcu, MT_RF(0, 67), rf_b0_67)
 
 
 def mt76x0_phy_set_gain_val(transport: MT76x0UTransport, cal: MT76x02Calibration,

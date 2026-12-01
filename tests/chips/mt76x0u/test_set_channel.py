@@ -12,6 +12,7 @@ from wifit3.chips.mt76x0u.constants import (
     MT_CH_BUSY,
     MT_CH_IDLE,
     MT_CH_TIME_CFG,
+    MT_EE_NIC_CONF_1_TX_ALC_EN,
     MT_ED_CCA_TIMER,
     MT_MAC_SYS_CTRL,
     MT_MCU_MEMMAP_RF,
@@ -233,8 +234,10 @@ async def test_cal_work_ticks_1_s_after_start_then_every_4_s_and_not_while_scann
     calls = []
     monkeypatch.setattr(driver_mod, "mt76x0_phy_update_channel_gain",
                         lambda _t, cal, chan_radar, is_mt7630: calls.append((chan_radar, is_mt7630)))
+    monkeypatch.setattr(driver_mod, "mt76x0_phy_temp_sensor", lambda *_a: None)
     sleeps = _sleep_until_the_third_wait(monkeypatch)
     d = MT76x0UDriver(MagicMock(), MagicMock())
+    d.efuse_full = SimpleNamespace(nic_conf_1=0, temp_offset=0)
     d.current_channel, d._scanning = 52, scan
     task = asyncio.create_task(d._periodic_calibrate())
     await _until(lambda: len(sleeps) == 3)
@@ -246,8 +249,10 @@ async def test_cal_work_ticks_1_s_after_start_then_every_4_s_and_not_while_scann
 async def test_the_cal_tick_waits_for_the_tune_lock(monkeypatch):
     calls = []
     monkeypatch.setattr(driver_mod, "mt76x0_phy_update_channel_gain", lambda *_a: calls.append(1))
+    monkeypatch.setattr(driver_mod, "mt76x0_phy_temp_sensor", lambda *_a: None)
     sleeps = _sleep_until_the_third_wait(monkeypatch)
     d = MT76x0UDriver(MagicMock(), MagicMock())
+    d.efuse_full = SimpleNamespace(nic_conf_1=0, temp_offset=0)
     d.current_channel = 1
     d._hw_lock.acquire()
     task = asyncio.create_task(d._periodic_calibrate())
@@ -257,6 +262,23 @@ async def test_the_cal_tick_waits_for_the_tune_lock(monkeypatch):
     await _until(lambda: len(sleeps) == 3)
     task.cancel()
     assert calls == [1, 1]
+
+
+@pytest.mark.parametrize("nic_conf_1, temp_sensor_calls", [(0, [(-10, 6), (-10, 6)]), (MT_EE_NIC_CONF_1_TX_ALC_EN, [])])
+async def test_the_cal_tick_reads_the_temperature_sensor_unless_tssi_is_enabled(monkeypatch, nic_conf_1,
+                                                                                temp_sensor_calls):
+    calls = []
+    monkeypatch.setattr(driver_mod, "mt76x0_phy_update_channel_gain", lambda *_a: None)
+    monkeypatch.setattr(driver_mod, "mt76x0_phy_temp_sensor",
+                        lambda _t, _m, _c, temp_offset, channel, _mt7630: calls.append((temp_offset, channel)))
+    sleeps = _sleep_until_the_third_wait(monkeypatch)
+    d = MT76x0UDriver(MagicMock(), MagicMock())
+    d.efuse_full = SimpleNamespace(nic_conf_1=nic_conf_1, temp_offset=-10)
+    d.current_channel = 6
+    task = asyncio.create_task(d._periodic_calibrate())
+    await _until(lambda: len(sleeps) == 3)
+    task.cancel()
+    assert calls == temp_sensor_calls
 
 
 async def test_bringup_starts_cal_work_before_the_first_tune_and_cancels_it_when_the_tune_fails(monkeypatch):

@@ -31,6 +31,7 @@ from .constants import (
     MT_ASIC_VERSION,
     MT_CALIBRATE_INTERVAL_S,
     MT_CH_BUSY,
+    MT_EE_NIC_CONF_1_TX_ALC_EN,
     MT_EFUSE_CTRL,
     MT_EFUSE_CTRL_SEL,
     MT_MAC_CSR0,
@@ -66,6 +67,7 @@ from .phy import (
     init_bbp,
     mt76x0_chan_max_power,
     mt76x0_phy_set_txpower,
+    mt76x0_phy_temp_sensor,
     mt76x0_phy_update_channel_gain,
     phy_init,
     set_channel_20mhz,
@@ -614,13 +616,17 @@ class MT76x0UDriver(Driver):
                     return
                 mt76x0_phy_update_channel_gain(self.transport, self.cal, is_dfs_channel(self.current_channel),
                                                self.is_mt7630)
-                # TODO: mt76x0_phy_tssi_calibrate / mt76x0_phy_temp_sensor (phy.c:1107-1110) are unported
+                if self.efuse_full.nic_conf_1 & MT_EE_NIC_CONF_1_TX_ALC_EN:   # mt76x0_tssi_enabled
+                    pass   # TODO: mt76x0_phy_tssi_calibrate (phy.c:1107-1108) is unported
+                else:
+                    mt76x0_phy_temp_sensor(self.transport, self.mcu, self.cal, self.efuse_full.temp_offset,
+                                           self.current_channel, self.is_mt7630)
 
         await asyncio.sleep(MT_CALIBRATE_INTERVAL_S)
         while True:
             try:
                 await asyncio.to_thread(calibration_work)
-            except usb.core.USBError as e:
+            except (MCUError, usb.core.USBError) as e:
                 logger.debug("MT7610U: cal_work tick: %s", e)
             await asyncio.sleep(4 * MT_CALIBRATE_INTERVAL_S)
 

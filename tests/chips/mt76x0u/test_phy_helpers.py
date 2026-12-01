@@ -1,9 +1,17 @@
-"""mt76x0_phy_calibration_work's gain step (mt76x0/phy.c:1056-1099) and its mt76x02 helpers."""
+"""mt76x0_phy_calibration_work (mt76x0/phy.c:1018-1114) and its mt76x02 helpers."""
 import pytest
 
+import wifit3.chips.mt76x0u.phy as phy_mod
 from wifit3.chips.mt76x0u.constants import (
+    MCU_CAL_FULL,
+    MCU_CAL_LC,
+    MCU_CAL_RXDCOC,
+    MCU_CAL_VCO,
     MT_BBP_AGC,
+    MT_BBP_CORE,
     MT_BBP_DFS,
+    MT_MCU_MEMMAP_RF,
+    MT_RF,
     MT_RX_STAT_1,
     NL80211_CHAN_WIDTH_20,
     NL80211_CHAN_WIDTH_40,
@@ -16,6 +24,7 @@ from wifit3.chips.mt76x0u.phy import (
     mt76x02_get_rssi_gain_thresh,
     mt76x02_phy_adjust_vga_gain,
     mt76x02_phy_dfs_adjust_agc,
+    mt76x0_phy_temp_sensor,
     mt76x0_phy_update_channel_gain,
 )
 
@@ -32,6 +41,28 @@ class _Transport:
     def write32(self, addr: int, val: int) -> None:
         self.ops.append(("wr", addr, val))
         self.regs[addr] = val
+
+    def clear_bits(self, addr: int, mask: int) -> int:
+        self.write32(addr, self.read32(addr) & ~mask)
+        return self.regs[addr]
+
+
+class _MCU:
+    def __init__(self, ops: list, rf: dict[int, int]):
+        self.ops = ops
+        self.rf = rf
+
+    def random_read(self, base: int, offsets: list[int]) -> list[int]:
+        assert base == MT_MCU_MEMMAP_RF
+        self.ops.append(("rf_rr", offsets[0]))
+        return [self.rf[offsets[0]]]
+
+    def random_write(self, base: int, pairs: list[tuple[int, int]]) -> None:
+        assert base == MT_MCU_MEMMAP_RF
+        self.ops.append(("rf_wr", *pairs[0]))
+
+    def calibrate(self, cal_type: int, param: int) -> None:
+        self.ops.append(("cal", cal_type, param))
 
 
 def _after_a_non_scan_tune(regs: dict[int, int]) -> tuple[_Transport, MT76x02Calibration]:
@@ -97,3 +128,58 @@ def test_a_gain_write_on_a_radar_channel_adjusts_the_dfs_agc_except_on_mt7630(is
     t, cal = _after_a_non_scan_tune({MT_BBP_AGC(8): 0x16344EF0})
     mt76x0_phy_update_channel_gain(t, cal, chan_radar=True, is_mt7630=is_mt7630)
     assert len([op for op in t.ops if op[0] == "wr" and op[1] != MT_BBP_AGC(8)]) == dfs_writes
+
+
+_RF_SAVED = {MT_RF(7, 73): 0x11, MT_RF(0, 66): 0x22, MT_RF(0, 67): 0x33}
+
+
+class _SensorReadyTransport(_Transport):
+    def write32(self, addr: int, val: int) -> None:
+        super().write32(addr, val)
+        if addr == MT_BBP_CORE(34):
+            self.regs[addr] = val & ~(1 << 4)
+
+
+def _temp_sensor(core35: int, temp_offset: int, cal: MT76x02Calibration) -> list:
+    t = _SensorReadyTransport({MT_BBP_CORE(35): core35})
+    mt76x0_phy_temp_sensor(t, _MCU(t.ops, dict(_RF_SAVED)), cal, temp_offset, channel=1, is_mt7630=False)
+    assert t.ops[:7] == [
+        ("rf_rr", MT_RF(7, 73)), ("rf_rr", MT_RF(0, 66)), ("rf_rr", MT_RF(0, 67)),
+        ("rf_wr", MT_RF(7, 73), 0x02), ("rf_wr", MT_RF(0, 66), 0x23), ("rf_wr", MT_RF(0, 67), 0x01),
+        ("wr", MT_BBP_CORE(34), 0x00080055),
+    ]
+    assert t.ops[-3:] == [("rf_wr", reg, val) for reg, val in _RF_SAVED.items()]
+    return [op for op in t.ops if op[0] == "cal"]
+
+
+@pytest.mark.parametrize("core35, celsius, cals", [
+    (3, 35, [("cal", MCU_CAL_VCO, 1), ("cal", MCU_CAL_FULL, 0x600), ("cal", MCU_CAL_LC, 0), ("cal", MCU_CAL_RXDCOC, 1)]),
+    (0, 25, [("cal", MCU_CAL_VCO, 1)]),
+])
+def test_first_temp_sensor_tick_recals_against_0_c(core35, celsius, cals):
+    cal = MT76x02Calibration()
+    assert _temp_sensor(core35, temp_offset=0, cal=cal) == cals
+    assert cal.temp_vco == celsius
+    assert cal.temp == (celsius if len(cals) > 1 else 0)
+
+
+def test_temp_sensor_reading_is_s8_minus_temp_offset_truncated_toward_zero():
+    # (35 * (-1 - 0)) / 10 + 25 = 22 in C, 21 with floor division
+    cal = MT76x02Calibration(temp_vco=1, temp=22)
+    assert _temp_sensor(0xFF, temp_offset=0, cal=cal) == [("cal", MCU_CAL_VCO, 1)]
+    # (35 * (0 - -10)) / 10 + 25 = 60
+    cal = MT76x02Calibration()
+    assert len(_temp_sensor(0, temp_offset=-10, cal=cal)) == 4
+    assert (cal.temp_vco, cal.temp) == (60, 60)
+
+
+def test_temp_sensor_clears_core34_bit4_and_restores_rf_when_the_poll_times_out(monkeypatch):
+    sleeps = []
+    monkeypatch.setattr(phy_mod.time, "sleep", sleeps.append)
+    t = _Transport({MT_BBP_CORE(34): 0x00080055})
+    mt76x0_phy_temp_sensor(t, _MCU(t.ops, dict(_RF_SAVED)), MT76x02Calibration(), 0, channel=1, is_mt7630=False)
+    assert t.ops[7:] == [("rr", MT_BBP_CORE(34))] * 21 + [
+        ("rr", MT_BBP_CORE(34)), ("wr", MT_BBP_CORE(34), 0x00080045),
+        *[("rf_wr", reg, val) for reg, val in _RF_SAVED.items()],
+    ]
+    assert sleeps == [0.010] * 21
