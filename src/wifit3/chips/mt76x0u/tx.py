@@ -37,7 +37,7 @@ Bulk-OUT packet layout (on the wire):
                   - txstream (u8)
                   - ctl2     (u8)   -- TX_PWR_ADJ
                   - pktid    (u8)   -- TX status correlation tag
-  24      N     802.11 frame (header + body, NO FCS — chip appends it)
+  24      N     802.11 frame (header + 2-byte pad if not 4-aligned + body, NO FCS)
   ...     0-3   alignment pad to 4-byte boundary
   END     4     zero tail (per `mt76x02u_skb_dma_info` adjust_pad)
 
@@ -63,6 +63,7 @@ from .constants import (
     MT_TXWI_ACK_CTL_REQ,
     WLAN_PORT,
 )
+from .rx import ieee80211_get_hdrlen_from_skb
 from .transport import MT76x0UTransport
 
 logger = logging.getLogger(__name__)
@@ -158,18 +159,16 @@ def build_inject_packet(
     wcid: int = 0xFF,
     rate: int = TXWI_RATE_OFDM_6MBPS,
 ) -> bytes:
-    """Assemble the full bulk-OUT packet for `frame` (an 802.11 MAC frame
-    WITHOUT FCS — chip appends FCS). Returns the bytes to push out EP 0x09.
+    """Bulk-OUT packet for an 802.11 frame without FCS, as mt76x02u_tx_prepare_skb."""
+    # mt76_insert_hdr_pad [SRC] mt76.h:1462; len_ctl is the unpadded length, mt76x02_usb_core.c:70.
+    hdrlen = ieee80211_get_hdrlen_from_skb(frame)
+    if hdrlen % 4 == 0:
+        frame_with_pad = frame
+    else:
+        frame_with_pad = frame[:hdrlen] + b"\x00\x00" + frame[hdrlen:]
 
-    Kernel `mt76x02u_tx_prepare_skb` also inserts a 2-byte header pad when
-    the 802.11 header length isn't 4-byte aligned (`mt76_insert_hdr_pad`).
-    We DO NOT do that here — for the standard mgmt frames we inject
-    (deauth, disassoc, probe-req, ...) the headers are 24 bytes (already
-    4-aligned). When QoS-data or 4-addr WDS shows up we'll need to port
-    the pad insert.
-    """
     txwi = build_txwi(len(frame), request_ack=request_ack, wcid=wcid, rate=rate)
-    payload = txwi + frame
+    payload = txwi + frame_with_pad
     dma_info = _build_dma_info(len(payload))
 
     # Pad payload (TXWI + frame) up to 4-byte boundary, then append a 4-byte
