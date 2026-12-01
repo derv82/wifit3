@@ -22,7 +22,6 @@ from typing import Callable, Optional
 
 from .constants import (
     CPU_TX_PORT,
-    EP_OUT_INBAND_CMD,
     FW_READY_POLL_INTERVAL_MS,
     FW_READY_POLL_TIMEOUT_MS,
     INTER_CHUNK_SLEEP_MS,
@@ -32,6 +31,7 @@ from .constants import (
     MT_CMB_CTRL_PLL_LD,
     MT_CMB_CTRL_XTAL_RDY,
     MT_DEV_MODE_FW_RESET,
+    MT_EP_OUT_INBAND_CMD,
     MT_DEV_MODE_IVB_TRIGGER,
     MT_FCE_DMA_ADDR,
     MT_FCE_DMA_LEN,
@@ -210,7 +210,7 @@ class FirmwareUploader:
 
         # Bulk-OUT: [info hdr][chunk][zero pad]
         packet = struct.pack("<I", info) + chunk_data + b"\x00\x00\x00\x00"
-        self.t.bulk_out(EP_OUT_INBAND_CMD, packet)
+        self.t.bulk_out(self.t.out_ep[MT_EP_OUT_INBAND_CMD], packet)
 
         # RMW increment of CPU_DESC_IDX.
         idx = self.t.read32(MT_TX_CPU_FROM_FCE_CPU_DESC_IDX)

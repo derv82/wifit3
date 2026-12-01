@@ -340,7 +340,7 @@ async def phase_rx_inventory(driver: MT76x0UDriver, channel: int,
     rssi[0], first 32 bytes of the 802.11 frame, decoded BSSID for mgmt.
     """
     from wifit3.chips.mt76x0u.rx import decode_rx_inventory
-    from wifit3.chips.mt76x0u.constants import EP_IN_PKT_RX
+    from wifit3.chips.mt76x0u.constants import MT_EP_IN_PKT_RX
 
     step(f"rx_inventory — camp on ch {channel} for {seconds}s, dump all bulk-IN")
 
@@ -389,7 +389,7 @@ async def phase_rx_inventory(driver: MT76x0UDriver, channel: int,
     deadline = _t.monotonic() + seconds
     while _t.monotonic() < deadline:
         try:
-            chunk = driver.transport.bulk_in(EP_IN_PKT_RX, 2048, timeout_ms=200)
+            chunk = driver.transport.bulk_in(driver.transport.in_ep[MT_EP_IN_PKT_RX], 2048, timeout_ms=200)
         except usb.core.USBError as e:
             if (getattr(e, "backend_error_code", None) == -7
                     or getattr(e, "errno", None) == 110):

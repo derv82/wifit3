@@ -53,7 +53,7 @@ import usb.core
 from wifit3.errors import is_device_gone
 
 from .constants import (
-    EP_OUT_AC_VO,
+    MT_EP_OUT_AC_VO,
     MT_QSEL_EDCA,
     MT_TXD_INFO_80211,
     MT_TXD_INFO_DPORT_SHIFT,
@@ -188,20 +188,16 @@ def inject_80211_frame(
     rate: int = TXWI_RATE_OFDM_6MBPS,
     timeout_ms: int = 1000,
 ) -> int:
-    """Send `frame` via EP 0x09 (HCCA = MGMT queue). Returns the number
-    of bytes pushed (full packet length).
-
-    Raises TXError on USB failure.
-    """
+    """Send `frame` on out_ep[MT_EP_OUT_AC_VO]; returns the packet length, TXError on USB failure."""
     pkt = build_inject_packet(frame, request_ack=request_ack, wcid=wcid, rate=rate)
     logger.trace("inject_80211_frame: %d-byte 802.11 frame -> %d-byte bulk-OUT",
                  len(frame), len(pkt))
     try:
-        transport.bulk_out(EP_OUT_AC_VO, pkt, timeout_ms=timeout_ms)
+        transport.bulk_out(transport.out_ep[MT_EP_OUT_AC_VO], pkt, timeout_ms=timeout_ms)
     except Exception as e:
         if isinstance(e, usb.core.USBError) and is_device_gone(e):
             raise
-        raise TXError(f"bulk-OUT to EP 0x{EP_OUT_AC_VO:02x} failed: {e}") from e
+        raise TXError(f"bulk-OUT to EP 0x{transport.out_ep[MT_EP_OUT_AC_VO]:02x} failed: {e}") from e
     return len(pkt)
 
 

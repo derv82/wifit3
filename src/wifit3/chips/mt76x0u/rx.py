@@ -41,7 +41,7 @@ from typing import Callable, Optional
 
 import usb.core
 
-from .constants import EP_IN_PKT_RX
+from .constants import MT_EP_IN_PKT_RX
 from .eeprom import MT76x02RxFreqCal
 from ..rx_reader import RxReaderThread
 
@@ -496,7 +496,7 @@ class RxDrainer:
         usb.core.USBError on timeout, which the reader thread must NOT count)."""
         try:
             return self.transport.bulk_in(
-                EP_IN_PKT_RX, self.max_urb_bytes, timeout_ms=100,
+                self.transport.in_ep[MT_EP_IN_PKT_RX], self.max_urb_bytes, timeout_ms=100,
             )
         except usb.core.USBError as e:
             if (getattr(e, "backend_error_code", None) == -7

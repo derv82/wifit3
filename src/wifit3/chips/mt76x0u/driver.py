@@ -24,7 +24,6 @@ from wifit3.dot11.chan import is_dfs_channel
 from wifit3.errors import BringUpError, SetChannelError
 
 from .constants import (
-    EP_IN_PKT_RX,
     FIF_CONTROL,
     FIF_OTHER_BSS,
     FIF_PSPOLL,
@@ -34,6 +33,7 @@ from .constants import (
     MT_EE_NIC_CONF_1_TX_ALC_EN,
     MT_EFUSE_CTRL,
     MT_EFUSE_CTRL_SEL,
+    MT_EP_IN_PKT_RX,
     MT_MAC_CSR0,
     MT_MAC_SYS_CTRL,
     MT_MAC_SYS_CTRL_ENABLE_RX,
@@ -270,6 +270,10 @@ class MT76x0UDriver(Driver):
             # permission failure instead of dropping it to a bare "reset/claim failed".
             logger.error("MT7610U: %s", e)
             raise BringUpError("reset/claim", str(e)) from e
+        try:
+            self.transport.set_endpoints()   # mt76u_init [SRC] usb.c:1099
+        except RuntimeError as e:
+            raise BringUpError("endpoints", str(e)) from e
 
         # Locate FW file. Prefer mt7610e (WIRE-verified); fall back to mt7610u
         # only if mt7610e is missing. Refuse to start without either.
@@ -655,7 +659,7 @@ class MT76x0UDriver(Driver):
         for _ in range(max_iters):
             try:
                 chunk = self.transport.bulk_in(
-                    EP_IN_PKT_RX, bufsize, timeout_ms=20,
+                    self.transport.in_ep[MT_EP_IN_PKT_RX], bufsize, timeout_ms=20,
                 )
             except usb.core.USBError as e:
                 if (getattr(e, "backend_error_code", None) == -7
@@ -746,7 +750,7 @@ class MT76x0UDriver(Driver):
             while _time.monotonic() < deadline:
                 try:
                     chunk = self.transport.bulk_in(
-                        EP_IN_PKT_RX, bufsize, timeout_ms=100,
+                        self.transport.in_ep[MT_EP_IN_PKT_RX], bufsize, timeout_ms=100,
                     )
                 except usb.core.USBError as e:
                     if (getattr(e, "backend_error_code", None) == -7
@@ -841,7 +845,7 @@ class MT76x0UDriver(Driver):
         while _time.monotonic() < deadline:
             try:
                 chunk = self.transport.bulk_in(
-                    EP_IN_PKT_RX, bufsize, timeout_ms=timeout_ms,
+                    self.transport.in_ep[MT_EP_IN_PKT_RX], bufsize, timeout_ms=timeout_ms,
                 )
             except usb.core.USBError as e:
                 if (getattr(e, "backend_error_code", None) == -7
@@ -918,7 +922,7 @@ class MT76x0UDriver(Driver):
         while _time.monotonic() < deadline:
             try:
                 data = self.transport.bulk_in(
-                    EP_IN_PKT_RX, bufsize, timeout_ms=timeout_ms,
+                    self.transport.in_ep[MT_EP_IN_PKT_RX], bufsize, timeout_ms=timeout_ms,
                 )
                 if data:
                     stats["bytes"] += len(data)

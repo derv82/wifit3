@@ -26,6 +26,7 @@ import mt76usb_pcap_replay as rp
 from wifit3.chips.mt76x0u import SUPPORTED_IDS
 from wifit3.chips.mt76x0u import rx as mt_rx
 from wifit3.chips.mt76x0u import tx as mt_tx
+from wifit3.chips.mt76x0u.constants import MT_EP_OUT_AC_VO
 from wifit3.chips.mt76x0u.driver import FW_FILE_FALLBACK, FW_FILE_PRIMARY, MT76x0UDriver
 from wifit3.errors import BringUpError
 
@@ -35,6 +36,9 @@ _TXWI_LEN = 20
 _DMA_INFO_LEN = 4
 # The captured 0e8d:7610's high-speed ep0: bMaxPacketSize0 = 64, so usb->data_len = 64 (usb.c:1083).
 _CAPTURED_DATA_LEN = 64
+# The captured 0e8d:7610's bulk endpoints, in descriptor order (mt76u_set_endpoints, usb.c:293).
+_CAPTURED_IN_EP = [0x84, 0x85]
+_CAPTURED_OUT_EP = [0x08, 0x04, 0x05, 0x06, 0x07, 0x09]
 _FC_NAME = {0xc0: "deauth", 0xa0: "disassoc", 0xb0: "auth", 0x40: "probe_req",
             0x50: "probe_resp", 0x48: "null", 0x88: "qos_null", 0x80: "beacon"}
 
@@ -81,6 +85,8 @@ async def _run_bringup(walk: E.Walk) -> None:
         try:
             driver = _DriverWithoutCalTimer(dev, SUPPORTED_IDS[0])
             driver.transport.data_len = _CAPTURED_DATA_LEN   # claim runs in connect(), not _bringup()
+            driver.transport.in_ep = _CAPTURED_IN_EP    # set_endpoints runs in connect(), not _bringup()
+            driver.transport.out_ep = _CAPTURED_OUT_EP
             return await driver._bringup(_fw_file())
         except BringUpError as e:
             if isinstance(e.__cause__, E.Divergence):
@@ -121,7 +127,7 @@ def check_tx(data: dict) -> str:
         return "skip"
 
     # STRICT: rebuild every wire TX frame via the driver's real build_inject_packet +
-    # the EP_OUT_AC_VO endpoint inject_80211_frame always uses; assert bytes AND endpoint.
+    # the out_ep[MT_EP_OUT_AC_VO] inject_80211_frame always uses; assert bytes AND endpoint.
     # No frame type and no byte (incl. the TXWI rate field) is excused.
     exact = byte_div = ep_div = 0
     by_kind = Counter()
@@ -132,11 +138,11 @@ def check_tx(data: dict) -> str:
         built = bytes(mt_tx.build_inject_packet(frame, request_ack=ack, wcid=0xFF,
                                                 rate=mt_tx.TXWI_RATE_CCK_1MBPS))
         wire = bytes(wire)
-        if ep != mt_tx.EP_OUT_AC_VO:
+        if ep != _CAPTURED_OUT_EP[MT_EP_OUT_AC_VO]:
             ep_div += 1
             if first_ep is None:
                 first_ep = (f"fc0=0x{frame[0]:02x} wire ep=0x{ep:02x}, wifit3 "
-                            f"inject_80211_frame would send on EP 0x{mt_tx.EP_OUT_AC_VO:02x}")
+                            f"inject_80211_frame would send on EP 0x{_CAPTURED_OUT_EP[MT_EP_OUT_AC_VO]:02x}")
             continue
         if built == wire:
             exact += 1

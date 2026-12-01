@@ -35,6 +35,7 @@ class FakeTransport:
             **regs,
         }
         self.ops: list[tuple] = []
+        self.out_ep = [0x08, 0x04, 0x05, 0x06, 0x07, 0x09]
 
     def read32(self, addr: int) -> int:
         self.ops.append(("rd", addr))

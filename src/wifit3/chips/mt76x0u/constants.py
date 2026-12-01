@@ -44,18 +44,18 @@ USB_IDS_MT76X0U: list[tuple[int, int, str, str | None, str | None]] = [
     (0x0E8D, 0x7650, "MT7650U", None, TPLink.ARCHER_T2U_V2),
 ]
 
-# ============================================================
-# Endpoint addresses (mt76u_set_endpoints positional, verified by
-# probe_hw.py descriptor dump on 0e8d:7610). Same layout as mt76x2u.
-# ============================================================
-EP_IN_PKT_RX        = 0x84   # in_ep[0]
-EP_IN_CMD_RESP      = 0x85   # in_ep[1]
-EP_OUT_INBAND_CMD   = 0x08   # out_ep[0]  <- FW upload + MCU
-EP_OUT_AC_BE        = 0x04   # out_ep[1]
-EP_OUT_AC_BK        = 0x05   # out_ep[2]
-EP_OUT_AC_VI        = 0x06   # out_ep[3]
-EP_OUT_AC_VO        = 0x07   # out_ep[4]
-EP_OUT_HCCA         = 0x09   # out_ep[5]  <- MGMT TX queue (qsel=MGMT triggered by ep==HCCA)
+# enum mt76u_in_ep / mt76u_out_ep [SRC] mt76.h:632: indices into transport.in_ep / out_ep
+MT_EP_IN_PKT_RX = 0
+MT_EP_IN_CMD_RESP = 1
+MT_EP_IN_MAX = 2
+
+MT_EP_OUT_INBAND_CMD = 0
+MT_EP_OUT_AC_BE = 1
+MT_EP_OUT_AC_BK = 2
+MT_EP_OUT_AC_VI = 3
+MT_EP_OUT_AC_VO = 4
+MT_EP_OUT_HCCA = 5
+MT_EP_OUT_MAX = 6
 
 # ---------------------------------------------------------------------------
 # M6: TX descriptor bit-fields.

@@ -1,11 +1,21 @@
 import errno
+import struct
 from unittest.mock import MagicMock
 
 import pytest
 import usb.core
 
+from wifit3.chips.mt76x0u.constants import (
+    CMD_FUN_SET_OP,
+    MT_EP_IN_CMD_RESP,
+    MT_EP_OUT_AC_VO,
+    MT_EP_OUT_INBAND_CMD,
+    MT_RX_FCE_INFO_CMD_SEQ_SHIFT,
+)
 from wifit3.chips.mt76x0u.driver import MT76x0UDriver
+from wifit3.chips.mt76x0u.mcu import MCUChannel
 from wifit3.chips.mt76x0u.transport import MT76x0UTransport
+from wifit3.chips.mt76x0u.tx import inject_80211_frame
 from wifit3.errors import SetChannelError, is_device_gone
 
 
@@ -53,3 +63,49 @@ async def test_set_channel_rejects_an_unsupported_channel_before_any_write():
     with pytest.raises(SetChannelError):
         await drv.set_channel(200)
     assert drv.transport.method_calls == []
+
+
+def _endpoint(address: int, attributes: int = 0x02) -> MagicMock:
+    return MagicMock(bEndpointAddress=address, bmAttributes=attributes)
+
+
+def _transport_with_endpoints(*endpoints: MagicMock) -> tuple[MagicMock, MT76x0UTransport]:
+    dev = MagicMock()
+    dev.get_active_configuration.return_value = {(0, 0): list(endpoints)}
+    transport = MT76x0UTransport(dev)
+    transport.set_endpoints()
+    return dev, transport
+
+
+_SHUFFLED_ENDPOINTS = (
+    _endpoint(0x81), _endpoint(0x83, attributes=0x03), _endpoint(0x82),
+    _endpoint(0x01), _endpoint(0x02), _endpoint(0x03), _endpoint(0x04), _endpoint(0x05),
+    _endpoint(0x06), _endpoint(0x07),
+)
+
+
+def test_set_endpoints_assigns_bulk_endpoints_in_descriptor_order():
+    _, transport = _transport_with_endpoints(*_SHUFFLED_ENDPOINTS)
+    assert transport.in_ep == [0x81, 0x82]
+    assert transport.out_ep == [0x01, 0x02, 0x03, 0x04, 0x05, 0x06]
+
+
+def test_set_endpoints_rejects_too_few_bulk_endpoints():
+    with pytest.raises(RuntimeError):
+        _transport_with_endpoints(_endpoint(0x81), _endpoint(0x02))
+
+
+def test_mcu_command_and_response_use_the_inband_cmd_and_cmd_resp_endpoints():
+    dev, transport = _transport_with_endpoints(*_SHUFFLED_ENDPOINTS)
+    dev.write.side_effect = lambda ep, data, timeout: len(data)
+    dev.read.return_value = struct.pack("<I", 1 << MT_RX_FCE_INFO_CMD_SEQ_SHIFT) + bytes(4)
+    MCUChannel(transport).send_msg(CMD_FUN_SET_OP, bytes(8), wait_resp=True)
+    assert dev.write.call_args.args[0] == transport.out_ep[MT_EP_OUT_INBAND_CMD] == 0x01
+    assert dev.read.call_args.args[0] == transport.in_ep[MT_EP_IN_CMD_RESP] == 0x82
+
+
+def test_inject_sends_on_the_ac_vo_endpoint():
+    dev, transport = _transport_with_endpoints(*_SHUFFLED_ENDPOINTS)
+    dev.write.side_effect = lambda ep, data, timeout: len(data)
+    inject_80211_frame(transport, bytes(24))
+    assert dev.write.call_args.args[0] == transport.out_ep[MT_EP_OUT_AC_VO] == 0x05

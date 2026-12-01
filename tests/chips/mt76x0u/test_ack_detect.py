@@ -35,6 +35,7 @@ def _mgmt_frame(ta: bytes = bytes.fromhex("020000000001")) -> bytes:
 
 def _driver() -> MT76x0UDriver:
     d = MT76x0UDriver(MagicMock(), MagicMock())
+    d.transport.out_ep = [0x08, 0x04, 0x05, 0x06, 0x07, 0x09]
     d._parsed = []
     d.register_rx_callback(d._parsed.append)
     return d

@@ -8,7 +8,7 @@ For M1 (FW upload → FW_READY ack) we need only:
 - `read32(addr)`  — vendor IN  bReq=0x07 MULTI_READ
 - `write32(addr, val)` — vendor OUT bReq=0x06 MULTI_WRITE
 - `single_wr(reg, val)` — vendor OUT bReq=0x42 WRITE_FCE, 16-bit halves into wValue
-- `bulk_out(ep, data)` — bulk OUT on EP 0x08
+- `bulk_out(ep, data)` — bulk OUT on an out_ep
 - `vendor_request_out(bReq, wValue, payload)` — generic for FW_RESET + IVB_TRIGGER
 - interface claim / release / dispose
 
@@ -36,6 +36,10 @@ import usb.util
 from wifit3.errors import is_device_gone
 
 from .constants import (
+    MT_EP_IN_CMD_RESP,
+    MT_EP_IN_MAX,
+    MT_EP_OUT_INBAND_CMD,
+    MT_EP_OUT_MAX,
     MT_VEND_DEV_MODE,
     MT_VEND_MULTI_READ,
     MT_VEND_MULTI_WRITE,
@@ -69,6 +73,8 @@ class MT76x0UTransport:
         self._interface_claimed = False
         self.removed = False   # MT76_REMOVED
         self.data_len = 0      # usb->data_len, filled by claim
+        self.in_ep: list[int] = []    # usb->in_ep, filled by set_endpoints
+        self.out_ep: list[int] = []
 
     def _vendor_request(self, bmRequestType: int, bRequest: int, wValue: int, wIndex: int,
                         data_or_wLength):
@@ -125,6 +131,27 @@ class MT76x0UTransport:
                          intf.bInterfaceNumber, intf.bAlternateSetting)
         except usb.core.USBError as e:
             raise RuntimeError(f"Failed to claim interface: {e}") from e
+
+    def set_endpoints(self) -> None:
+        """mt76u_set_endpoints [SRC] usb.c:293: bulk endpoints in descriptor order."""
+        intf = self.dev.get_active_configuration()[(0, 0)]
+        in_ep: list[int] = []
+        out_ep: list[int] = []
+        for ep_desc in intf:
+            if usb.util.endpoint_type(ep_desc.bmAttributes) != usb.util.ENDPOINT_TYPE_BULK:
+                continue
+            if usb.util.endpoint_direction(ep_desc.bEndpointAddress) == usb.util.ENDPOINT_IN:
+                if len(in_ep) < MT_EP_IN_MAX:
+                    in_ep.append(ep_desc.bEndpointAddress)
+            elif len(out_ep) < MT_EP_OUT_MAX:
+                out_ep.append(ep_desc.bEndpointAddress)
+        if len(in_ep) != MT_EP_IN_MAX or len(out_ep) != MT_EP_OUT_MAX:
+            raise RuntimeError(
+                f"MT7610U: {len(in_ep)} bulk-IN / {len(out_ep)} bulk-OUT endpoints, need "
+                f"{MT_EP_IN_MAX} / {MT_EP_OUT_MAX}"
+            )
+        self.in_ep = in_ep
+        self.out_ep = out_ep
 
     def release(self) -> None:
         if not self._interface_claimed:
@@ -235,9 +262,6 @@ class MT76x0UTransport:
                                      wValue=wValue, wIndex=0,
                                      wLength=wLen, data=data))
 
-    # ------------------------------------------------------------------
-    # Bulk OUT (FW chunks on EP 0x08).
-    # ------------------------------------------------------------------
     def bulk_out(self, ep: int, data: bytes, timeout_ms: int = _BULK_TIMEOUT_MS) -> int:
         if self.removed:
             raise usb.core.USBError("device removed", errno=errno.ENODEV)
@@ -251,9 +275,7 @@ class MT76x0UTransport:
             raise RuntimeError(
                 f"bulk_out(ep=0x{ep:02x}, len={len(data)}): wrote {n} bytes"
             )
-        # Wire-log only EP 0x08 (MCU + FW chunks). EPs 0x04/0x05/0x06 carry
-        # 802.11 TX which is volatile and intentionally excluded from the diff.
-        if WIRE_LOG.enabled and ep == 0x08:
+        if WIRE_LOG.enabled and ep == self.out_ep[MT_EP_OUT_INBAND_CMD]:
             WIRE_LOG.emit(fmt_mcu_out(data))   # fmt_mcu_out auto-detects FW chunks
         return n
 
@@ -266,9 +288,7 @@ class MT76x0UTransport:
         """
         data = self.dev.read(ep, max_len, timeout=timeout_ms)
         out = bytes(data)
-        # Wire-log only EP 0x85 (MCU responses). EP 0x84 is 802.11 RX —
-        # high-volume and intentionally excluded from the diff.
-        if WIRE_LOG.enabled and ep == 0x85:
+        if WIRE_LOG.enabled and ep == self.in_ep[MT_EP_IN_CMD_RESP]:
             WIRE_LOG.emit(fmt_mcu_in(out))
         return out
 

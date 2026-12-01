@@ -153,7 +153,9 @@ def build_mt7601u(dev: RecordingUsbDevice) -> Driver:
 
 
 def build_mt76x0u(dev: RecordingUsbDevice) -> Driver:
-    return MT76x0UDriver.from_usb_device(dev, first_id(mt76x0u.SUPPORTED_IDS))
+    driver = MT76x0UDriver.from_usb_device(dev, first_id(mt76x0u.SUPPORTED_IDS))
+    driver.transport.out_ep = [0x08, 0x04, 0x05, 0x06, 0x07, 0x09]
+    return driver
 
 
 def build_mt76x2u(dev: RecordingUsbDevice) -> Driver:

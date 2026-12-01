@@ -2,10 +2,10 @@
 
 After FW upload (M1), most chip operations go through the in-band MCU
 command channel instead of raw vendor xfers:
-  - host -> chip: bulk-OUT on EP 0x08 (MT_EP_OUT_INBAND_CMD) with a 4-byte
+  - host -> chip: bulk-OUT on out_ep[MT_EP_OUT_INBAND_CMD] with a 4-byte
     `info` header (PORT | CMD_TYPE | CMD_SEQ | TYPE_CMD | LEN) followed by
     the command payload, padded with 4 zero bytes at the end.
-  - chip -> host: bulk-IN on EP 0x85 (MT_EP_IN_CMD_RESP), buffer up to
+  - chip -> host: bulk-IN on in_ep[MT_EP_IN_CMD_RESP], buffer up to
     MCU_RESP_URB_SIZE=1024 bytes. First 4 bytes = rxfce header carrying
     CMD_SEQ (matches request) + EVT_TYPE (0=EVT_CMD_DONE on success).
 
@@ -30,13 +30,13 @@ from .constants import (
     CMD_RANDOM_WRITE,
     CPU_TX_PORT,
     Q_SELECT,
-    EP_IN_CMD_RESP,
-    EP_OUT_INBAND_CMD,
     EVT_CMD_DONE,
     MCU_RESP_MAX_RETRY,
     MCU_RESP_TIMEOUT_MS,
     MCU_RESP_URB_SIZE,
     MCU_SEND_TIMEOUT_MS,
+    MT_EP_IN_CMD_RESP,
+    MT_EP_OUT_INBAND_CMD,
     MT_MCU_MSG_CMD_SEQ_SHIFT,
     MT_MCU_MSG_CMD_TYPE_SHIFT,
     MT_MCU_MSG_LEN_MASK,
@@ -106,7 +106,7 @@ class MCUChannel:
             | (aligned_len & MT_MCU_MSG_LEN_MASK)
         )
         packet = struct.pack("<I", info) + payload + b"\x00" * pad_bytes
-        self.t.bulk_out(EP_OUT_INBAND_CMD, packet, timeout_ms=MCU_SEND_TIMEOUT_MS)
+        self.t.bulk_out(self.t.out_ep[MT_EP_OUT_INBAND_CMD], packet, timeout_ms=MCU_SEND_TIMEOUT_MS)
         return seq
 
     def _wait_resp(self, seq: int) -> bytes:
@@ -118,7 +118,7 @@ class MCUChannel:
         """
         for attempt in range(MCU_RESP_MAX_RETRY):
             try:
-                data = self.t.bulk_in(EP_IN_CMD_RESP, MCU_RESP_URB_SIZE,
+                data = self.t.bulk_in(self.t.in_ep[MT_EP_IN_CMD_RESP], MCU_RESP_URB_SIZE,
                                       timeout_ms=MCU_RESP_TIMEOUT_MS)
             except usb.core.USBError as e:
                 # Kernel only retries on -ETIMEDOUT (`if (ret == -ETIMEDOUT)
