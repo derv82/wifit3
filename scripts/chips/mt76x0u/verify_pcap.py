@@ -48,6 +48,7 @@ def waivers() -> E.WaiverSet:
             match=lambda op: op.cls == "ctrl" and op.reqtype == "standard",
         ),
         E.FAILED_VENDOR_REQUEST_RESENT,
+        E.RX_FILTER_ACK_BIT_KEPT_SET,
     )
 
 

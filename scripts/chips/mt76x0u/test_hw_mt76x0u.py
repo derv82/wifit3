@@ -618,9 +618,9 @@ async def phase_eeprom(driver: MT76x0UDriver) -> None:
         for w in e.cap_warnings:
             info(f"cap warning: {w}")
     ok(f"freq_offset={e.freq_offset}  temp_offset={e.temp_offset}")
-    if driver.rxfilter_default is None:
-        fail("rxfilter_default not populated")
-    ok(f"RX_FILTR_CFG default = 0x{driver.rxfilter_default:08x}")
+    if driver.rxfilter == 0:
+        fail("rxfilter not populated")
+    ok(f"RX_FILTR_CFG default = 0x{driver.rxfilter:08x}")
 
     # Verify mac_setaddr writeback: read MT_MAC_ADDR_DW0 and confirm the
     # low 4 MAC bytes round-trip.

@@ -24,6 +24,9 @@ from wifit3.errors import BringUpError, SetChannelError
 
 from .constants import (
     EP_IN_PKT_RX,
+    FIF_CONTROL,
+    FIF_OTHER_BSS,
+    FIF_PSPOLL,
     MT_ASIC_VERSION,
     MT_EFUSE_CTRL,
     MT_EFUSE_CTRL_SEL,
@@ -34,6 +37,7 @@ from .constants import (
     MT_MAC_WORK_INTERVAL_S,
     MT_RX_FILTR_CFG,
     MT_RX_FILTR_CFG_ACK,
+    MT_RX_FILTR_CFG_PROMISC,
 )
 from .eeprom import EEPROMError, EFUSEFullInfo, read_efuse_full
 from .firmware import FirmwareError, FirmwareUploader
@@ -43,6 +47,7 @@ from .mac import (
     clear_wcids,
     init_mac_registers,
     mac_setaddr,
+    mt76x02_configure_filter,
     mt76x02_init_beacon_config,
     mt76x02_mac_reset_counters,
     mt76x02_mac_work,
@@ -50,7 +55,14 @@ from .mac import (
     wait_for_wpdma,
 )
 from .mcu import MCUChannel, MCUError
-from .phy import PHYInitError, init_bbp, phy_init, set_channel_20mhz
+from .phy import (
+    PHYInitError,
+    init_bbp,
+    mt76x0_chan_max_power,
+    mt76x0_phy_set_txpower,
+    phy_init,
+    set_channel_20mhz,
+)
 from . import rx as rx_mod
 from .transport import MT76x0UTransport
 from .wire_log import WIRE_LOG
@@ -103,7 +115,7 @@ class MT76x0UDriver(Driver):
         self.fw_info: Optional[dict] = None
         self.efuse_full: Optional[EFUSEFullInfo] = None
         self.bbp_version: Optional[int] = None
-        self.rxfilter_default: Optional[int] = None
+        self.rxfilter: int = 0   # dev->mt76.rxfilter
         # M4a.1 result from set_channel().
         self.current_channel: Optional[int] = None
         self.last_set_channel_state: Optional[dict] = None
@@ -379,9 +391,8 @@ class MT76x0UDriver(Driver):
         # ---- M3c step 13: cache RX_FILTR_CFG. [SRC] mt76x0/init.c:196 —
         # `dev->mt76.rxfilter = mt76_rr(dev, MT_RX_FILTR_CFG);`
         try:
-            self.rxfilter_default = self.transport.read32(MT_RX_FILTR_CFG)
-            logger.debug("MT7610U: RX_FILTR_CFG default = 0x%08x",
-                        self.rxfilter_default)
+            self.rxfilter = self.transport.read32(MT_RX_FILTR_CFG)
+            logger.debug("MT7610U: RX_FILTR_CFG default = 0x%08x", self.rxfilter)
         except usb.core.USBError as e:
             logger.error("MT7610U: RX_FILTR_CFG read failed: %s", e)
             return False
@@ -488,56 +499,7 @@ class MT76x0UDriver(Driver):
             if not wait_for_wpdma(self.transport, timeout_us=200_000):
                 logger.error("MT7610U: mac_start: WPDMA busy after ENABLE_TX")
                 return False
-            # MONITOR-mode RX filter. Take cached default (0x00017f97) and
-            # CLEAR bit 2 (MT_RX_FILTR_CFG_PROMISC). The kernel name is
-            # misleading: the bit actually means "DROP unicast not
-            # addressed to me". STA mode wants it set (kernel's default);
-            # monitor mode wants it cleared so we see all unicast traffic
-            # — including EAPOL handshakes between every nearby client
-            # and its AP. [SRC] mt76x0/main.c:80-86 (IEEE80211_CONF_CHANGE_MONITOR
-            # branch) + mt76x2u/mac.py monitor branch.
-            #
-            # Bit 3 OTHER_BSS is already 0 in the default; explicit-clear
-            # for monitor parity. Result: 0x00017f97 → 0x00017f93.
-            MT_RX_FILTR_CFG_PROMISC   = 1 << 2
-            MT_RX_FILTR_CFG_OTHER_BSS = 1 << 3
-            base = (self.rxfilter_default if self.rxfilter_default is not None
-                    else 0x00017F97)
-            monitor_filter = base & ~(
-                MT_RX_FILTR_CFG_PROMISC | MT_RX_FILTR_CFG_OTHER_BSS
-            )
-            self.transport.write32(MT_RX_FILTR_CFG, monitor_filter)
-            logger.debug(
-                "MT7610U: RX_FILTR_CFG = 0x%08x (monitor — DROP_UC_NOME + "
-                "DROP_OTHER_BSS bits cleared; was 0x%08x default)",
-                monitor_filter, base,
-            )
-
-            # MONITOR-mode address-match override. M3c's mac_setaddr
-            # ports kernel verbatim: MT_MAC_ADDR_DW1 has U2ME_MASK=0xff
-            # (strict-match unicast first-byte to our MAC) and
-            # MT_MAC_BSSID_DW1 has MBSS_MODE=3 + MBSS_LOCAL + MBEACON_N=7
-            # (multi-BSSID AP-mode framing). Together these cause the
-            # chip's address-match engine to DROP unicast DATA frames
-            # not destined for our MAC, even with RX_FILTR_CFG.PROMISC
-            # cleared. mt76x2u (working monitor sibling) deliberately
-            # writes BARE MAC values to both registers — match that.
-            #
-            # Symptom this fixes: unicast MGMT (probe-resp/auth/assoc)
-            # comes through fine but unicast DATA (incl. EAPOL hand-
-            # shakes) is invisible.
-            from .constants import MT_MAC_ADDR_DW1, MT_MAC_BSSID_DW1
-            if self.efuse_full is not None:
-                mac_bytes = self.efuse_full.mac_bytes
-                mac_hi = int.from_bytes(mac_bytes[4:6], "little")
-                # Plain MAC upper 2 bytes — no U2ME_MASK, no AP-mode bits.
-                self.transport.write32(MT_MAC_ADDR_DW1, mac_hi)
-                self.transport.write32(MT_MAC_BSSID_DW1, mac_hi)
-                logger.debug(
-                    "MT7610U: MT_MAC_ADDR_DW1=0x%08x, MT_MAC_BSSID_DW1=0x%08x "
-                    "(U2ME_MASK + MBSS_MODE/LOCAL/MBEACON_N cleared for monitor)",
-                    mac_hi, mac_hi,
-                )
+            self.transport.write32(MT_RX_FILTR_CFG, self.rxfilter)
             self.transport.write32(
                 MT_MAC_SYS_CTRL,
                 MT_MAC_SYS_CTRL_ENABLE_TX | MT_MAC_SYS_CTRL_ENABLE_RX,
@@ -545,19 +507,39 @@ class MT76x0UDriver(Driver):
             if not wait_for_wpdma(self.transport, timeout_us=50):
                 logger.error("MT7610U: mac_start: WPDMA busy after ENABLE_TX | ENABLE_RX")
                 return False
-        except (usb.core.USBError, MACInitError) as e:
+        except usb.core.USBError as e:
             logger.error("MT7610U: mac_start failed: %s", e)
             return False
 
         # mt76x0_phy_calibrate(dev, true) on mphy->chandef: the last registered band's channels[0].
         # [SRC] mt76x0/usb.c:111, phy.c:863, mac80211.c:414, :776-777
+        mphy_chandef_chan = 36 if self.efuse_full.has_5ghz else 1
         try:
             from .phy import phy_calibrate
-            phy_calibrate(self.transport, self.mcu, channel=36 if self.efuse_full.has_5ghz else 1,
+            phy_calibrate(self.transport, self.mcu, channel=mphy_chandef_chan,
                           power_on=True, is_mt7630=self.is_mt7630)
             logger.debug("MT7610U: initial phy_calibrate(power_on=True) OK")
         except (MCUError, usb.core.USBError) as e:
             logger.error("MT7610U: initial phy_calibrate failed: %s", e)
+            return False
+
+        try:
+            # ieee80211_configure_filter, monitor default CONTROL | OTHER_BSS. [SRC] mac80211 iface.c:1420, :1886
+            self.rxfilter = mt76x02_configure_filter(
+                self.transport, self.rxfilter, FIF_CONTROL | FIF_PSPOLL | FIF_OTHER_BSS)
+            # mt76x0_config from ieee80211_hw_conf_init: POWER, then MONITOR; no CHANNEL, hw->conf.chandef is
+            # dflt_chandef, the first band's channels[0]. [SRC] mt76x0/main.c:69-87, mac80211 main.c:253-273, :1249-1270
+            dflt_chandef_chan = 1 if self.efuse_full.has_2ghz else 36
+            mt76x0_phy_set_txpower(
+                self.transport, self.efuse_full.cache, mphy_chandef_chan,
+                mt76x0_chan_max_power(self.efuse_full.cache, dflt_chandef_chan) * 2)
+            self.rxfilter &= ~MT_RX_FILTR_CFG_PROMISC
+            self.transport.write32(MT_RX_FILTR_CFG, self.rxfilter)
+            # dev_open's ndo_set_rx_mode queues reconfig_filter: ieee80211_configure_filter again. [SRC] mac80211 iface.c:856
+            self.rxfilter = mt76x02_configure_filter(
+                self.transport, self.rxfilter, FIF_CONTROL | FIF_PSPOLL | FIF_OTHER_BSS)
+        except usb.core.USBError as e:
+            logger.error("MT7610U: RX filter / first config failed: %s", e)
             return False
         return True
 
@@ -927,25 +909,20 @@ class MT76x0UDriver(Driver):
                 logger.warning("drain_bulk_in: USBError: %s", e)
         return stats
 
-    def _set_ack_admit(self, admit: bool) -> int:
-        """RMW MT_RX_FILTR_CFG bit 10 (MT_RX_FILTR_CFG_ACK): clear to admit the AP's
-        link-layer ACKs into monitor RX, set to restore the drop. Under _hw_lock so it
-        can't interleave a set_channel register batch. Returns the new value."""
+    def _set_ack_admit(self, admit: bool) -> None:
+        """Clear MT_RX_FILTR_CFG_ACK to admit link-layer ACKs into monitor RX; set it to drop them."""
         with self._hw_lock:
-            cur = self.transport.read32(MT_RX_FILTR_CFG)
-            new = cur & ~MT_RX_FILTR_CFG_ACK if admit else cur | MT_RX_FILTR_CFG_ACK
-            if new != cur:
-                self.transport.write32(MT_RX_FILTR_CFG, new)
-            return new
+            if admit:
+                self.rxfilter &= ~MT_RX_FILTR_CFG_ACK
+            else:
+                self.rxfilter |= MT_RX_FILTR_CFG_ACK
+            self.transport.write32(MT_RX_FILTR_CFG, self.rxfilter)
 
     async def _enable_rx_acks(self) -> None:
-        """Admit the AP's link-layer ACK control frames (FC=0xD4) into monitor RX by clearing
-        MT_RX_FILTR_CFG bit 10 (MT_RX_FILTR_CFG_ACK), so the tap can see ACKs to our injected
-        MAC. The base arms the tally; this hook is only the chip register write. (Not active
-        monitor, which makes the chip EMIT ACKs.)"""
+        """Admit link-layer ACKs into monitor RX for the base's ACK tally."""
         loop = asyncio.get_running_loop()
-        new = await loop.run_in_executor(None, self._set_ack_admit, True)
-        logger.debug("MT7610U RX-ACK admit ON (RX_FILTR_CFG=0x%08x, ACK bit clear)", new)
+        await loop.run_in_executor(None, self._set_ack_admit, True)
+        logger.debug("MT7610U RX-ACK admit ON (RX_FILTR_CFG=0x%08x, ACK bit clear)", self.rxfilter)
 
     async def _disable_rx_acks(self) -> None:
         """Restore the default monitor RX filter (re-set MT_RX_FILTR_CFG_ACK), matching
@@ -988,27 +965,20 @@ class MT76x0UDriver(Driver):
         return bytes(buf)
 
     async def enter_active_monitor(self, mac: bytes, bssid: Optional[bytes] = None) -> bytes:
-        """Set MT_MAC_ADDR_DW0/1 to ``mac`` with U2ME_MASK=0xff so the autoresponder
-        HW-ACKs frames to it (the monitor baseline runs U2ME=0). Reversed by exit."""
-        await self._write_self_mac(bytes(mac), u2me=True)
+        """Re-point the self-MAC to ``mac`` so the autoresponder HW-ACKs frames to it (mac_setaddr's U2ME_MASK=0xff)."""
+        await self._write_self_mac(bytes(mac))
         return bytes(mac)
 
     async def exit_active_monitor(self) -> None:
-        """Restore the monitor baseline: real MAC with U2ME_MASK cleared."""
+        """Restore the card's real MAC."""
         if not self.mac_address:
             return
-        real = bytes(int(b, 16) for b in self.mac_address.split(":"))
-        await self._write_self_mac(real, u2me=False)
+        await self._write_self_mac(bytes(int(b, 16) for b in self.mac_address.split(":")))
 
-    async def _write_self_mac(self, mac: bytes, u2me: bool) -> None:
-        from .constants import MT_MAC_ADDR_DW0, MT_MAC_ADDR_DW1, MT_MAC_ADDR_DW1_U2ME_MASK
-        lo = int.from_bytes(mac[0:4], "little")
-        hi = int.from_bytes(mac[4:6], "little") | (MT_MAC_ADDR_DW1_U2ME_MASK if u2me else 0)
-
+    async def _write_self_mac(self, mac: bytes) -> None:
         def _write():
             with self._hw_lock:
-                self.transport.write32(MT_MAC_ADDR_DW0, lo)
-                self.transport.write32(MT_MAC_ADDR_DW1, hi)
+                mac_setaddr(self.transport, mac)
         await asyncio.get_running_loop().run_in_executor(None, _write)
 
     async def close(self) -> None:

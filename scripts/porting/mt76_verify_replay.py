@@ -202,6 +202,24 @@ FAILED_VENDOR_REQUEST_RESENT = Waiver(
                       and op.status not in (_ENODEV, _EPROTO)),
 )
 
+# MT76x0U / MT76x2U. [SRC] mt76x02_regs.h:512, :524
+_MT_RX_FILTR_CFG, _MT_RX_FILTR_CFG_ACK = 0x1400, 1 << 10
+
+RX_FILTER_ACK_BIT_KEPT_SET = Waiver(
+    "RX filter: ACK bit kept set",
+    "mt76x02_configure_filter (mt76x02_util.c:204) clears MT_RX_FILTR_CFG_ACK under "
+    "FIF_CONTROL; wifit3 keeps it set so ACKs stay out of RX until _enable_rx_acks.",
+    sub=lambda port, op: (
+        not port.is_bulk and not port.is_in
+        and port.addr == _MT_RX_FILTR_CFG and len(port.payload) == 4
+        and op.cls == "ctrl" and not op.is_in and op.breq == port.breq
+        and op.addr == _MT_RX_FILTR_CFG and len(op.data) == 4
+        and int.from_bytes(op.data, "little") & _MT_RX_FILTR_CFG_ACK == 0
+        and int.from_bytes(port.payload, "little")
+        == int.from_bytes(op.data, "little") | _MT_RX_FILTR_CFG_ACK
+    ),
+)
+
 
 class WaiverSet:
     """Ordered Waivers. first_match / first_sub / first_extra return the covering waiver of

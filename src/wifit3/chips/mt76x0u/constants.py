@@ -376,8 +376,25 @@ MT_TX_PROT_CFG8                   = 0x13e8
 
 # RX filter + rate base + HT — [SRC] mt76x02_regs.h:512-538
 MT_RX_FILTR_CFG                   = 0x1400
-# SET drops that frame class; CLEAR admits it. [SRC] mt76x02_regs.h:524
-MT_RX_FILTR_CFG_ACK               = 1 << 10   # link-layer ACK
+# SET drops that frame class; CLEAR admits it. [SRC] mt76x02_regs.h:514-530
+MT_RX_FILTR_CFG_CRC_ERR           = 1 << 0
+MT_RX_FILTR_CFG_PHY_ERR           = 1 << 1
+MT_RX_FILTR_CFG_PROMISC           = 1 << 2
+MT_RX_FILTR_CFG_OTHER_BSS         = 1 << 3
+MT_RX_FILTR_CFG_CFACK             = 1 << 8
+MT_RX_FILTR_CFG_CFEND             = 1 << 9
+MT_RX_FILTR_CFG_ACK               = 1 << 10
+MT_RX_FILTR_CFG_CTS               = 1 << 11
+MT_RX_FILTR_CFG_PSPOLL            = 1 << 13
+MT_RX_FILTR_CFG_BA                = 1 << 14
+MT_RX_FILTR_CFG_CTRL_RSV          = 1 << 16
+
+# mac80211 filter flags. [SRC] include/net/mac80211.h:3687-3692
+FIF_FCSFAIL                       = 1 << 2
+FIF_PLCPFAIL                      = 1 << 3
+FIF_CONTROL                       = 1 << 5
+FIF_OTHER_BSS                     = 1 << 6
+FIF_PSPOLL                        = 1 << 7
 MT_AUTO_RSP_CFG                   = 0x1404
 MT_LEGACY_BASIC_RATE              = 0x1408
 MT_HT_BASIC_RATE                  = 0x140c

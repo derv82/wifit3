@@ -144,11 +144,20 @@ class WpdmaBusyAfterEnableRx(FakeTransport):
             self.regs[MT_WPDMA_GLO_CFG] = MT_WPDMA_GLO_CFG_TX_DMA_BUSY
 
 
-def _start_driver(monkeypatch, t: FakeTransport, has_5ghz: bool = True) -> tuple[MT76x0UDriver, list]:
+def _start_driver(monkeypatch, t: FakeTransport, has_5ghz: bool = True,
+                  has_2ghz: bool = True) -> tuple[MT76x0UDriver, list]:
     d = _driver(monkeypatch, t)
-    d.efuse_full = SimpleNamespace(has_5ghz=has_5ghz, mac_bytes=bytes(6))
+    d.efuse_full = SimpleNamespace(has_2ghz=has_2ghz, has_5ghz=has_5ghz, mac_bytes=bytes(6), cache=None)
     calibrations: list = []
-    monkeypatch.setattr(phy, "phy_calibrate", lambda *args, **kwargs: calibrations.append(kwargs))
+
+    def phy_calibrate(*args, **kwargs):
+        calibrations.append(kwargs)
+        t.ops.append(("phy_calibrate", kwargs["channel"]))
+
+    monkeypatch.setattr(phy, "phy_calibrate", phy_calibrate)
+    monkeypatch.setattr(driver_mod, "mt76x0_chan_max_power", lambda cache, channel: channel)
+    monkeypatch.setattr(driver_mod, "mt76x0_phy_set_txpower", lambda transport, cache, channel, txpower_conf:
+                        t.ops.append(("set_txpower", channel, txpower_conf)))
     return d, calibrations
 
 

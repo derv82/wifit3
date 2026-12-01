@@ -25,6 +25,10 @@ from .constants import (
     MT_BEACON_TIME_CFG_TBTT_EN,
     MT_BEACON_TIME_CFG_TIMER_EN,
     MT_CH_BUSY,
+    FIF_CONTROL,
+    FIF_FCSFAIL,
+    FIF_PLCPFAIL,
+    FIF_PSPOLL,
     MT_EXT_CCA_CFG,
     MT_FCE_L2_STUFF,
     MT_FCE_L2_STUFF_WR_MPDU_LEN_EN,
@@ -49,6 +53,17 @@ from .constants import (
     MT_MAC_SYS_CTRL_RESET_BBP,
     MT_MAC_SYS_CTRL_RESET_CSR,
     MT_MCU_MEMMAP_WLAN,
+    MT_RX_FILTR_CFG,
+    MT_RX_FILTR_CFG_ACK,
+    MT_RX_FILTR_CFG_BA,
+    MT_RX_FILTR_CFG_CFACK,
+    MT_RX_FILTR_CFG_CFEND,
+    MT_RX_FILTR_CFG_CRC_ERR,
+    MT_RX_FILTR_CFG_CTRL_RSV,
+    MT_RX_FILTR_CFG_CTS,
+    MT_RX_FILTR_CFG_OTHER_BSS,
+    MT_RX_FILTR_CFG_PHY_ERR,
+    MT_RX_FILTR_CFG_PSPOLL,
     MT_RX_STAT_0,
     MT_RX_STAT_1,
     MT_RX_STAT_2,
@@ -287,6 +302,34 @@ def mt76x02_mac_reset_counters(transport: MT76x0UTransport) -> None:
 
     for _ in range(16):
         transport.read32(MT_TX_STAT_FIFO)
+
+
+def mt76x02_configure_filter(transport: MT76x0UTransport, rxfilter: int, total_flags: int) -> int:
+    """[SRC] mt76x02_util.c:204. Returns the new dev->mt76.rxfilter."""
+    flags = 0
+
+    def MT76_FILTER(flag: int, hw: int) -> None:
+        nonlocal flags, rxfilter
+        flags |= total_flags & flag
+        rxfilter &= ~hw
+        if not flags & flag:
+            rxfilter |= hw
+
+    rxfilter &= ~MT_RX_FILTR_CFG_OTHER_BSS
+
+    MT76_FILTER(FIF_FCSFAIL, MT_RX_FILTR_CFG_CRC_ERR)
+    MT76_FILTER(FIF_PLCPFAIL, MT_RX_FILTR_CFG_PHY_ERR)
+    MT76_FILTER(FIF_CONTROL, MT_RX_FILTR_CFG_ACK
+                | MT_RX_FILTR_CFG_CTS
+                | MT_RX_FILTR_CFG_CFEND
+                | MT_RX_FILTR_CFG_CFACK
+                | MT_RX_FILTR_CFG_BA
+                | MT_RX_FILTR_CFG_CTRL_RSV)
+    MT76_FILTER(FIF_PSPOLL, MT_RX_FILTR_CFG_PSPOLL)
+    rxfilter |= MT_RX_FILTR_CFG_ACK   # wifit3 drops ACKs until _enable_rx_acks clears this
+
+    transport.write32(MT_RX_FILTR_CFG, rxfilter)
+    return rxfilter
 
 
 def mt76x02_set_beacon_offsets(transport: MT76x0UTransport) -> None:
