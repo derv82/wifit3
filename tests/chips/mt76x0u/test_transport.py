@@ -1,5 +1,7 @@
 import errno
 import struct
+import threading
+import time
 from unittest.mock import MagicMock
 
 import pytest
@@ -13,6 +15,7 @@ from wifit3.chips.mt76x0u.constants import (
     MT_RX_FCE_INFO_CMD_SEQ_SHIFT,
 )
 from wifit3.chips.mt76x0u.driver import MT76x0UDriver
+from wifit3.chips.mt76x0u.mac import mac_set_bssid
 from wifit3.chips.mt76x0u.mcu import MCUChannel
 from wifit3.chips.mt76x0u.transport import MT76x0UTransport
 from wifit3.chips.mt76x0u.tx import inject_80211_frame
@@ -28,11 +31,73 @@ def test_vendor_request_retries_a_failed_transfer():
 
 def test_a_failed_read_returns_all_ones_and_carries_on():
     dev = MagicMock()
-    dev.ctrl_transfer.side_effect = usb.core.USBError("io", errno=errno.EIO)
+    dev.ctrl_transfer.side_effect = usb.core.USBError("pipe", errno=errno.EPIPE)
     transport = MT76x0UTransport(dev)
     assert transport.read32(0x1000) == 0xFFFFFFFF
     assert dev.ctrl_transfer.call_count == 10
     assert transport.removed is False
+
+
+def test_eproto_marks_the_device_removed_without_a_retry():
+    # usb.c:36-38: -EPROTO (libusb EIO) sets MT76_REMOVED and returns, no retry
+    dev = MagicMock()
+    dev.ctrl_transfer.side_effect = usb.core.USBError("io", errno=errno.EIO)
+    transport = MT76x0UTransport(dev)
+    with pytest.raises(usb.core.USBError):
+        transport.read32(0x1000)
+    assert dev.ctrl_transfer.call_count == 1
+    assert transport.removed is True
+
+
+@pytest.mark.parametrize("rmw", [
+    lambda t: t.rmw32(0x1000, 0x0F, 0x01),
+    lambda t: t.set_bits(0x1000, 0x01),
+    lambda t: mac_set_bssid(t, 0, bytes(6)),
+])
+def test_a_read_modify_write_holds_usb_ctrl_mtx_against_a_write32_from_another_thread(rmw):
+    # mt76u_rmw reads and writes under one usb_ctrl_mtx hold (usb.c:147-156)
+    transfers = []
+    rmw_read_started = threading.Event()
+
+    def ctrl_transfer(bmRequestType, bRequest, wValue, wIndex, data_or_wLength, timeout):
+        if bmRequestType == 0xC0:
+            transfers.append(("read", wIndex))
+            rmw_read_started.set()
+            time.sleep(0.05)
+            return bytes([0xAB, 0, 0, 0])
+        transfers.append(("write", wIndex))
+        return len(data_or_wLength)
+
+    dev = MagicMock()
+    dev.ctrl_transfer = ctrl_transfer
+    transport = MT76x0UTransport(dev)
+
+    def write_from_other_thread():
+        rmw_read_started.wait(timeout=1)
+        transport.write32(0x2000, 1)
+
+    other = threading.Thread(target=write_from_other_thread)
+    other.start()
+    rmw(transport)
+    other.join()
+    read_index = next(i for i, op in enumerate(transfers) if op[0] == "read")
+    assert transfers[read_index + 1] == ("write", transfers[read_index][1])
+    assert transfers[-1] == ("write", 0x2000)
+
+
+def test_rmw32_ors_val_into_the_read_value_outside_mask():
+    # mt76u_rmw: val |= __mt76u_rr(dev, addr) & ~mask (usb.c:151)
+    dev = MagicMock()
+    dev.ctrl_transfer.side_effect = [bytes([0xAB, 0, 0, 0]), 4]
+    assert MT76x0UTransport(dev).rmw32(0x1000, 0x0F, 0x01) == 0xA1
+    assert bytes(dev.ctrl_transfer.call_args.kwargs["data_or_wLength"]) == bytes([0xA1, 0, 0, 0])
+
+
+def test_a_short_bulk_out_write_does_not_raise():
+    # mt76u_bulk_msg passes no actual_len on OUT (mt76.h:1837-1851)
+    dev = MagicMock()
+    dev.write.return_value = 4
+    assert MT76x0UTransport(dev).bulk_out(0x04, bytes(8)) == 4
 
 
 def test_a_failed_write_carries_on():

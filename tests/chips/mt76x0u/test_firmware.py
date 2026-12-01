@@ -46,6 +46,11 @@ class FakeTransport:
         if addr == MT_WLAN_FUN_CTRL:
             self.regs[addr] = val
 
+    def set_bits(self, addr: int, mask: int) -> int:
+        val = self.read32(addr) | mask
+        self.write32(addr, val)
+        return val
+
     def single_wr(self, addr: int, val: int) -> None:
         self.ops.append(("single_wr", addr, val))
 

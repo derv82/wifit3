@@ -75,6 +75,11 @@ class FakeTransport:
         self.write32(addr, val)
         return val
 
+    def rmw32(self, addr: int, mask: int, val: int) -> int:
+        val |= self.read32(addr) & ~mask
+        self.write32(addr, val)
+        return val
+
 
 def _driver(monkeypatch, t: FakeTransport) -> MT76x0UDriver:
     d = MT76x0UDriver(object(), SUPPORTED_IDS[0])

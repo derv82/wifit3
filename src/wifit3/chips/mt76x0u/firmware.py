@@ -317,13 +317,12 @@ class FirmwareUploader:
 
         self.t.write32(MT_MAC_SYS_CTRL, MT_MAC_SYS_CTRL_PRE_FW_VALUE)
 
-        val = self.t.read32(MT_USB_DMA_CFG)
-        val |= (
+        self.t.set_bits(
+            MT_USB_DMA_CFG,
             MT_USB_DMA_CFG_RX_BULK_EN
             | MT_USB_DMA_CFG_TX_BULK_EN
-            | (USB_DMA_CFG_AGG_TOUT & MT_USB_DMA_CFG_RX_BULK_AGG_TOUT_MASK)
+            | (USB_DMA_CFG_AGG_TOUT & MT_USB_DMA_CFG_RX_BULK_AGG_TOUT_MASK),
         )
-        self.t.write32(MT_USB_DMA_CFG, val)
 
         self._report(0.08, "fw_reset (DEV_MODE wValue=0x1)")
         self.fw_reset()
@@ -408,5 +407,4 @@ class FirmwareUploader:
         reset_mask = MT_MAC_SYS_CTRL_RESET_CSR | MT_MAC_SYS_CTRL_RESET_BBP
         self.t.write32(MT_MAC_SYS_CTRL, reset_mask)
         time.sleep(0.200)   # kernel: msleep(200)
-        cur = self.t.read32(MT_MAC_SYS_CTRL)
-        self.t.write32(MT_MAC_SYS_CTRL, cur & ~reset_mask)
+        self.t.clear_bits(MT_MAC_SYS_CTRL, reset_mask)

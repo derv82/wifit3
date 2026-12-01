@@ -23,6 +23,11 @@ class _RecordingTransport:
     def write32(self, addr: int, val: int) -> None:
         self.regs[addr] = val
 
+    def rmw32(self, addr: int, mask: int, val: int) -> int:
+        val |= self.read32(addr) & ~mask
+        self.write32(addr, val)
+        return val
+
 
 def _awus_cache() -> EEPROMCache:
     data = bytearray(b"\xff" * 512)

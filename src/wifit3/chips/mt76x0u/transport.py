@@ -27,6 +27,7 @@ from __future__ import annotations
 import errno
 import logging
 import struct
+import threading
 import time
 from typing import Optional
 
@@ -75,12 +76,11 @@ class MT76x0UTransport:
         self.data_len = 0      # usb->data_len, filled by claim
         self.in_ep: list[int] = []    # usb->in_ep, filled by set_endpoints
         self.out_ep: list[int] = []
+        self.usb_ctrl_mtx = threading.RLock()   # reentrant so rmw32 holds it across read32 + write32
 
     def _vendor_request(self, bmRequestType: int, bRequest: int, wValue: int, wIndex: int,
                         data_or_wLength):
-        """__mt76u_vendor_request: up to MT_VEND_REQ_MAX_RETRY tries; ENODEV marks the device
-        removed and raises, the last failure is logged and returns None. libusb reports the
-        kernel's -EPROTO as a generic EIO, which stays retryable. [SRC] usb.c:18-46."""
+        """__mt76u_vendor_request [SRC] usb.c:18-46; libusb reports -EPROTO as EIO."""
         last_error = None
         for _ in range(_VEND_REQ_MAX_RETRY):
             if self.removed:
@@ -91,7 +91,7 @@ class MT76x0UTransport:
                                               data_or_wLength=data_or_wLength,
                                               timeout=self.timeout_ms)
             except usb.core.USBError as e:
-                if is_device_gone(e):
+                if is_device_gone(e) or e.errno == errno.EIO:
                     self.removed = True
                     raise
                 last_error = e
@@ -177,13 +177,14 @@ class MT76x0UTransport:
         """Read a 32-bit register via MT_VEND_MULTI_READ (bReq=0x07)."""
         wValue = (addr >> 16) & 0xFFFF
         wIndex = addr & 0xFFFF
-        data = self._vendor_request(0xC0, MT_VEND_MULTI_READ, wValue, wIndex, 4)   # vendor IN
-        if data is None or len(data) != 4:
-            return 0xFFFFFFFF          # ___mt76u_rr: data = ~0 unless ret == sizeof(__le32)
-        if WIRE_LOG.enabled:
-            WIRE_LOG.emit(fmt_vendor(MT_VEND_MULTI_READ, is_in=True,
-                                     wValue=wValue, wIndex=wIndex,
-                                     wLength=4, data=bytes(data)))
+        with self.usb_ctrl_mtx:   # mt76u_rr [SRC] usb.c:105-107
+            data = self._vendor_request(0xC0, MT_VEND_MULTI_READ, wValue, wIndex, 4)   # vendor IN
+            if data is None or len(data) != 4:
+                return 0xFFFFFFFF          # ___mt76u_rr: data = ~0 unless ret == sizeof(__le32)
+            if WIRE_LOG.enabled:
+                WIRE_LOG.emit(fmt_vendor(MT_VEND_MULTI_READ, is_in=True,
+                                         wValue=wValue, wIndex=wIndex,
+                                         wLength=4, data=bytes(data)))
         return struct.unpack("<I", bytes(data))[0]
 
     def write32(self, addr: int, val: int) -> None:
@@ -191,42 +192,45 @@ class MT76x0UTransport:
         wValue = (addr >> 16) & 0xFFFF
         wIndex = addr & 0xFFFF
         payload = struct.pack("<I", val & 0xFFFFFFFF)
-        self._vendor_request(0x40, MT_VEND_MULTI_WRITE, wValue, wIndex, payload)   # vendor OUT
-        if WIRE_LOG.enabled:
-            WIRE_LOG.emit(fmt_vendor(MT_VEND_MULTI_WRITE, is_in=False,
-                                     wValue=wValue, wIndex=wIndex,
-                                     wLength=4, data=payload))
+        with self.usb_ctrl_mtx:   # mt76u_wr [SRC] usb.c:142-144
+            self._vendor_request(0x40, MT_VEND_MULTI_WRITE, wValue, wIndex, payload)   # vendor OUT
+            if WIRE_LOG.enabled:
+                WIRE_LOG.emit(fmt_vendor(MT_VEND_MULTI_WRITE, is_in=False,
+                                         wValue=wValue, wIndex=wIndex,
+                                         wLength=4, data=payload))
+
+    def rmw32(self, addr: int, mask: int, val: int) -> int:
+        """mt76u_rmw [SRC] usb.c:147-156."""
+        with self.usb_ctrl_mtx:
+            val |= self.read32(addr) & ~mask
+            self.write32(addr, val)
+        return val
 
     def set_bits(self, addr: int, mask: int) -> int:
-        """`mt76_set(reg, mask)` equivalent — RMW, returns the new value."""
-        val = self.read32(addr)
-        new_val = val | mask
-        self.write32(addr, new_val)
-        return new_val
+        """mt76_set [SRC] mt76.h:1200."""
+        return self.rmw32(addr, 0, mask)
 
     def clear_bits(self, addr: int, mask: int) -> int:
-        """`mt76_clear(reg, mask)` equivalent."""
-        val = self.read32(addr)
-        new_val = val & ~mask
-        self.write32(addr, new_val)
-        return new_val
+        """mt76_clear [SRC] mt76.h:1201."""
+        return self.rmw32(addr, mask, 0)
 
     def mt76u_copy(self, offset: int, data: bytes) -> None:
         """mt76u_copy [SRC] usb.c:158-188: MT_VEND_MULTI_WRITE in usb->data_len batches."""
         length = (len(data) + 3) & ~3   # round_up(len, 4)
         data = data.ljust(length, b"\x00")
         i = 0
-        while i < length:
-            current_batch_size = min(self.data_len, length - i)
-            batch = data[i:i + current_batch_size]
-            ret = self._vendor_request(0x40, MT_VEND_MULTI_WRITE, 0, (offset + i) & 0xFFFF, batch)
-            if ret is None:
-                break
-            if WIRE_LOG.enabled:
-                WIRE_LOG.emit(fmt_vendor(MT_VEND_MULTI_WRITE, is_in=False, wValue=0,
-                                         wIndex=(offset + i) & 0xFFFF,
-                                         wLength=current_batch_size, data=batch))
-            i += current_batch_size
+        with self.usb_ctrl_mtx:
+            while i < length:
+                current_batch_size = min(self.data_len, length - i)
+                batch = data[i:i + current_batch_size]
+                ret = self._vendor_request(0x40, MT_VEND_MULTI_WRITE, 0, (offset + i) & 0xFFFF, batch)
+                if ret is None:
+                    break
+                if WIRE_LOG.enabled:
+                    WIRE_LOG.emit(fmt_vendor(MT_VEND_MULTI_WRITE, is_in=False, wValue=0,
+                                             wIndex=(offset + i) & 0xFFFF,
+                                             wLength=current_batch_size, data=batch))
+                i += current_batch_size
 
     # ------------------------------------------------------------------
     # MT_VEND_WRITE_FCE single_wr — 32-bit value split into two control
@@ -235,12 +239,13 @@ class MT76x0UTransport:
     # ------------------------------------------------------------------
     def single_wr(self, reg: int, val: int) -> None:
         """Encode a 32-bit value via 2 control transfers (low half, then high)."""
-        for offset, half in ((0, val & 0xFFFF), (2, (val >> 16) & 0xFFFF)):
-            self._vendor_request(0x40, MT_VEND_WRITE_FCE, half, reg + offset, None)   # no payload
-            if WIRE_LOG.enabled:
-                WIRE_LOG.emit(fmt_vendor(MT_VEND_WRITE_FCE, is_in=False,
-                                         wValue=half, wIndex=reg + offset,
-                                         wLength=0, data=b""))
+        with self.usb_ctrl_mtx:   # [SRC] usb.c:218-225
+            for offset, half in ((0, val & 0xFFFF), (2, (val >> 16) & 0xFFFF)):
+                self._vendor_request(0x40, MT_VEND_WRITE_FCE, half, reg + offset, None)   # no payload
+                if WIRE_LOG.enabled:
+                    WIRE_LOG.emit(fmt_vendor(MT_VEND_WRITE_FCE, is_in=False,
+                                             wValue=half, wIndex=reg + offset,
+                                             wLength=0, data=b""))
 
     # ------------------------------------------------------------------
     # MT_VEND_DEV_MODE generic — FW reset and IVB trigger share this
@@ -249,7 +254,8 @@ class MT76x0UTransport:
     def vendor_dev_mode(self, wValue: int, payload: Optional[bytes] = None) -> None:
         data = payload if payload is not None else b""
         wLen = len(data)
-        n = self._vendor_request(0x40, MT_VEND_DEV_MODE, wValue, 0, data if wLen else None)
+        with self.usb_ctrl_mtx:   # mt76u_vendor_request [SRC] usb.c:55-59
+            n = self._vendor_request(0x40, MT_VEND_DEV_MODE, wValue, 0, data if wLen else None)
         # When payload supplied, n is bytes written; when None it's 0.
         expected = wLen
         if n != expected:
@@ -271,10 +277,6 @@ class MT76x0UTransport:
             if is_device_gone(e):
                 self.removed = True
             raise
-        if n != len(data):
-            raise RuntimeError(
-                f"bulk_out(ep=0x{ep:02x}, len={len(data)}): wrote {n} bytes"
-            )
         if WIRE_LOG.enabled and ep == self.out_ep[MT_EP_OUT_INBAND_CMD]:
             WIRE_LOG.emit(fmt_mcu_out(data))   # fmt_mcu_out auto-detects FW chunks
         return n

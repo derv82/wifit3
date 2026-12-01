@@ -61,6 +61,11 @@ class _Transport:
         self.write32(addr, self.read32(addr) & ~mask)
         return self.regs[addr]
 
+    def rmw32(self, addr: int, mask: int, val: int) -> int:
+        val |= self.read32(addr) & ~mask
+        self.write32(addr, val)
+        return val
+
 
 class _Mcu:
     def __init__(self, ops: list):

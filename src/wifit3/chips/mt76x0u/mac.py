@@ -192,11 +192,7 @@ def init_mac_registers(
     # Step 5: disable MT_FCE_L2_STUFF_WR_MPDU_LEN_EN.
     transport.clear_bits(MT_FCE_L2_STUFF, MT_FCE_L2_STUFF_WR_MPDU_LEN_EN)
 
-    # Step 6: RMW MT_WMM_CTRL — clear bits 0..9, then set value 0x201.
-    # Kernel uses `mt76_rmw(reg, mask, val)` = (cur & ~mask) | (val & mask).
-    val = transport.read32(MT_WMM_CTRL)
-    val = (val & ~0x3ff) | (0x201 & 0x3ff)
-    transport.write32(MT_WMM_CTRL, val)
+    transport.rmw32(MT_WMM_CTRL, 0x3ff, 0x201)
 
     logger.debug("init_mac_registers: done (%d table writes + 4 explicit writes)",
                 len(COMMON_MAC_REG_TABLE) + len(MT76X0_MAC_REG_TABLE))
@@ -220,10 +216,7 @@ def mac_set_bssid(
     lo = int.from_bytes(addr[:4], "little")
     hi = int.from_bytes(addr[4:6], "little") & MT_MAC_APC_BSSID_H_ADDR_MASK
     transport.write32(MT_MAC_APC_BSSID_L(idx), lo)
-    # `mt76_rmw_field` for the H register only updates ADDR field bits 0-15.
-    cur = transport.read32(MT_MAC_APC_BSSID_H(idx))
-    new = (cur & ~MT_MAC_APC_BSSID_H_ADDR_MASK) | hi
-    transport.write32(MT_MAC_APC_BSSID_H(idx), new)
+    transport.rmw32(MT_MAC_APC_BSSID_H(idx), MT_MAC_APC_BSSID_H_ADDR_MASK, hi)
 
 
 def mac_setaddr(transport: MT76x0UTransport, mac: bytes) -> None:
@@ -254,10 +247,8 @@ def mac_setaddr(transport: MT76x0UTransport, mac: bytes) -> None:
     )
     transport.write32(MT_MAC_BSSID_DW1, bssid_dw1)
 
-    # rmw_field(MT_MAC_BSSID_DW1, MBEACON_N, 7).
-    cur = transport.read32(MT_MAC_BSSID_DW1)
-    new = (cur & ~MT_MAC_BSSID_DW1_MBEACON_N_MASK) | (7 << MT_MAC_BSSID_DW1_MBEACON_N_SHIFT)
-    transport.write32(MT_MAC_BSSID_DW1, new)
+    transport.rmw32(MT_MAC_BSSID_DW1, MT_MAC_BSSID_DW1_MBEACON_N_MASK,
+                    (7 << MT_MAC_BSSID_DW1_MBEACON_N_SHIFT) & MT_MAC_BSSID_DW1_MBEACON_N_MASK)
 
     # Clear all 16 per-vif BSSID slots (kernel loops 16x; first 8 are unique).
     null_addr = b"\x00" * 6

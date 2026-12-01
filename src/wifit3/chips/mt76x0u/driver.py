@@ -103,13 +103,7 @@ class MT76x0UDriver(Driver):
         self.transport = MT76x0UTransport(dev)
         self.mcu = MCUChannel(self.transport)
         self._uploader = FirmwareUploader(self.transport)
-        # Serializes control-endpoint hardware ops across executor threads.
-        # set_channel runs in a run_in_executor thread; when a channel-hop tune
-        # is cancelled mid-flight (UI view switch → Focus), asyncio cancels the
-        # coroutine but cannot cancel its still-running executor thread. A new
-        # set_channel's thread would then interleave RF/BBP register batches
-        # with the orphan on the same device and land on a corrupt channel.
-        # Held by _set_channel_sync so the second tune waits for the first.
+        # dev->mt76.mutex: config, mac_work, filter (mt76x0/main.c:67, mt76x02_mac.c:1190, mt76x02_util.c:217)
         self._hw_lock = threading.Lock()
         self.mac_address: Optional[str] = None
         self.is_warm: bool = False
@@ -499,10 +493,7 @@ class MT76x0UDriver(Driver):
         )
         try:
             mt76x02_init_beacon_config(self.transport)   # mt76x02u_init_beacon_config [SRC] mt76x0/usb.c:169
-            # MT_US_CYC_CFG: RMW the low 8 bits (CNT field) to 0x1e.
-            us_cyc = self.transport.read32(MT_US_CYC_CFG)
-            us_cyc = (us_cyc & ~MT_US_CYC_CNT_MASK) | MT_US_CYC_CNT_DEFAULT
-            self.transport.write32(MT_US_CYC_CFG, us_cyc)
+            self.transport.rmw32(MT_US_CYC_CFG, MT_US_CYC_CNT_MASK, MT_US_CYC_CNT_DEFAULT)
             # MT_TXOP_CTRL_CFG: full overwrite (kernel uses mt76_wr, not rmw).
             self.transport.write32(
                 MT_TXOP_CTRL_CFG,

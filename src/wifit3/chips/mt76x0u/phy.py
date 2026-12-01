@@ -193,9 +193,8 @@ def phy_ant_select(
         ee_ant |= (1 << 14) | (1 << 11)
 
     transport.write32(MT_WLAN_FUN_CTRL, wlan)
-    # mt76_rmw(.., GENMASK(15, 0), ..) = mt76u_rmw [SRC] usb.c:147-156
-    transport.write32(MT_CMB_CTRL, ee_ant | (transport.read32(MT_CMB_CTRL) & ~0xFFFF))
-    transport.write32(MT_CSR_EE_CFG1, ee_cfg1 | (transport.read32(MT_CSR_EE_CFG1) & ~0xFFFF))
+    transport.rmw32(MT_CMB_CTRL, 0xFFFF, ee_ant)   # GENMASK(15, 0)
+    transport.rmw32(MT_CSR_EE_CFG1, 0xFFFF, ee_cfg1)
     transport.clear_bits(MT_COEXCFG0, 1 << 2)
     transport.write32(MT_COEXCFG3, coex3)
     logger.info("phy_ant_select: ee_ant=0x%04x ee_cfg1=0x%04x nic_conf2=0x%04x WLAN_FUN_CTRL=0x%08x "
@@ -451,20 +450,15 @@ def phy_set_bw(
     else:
         core_val, agc_val = 0, 1
 
-    def _rmw_field(reg: int, mask: int, shift: int, val: int) -> None:
-        cur = transport.read32(reg)
-        new = (cur & ~mask) | ((val << shift) & mask)
-        transport.write32(reg, new)
-
     from .constants import MT_BBP_CORE
-    _rmw_field(MT_BBP_CORE(1), MT_BBP_CORE_R1_BW_MASK,
-               MT_BBP_CORE_R1_BW_SHIFT, core_val)
-    _rmw_field(MT_BBP_AGC(0), MT_BBP_AGC_R0_BW_MASK,
-               MT_BBP_AGC_R0_BW_SHIFT, agc_val)
-    _rmw_field(MT_BBP_AGC(0), MT_BBP_AGC_R0_CTRL_CHAN_MASK,
-               MT_BBP_AGC_R0_CTRL_CHAN_SHIFT, ctrl)
-    _rmw_field(MT_BBP_TXBE(0), MT_BBP_TXBE_R0_CTRL_CHAN_MASK,
-               MT_BBP_TXBE_R0_CTRL_CHAN_SHIFT, ctrl)
+    transport.rmw32(MT_BBP_CORE(1), MT_BBP_CORE_R1_BW_MASK,
+                    (core_val << MT_BBP_CORE_R1_BW_SHIFT) & MT_BBP_CORE_R1_BW_MASK)
+    transport.rmw32(MT_BBP_AGC(0), MT_BBP_AGC_R0_BW_MASK,
+                    (agc_val << MT_BBP_AGC_R0_BW_SHIFT) & MT_BBP_AGC_R0_BW_MASK)
+    transport.rmw32(MT_BBP_AGC(0), MT_BBP_AGC_R0_CTRL_CHAN_MASK,
+                    (ctrl << MT_BBP_AGC_R0_CTRL_CHAN_SHIFT) & MT_BBP_AGC_R0_CTRL_CHAN_MASK)
+    transport.rmw32(MT_BBP_TXBE(0), MT_BBP_TXBE_R0_CTRL_CHAN_MASK,
+                    (ctrl << MT_BBP_TXBE_R0_CTRL_CHAN_SHIFT) & MT_BBP_TXBE_R0_CTRL_CHAN_MASK)
 
 
 def phy_set_band_common(
@@ -489,12 +483,8 @@ def phy_set_band_common(
     elif band == NL80211_BAND_5GHZ:
         transport.clear_bits(MT_TX_BAND_CFG, MT_TX_BAND_CFG_2G)
         transport.set_bits(MT_TX_BAND_CFG, MT_TX_BAND_CFG_5G)
-    # RMW UPPER_40M bit per `primary_upper`.
-    cur = transport.read32(MT_TX_BAND_CFG)
-    new = (cur & ~MT_TX_BAND_CFG_UPPER_40M) | (
-        MT_TX_BAND_CFG_UPPER_40M if primary_upper else 0
-    )
-    transport.write32(MT_TX_BAND_CFG, new)
+    transport.rmw32(MT_TX_BAND_CFG, MT_TX_BAND_CFG_UPPER_40M,
+                    MT_TX_BAND_CFG_UPPER_40M if primary_upper else 0)
 
 
 def phy_set_band_mt76x0(
@@ -839,12 +829,9 @@ def mt76x02_tx_power_mask(v1: int, v2: int, v3: int, v4: int) -> int:
 def mt76x02_phy_set_txpower(
     transport: MT76x0UTransport, t: MT76x02RatePower, txp_0: int, txp_1: int,
 ) -> None:
-    """[SRC] mt76x02_phy.c:93-121. Each mt76_rmw_field is a read and an unconditional write on USB
-    (usb.c:147-156)."""
-    val = transport.read32(MT_TX_ALC_CFG_0)
-    transport.write32(MT_TX_ALC_CFG_0, (val & ~MT_TX_ALC_CFG_0_CH_INIT_0) | (txp_0 & MT_TX_ALC_CFG_0_CH_INIT_0))
-    val = transport.read32(MT_TX_ALC_CFG_0)
-    transport.write32(MT_TX_ALC_CFG_0, (val & ~MT_TX_ALC_CFG_0_CH_INIT_1) | ((txp_1 << 8) & MT_TX_ALC_CFG_0_CH_INIT_1))
+    """[SRC] mt76x02_phy.c:93-121."""
+    transport.rmw32(MT_TX_ALC_CFG_0, MT_TX_ALC_CFG_0_CH_INIT_0, txp_0 & MT_TX_ALC_CFG_0_CH_INIT_0)
+    transport.rmw32(MT_TX_ALC_CFG_0, MT_TX_ALC_CFG_0_CH_INIT_1, (txp_1 << 8) & MT_TX_ALC_CFG_0_CH_INIT_1)
 
     transport.write32(MT_TX_PWR_CFG_0, mt76x02_tx_power_mask(t.cck[0], t.cck[2], t.ofdm[0], t.ofdm[2]))
     transport.write32(MT_TX_PWR_CFG_1, mt76x02_tx_power_mask(t.ofdm[4], t.ofdm[6], t.ht[0], t.ht[2]))
@@ -931,9 +918,7 @@ def set_channel_20mhz(
         | MT_EXT_CCA_CFG_CCA2_MASK | MT_EXT_CCA_CFG_CCA3_MASK
         | MT_EXT_CCA_CFG_CCA_MASK_MASK
     )
-    cur = transport.read32(MT_EXT_CCA_CFG)
-    new = (cur & ~cca_mask) | (EXT_CCA_CHAN[ch_group_index] & cca_mask)
-    transport.write32(MT_EXT_CCA_CFG, new)
+    transport.rmw32(MT_EXT_CCA_CFG, cca_mask, EXT_CCA_CHAN[ch_group_index])
 
     # Step 8: mt76x0_phy_set_band — RF table + per-band tweaks.
     phy_set_band_mt76x0(transport, mcu, band)
