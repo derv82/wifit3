@@ -194,18 +194,15 @@ def load_full_eeprom(transport: MT76x0UTransport) -> EEPROMCache:
 
 
 def _field_valid_u8(val: int) -> bool:
-    """`mt76x02_field_valid` — kernel macro `val != 0xff`. [SRC] mt76x02.h."""
-    return val != 0xFF
+    """`mt76x02_field_valid` [SRC] mt76x02_eeprom.h:131-134."""
+    return val != 0 and val != 0xFF
 
 
-def _sign_extend(val: int, width_bits: int) -> int:
-    """`mt76x02_sign_extend(val, width)` — sign-extend an N-bit value."""
-    sign_bit = 1 << (width_bits - 1)
-    mask = (1 << width_bits) - 1
-    val &= mask
-    if val & sign_bit:
-        val -= (1 << width_bits)
-    return val
+def _sign_extend(val: int, size: int) -> int:
+    """`mt76x02_sign_extend`: sign-magnitude, bit size-1 set is positive. [SRC] mt76x02_eeprom.h:136-144."""
+    sign = val & (1 << (size - 1))
+    val &= (1 << (size - 1)) - 1
+    return val if sign else -val
 
 
 def decode_chip_cap(
@@ -246,13 +243,13 @@ def decode_chip_cap(
 
     warnings = []
     # Kernel: `if (!mt76x02_field_valid(nic_conf1 & 0xff)) nic_conf1 &= 0xff00;`
-    if (nic1 & 0xFF) == 0xFF:
+    if not _field_valid_u8(nic1 & 0xFF):
         nic1 = nic1 & 0xFF00
     # Kernel: `if (nic_conf1 & MT_EE_NIC_CONF_1_HW_RF_CTRL) warn`
     if nic1 & (1 << 0):
         warnings.append("HW_RF_CTRL set in NIC_CONF_1 — kernel doesn't support that")
-    # Kernel: validate tx/rx path each <= 1.
-    if rx_path > 1 or tx_path > 1:
+    # eeprom.c:74-79
+    if _field_valid_u8(nic0 >> 8) and (rx_path > 1 or tx_path > 1):
         warnings.append(f"invalid tx-rx stream (tx={tx_path}, rx={rx_path})")
 
     return {
@@ -264,11 +261,7 @@ def decode_chip_cap(
 
 
 def decode_temp_offset(cache: EEPROMCache) -> int:
-    """`mt76x0_set_temp_offset` — [SRC] mt76x0/eeprom.c:82-91.
-
-    Reads the high byte of MT_EE_2G_TARGET_POWER as a signed 8-bit value.
-    Default to -10 if the byte is 0xFF (unburned).
-    """
+    """`mt76x0_set_temp_offset` [SRC] mt76x0/eeprom.c:82-91."""
     val = cache.get_u16(MT_EE_2G_TARGET_POWER) >> 8
     if _field_valid_u8(val):
         return _sign_extend(val, 8)
@@ -276,11 +269,7 @@ def decode_temp_offset(cache: EEPROMCache) -> int:
 
 
 def decode_freq_offset(cache: EEPROMCache) -> int:
-    """`mt76x0_set_freq_offset` — [SRC] mt76x0/eeprom.c:93-108.
-
-    Returns the unsigned u8 at MT_EE_FREQ_OFFSET (0 if unburned), minus a
-    sign-extended compensation from MT_EE_TSSI_BOUND4 high byte.
-    """
+    """`mt76x0_set_freq_offset` [SRC] mt76x0/eeprom.c:93-108."""
     val = cache.get_u8(MT_EE_FREQ_OFFSET)
     if not _field_valid_u8(val):
         val = 0
@@ -302,10 +291,8 @@ def lna_gain_for_channel(cache: EEPROMCache, channel: int) -> int:
         cache.get_u16(MT_EE_RSSI_OFFSET_2G_1) >> 8,
         cache.get_u16(MT_EE_RSSI_OFFSET_5G_1) >> 8,
     ]
-    # mt76x02_field_valid(u8) = (val != 0 && val != 0xff) — NB stricter than the
-    # local _field_valid_u8 (which only excludes 0xff); 0 must also fall back.
     for i in (1, 2):
-        if lna_5g[i] in (0, 0xFF):
+        if not _field_valid_u8(lna_5g[i]):
             lna_5g[i] = lna_5g[0]
 
     if channel <= 14:
@@ -317,7 +304,8 @@ def lna_gain_for_channel(cache: EEPROMCache, channel: int) -> int:
     else:
         lna = lna_5g[2]
 
-    return 0 if lna == 0xFF else _sign_extend(lna, 8)
+    # s8 cal.rx.lna_gain, mt76x0/eeprom.c:119
+    return 0 if lna == 0xFF else s8(lna)
 
 
 @dataclass
