@@ -220,7 +220,7 @@ class MT76x0UDriver(Driver):
             self._cal_task = asyncio.create_task(self._periodic_calibrate())   # [SRC] mt76x0/usb.c:114
 
             try:
-                await self.set_channel(1)
+                await self.set_channel(self.SUPPORTED_CHANNELS[0])   # dflt_chandef [SRC] mac80211 main.c:1249-1270
             except SetChannelError as e:
                 raise BringUpError("channel-tune", str(e)) from e
         except Exception:
@@ -427,6 +427,15 @@ class MT76x0UDriver(Driver):
             )
         except (EEPROMError, usb.core.USBError) as e:
             logger.error("MT7610U: eeprom_init failed: %s", e)
+            return False
+        # mt76_register_device: only the cap's bands; none fails wiphy_register. [SRC] mac80211.c:757-767, core.c:966-969
+        self.SUPPORTED_CHANNELS = []
+        if self.efuse_full.has_2ghz:
+            self.SUPPORTED_CHANNELS += Driver.CHANNELS_2G
+        if self.efuse_full.has_5ghz:
+            self.SUPPORTED_CHANNELS += Driver.CHANNELS_5G + Driver.CHANNELS_DFS
+        if not self.SUPPORTED_CHANNELS:
+            logger.error("MT7610U: EEPROM cap has no band")
             return False
         if self.efuse_full.mac_address[:8].lower() == "9c:ef:d5":
             self.product_name = Panda.PAU0B

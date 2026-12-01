@@ -70,6 +70,7 @@ class MT76x0UTransport:
         self.dev = dev
         self.timeout_ms = timeout_ms
         self._interface_claimed = False
+        self.usb_intf: usb.core.Interface | None = None   # set by claim
         self.removed = False   # MT76_REMOVED
         self.data_len = 0      # usb->data_len, filled by claim
         self.in_ep: list[int] = []    # usb->in_ep, filled by set_endpoints
@@ -102,7 +103,7 @@ class MT76x0UTransport:
     # Interface lifecycle.
     # ------------------------------------------------------------------
     def claim(self) -> None:
-        """Detach the kernel driver (Linux), then claim interface 0. Idempotent."""
+        """Detach the kernel driver (Linux), then claim the interface the device table matches. Idempotent."""
         if self._interface_claimed:
             return
         maxpacket = self.dev.bMaxPacketSize0   # usb->data_len [SRC] usb.c:1083-1085
@@ -115,7 +116,14 @@ class MT76x0UTransport:
         # when the bound config matches the requested one).
         try:
             cfg = self.dev.get_active_configuration()
-            intf = cfg[(0, 0)]
+            if (self.dev.idVendor, self.dev.idProduct) in ((0x0E8D, 0x7630), (0x0E8D, 0x7650)):
+                # USB_DEVICE_AND_INTERFACE_INFO(.., 0xff, 0x2, 0xff) [SRC] mt76x0/usb.c:40-42
+                intf = usb.util.find_descriptor(cfg, bInterfaceClass=0xFF, bInterfaceSubClass=0x02,
+                                                bInterfaceProtocol=0xFF)
+                if intf is None:
+                    raise RuntimeError("Failed to claim interface: no ff/02/ff interface")
+            else:
+                intf = cfg[(0, 0)]
             try:
                 if self.dev.is_kernel_driver_active(intf.bInterfaceNumber):
                     self.dev.detach_kernel_driver(intf.bInterfaceNumber)
@@ -124,6 +132,7 @@ class MT76x0UTransport:
             except (NotImplementedError, usb.core.USBError) as e:
                 logger.debug("kernel-driver detach skipped: %s", e)
             usb.util.claim_interface(self.dev, intf.bInterfaceNumber)
+            self.usb_intf = intf
             self._interface_claimed = True
             logger.debug("Claimed interface %d.%d",
                          intf.bInterfaceNumber, intf.bAlternateSetting)
@@ -132,10 +141,9 @@ class MT76x0UTransport:
 
     def set_endpoints(self) -> None:
         """mt76u_set_endpoints [SRC] usb.c:293: bulk endpoints in descriptor order."""
-        intf = self.dev.get_active_configuration()[(0, 0)]
         in_ep: list[int] = []
         out_ep: list[int] = []
-        for ep_desc in intf:
+        for ep_desc in self.usb_intf:
             if usb.util.endpoint_type(ep_desc.bmAttributes) != usb.util.ENDPOINT_TYPE_BULK:
                 continue
             if usb.util.endpoint_direction(ep_desc.bEndpointAddress) == usb.util.ENDPOINT_IN:
@@ -155,7 +163,7 @@ class MT76x0UTransport:
         if not self._interface_claimed:
             return
         try:
-            usb.util.release_interface(self.dev, 0)
+            usb.util.release_interface(self.dev, self.usb_intf.bInterfaceNumber)
         except usb.core.USBError as e:
             logger.warning("release_interface failed (ignored): %s", e)
         self._interface_claimed = False

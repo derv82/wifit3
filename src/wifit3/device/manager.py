@@ -98,6 +98,17 @@ _SETUP_KEY_BY_DIR: dict[str, str] = {
     "rtl8822bu_dkms":  "rtl8822bu",
 }
 
+def _read_asic_version(dev: usb.core.Device) -> Optional[int]:
+    """MT_ASIC_VERSION (register 0) by one vendor MULTI_READ, or None if the read fails."""
+    try:
+        data = dev.ctrl_transfer(
+            bmRequestType=0xC0, bRequest=0x07, wValue=0, wIndex=0x0000,
+            data_or_wLength=4, timeout=300)
+    except Exception:
+        return None
+    return int.from_bytes(bytes(data), "little") if data else 0
+
+
 def _resolve_148f_760a(dev: usb.core.Device) -> str:
     """148f:760a is claimed by both mt7601u and mt76x0's tables upstream, so the
     two kernels drivers both match it; only the silicon ID tells them apart.
@@ -107,20 +118,25 @@ def _resolve_148f_760a(dev: usb.core.Device) -> str:
     therefore the same discriminator each driver itself applies, and it needs no
     interrupt endpoint heuristic.
     """
-    try:
-        data = dev.ctrl_transfer(
-            bmRequestType=0xC0, bRequest=0x07, wValue=0, wIndex=0x0000,
-            data_or_wLength=4, timeout=300)
-        asic_rev = int.from_bytes(bytes(data), "little") if data else 0
-    except Exception:
+    asic_rev = _read_asic_version(dev)
+    if asic_rev is None:
         return "mt7601u"  # default
     return "mt7601u" if (asic_rev >> 16) == 0x7601 else "mt76x0u"
+
+
+def _resolve_7392_b711(dev: usb.core.Device) -> str:
+    """7392:b711 is in both the mt76x0 and mt76x2 tables; each probe rejects the other's ASIC_VERSION >> 16."""
+    asic_rev = _read_asic_version(dev)
+    if asic_rev is not None and (asic_rev >> 16) in (0x7610, 0x7630, 0x7650):   # is_mt76x0
+        return "mt76x0u"
+    return "mt76x2u"  # default
 
 
 # Distinct chips behind one vid:pid, keyed by (vid, pid).
 _VIDPID_FAMILIES: dict[VidPid, VidPidFamily] = {
     (0x2357, 0x0137): VidPidFamily(default="mt76x2u", resolve=_resolve_2357_0137),
     (0x148F, 0x760A): VidPidFamily(default="mt7601u", resolve=_resolve_148f_760a),
+    (0x7392, 0xB711): VidPidFamily(default="mt76x2u", resolve=_resolve_7392_b711),
 }
 
 

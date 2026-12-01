@@ -136,8 +136,8 @@ def _endpoint(address: int, attributes: int = 0x02) -> MagicMock:
 
 def _transport_with_endpoints(*endpoints: MagicMock) -> tuple[MagicMock, MT76x0UTransport]:
     dev = MagicMock()
-    dev.get_active_configuration.return_value = {(0, 0): list(endpoints)}
     transport = MT76x0UTransport(dev)
+    transport.usb_intf = list(endpoints)
     transport.set_endpoints()
     return dev, transport
 

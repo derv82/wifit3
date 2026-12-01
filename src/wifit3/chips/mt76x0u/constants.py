@@ -21,6 +21,7 @@ USB_IDS_MT76X0U: list[tuple[int, int, str, str | None, str | None]] = [
     (0x13B1, 0x003E, "MT7610U", None, Linksys.AE6000),
     (0x0E8D, 0x7610, "MT7610U", None, ALFA.AWUS036ACHM),
     (0x7392, 0xa711, "MT7610U", None, Edimax.EW_7711MAC),
+    (0x7392, 0xb711, "MT7610U", None, None),  # Edimax / Elecom; mt76x2u lists it too (device/manager.py)
     # 148f:761a can be one of Archer T2U, Archer T2UH, or TL-WDN5200 - https://wikidevi.wi-cat.ru/TP-LINK_Archer_T2U
     (0x148F, 0x761a, "MT7610U", None, TPLink.ARCHER_T2U),  # Chosen by a dice roll.
     (0x148F, 0x760a, "MT7610U", None, None),  # (Ralink) MT7601U https://linux-hardware.org/?id=usb:148f-760a

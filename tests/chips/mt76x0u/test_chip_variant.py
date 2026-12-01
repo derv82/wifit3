@@ -10,12 +10,21 @@ gate defaults to it and its wire is byte-identical. The two live discriminators:
   - no_2ghz (Archer T1U USB driver_info=1) gates:
       * eeprom decode: has_2ghz masked off         [SRC] mt76x0/eeprom.c:57-60
 """
+import asyncio
+from types import SimpleNamespace
+from unittest.mock import MagicMock
+
+import pytest
+
+from wifit3.chips.driver import Driver
+from wifit3.chips.mt76x0u import driver as driver_mod
 from wifit3.chips.mt76x0u.constants import (
     MT76X0_EEPROM_SIZE,
     MT_EE_NIC_CONF_0,
     MT_MCU_MEMMAP_RF,
     MT_RF,
 )
+from wifit3.chips.mt76x0u.driver import MT76x0UDriver
 from wifit3.chips.mt76x0u.eeprom import EEPROMCache, decode_chip_cap
 from wifit3.chips.mt76x0u.phy import (
     MT76x02Calibration,
@@ -23,6 +32,12 @@ from wifit3.chips.mt76x0u.phy import (
     phy_calibrate,
     rf_patch_reg_array,
 )
+from wifit3.chips.mt76x0u.transport import MT76x0UTransport
+from wifit3.device.manager import resolve_driver
+from wifit3.errors import SetChannelError
+from wifit3.models.device_id import DeviceID
+
+from .test_init_hardware import FakeTransport
 
 
 def _dual_band_cache() -> EEPROMCache:
@@ -138,3 +153,69 @@ def test_phy_calibrate_mt7630_skips(monkeypatch):
     assert mcu.calibrations == []
     assert t.writes == []
     assert t.reads == []
+
+
+# ---------------------------------------------------------------------------
+# Device coverage: bands from the EEPROM cap, 7392:b711, the combo interface
+# ---------------------------------------------------------------------------
+class _NoRxDrainer:
+    def __init__(self, *_a, **_kw):
+        pass
+
+    async def start(self):
+        pass
+
+    async def stop(self):
+        pass
+
+
+async def test_no_2ghz_offers_only_5ghz_and_brings_up_on_36(monkeypatch):
+    # mt76_register_device registers only has_5ghz's band (mac80211.c:757-767); dflt_chandef is its first channel
+    efuse_full = SimpleNamespace(
+        version=1, fae=0, mac_address="00:11:22:33:44:55", mac_bytes=bytes.fromhex("001122334455"),
+        tx_path=1, rx_path=1, has_2ghz=False, has_5ghz=True, freq_offset=0, temp_offset=0,
+        nic_conf_0=0, nic_conf_1=0)
+    monkeypatch.setattr(driver_mod, "clear_shared_keys", lambda transport: None)
+    monkeypatch.setattr(driver_mod, "clear_wcids", lambda transport: None)
+    monkeypatch.setattr(driver_mod, "read_efuse_full", lambda *_a, **_kw: efuse_full)
+    monkeypatch.setattr("wifit3.chips.mt76x0u.rx.RxDrainer", _NoRxDrainer)
+    d = MT76x0UDriver(MagicMock(), DeviceID(0x2357, 0x0105, "MT7610U"))
+    d.transport = FakeTransport({})
+    d._uploader = MagicMock()
+    d._connect_probe = lambda: None
+    d._connect_upload_fw = d._connect_init_mac = lambda: True
+    d._connect_init_phy = lambda: True
+    d._periodic_mac_work = d._periodic_calibrate = asyncio.Event().wait
+    tuned = []
+    d._set_channel_sync = lambda channel, scan: tuned.append(channel)
+    await d._bringup()
+    assert tuned == [36]
+    assert d.SUPPORTED_CHANNELS == Driver.CHANNELS_5G + Driver.CHANNELS_DFS
+    with pytest.raises(SetChannelError):
+        await d.set_channel(1)
+    d._cal_task.cancel()
+
+
+@pytest.mark.parametrize("asic_version, key", [(0x76100044, "mt76x0u"), (0x76120044, "mt76x2u")])
+def test_7392_b711_resolves_by_asic_version(asic_version, key):
+    # 7392:b711 is in mt76x0/usb.c:19 and mt76x2/usb.c:18; each probe rejects the other's ASIC
+    dev = MagicMock()
+    dev.ctrl_transfer.return_value = asic_version.to_bytes(4, "little")
+    assert resolve_driver(0x7392, 0xB711, dev)[1] == key
+
+
+def test_mt7650u_claims_the_ff_02_ff_interface(monkeypatch):
+    # USB_DEVICE_AND_INTERFACE_INFO(0x0E8D, 0x7650, 0xff, 0x2, 0xff) [SRC] mt76x0/usb.c:42
+    bluetooth = SimpleNamespace(bInterfaceNumber=0, bAlternateSetting=0, bInterfaceClass=0xE0,
+                                bInterfaceSubClass=0x01, bInterfaceProtocol=0x01)
+    wifi = SimpleNamespace(bInterfaceNumber=2, bAlternateSetting=0, bInterfaceClass=0xFF,
+                           bInterfaceSubClass=0x02, bInterfaceProtocol=0xFF)
+    dev = MagicMock(idVendor=0x0E8D, idProduct=0x7650, bMaxPacketSize0=64, speed=3)
+    dev.get_active_configuration.return_value = [bluetooth, wifi]
+    dev.is_kernel_driver_active.return_value = False
+    claimed = []
+    monkeypatch.setattr("usb.util.claim_interface", lambda _dev, n: claimed.append(n))
+    transport = MT76x0UTransport(dev)
+    transport.claim()
+    assert claimed == [2]
+    assert transport.usb_intf is wifi

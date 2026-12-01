@@ -35,6 +35,9 @@ captured 0x7650 reference, so its recorded path is byte-identical):
   keyed on the matched USB id (not EFUSE). `eeprom.decode_chip_cap` masks off `has_2ghz`
   ([SRC] eeprom.c:57-60).
 
+The instance's `SUPPORTED_CHANNELS` holds only the bands left in the cap, and bring-up tunes the first
+of them, as `mt76_register_device` registers only those sbands ([SRC] mac80211.c:757-767).
+
 `is_mt7610e` (RF(0,3)/RF(0,21)/RF(5,2) arms) is **mmio-only** ([SRC] mt76x0.h:31-36 requires
 `mt76_is_mmio`) so it is dead on USB for every strap — `RF(0,3)=0x73` / `RF(0,21)=0x12` stay constant.
 Unit tests: `tests/chips/mt76x0u/test_chip_variant.py`.
@@ -48,9 +51,6 @@ Unit tests: `tests/chips/mt76x0u/test_chip_variant.py`.
   the `is_mt7630` antenna arm has nowhere to land; porting it would require adding the base
   `MT_CMB_CTRL` write, which would change the reference path — so it is left as a whole-card residual,
   not a 0x7630 gate.
-- **`SUPPORTED_CHANNELS` is static.** `no_2ghz` / `is_mt7630` mask the advertised band capability
-  (`has_2ghz`/`has_5ghz`) but the class-level channel list still lists both bands; a masked band
-  yields empty RX rather than a pruned hop list (same shape as the mt76x2u board_type residual).
 - **`mt76x0_phy_update_channel_gain` AGC tracker + `phy_set_gain_val` DFS arm** (the `!is_mt7630`
   branch [SRC] phy.c:1063) are unported for every card — a whole-subsystem gap, not a reference
   hardcode (see the 2026-06-21 log).
