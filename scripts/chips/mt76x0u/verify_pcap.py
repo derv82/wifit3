@@ -45,6 +45,7 @@ def waivers() -> E.WaiverSet:
             "only vendor and class requests (usb.c __mt76u_vendor_request, usb_mcu.c).",
             match=lambda op: op.cls == "ctrl" and op.reqtype == "standard",
         ),
+        E.FAILED_VENDOR_REQUEST_RESENT,
     )
 
 

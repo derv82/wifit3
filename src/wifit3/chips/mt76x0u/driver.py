@@ -24,6 +24,10 @@ from wifit3.errors import BringUpError, SetChannelError
 
 from .constants import (
     EP_IN_PKT_RX,
+    MT_ASIC_VERSION,
+    MT_EFUSE_CTRL,
+    MT_EFUSE_CTRL_SEL,
+    MT_MAC_CSR0,
     MT_MAC_STATUS,
     MT_MAC_SYS_CTRL,
     MT_MAC_SYS_CTRL_ENABLE_RX,
@@ -74,6 +78,7 @@ class MT76x0UDriver(Driver):
         self.id_entry = id_entry
         self.transport = MT76x0UTransport(dev)
         self.mcu = MCUChannel(self.transport)
+        self._uploader = FirmwareUploader(self.transport)
         # Serializes control-endpoint hardware ops across executor threads.
         # set_channel runs in a run_in_executor thread; when a channel-hop tune
         # is cancelled mid-flight (UI view switch → Focus), asyncio cancels the
@@ -84,9 +89,7 @@ class MT76x0UDriver(Driver):
         self._hw_lock = threading.Lock()
         self.mac_address: Optional[str] = None
         self.is_warm: bool = False
-        # Runtime silicon strap: mt76_chip = ASIC_VERSION >> 16 (0x7610 WiFi-only /
-        # 0x7630 combo-2.4G+BT / 0x7650 dual). Read in _connect_init_mac; defaults
-        # to the captured reference (0x7650, is_mt7630=False) so unread == reference.
+        # mt76_chip = ASIC_VERSION >> 16 (0x7610 / 0x7630 combo 2.4G+BT / 0x7650), read in _connect_probe.
         self.chip_id: Optional[int] = None
         self.is_mt7630: bool = False
         # Archer T1U USB `driver_info = 1` quirk → mask out 2 GHz. Keyed on the
@@ -169,31 +172,48 @@ class MT76x0UDriver(Driver):
                 progress_cb(pct, line)
             logger.info(line)
 
-        _p(0.06, "Uploading Firmware…")
-        if not await asyncio.to_thread(self._connect_upload_fw, fw_file):
-            raise BringUpError("firmware", "firmware upload failed")
+        _p(0.04, "Probing chip…")
+        await asyncio.to_thread(self._connect_probe)
 
-        _p(0.45, "Initializing MAC…")
-        if not await asyncio.to_thread(self._connect_init_mac):
-            raise BringUpError("mac", "MAC init failed")
+        try:
+            # mt76u_alloc_queues posts the RX URBs before init_hardware. [SRC] mt76x0/usb.c:190-194
+            if self._rx_drainer is not None:
+                await self._rx_drainer.stop()
+            from .rx import RxDrainer
+            self._rx_drainer = RxDrainer(
+                self.transport, frame_callback=self._on_decoded_rx,
+                raw_callback=self._on_raw_rx,
+                on_fatal=lambda e: self._on_lost and self._on_lost(e),
+            )
+            await self._rx_drainer.start()
 
-        _p(0.66, "Clearing tables")
-        if not await asyncio.to_thread(self._connect_clear_tables):
-            raise BringUpError("tables", "per-station table clear failed")
+            _p(0.06, "Uploading Firmware…")
+            if not await asyncio.to_thread(self._connect_upload_fw, fw_file):
+                raise BringUpError("firmware", "firmware upload failed")
 
-        _p(0.84, "Initing & Calibrating PHY…")
-        if not await asyncio.to_thread(self._connect_init_phy):
-            raise BringUpError("phy", "PHY init/calibration failed")
+            _p(0.45, "Initializing MAC…")
+            if not await asyncio.to_thread(self._connect_init_mac):
+                raise BringUpError("mac", "MAC init failed")
 
-        # ----- Background RX drainer (now that TRX is fully live) -----
-        from .rx import RxDrainer
-        self._rx_drainer = RxDrainer(
-            self.transport, frame_callback=self._on_decoded_rx,
-            raw_callback=self._on_raw_rx,
-            on_fatal=lambda e: self._on_lost and self._on_lost(e),
-        )
-        await self._rx_drainer.start()
-        await self.set_channel(1)
+            _p(0.66, "Clearing tables")
+            if not await asyncio.to_thread(self._connect_clear_tables):
+                raise BringUpError("tables", "per-station table clear failed")
+
+            _p(0.84, "Initing & Calibrating PHY…")
+            if not await asyncio.to_thread(self._connect_init_phy):
+                raise BringUpError("phy", "PHY init/calibration failed")
+
+            await self.set_channel(1)
+        except Exception:
+            # mt76x0u_cleanup [SRC] mt76x0/usb.c:208-209 -> :76-77
+            try:
+                await asyncio.to_thread(self._uploader.chip_onoff, False, False)
+            except usb.core.USBError as e:
+                logger.debug("MT7610U: chip off after a failed bring-up: %s", e)
+            if self._rx_drainer is not None:
+                await self._rx_drainer.stop()
+                self._rx_drainer = None
+            raise
 
         WIRE_LOG.marker("end connect")
         return True
@@ -240,13 +260,30 @@ class MT76x0UDriver(Driver):
                 return None
         return fw_file
 
-    def _connect_upload_fw(self, fw_file):
-        """Chunk 2: upload firmware to FW_READY (force-reset + re-upload if warm)."""
-        self._uploader = FirmwareUploader(
-            self.transport,
-            progress_cb=None,
-        )
+    def _connect_probe(self) -> None:
+        """`mt76x0u_probe` after mt76u_init. [SRC] mt76x0/usb.c:258-277"""
+        self._uploader.chip_onoff(enable=False, reset=False)
         try:
+            self._uploader.wait_for_mac()
+        except FirmwareError as e:
+            raise BringUpError("probe", str(e)) from e
+
+        asic_version = self.transport.read32(MT_ASIC_VERSION)
+        mac_rev = self.transport.read32(MT_MAC_CSR0)
+        logger.info("MT7610U: ASIC revision: %08x MAC revision: %08x", asic_version, mac_rev)
+        self.chip_id = asic_version >> 16
+        if self.chip_id not in (0x7610, 0x7630, 0x7650):   # is_mt76x0 [SRC] mt76x02.h:227-232
+            raise BringUpError("asic-version", f"ASIC 0x{asic_version:08x} is not mt76x0")
+        self.is_mt7630 = self.chip_id == 0x7630
+
+        if not self.transport.read32(MT_EFUSE_CTRL) & MT_EFUSE_CTRL_SEL:
+            logger.warning("MT7610U: eFUSE not present")
+
+    def _connect_upload_fw(self, fw_file):
+        """`mt76x0u_init_hardware` through mt76x0u_mcu_init. [SRC] mt76x0/usb.c:155-162"""
+        try:
+            self._uploader.chip_onoff(enable=True, reset=True)
+            self._uploader.wait_for_mac()
             result = self._uploader.load_firmware(fw_file)
         except FirmwareError as e:
             logger.error("MT7610U FW upload failed: %s", e)
@@ -256,15 +293,11 @@ class MT76x0UDriver(Driver):
             return False
 
         self.fw_info = result
-        self.is_warm = result.get("was_warm", False)
-        h = result["header"]
+        self.is_warm = result["skipped"]
         if self.is_warm:
-            logger.info(
-                "MT7610U: warm chip detected — force-reset + re-upload OK. "
-                "FW v%s build 0x%04x (%s) — ready after %d poll(s)",
-                h["fw_ver_str"], h["build_ver"], h["build_time"], result["polls"],
-            )
+            logger.info("MT7610U: firmware already running, upload skipped")
         else:
+            h = result["header"]
             logger.info(
                 "MT7610U: FW v%s build 0x%04x (%s) — ready after %d poll(s)",
                 h["fw_ver_str"], h["build_ver"], h["build_time"], result["polls"],
@@ -336,32 +369,8 @@ class MT76x0UDriver(Driver):
                 "MT7610U: MCU CMD_RANDOM_READ round-trip OK "
                 "(MAC_CSR0 via MCU = 0x%08x)", self.mcu_smoke["via_mcu_read"],
             )
-            # ---- Runtime chip strap. mt76_chip = mt76_rr(MT_ASIC_VERSION) >> 16
-            # [SRC] mt76x0/usb.c:266 + mt76.h:1231. is_mt7630 (combo 2.4G+BT die)
-            # gates: eeprom has_5ghz mask, RF(5,2) patch value, phy_calibrate skip.
-            # The captured reference reads 0x7650 → is_mt7630 stays False → its
-            # every downstream wire op is byte-identical. This read is absent from
-            # the verify_pcap cursor (which drives functions, not connect()).
-            from .constants import MT_ASIC_VERSION
-            asic_version = self.transport.read32(MT_ASIC_VERSION)
-            self.chip_id = (asic_version >> 16) & 0xFFFF
-            self.is_mt7630 = self.chip_id == 0x7630
-            logger.info(
-                "MT7610U: ASIC_VERSION=0x%08x → chip=0x%04x (%s)",
-                asic_version, self.chip_id,
-                "mt7630 combo (2.4G+BT, no 5GHz)" if self.is_mt7630 else "mt7610/7650",
-            )
         except (MCUError, usb.core.USBError) as e:
-            # Even after the warm-boot force-reupload, MCU smoke can fail
-            # if the chip's MAC/RX-DMA is so wedged that a USB reset +
-            # full FW reload can't clear it. Surface an actionable replug
-            # message — that's the only known recovery path.
-            logger.error(
-                "MT7610U: MCU smoke test failed: %s\n"
-                "  Chip appears wedged beyond what FW re-upload can fix.\n"
-                "  -> Please UNPLUG the dongle, wait ~3 seconds, REPLUG, "
-                "and retry.", e,
-            )
+            logger.error("MT7610U: MCU smoke test failed: %s", e)
             return False
 
         # ---- M3a step 11: init_mac_registers [SRC] mt76x0/init.c:187.

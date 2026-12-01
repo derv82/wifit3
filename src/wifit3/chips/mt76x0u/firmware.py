@@ -73,13 +73,6 @@ logger = logging.getLogger(__name__)
 ProgressCb = Optional[Callable[[float, str], None]]
 
 
-# 20µs delay per kernel `udelay(20)` between WLAN_FUN_CTRL writes.
-UDELAY_20US = 0.00002
-
-# mt76_poll budget for CMB_CTRL XTAL_RDY+PLL_LD (kernel set_wlan_state:40).
-CMB_CTRL_POLL_TIMEOUT_MS = 2000
-CMB_CTRL_POLL_INTERVAL_MS = 5
-
 # `mt76x02_wait_for_mac` budget: 500 iterations × 5-10ms = ~3.75 s max.
 WAIT_FOR_MAC_MAX_ITERS = 500
 WAIT_FOR_MAC_SLEEP_MS = 7.5
@@ -127,18 +120,14 @@ class FirmwareUploader:
         else:
             val &= ~MT_WLAN_FUN_CTRL_WLAN_EN
         self.t.write32(MT_WLAN_FUN_CTRL, val)
-        time.sleep(UDELAY_20US)
 
         if enable:
             mask = MT_CMB_CTRL_XTAL_RDY | MT_CMB_CTRL_PLL_LD
-            deadline = time.monotonic() + CMB_CTRL_POLL_TIMEOUT_MS / 1000
-            while time.monotonic() < deadline:
+            # mt76_poll(..., 2000): up to 201 reads. [SRC] util.c:14-21
+            for _ in range(2000 // 10 + 1):
                 if (self.t.read32(MT_CMB_CTRL) & mask) == mask:
                     return
-                time.sleep(CMB_CTRL_POLL_INTERVAL_MS / 1000)
-            logger.warning("set_wlan_state: CMB_CTRL XTAL_RDY|PLL_LD didn't "
-                           "settle within %d ms (kernel only warns; continuing)",
-                           CMB_CTRL_POLL_TIMEOUT_MS)
+            logger.error("PLL and XTAL check failed")
 
     def chip_onoff(self, enable: bool, reset: bool, label: str = "") -> None:
         """Full port of `mt76x0_chip_onoff(enable, reset)`.
@@ -165,12 +154,10 @@ class FirmwareUploader:
                     | MT_WLAN_FUN_CTRL_WLAN_RESET_RF
                 )
                 self.t.write32(MT_WLAN_FUN_CTRL, val_with_reset)
-                time.sleep(UDELAY_20US)
                 val &= ~(MT_WLAN_FUN_CTRL_WLAN_RESET
                          | MT_WLAN_FUN_CTRL_WLAN_RESET_RF)
 
         self.t.write32(MT_WLAN_FUN_CTRL, val)
-        time.sleep(UDELAY_20US)
 
         self._set_wlan_state(val, enable=enable)
 
@@ -188,8 +175,8 @@ class FirmwareUploader:
         raise FirmwareError("wait_for_mac timed out (MAC_CSR0 stayed 0 / ~0)")
 
     def firmware_running(self) -> bool:
-        """`mt76x0_firmware_running` — BIT(0) of MT_MCU_COM_REG0."""
-        return bool(self.t.read32(MT_MCU_COM_REG0) & MT_MCU_COM_REG0_FW_READY)
+        """`mt76x0_firmware_running`. [SRC] mt76x0/mcu.h:43"""
+        return self.t.read32(MT_MCU_COM_REG0) == 1
 
     def fw_reset(self) -> None:
         """`mt76x02u_mcu_fw_reset` — DEV_MODE wValue=0x1, no payload."""
@@ -262,23 +249,14 @@ class FirmwareUploader:
             )
         self.t.vendor_dev_mode(MT_DEV_MODE_IVB_TRIGGER, ivb_body)
 
-    def wait_fw_ready(
-        self, timeout_ms: int = FW_READY_POLL_TIMEOUT_MS
-    ) -> int:
-        """`mt76_poll_msec(MT_MCU_COM_REG0, 1, 1, 1000)` — returns poll count.
-
-        Kernel polls every 1 ms for up to 1000 ms. We do the same.
-        """
-        deadline = time.monotonic() + timeout_ms / 1000
-        polls = 0
-        while time.monotonic() < deadline:
-            polls += 1
+    def wait_fw_ready(self) -> int:
+        """`mt76_poll_msec(MT_MCU_COM_REG0, 1, 1, 1000)`; returns the read count. [SRC] util.c:32-39"""
+        reads = FW_READY_POLL_TIMEOUT_MS // FW_READY_POLL_INTERVAL_MS + 1
+        for polls in range(1, reads + 1):
             if self.t.read32(MT_MCU_COM_REG0) & MT_MCU_COM_REG0_FW_READY:
                 return polls
             time.sleep(FW_READY_POLL_INTERVAL_MS / 1000)
-        raise FirmwareError(
-            f"FW_READY timed out after {timeout_ms} ms ({polls} polls)"
-        )
+        raise FirmwareError("Firmware failed to start")
 
     # ---- Header parsing ---------------------------------------------
     @staticmethod
@@ -313,13 +291,15 @@ class FirmwareUploader:
             "fw_ver_str": f"{(fw_ver >> 12) & 0xf}.{(fw_ver >> 8) & 0xf}.{fw_ver & 0xff:02d}",
         }
 
-    # ---- The whole M1 sequence --------------------------------------
     def load_firmware(self, fw_file: Path) -> dict:
-        """Full mt76x0u_load_firmware port. Returns a result dict.
+        """`mt76x0u_load_firmware`. Returns {skipped, polls, header}; raises FirmwareError."""
+        self.t.write32(MT_USB_DMA_CFG,
+                       MT_USB_DMA_CFG_RX_BULK_EN | MT_USB_DMA_CFG_TX_BULK_EN)
 
-        Result keys: skipped (bool), polls (int), header (dict).
-        Raises FirmwareError on any failure.
-        """
+        if self.firmware_running():
+            self._report(1.00, "Firmware already running")
+            return {"skipped": True, "polls": 0, "header": None}
+
         fw_path = Path(fw_file)
         if not fw_path.exists():
             raise FirmwareError(f"FW file not found: {fw_path}")
@@ -335,97 +315,8 @@ class FirmwareUploader:
                             f"time {header['build_time']!r}  "
                             f"(ilm={header['ilm_len']} dlm={header['dlm_len']})")
 
-        # ---- Step 0z: WARM chip pre-reset.
-        # If WLAN_EN is set at entry, the chip has FW running from a
-        # previous session. We MUST do the WLAN_RESET hardware reset BEFORE
-        # the pre-clean clears WLAN_EN, because chip_onoff(reset=True)'s
-        # reset cycle is gated on `if val & WLAN_EN` — once pre-clean
-        # clears WLAN_EN, the bring-up's reset cycle skips, FW survives,
-        # fw_reset (vendor cmd) only partially kills it, and the
-        # subsequent bulk-OUT FW upload truncates mid-chunk.
-        #
-        # This block does the cycle directly:
-        #   - assert GPIO_OUT_EN + WLAN_RESET + WLAN_RESET_RF (with WLAN_EN
-        #     still set), write
-        #   - sleep
-        #   - clear the RESET bits, write
-        #   - then fall through to the normal pre-clean → bring-up flow,
-        #     which will see WLAN_EN=0 (because we kept it set + then
-        #     pre-clean clears it) and do a clean cold-boot upload.
-        initial_val = self.t.read32(MT_WLAN_FUN_CTRL)
-        # The WLAN_RESET cycle below is what actually wakes RX — it must fire on ANY *dirty* chip,
-        # not only WLAN_EN=1. A replug that doesn't power-cycle the dongle (USB passthrough / a VM)
-        # leaves FW resident with WLAN_EN=0: the chip is dirty but the old WLAN_EN-only gate missed
-        # it, so RX stayed dead on the first cold boot while every warm boot worked. So gate on
-        # firmware_running() too, and force WLAN_EN|WLAN_CLK_EN during the reset so it bites from the
-        # WLAN_EN=0 state (mirrors the working warm path). [EXPERIMENT — cold-first-boot no-RX]
-        fw_resident = self.firmware_running()
-        if (initial_val & MT_WLAN_FUN_CTRL_WLAN_EN) or fw_resident:
-            self._report(0.01,
-                f"Dirty chip (WLAN_FUN_CTRL=0x{initial_val:08x}, fw_running={fw_resident}) — "
-                f"forcing WLAN_RESET hardware cycle")
-            val = initial_val
-            val |= (MT_WLAN_FUN_CTRL_GPIO_OUT_EN
-                    | MT_WLAN_FUN_CTRL_WLAN_EN
-                    | MT_WLAN_FUN_CTRL_WLAN_CLK_EN)
-            val &= ~MT_WLAN_FUN_CTRL_FRC_WL_ANT_SEL
-            val |= (MT_WLAN_FUN_CTRL_WLAN_RESET
-                    | MT_WLAN_FUN_CTRL_WLAN_RESET_RF)
-            self.t.write32(MT_WLAN_FUN_CTRL, val)
-            time.sleep(UDELAY_20US)
-            val &= ~(MT_WLAN_FUN_CTRL_WLAN_RESET
-                     | MT_WLAN_FUN_CTRL_WLAN_RESET_RF)
-            self.t.write32(MT_WLAN_FUN_CTRL, val)
-            # Settle: chip's MCU is mid-reset; brief sleep so subsequent
-            # vendor writes don't time-out hitting a wedged USB pipe.
-            time.sleep(0.020)   # 20 ms
-
-        # ---- Step 0a: chip OFF cycle. [SRC] mt76x0/usb.c:259
-        # Kernel probe explicitly does this with the comment
-        # "Disable the HW, otherwise MCU fail to initialize on hot reboot".
-        # Critical on Windows where the chip may be in a warm state from a
-        # prior session — without this, the first vendor write after the
-        # subsequent fw_reset times out.
-        self._report(0.02, "chip_onoff(enable=false, reset=false) — pre-clean")
-        self.chip_onoff(enable=False, reset=False, label="pre-clean")
-        self._report(0.03, "wait_for_mac (after pre-clean)")
-        self.wait_for_mac()
-
-        # ---- Step 1: chip on + reset
-        self._report(0.04, "chip_onoff(enable=true, reset=true)")
-        self.chip_onoff(enable=True, reset=True, label="bring-up")
-
-        # ---- Step 2: wait for MAC
-        self._report(0.05, "wait_for_mac (after bring-up)")
-        self.wait_for_mac()
-
-        # ---- Step 3: initial DMA cfg = RX_BULK_EN | TX_BULK_EN
-        self.t.write32(MT_USB_DMA_CFG,
-                       MT_USB_DMA_CFG_RX_BULK_EN | MT_USB_DMA_CFG_TX_BULK_EN)
-
-        # ---- Step 4: warm-boot detection (informational only)
-        # Past iterations short-circuited here ("FW already running — skip
-        # upload"). That fails: the pre-clean cleared WLAN_EN, so the
-        # subsequent chip_onoff(reset=True) skipped its conditional reset
-        # cycle (kernel: `if (val & WLAN_EN) { assert RESET; deassert; }`).
-        # WLAN_EN was just toggled, leaving the WLAN clock restarted but
-        # the MCU command channel in stale state from the previous session.
-        # Result: FW_READY bit stays set, but MCU bulk-IN times out on
-        # every command.
-        #
-        # The kernel itself has no such short-circuit — it always runs the
-        # full upload. The `fw_reset` we issue a few steps down (DEV_MODE
-        # wValue=0x1) kills any running FW first, so re-upload is safe.
-        # Cost: ~700 ms FW upload per process start. Worth it for warm-reattach
-        # reliability — no more "please replug" cycles between test runs.
-        was_warm = self.firmware_running()
-        if was_warm:
-            self._report(0.06, "FW already running — will force-reset and re-upload")
-
-        # ---- Step 5: MAC_SYS_CTRL = 0x2c (kernel does this magic write)
         self.t.write32(MT_MAC_SYS_CTRL, MT_MAC_SYS_CTRL_PRE_FW_VALUE)
 
-        # ---- Step 6: DMA cfg with AGG_TOUT field set
         val = self.t.read32(MT_USB_DMA_CFG)
         val |= (
             MT_USB_DMA_CFG_RX_BULK_EN
@@ -434,64 +325,48 @@ class FirmwareUploader:
         )
         self.t.write32(MT_USB_DMA_CFG, val)
 
-        # ---- Step 7-8: FW reset + 5 ms sleep. The chip's MCU is briefly
-        # unresponsive after this (~10-50ms); the kernel handles that via
-        # __mt76u_vendor_request's 10× retry loop. Our transport.py mirrors
-        # that retry loop, so the next write transparently retries until the
-        # chip recovers.
         self._report(0.08, "fw_reset (DEV_MODE wValue=0x1)")
         self.fw_reset()
         time.sleep(POST_FW_RESET_SLEEP_MS / 1000)
 
-        # ---- Step 9: PSE_CTRL = 1 (TWICE per WIRE). Port verbatim;
-        # the duplicate isn't in kernel source but appears on the bus.
-        self.t.write32(MT_FCE_PSE_CTRL, 1)
         self.t.write32(MT_FCE_PSE_CTRL, 1)
 
-        # ---- Step 10: FCE config (4 writes)
         self.t.write32(MT_TX_CPU_FROM_FCE_BASE_PTR, FCE_BASE_PTR_VAL)
         self.t.write32(MT_TX_CPU_FROM_FCE_MAX_COUNT, FCE_MAX_COUNT_VAL)
         self.t.write32(MT_FCE_PDMA_GLOBAL_CONF, FCE_PDMA_GLOBAL_CONF_VAL)
         self.t.write32(MT_FCE_SKIP_FS, FCE_SKIP_FS_VAL)
 
-        # ---- Step 11: UDMA_TX_WL_DROP set then clear
         val = self.t.read32(MT_USB_DMA_CFG)
         self.t.write32(MT_USB_DMA_CFG, val | MT_USB_DMA_CFG_UDMA_TX_WL_DROP)
         self.t.write32(MT_USB_DMA_CFG, val & ~MT_USB_DMA_CFG_UDMA_TX_WL_DROP)
 
-        # ---- Step 12: Upload ILM remainder @ 0x40, then DLM @ 0x80000
-        self._report(0.10, "upload ILM remainder")
-        self._upload_section(
-            ilm_remainder,
-            base_addr=MT_MCU_IVB_SIZE,
-            section_name="ILM",
-            section_pct_start=0.10,
-            section_pct_end=0.85,
-        )
-        self._report(0.85, "upload DLM")
-        self._upload_section(
-            dlm,
-            base_addr=MT_MCU_DLM_OFFSET,
-            section_name="DLM",
-            section_pct_start=0.85,
-            section_pct_end=0.95,
-        )
+        # PSE_CTRL is rewritten whatever the upload returned. [SRC] mt76x0/usb_mcu.c:150-154
+        try:
+            self._report(0.10, "upload ILM remainder")
+            self._upload_section(
+                ilm_remainder,
+                base_addr=MT_MCU_IVB_SIZE,
+                section_name="ILM",
+                section_pct_start=0.10,
+                section_pct_end=0.85,
+            )
+            self._report(0.85, "upload DLM")
+            self._upload_section(
+                dlm,
+                base_addr=MT_MCU_DLM_OFFSET,
+                section_name="DLM",
+                section_pct_start=0.85,
+                section_pct_end=0.95,
+            )
+            self._report(0.96, "trigger IVB (DEV_MODE wValue=0x12, 64B payload)")
+            self.trigger_ivb(ivb)
+            self._report(0.98, "poll MT_MCU_COM_REG0 for FW_READY")
+            polls = self.wait_fw_ready()
+        finally:
+            self.t.write32(MT_FCE_PSE_CTRL, 1)
 
-        # ---- Step 13: IVB trigger (the 64 bytes that bootstrap the FW)
-        self._report(0.96, "trigger IVB (DEV_MODE wValue=0x12, 64B payload)")
-        self.trigger_ivb(ivb)
-
-        # ---- Step 14: poll FW_READY
-        self._report(0.98, "poll MT_MCU_COM_REG0 for FW_READY")
-        polls = self.wait_fw_ready()
-        self._report(0.99, f"FW_READY ack after {polls} poll(s)")
-
-        # ---- Step 15: post-upload PSE_CTRL = 1
-        self.t.write32(MT_FCE_PSE_CTRL, 1)
-
-        self._report(1.00, "FW upload complete")
-        return {"skipped": False, "polls": polls, "header": header,
-                "was_warm": was_warm}
+        self._report(1.00, f"FW_READY ack after {polls} poll(s)")
+        return {"skipped": False, "polls": polls, "header": header}
 
     # ------------------------------------------------------------------
     # Post-FW init (steps run by mt76x0u_init_hardware AFTER mcu_init).

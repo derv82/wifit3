@@ -683,5 +683,5 @@ BOARD_TYPE_5GHZ = 2
 # ============================================================
 POST_FW_RESET_SLEEP_MS       = 6     # kernel usleep_range(5000, 6000)
 INTER_CHUNK_SLEEP_MS         = 10    # kernel usleep_range(5000, 10000)
-FW_READY_POLL_INTERVAL_MS    = 1     # kernel mt76_poll_msec interval
+FW_READY_POLL_INTERVAL_MS    = 10    # mt76_poll_msec tick [SRC] mt76.h:1222
 FW_READY_POLL_TIMEOUT_MS     = 1000  # kernel mt76_poll_msec timeout

@@ -64,9 +64,8 @@ Unit tests: `tests/chips/mt76x0u/test_chip_variant.py`.
 that's what Kali actually loaded; the pcap-extracted body matches `mt7610e.bin[32:]` byte-for-byte
 and does NOT match `mt7610u.bin[32:]`. Single-stage upload (unlike mt76x2u's two-stage ROM-patch + main).
 
-**`MT_FCE_PSE_CTRL = 1` is written twice back-to-back during FW upload.** Kernel source emits one
-write; the cold-boot pcap shows two identical writes in succession, so both are ported verbatim.
-Whether the duplicate is load-bearing is untested.
+**The pcaps' second `MT_FCE_PSE_CTRL = 1` write is a resend.** The first completes with status -2 after
+`fw_reset`, and `__mt76u_vendor_request` (usb.c:30-40) resends it; the port writes it once, as the C.
 
 **`Q_SELECT` must be the first MCU command.** The kernel issues `mt76x02_mcu_function_select(Q_SELECT, 1)`
 before any other MCU op; confirmed on hardware that `CMD_RANDOM_READ` times out if sent before it.
@@ -85,11 +84,10 @@ RF regs as `MT_MCU_MEMMAP_RF (0x80000000) + MT_RF(bank,reg)`. So `MT_MAC_CSR0` (
 **5 GHz RX needs the per-channel LNA-gain correction (see Debug log).** It's band- and 5 GHz-subband-specific;
 feeding `lna_gain=0` leaves `MT_BBP(AGC,8)` desensitized. Fixed via `eeprom.lna_gain_for_channel`.
 
-**Warm bring-up doesn't restore RX — a power-cycle is required.** Coming up from a still-running FW
-(force-reset + re-upload) inits clean with no error, but RX never flows; only a real cold boot does.
-(Why warm fails to arm RX is unconfirmed — likely an RF/DMA power state the re-upload doesn't reset.)
-No replug gate is needed, though: device setup's `modprobe -r` cold-re-enumerates the card, so the
-no-replug auto-connect comes up cold with RX flowing.
+**Warm bring-up with the old forced re-upload didn't restore RX.** Coming up from a still-running FW
+(force-reset + re-upload, plus a WLAN_RESET cycle) inited clean but RX never flowed; only a cold boot
+did. The port now skips the upload when `COM_REG0 == 1`, as mt76x0/usb_mcu.c:95; that path is untested
+on hardware. Device setup's `modprobe -r` cold-re-enumerates the card, so auto-connect comes up cold.
 
 ## Orientation
 

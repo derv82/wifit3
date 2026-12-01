@@ -18,6 +18,7 @@ class UsbmonOff(IntEnum):
     XFER = 9       # 0x02 control / 0x03 bulk
     EP = 10        # endpoint (bulk); bit 7 = IN
     DEV = 11       # devnum
+    STATUS = 28    # URB status, negative errno
     LEN_CAP = 36   # captured data length
     SETUP = 40     # bmRequestType@40 bRequest@41 wValue@42 wIndex@44 wLength@46
     DATA = 64      # payload
@@ -88,6 +89,7 @@ class Op:
     wlen: int = 0
     ep: int = 0              # bulk endpoint
     data: bytes = b""
+    status: int = 0          # ctrl: the completion's URB status
 
     @property
     def addr(self) -> int:
@@ -118,7 +120,7 @@ def extract(pkts: list[bytes], dev: int) -> Capture:
     device-to-host bulk completions become `responses`."""
     ops: list[Op] = []
     responses: list[bytes] = []
-    pending_rd: dict[bytes, Op] = {}
+    pending: dict[bytes, Op] = {}
     frame_no = 0
     idx = 0
 
@@ -137,18 +139,18 @@ def extract(pkts: list[bytes], dev: int) -> Capture:
                         is_in=bool(bm & 0x80), bm=bm, breq=breq,
                         wval=wval, widx=widx, wlen=wlen)
                 idx += 1
-                if op.is_in:                     # value arrives on the COMPLETE record
-                    pending_rd[urb] = op
-                    ops.append(op)               # data filled in below
-                else:
+                pending[urb] = op                # status (and a read's value) arrive on the COMPLETE
+                if not op.is_in:
                     dlen = min(wlen, len(pkt) - UsbmonOff.DATA)
                     op.data = bytes(pkt[UsbmonOff.DATA:UsbmonOff.DATA + dlen]) if dlen > 0 else b""
-                    ops.append(op)
+                ops.append(op)
             elif utype == _URB_COMPLETE:
-                op = pending_rd.pop(urb, None)
+                op = pending.pop(urb, None)
                 if op is not None:
-                    dlen = min(op.wlen, len(pkt) - UsbmonOff.DATA)
-                    op.data = bytes(pkt[UsbmonOff.DATA:UsbmonOff.DATA + dlen]) if dlen > 0 else b""
+                    op.status = struct.unpack_from("<i", pkt, UsbmonOff.STATUS)[0]
+                    if op.is_in:
+                        dlen = min(op.wlen, len(pkt) - UsbmonOff.DATA)
+                        op.data = bytes(pkt[UsbmonOff.DATA:UsbmonOff.DATA + dlen]) if dlen > 0 else b""
 
         elif xfer == _XFER_BULK:
             lencap = struct.unpack_from("<I", pkt, UsbmonOff.LEN_CAP)[0]
@@ -188,6 +190,17 @@ class Waiver:
     match: "callable | None" = None       # match(op) -> bool
     sub: "callable | None" = None         # sub(port, op) -> bool
     extra: "callable | None" = None       # extra(port) -> bool
+
+
+_ENODEV, _EPROTO = -19, -71
+
+FAILED_VENDOR_REQUEST_RESENT = Waiver(
+    "failed vendor request, resent",
+    "__mt76u_vendor_request (usb.c:30-40) resends a control transfer that completed with an error "
+    "other than -ENODEV/-EPROTO; the port's single transfer matches the resend.",
+    match=lambda op: (op.cls == "ctrl" and op.reqtype == "vendor" and op.status < 0
+                      and op.status not in (_ENODEV, _EPROTO)),
+)
 
 
 class WaiverSet:
