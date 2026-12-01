@@ -1,5 +1,5 @@
-"""mt76x0u TX order and TX against a channel switch and close: tx.c:344, :370, mac80211.c:1037-1041,
-mt76x0/usb.c:87 -> usb.c:994."""
+"""mt76x0u TX order, TX against a channel switch and close, and the TX status drain: tx.c:344, :370,
+mac80211.c:1037-1041, mt76x0/usb.c:87 -> usb.c:994, usb.c:791-819."""
 import asyncio
 import errno
 import gc
@@ -11,6 +11,7 @@ from unittest.mock import MagicMock
 import usb.core
 
 import wifit3.chips.mt76x0u.driver as driver_mod
+from wifit3.chips.mt76x0u.constants import MT_TX_STAT_FIFO, MT_TX_STAT_FIFO_EXT, MT_TX_STAT_FIFO_VALID
 from wifit3.chips.mt76x0u.driver import MT76x0UDriver
 from wifit3.chips.mt76x0u.tx import TXWI_RATE_CCK_1MBPS
 
@@ -21,6 +22,7 @@ def _deauth(addr1_first_byte: int) -> bytes:
 
 class _Transport:
     out_ep = [0x08, 0x04, 0x05, 0x06, 0x07, 0x09]
+    removed = False
 
     def __init__(self, bulk_out):
         self.bulk_out = bulk_out
@@ -179,3 +181,47 @@ async def test_close_waits_for_in_flight_tx_before_dispose():
     await tx
     await closing
     assert events == ["tx end", "dispose"]
+
+
+async def test_tx_completion_drains_stat_fifo_and_requeues_until_a_pass_reads_none():
+    d = _driver(lambda _ep, _pkt, timeout_ms: None)
+    fifo = [MT_TX_STAT_FIFO_VALID, MT_TX_STAT_FIFO_VALID, 0, 0]
+    reads = []
+
+    def read32(reg):
+        reads.append(reg)
+        return fifo.pop(0) if reg == MT_TX_STAT_FIFO else 0
+
+    d.transport.read32 = read32
+    await d.inject_frame(_deauth(0x01))
+    await d._stat_work
+    # two entries and an empty read, then the requeued pass reads empty
+    assert reads == [MT_TX_STAT_FIFO_EXT, MT_TX_STAT_FIFO] * 4
+    assert fifo == []
+
+
+async def test_close_waits_for_a_stat_work_pass_running_in_its_thread():
+    # cancel_work_sync waits for the running stat_work (usb.c:1038)
+    events = []
+    pass_started = threading.Event()
+    pass_release = threading.Event()
+
+    def read32(reg):
+        if reg == MT_TX_STAT_FIFO:
+            pass_started.set()
+            pass_release.wait(2)
+            events.append("pass end")
+        return 0
+
+    d = _driver(lambda _ep, _pkt, timeout_ms: None)
+    d.transport.read32 = read32
+    d.transport.dispose = lambda: events.append("dispose")
+    await d.inject_frame(_deauth(0x01))
+    assert await asyncio.to_thread(pass_started.wait, 2)
+    closing = asyncio.create_task(d.close())
+    await asyncio.sleep(0.05)
+    assert events == []
+    pass_release.set()
+    await closing
+    assert events == ["pass end", "dispose"]
+    assert d._stat_work is None

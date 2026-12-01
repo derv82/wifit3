@@ -92,6 +92,8 @@ MT_TXWI_ACK_CTL_NSEQ       = 1 << 1       # firmware-assigned sequence
 MT_TXWI_ACK_CTL_BA_WIN_MASK = 0xFC        # GENMASK(7, 2)
 MT_TXWI_ACK_CTL_BA_WIN_SHIFT = 2
 
+MT_TXWI_FLAGS_TS           = 1 << 3       # [SRC] mt76x02_mac.h:121
+
 # TXWI sizes.
 MT_TXWI_SIZE               = 20           # sizeof(struct mt76x02_txwi)
 
@@ -253,6 +255,8 @@ MT_TX_STA_0                       = 0x170c
 MT_TX_STA_1                       = 0x1710
 MT_TX_STA_2                       = 0x1714
 MT_TX_STAT_FIFO                   = 0x1718
+MT_TX_STAT_FIFO_VALID             = 1 << 0
+MT_TX_STAT_FIFO_EXT               = 0x1798        # [SRC] mt76x02_regs.h:597
 MT_TX_AGG_CNT_BASE0               = 0x1720
 MT_TX_AGG_CNT_BASE1               = 0x174c
 def MT_TX_AGG_CNT(_id: int) -> int:

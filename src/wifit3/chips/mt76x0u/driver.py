@@ -139,6 +139,7 @@ class MT76x0UDriver(Driver):
         # no NSEQ, so the chip transmits the MPDU's seq_ctrl as-is). The base owns the ACK tally.
         self._tx_seqno: int = 0
         self._tx_lock: asyncio.Lock = asyncio.Lock()   # one bulk-OUT at a time, FIFO: mt76_tx's tx_pending (tx.c:370)
+        self._stat_work: Optional[asyncio.Task] = None   # dev->usb.stat_work; running = MT76_READING_STATS
 
     # ---- Hooks --------------------------------------------------------
     def register_rx_callback(self, cb: Callable[[dict], None]) -> None:
@@ -988,6 +989,10 @@ class MT76x0UDriver(Driver):
                 await asyncio.wait({send})   # no release under a live URB [SRC] usb.c:994
                 send.exception()   # retrieved: a failed write after cancel is dropped
                 raise
+            finally:
+                # mt76u_complete_tx -> mt76u_status_worker queues stat_work [SRC] usb.c:791-793, :830
+                if self._stat_work is None or self._stat_work.done():
+                    self._stat_work = asyncio.create_task(self._mt76u_tx_status_data())
         try:
             n = send.result()
         except TXError as e:
@@ -995,6 +1000,24 @@ class MT76x0UDriver(Driver):
             return
         logger.debug("MT7610U: _inject_frame(%d bytes) -> %d bulk-OUT bytes",
                      len(frame_bytes), n)
+
+    async def _mt76u_tx_status_data(self) -> None:
+        """Drain MT_TX_STAT_FIFO off the loop; requeue while a pass read an entry. [SRC] usb.c:796-819"""
+        from .tx import mt76u_tx_status_data_pass
+        loop = asyncio.get_running_loop()
+        try:
+            while True:
+                tx_status_pass = loop.run_in_executor(None, mt76u_tx_status_data_pass, self.transport)
+                try:
+                    await asyncio.wait({tx_status_pass})
+                except asyncio.CancelledError:
+                    await asyncio.wait({tx_status_pass})   # cancel_work_sync waits for it [SRC] usb.c:1038
+                    tx_status_pass.exception()   # retrieved: a failed pass after cancel is dropped
+                    raise
+                if not tx_status_pass.result():
+                    return
+        except Exception as e:
+            logger.debug("MT7610U: tx_status_data: %s", e)
 
     def _stamp_tx_seq(self, frame_bytes: bytes) -> bytes:
         """Software-stamp an incrementing 802.11 sequence number into seq_ctrl. build_txwi sets
@@ -1030,7 +1053,10 @@ class MT76x0UDriver(Driver):
             await asyncio.wait({self._cal_task})
             self._cal_task = None
         async with self._tx_lock:   # mt76u_stop_tx [SRC] mt76x0/usb.c:87, usb.c:994
-            pass
+            if self._stat_work is not None:   # cancel_work_sync(&dev->usb.stat_work) [SRC] usb.c:1038
+                self._stat_work.cancel()
+                await asyncio.wait({self._stat_work})
+                self._stat_work = None
         if self._rx_drainer is not None:
             try:
                 await self._rx_drainer.stop()

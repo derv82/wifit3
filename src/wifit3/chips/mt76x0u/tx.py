@@ -54,7 +54,11 @@ from .constants import (
     MT_TXD_INFO_LEN_SHIFT,
     MT_TXD_INFO_QSEL_SHIFT,
     MT_TXD_INFO_WIV,
+    MT_TX_STAT_FIFO,
+    MT_TX_STAT_FIFO_EXT,
+    MT_TX_STAT_FIFO_VALID,
     MT_TXWI_ACK_CTL_REQ,
+    MT_TXWI_FLAGS_TS,
     WLAN_PORT,
 )
 from .rx import ieee80211_get_hdrlen_from_skb
@@ -83,28 +87,20 @@ class TXError(Exception):
 
 
 def build_txwi(
-    frame_len: int,
+    frame: bytes,
     *,
     request_ack: bool = False,
     wcid: int = 0xFF,
     rate: int = TXWI_RATE_OFDM_6MBPS,
 ) -> bytes:
-    """Build a 20-byte mt76x02_txwi for a raw 802.11 frame.
-
-    Defaults match a monitor-mode inject (no station, chip picks rate, no
-    encryption, no AMPDU). Kernel paths we DO NOT exercise (and don't need
-    for inject) — port them when the use case appears:
-      - HW key encryption (sets iv/eiv from CCMP PN)
-      - per-station tx_info (rateval / max_txpwr from wcid->tx_info)
-      - AMPDU (sets BA_WINDOW field + MT_TXWI_FLAGS_AMPDU + MPDU_DENSITY)
-      - MT_TXWI_FLAGS_TS for beacons / probe responses (chip stamps TSF)
-      - MT_TXWI_FLAGS_MMPS / TXSTREAM for MU-MIMO (mt76x2 only)
-
-    [SRC] mt76x02_mac.c:335-437.
-    """
+    """mt76x02_mac_write_txwi for a wcid-less, unencrypted, non-AMPDU frame. [SRC] mt76x02_mac.c:335-437"""
+    frame_len = len(frame)
     if frame_len < 10 or frame_len > 4096:
         raise TXError(f"build_txwi: bad frame_len {frame_len}")
     flags = 0
+    fc0 = frame[0] & 0xFC
+    if fc0 == 0x50 or fc0 == 0x80:   # ieee80211_is_probe_resp || ieee80211_is_beacon [SRC] mt76x02_mac.c:430-432
+        flags |= MT_TXWI_FLAGS_TS
     ack_ctl = MT_TXWI_ACK_CTL_REQ if request_ack else 0
     # Field layout matches struct mt76x02_txwi (packed, aligned(4)):
     #   flags(le16) rate(le16) ack_ctl(u8) wcid(u8) len_ctl(le16)
@@ -161,7 +157,7 @@ def build_inject_packet(
     else:
         frame_with_pad = frame[:hdrlen] + b"\x00\x00" + frame[hdrlen:]
 
-    txwi = build_txwi(len(frame), request_ack=request_ack, wcid=wcid, rate=rate)
+    txwi = build_txwi(frame, request_ack=request_ack, wcid=wcid, rate=rate)
     payload = txwi + frame_with_pad
     dma_info = _build_dma_info(len(payload))
 
@@ -235,6 +231,24 @@ def stamp_seq_ctrl(frame: bytearray, seqno: int) -> int:
     frame[22] = sctl & 0xFF           # seq_ctrl is __le16
     frame[23] = (sctl >> 8) & 0xFF
     return seqno
+
+
+def mt76x02_tx_status_data(transport: MT76x0UTransport) -> bool:
+    """mt76x02_mac_load_tx_status; False once MT_TX_STAT_FIFO is empty. [SRC] mt76x02_txrx.c:123
+    mt76x02_send_tx_status drops every entry: build_txwi's pktid is MT_PACKET_ID_NO_ACK (mt76x02_mac.c:562)."""
+    transport.read32(MT_TX_STAT_FIFO_EXT)
+    stat1 = transport.read32(MT_TX_STAT_FIFO)
+    return bool(stat1 & MT_TX_STAT_FIFO_VALID)
+
+
+def mt76u_tx_status_data_pass(transport: MT76x0UTransport) -> int:
+    """One pass of mt76u_tx_status_data's read loop; returns the entries read. [SRC] usb.c:806-812"""
+    count = 0
+    while not transport.removed:
+        if not mt76x02_tx_status_data(transport):
+            break
+        count += 1
+    return count
 
 
 # ---------------------------------------------------------------------------

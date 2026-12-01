@@ -5,7 +5,12 @@ from types import SimpleNamespace
 import pytest
 
 from wifit3.chips.mt76x0u import tx
-from wifit3.chips.mt76x0u.constants import MT_EP_OUT_AC_BE, MT_EP_OUT_AC_VI, MT_EP_OUT_AC_VO
+from wifit3.chips.mt76x0u.constants import (
+    MT_EP_OUT_AC_BE,
+    MT_EP_OUT_AC_VI,
+    MT_EP_OUT_AC_VO,
+    MT_TXWI_FLAGS_TS,
+)
 
 
 @pytest.mark.parametrize("fc,hdrlen,padded", [
@@ -43,3 +48,10 @@ def test_inject_sends_on_the_out_ep_ieee80211_select_queue_80211_picks():
         tx.inject_80211_frame(transport, frame)
     assert sent == [transport.out_ep[MT_EP_OUT_AC_VO], transport.out_ep[MT_EP_OUT_AC_BE],
                     transport.out_ep[MT_EP_OUT_AC_VI]]
+
+
+@pytest.mark.parametrize("fc0,ts", [(0x50, True), (0x80, True), (0xC0, False), (0x40, False)])
+def test_txwi_ts_flag_for_probe_response_and_beacon(fc0, ts):
+    # mt76x02_mac_write_txwi (mt76x02_mac.c:430-432)
+    packet = tx.build_inject_packet(bytes([fc0, 0x00]) + bytes(34))
+    assert bool(struct.unpack_from("<H", packet, 4)[0] & MT_TXWI_FLAGS_TS) == ts
