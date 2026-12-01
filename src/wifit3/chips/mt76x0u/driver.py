@@ -20,6 +20,7 @@ import usb.core
 from wifit3.chips.driver import DeviceID, Driver, FakeMacSupport, ProgressCallback
 from wifit3.chips.products import Panda
 from wifit3.dot11.chan import is_dfs_channel
+from wifit3.dot11.mac import mac_to_str
 from wifit3.errors import BringUpError, SetChannelError
 
 from .constants import (
@@ -427,8 +428,7 @@ class MT76x0UDriver(Driver):
         except (EEPROMError, usb.core.USBError) as e:
             logger.error("MT7610U: eeprom_init failed: %s", e)
             return False
-        self.mac_address = self.efuse_full.mac_address
-        if self.mac_address[:8].lower() == "9c:ef:d5":
+        if self.efuse_full.mac_address[:8].lower() == "9c:ef:d5":
             self.product_name = Panda.PAU0B
         logger.info(
             "MT7610U EFUSE: ver=0x%02x fae=0x%02x  MAC=%s  "
@@ -447,10 +447,11 @@ class MT76x0UDriver(Driver):
         # [SRC] mt76x02_mac.c:727-758. Writes MAC + BSSID regs and clears
         # 16 per-vif BSSID slots.
         try:
-            mac_setaddr(self.transport, self.efuse_full.mac_bytes)
+            macaddr = mac_setaddr(self.transport, self.efuse_full.mac_bytes)
         except (MACInitError, usb.core.USBError) as e:
             logger.error("MT7610U: mac_setaddr failed: %s", e)
             return False
+        self.mac_address = mac_to_str(macaddr)
         return True
 
     def _connect_init_phy(self):
@@ -1010,8 +1011,7 @@ class MT76x0UDriver(Driver):
 
     async def enter_active_monitor(self, mac: bytes, bssid: Optional[bytes] = None) -> bytes:
         """Re-point the self-MAC to ``mac`` so the autoresponder HW-ACKs frames to it (mac_setaddr's U2ME_MASK=0xff)."""
-        await self._write_self_mac(bytes(mac))
-        return bytes(mac)
+        return await self._write_self_mac(bytes(mac))
 
     async def exit_active_monitor(self) -> None:
         """Restore the card's real MAC."""
@@ -1019,11 +1019,11 @@ class MT76x0UDriver(Driver):
             return
         await self._write_self_mac(bytes(int(b, 16) for b in self.mac_address.split(":")))
 
-    async def _write_self_mac(self, mac: bytes) -> None:
-        def _write():
+    async def _write_self_mac(self, mac: bytes) -> bytes:
+        def _write() -> bytes:
             with self._hw_lock:
-                mac_setaddr(self.transport, mac)
-        await asyncio.get_running_loop().run_in_executor(None, _write)
+                return mac_setaddr(self.transport, mac)
+        return await asyncio.get_running_loop().run_in_executor(None, _write)
 
     async def close(self) -> None:
         WIRE_LOG.marker("close")

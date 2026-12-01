@@ -13,6 +13,7 @@ These are the steps `mt76x0_init_hardware` runs in order between
 from __future__ import annotations
 
 import logging
+import os
 import time
 
 from .constants import (
@@ -219,20 +220,30 @@ def mac_set_bssid(
     transport.rmw32(MT_MAC_APC_BSSID_H(idx), MT_MAC_APC_BSSID_H_ADDR_MASK, hi)
 
 
-def mac_setaddr(transport: MT76x0UTransport, mac: bytes) -> None:
-    """`mt76x02_mac_setaddr` — [SRC] mt76x02_mac.c:727-758.
+def is_valid_ether_addr(addr: bytes) -> bool:
+    """[SRC] include/linux/etherdevice.h: not multicast and not all zeros."""
+    return not (addr[0] & 0x01) and any(addr)
 
-    Writes the 6-byte `mac` to MT_MAC_ADDR_DW0/DW1 and MT_MAC_BSSID_DW0/DW1,
-    then loops 16× through `mac_set_bssid` clearing per-vif BSSID slots.
 
-    Per the kernel: BSSID_DW1 also gets MBSS_MODE=3 (8 APs + 8 STAs),
-    MBSS_LOCAL_BIT, and an RMW-set of MBEACON_N=7.
-    """
+def eth_random_addr() -> bytes:
+    """[SRC] include/linux/etherdevice.h: random, unicast, locally administered."""
+    addr = bytearray(os.urandom(6))
+    addr[0] &= 0xFE
+    addr[0] |= 0x02
+    return bytes(addr)
+
+
+def mac_setaddr(transport: MT76x0UTransport, mac: bytes) -> bytes:
+    """`mt76x02_mac_setaddr` (mt76x02_mac.c:727-758); returns dev->mphy.macaddr, the address written."""
     if len(mac) != 6:
         raise MACInitError(f"mac_setaddr: mac must be 6 bytes, got {len(mac)}")
 
-    mac_lo = int.from_bytes(mac[:4], "little")
-    mac_hi = int.from_bytes(mac[4:6], "little")
+    macaddr = bytes(mac)
+    if not is_valid_ether_addr(macaddr):
+        macaddr = eth_random_addr()
+        logger.info("Invalid MAC address, using random address %s", macaddr.hex(":"))
+    mac_lo = int.from_bytes(macaddr[:4], "little")
+    mac_hi = int.from_bytes(macaddr[4:6], "little")
 
     # MT_MAC_ADDR_DW0/DW1 — DW1 also carries U2ME_MASK = 0xff.
     transport.write32(MT_MAC_ADDR_DW0, mac_lo)
@@ -254,6 +265,7 @@ def mac_setaddr(transport: MT76x0UTransport, mac: bytes) -> None:
     null_addr = b"\x00" * 6
     for i in range(16):
         mac_set_bssid(transport, i, null_addr)
+    return macaddr
 
 
 def clear_shared_keys(transport: MT76x0UTransport) -> None:
