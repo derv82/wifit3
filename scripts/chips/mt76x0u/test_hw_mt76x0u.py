@@ -608,9 +608,7 @@ async def phase_eeprom(driver: MT76x0UDriver) -> None:
     e = driver.efuse_full
     if e is None:
         fail("efuse_full not populated — was connect() called?")
-    if e.chip_id not in (0x7610, 0x7650):
-        fail(f"chip_id 0x{e.chip_id:04x} unexpected (want 0x7610 or 0x7650)")
-    ok(f"EEPROM chip_id = 0x{e.chip_id:04x}, ver=0x{e.version:02x}, fae=0x{e.fae:02x}")
+    ok(f"EEPROM ver=0x{e.version:02x}, fae=0x{e.fae:02x}")
     if e.mac_bytes == b"\xff\xff\xff\xff\xff\xff" or e.mac_bytes == b"\x00" * 6:
         fail(f"MAC address invalid: {e.mac_address}")
     ok(f"EFUSE MAC: {e.mac_address}")

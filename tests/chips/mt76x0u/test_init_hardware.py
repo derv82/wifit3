@@ -1,21 +1,40 @@
 """mt76x0_init_hardware (mt76x0/init.c:171-212) and its mt76x02 / usb.c helpers."""
 from unittest.mock import MagicMock
 
+import pytest
 import usb.core
 
 from wifit3.chips.mt76x0u import SUPPORTED_IDS
 from wifit3.chips.mt76x0u import driver as driver_mod
-from wifit3.chips.mt76x0u import mac
+from wifit3.chips.mt76x0u import eeprom, mac
 from wifit3.chips.mt76x0u.constants import (
+    MT76X0_EEPROM_SIZE,
+    MT_CMB_CTRL,
+    MT_COEXCFG0,
+    MT_COEXCFG3,
+    MT_CSR_EE_CFG1,
+    MT_EE_ANTENNA,
+    MT_EE_CFG1_INIT,
+    MT_EE_PHYSICAL_READ,
+    MT_EE_READ,
+    MT_EFUSE_CTRL,
+    MT_EFUSE_CTRL_AIN_MASK,
+    MT_EFUSE_CTRL_AIN_SHIFT,
+    MT_EFUSE_CTRL_KICK,
+    MT_EFUSE_CTRL_MODE_MASK,
+    MT_EFUSE_CTRL_MODE_SHIFT,
+    MT_EFUSE_DATA_BASE,
     MT_MAC_STATUS,
     MT_RX_FILTR_CFG,
     MT_SKEY,
     MT_US_CYC_CFG,
     MT_WCID_ADDR,
     MT_WPDMA_GLO_CFG,
+    MT_WLAN_FUN_CTRL,
     MT_WPDMA_GLO_CFG_TX_DMA_BUSY,
 )
 from wifit3.chips.mt76x0u.driver import MT76x0UDriver
+from wifit3.chips.mt76x0u.phy import phy_ant_select
 from wifit3.chips.mt76x0u.transport import MT76x0UTransport
 
 
@@ -33,6 +52,11 @@ class FakeTransport:
 
     def write32(self, addr: int, val: int) -> None:
         self.ops.append(("wr", addr, val))
+
+    def clear_bits(self, addr: int, mask: int) -> int:
+        val = self.read32(addr) & ~mask
+        self.write32(addr, val)
+        return val
 
 
 def _driver(monkeypatch, t: FakeTransport) -> MT76x0UDriver:
@@ -109,3 +133,61 @@ def test_wcid_addr_clear_is_one_8_byte_copy_per_wcid():
     dev, transport = _copy_transport(64)
     mac.clear_wcids(transport)
     assert _ctrl_writes_at(dev, MT_WCID_ADDR(0), MT_WCID_ADDR(1)) == [(0, MT_WCID_ADDR(0), bytes(8))]
+
+
+def _efuse_reads(t: FakeTransport) -> list[tuple[int, int]]:
+    return [((v & MT_EFUSE_CTRL_AIN_MASK) >> MT_EFUSE_CTRL_AIN_SHIFT,
+             (v & MT_EFUSE_CTRL_MODE_MASK) >> MT_EFUSE_CTRL_MODE_SHIFT)
+            for op, addr, *rest in t.ops if op == "wr" and addr == MT_EFUSE_CTRL for v in rest]
+
+
+def test_efuse_kick_poll_reads_101_times_10_ms_apart_and_does_not_sleep_for_udelay_2(monkeypatch):
+    sleeps: list[float] = []
+    monkeypatch.setattr(eeprom.time, "sleep", sleeps.append)
+    t = FakeTransport({MT_EFUSE_CTRL: MT_EFUSE_CTRL_KICK})
+    with pytest.raises(eeprom.EEPROMError):
+        eeprom.efuse_read_block(t, 0)
+    assert t.ops.count(("rd", MT_EFUSE_CTRL)) == 1 + 101
+    assert sleeps == [0.010] * 101
+
+    sleeps.clear()
+    eeprom.efuse_read_block(FakeTransport({}), 0)
+    assert sleeps == []
+
+
+def test_load_eeprom_runs_the_physical_size_check_first_and_rejects_a_default_eeprom():
+    data_words = {MT_EFUSE_DATA_BASE + 4 * i: 0xFFFFFFFF for i in range(4)}
+    t = FakeTransport(data_words)
+    eeprom.load_full_eeprom(t)
+    reads = _efuse_reads(t)
+    assert reads[:3] == [(0x1E0, MT_EE_PHYSICAL_READ), (0x1F0, MT_EE_PHYSICAL_READ), (0x000, MT_EE_READ)]
+    assert len(reads) == 2 + MT76X0_EEPROM_SIZE // 16
+
+    blank = FakeTransport({})
+    with pytest.raises(eeprom.EEPROMError, match="default EEPROM"):
+        eeprom.load_full_eeprom(blank)
+    assert _efuse_reads(blank) == [(0x1E0, MT_EE_PHYSICAL_READ), (0x1F0, MT_EE_PHYSICAL_READ)]
+
+
+def test_eeprom_init_accepts_an_mt7630_efuse_chip_id():
+    t = FakeTransport({MT_EFUSE_DATA_BASE: 0xFFFF7630,
+                       **{MT_EFUSE_DATA_BASE + 4 * i: 0xFFFFFFFF for i in range(1, 4)}})
+    info = eeprom.read_efuse_full(t, is_mt7630=True)
+    assert info.cache.get_u16(0) == 0x7630
+
+
+def test_phy_ant_select_writes_cmb_ctrl_csr_ee_cfg1_and_clears_coexcfg0_bit_2():
+    raw = bytearray(MT76X0_EEPROM_SIZE)
+    raw[MT_EE_ANTENNA:MT_EE_ANTENNA + 2] = (0x5000).to_bytes(2, "little")
+    raw[MT_EE_CFG1_INIT:MT_EE_CFG1_INIT + 2] = (0x1234).to_bytes(2, "little")
+    t = FakeTransport({MT_CMB_CTRL: 0xABCD5555, MT_CSR_EE_CFG1: 0xFFFF0000, MT_COEXCFG0: 0xFF})
+    phy_ant_select(t, has_2ghz=True, has_5ghz=True, efuse_cache=eeprom.EEPROMCache(bytes(raw)),
+                   is_mt7630=True)
+    assert t.ops == [
+        ("rd", MT_WLAN_FUN_CTRL), ("rd", MT_COEXCFG3),
+        ("wr", MT_WLAN_FUN_CTRL, 0),
+        ("rd", MT_CMB_CTRL), ("wr", MT_CMB_CTRL, 0xABCD4800),   # BIT(14) | BIT(11): is_mt7630
+        ("rd", MT_CSR_EE_CFG1), ("wr", MT_CSR_EE_CFG1, 0xFFFF1234),
+        ("rd", MT_COEXCFG0), ("wr", MT_COEXCFG0, 0xFB),
+        ("wr", MT_COEXCFG3, 0x18),
+    ]

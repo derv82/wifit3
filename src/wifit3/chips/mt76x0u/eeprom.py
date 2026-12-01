@@ -14,8 +14,8 @@ EFUSE read protocol (per `mt76x02_efuse_read`):
   2. Clear AIN + MODE fields; set AIN = addr & ~0xf (16-byte aligned),
      MODE = (MT_EE_READ | MT_EE_PHYSICAL_READ), KICK = 1.
   3. Write MT_EFUSE_CTRL.
-  4. Poll MT_EFUSE_CTRL until KICK clears (success), up to 1000 ms.
-  5. udelay(2).
+  4. Poll MT_EFUSE_CTRL until KICK clears: 101 reads, 10 ms apart.
+  5. udelay(2), not slept.
   6. Read MT_EFUSE_DATA(0..3) — 16 bytes of EFUSE content at that block.
   7. If AOUT field of MT_EFUSE_CTRL is all 1s after the read, the block
      is unburned — return 16 bytes of 0xff.
@@ -39,7 +39,6 @@ from .constants import (
     MT76X0U_EE_MAX_VER,
     MT_EE_2G_TARGET_POWER,
     MT_EE_5G_TARGET_POWER,
-    MT_EE_CHIP_ID,
     MT_EE_FREQ_OFFSET,
     MT_EE_LNA_GAIN,
     MT_EE_RSSI_OFFSET_2G_1,
@@ -53,13 +52,13 @@ from .constants import (
     MT_EE_NIC_CONF_0_TX_PATH_SHIFT,
     MT_EE_NIC_CONF_1,
     MT_EE_NIC_CONF_1_TX_ALC_EN,
-    MT_EE_PCI_ID,
     MT_EE_PHYSICAL_READ,
     MT_EE_READ,
     MT_EE_TSSI_BOUND4,
     MT_EE_TX_POWER_0_GRP4_TSSI_SLOPE,
     MT_EE_TX_POWER_BYRATE_BASE,
     MT_EE_TX_POWER_DELTA_BW80,
+    MT_EE_USAGE_MAP_START,
     MT_EE_VERSION,
     MT_EFUSE_CTRL,
     MT_EFUSE_CTRL_AIN_MASK,
@@ -69,6 +68,7 @@ from .constants import (
     MT_EFUSE_CTRL_MODE_MASK,
     MT_EFUSE_CTRL_MODE_SHIFT,
     MT_EFUSE_DATA_BASE,
+    MT_EFUSE_USAGE_MAP_SIZE,
 )
 from .transport import MT76x0UTransport
 
@@ -76,6 +76,7 @@ logger = logging.getLogger(__name__)
 
 EFUSE_BLOCK_SIZE = 16
 EFUSE_KICK_POLL_TIMEOUT_MS = 1000
+MT_MAP_READS = -(-MT_EFUSE_USAGE_MAP_SIZE // EFUSE_BLOCK_SIZE)   # DIV_ROUND_UP [SRC] mt76x0/eeprom.c:18
 
 
 class EEPROMError(RuntimeError):
@@ -98,21 +99,16 @@ def efuse_read_block(
     val |= MT_EFUSE_CTRL_KICK
     transport.write32(MT_EFUSE_CTRL, val)
 
-    # Poll for KICK to clear.
-    deadline = time.monotonic() + EFUSE_KICK_POLL_TIMEOUT_MS / 1000
-    while time.monotonic() < deadline:
-        cur = transport.read32(MT_EFUSE_CTRL)
-        if not (cur & MT_EFUSE_CTRL_KICK):
+    # mt76_poll_msec: tick 10 ms, timeout / tick + 1 reads [SRC] mt76.h:1222, util.c:27-42
+    for _ in range(EFUSE_KICK_POLL_TIMEOUT_MS // 10 + 1):
+        if not (transport.read32(MT_EFUSE_CTRL) & MT_EFUSE_CTRL_KICK):
             break
-        time.sleep(0.001)
+        time.sleep(0.010)
     else:
         raise EEPROMError(
             f"EFUSE KICK didn't clear within {EFUSE_KICK_POLL_TIMEOUT_MS}ms "
             f"(addr=0x{block_addr:04x})"
         )
-
-    # udelay(2) per kernel.
-    time.sleep(0.000002)
 
     final_ctrl = transport.read32(MT_EFUSE_CTRL)
     if (final_ctrl & MT_EFUSE_CTRL_AOUT_MASK) == MT_EFUSE_CTRL_AOUT_MASK:
@@ -173,41 +169,26 @@ class EEPROMCache:
         return bytes(self.data[offset: offset + length])
 
 
+def mt76x0_efuse_physical_size_check(transport: MT76x0UTransport) -> None:
+    """[SRC] mt76x0/eeprom.c:19-46; raises EEPROMError where the C returns -EINVAL."""
+    data = efuse_get_data(transport, MT_EE_USAGE_MAP_START, MT_MAP_READS * EFUSE_BLOCK_SIZE,
+                          mode=MT_EE_PHYSICAL_READ)
+    start = end = 0
+    for i in range(MT_EFUSE_USAGE_MAP_SIZE):
+        if not data[i]:
+            if not start:
+                start = MT_EE_USAGE_MAP_START + i
+            end = MT_EE_USAGE_MAP_START + i
+    cnt_free = end - start + 1
+    if MT_EFUSE_USAGE_MAP_SIZE - cnt_free < 5:
+        raise EEPROMError("driver does not support default EEPROM")
+
+
 def load_full_eeprom(transport: MT76x0UTransport) -> EEPROMCache:
-    """`mt76x0_load_eeprom` — load 512 bytes from EFUSE into a cache.
-
-    [SRC] mt76x0/eeprom.c:293-310. The kernel first tries `mt76_eeprom_init`
-    (loads from a host-side stored file or DT EEPROM partition); on USB we
-    don't have either of those, so we always fall through to
-    `mt76x0_efuse_physical_size_check` + `mt76x02_get_efuse_data`. The size-
-    check uses MT_EE_PHYSICAL_READ; the actual cache load uses MT_EE_READ.
-
-    Returns an EEPROMCache wrapping the 512-byte buffer.
-    """
-    # Kernel does a physical-size check first (mt76x0_efuse_physical_size_check),
-    # which scans the usage-map region for free slots. For our purposes we
-    # accept any EFUSE that read returns and let check_eeprom() validate the
-    # chip_id field instead — that's the meaningful sanity check.
+    """mt76x0_load_eeprom [SRC] mt76x0/eeprom.c:293-310; no OF EEPROM on USB, so no check_eeprom (:301)."""
+    mt76x0_efuse_physical_size_check(transport)
     raw = efuse_get_data(transport, 0, MT76X0_EEPROM_SIZE, mode=MT_EE_READ)
     return EEPROMCache(raw)
-
-
-def check_eeprom(cache: EEPROMCache) -> int:
-    """`mt76x0_check_eeprom` — verify the EEPROM chip-id field.
-
-    [SRC] mt76x0/eeprom.c:273-291. Reads u16 at offset 0 (CHIP_ID); if zero,
-    falls back to offset MT_EE_PCI_ID. Must be 0x7610 or 0x7650 for mt76x0u.
-
-    Returns the validated chip_id. Raises EEPROMError on mismatch.
-    """
-    chip_id = cache.get_u16(MT_EE_CHIP_ID)
-    if chip_id == 0:
-        chip_id = cache.get_u16(MT_EE_PCI_ID)
-    if chip_id not in (0x7610, 0x7650):
-        raise EEPROMError(
-            f"EEPROM chip_id 0x{chip_id:04x} not in (0x7610, 0x7650)"
-        )
-    return chip_id
 
 
 def _field_valid_u8(val: int) -> bool:
@@ -462,7 +443,6 @@ def mt76x0_get_power_info(cache: EEPROMCache, channel: int, rate_power: MT76x02R
 class EFUSEFullInfo:
     """Decoded full EFUSE — what wifit3 actually consumes."""
 
-    chip_id: int                # 0x7610 or 0x7650
     version: int                # MT_EE_VERSION high byte
     fae: int                    # MT_EE_VERSION low byte
     mac_address: str            # "xx:xx:xx:xx:xx:xx"
@@ -484,8 +464,7 @@ def read_efuse_full(
 ) -> EFUSEFullInfo:
     """Port of `mt76x0_eeprom_init` (mt76x0/eeprom.c:312-353).
 
-    Loads the full 512-byte EFUSE into a cache, validates chip_id, reads
-    version/fae, extracts MAC, decodes chip_cap + temp_offset + freq_offset.
+    Loads the full 512-byte EFUSE into a cache, reads version/fae, extracts MAC, decodes chip_cap + temp_offset + freq_offset.
     Returns an EFUSEFullInfo populated with all decoded fields.
 
     ``is_mt7630`` / ``no_2ghz`` gate the band-capability masks in
@@ -498,7 +477,6 @@ def read_efuse_full(
     we keep MAC-write side-effects in mac.py).
     """
     cache = load_full_eeprom(transport)
-    chip_id = check_eeprom(cache)
 
     ver_word = cache.get_u16(MT_EE_VERSION)
     version = (ver_word >> 8) & 0xFF
@@ -506,8 +484,7 @@ def read_efuse_full(
     if version > MT76X0U_EE_MAX_VER:
         logger.warning("EEPROM version 0x%02x > MT76X0U_EE_MAX_VER=0x%02x — "
                        "may be unsupported", version, MT76X0U_EE_MAX_VER)
-    logger.info("EEPROM ver=0x%02x fae=0x%02x chip_id=0x%04x",
-                version, fae, chip_id)
+    logger.info("EEPROM ver=0x%02x fae=0x%02x", version, fae)
 
     mac_bytes = cache.get_bytes(MT_EE_MAC_ADDR, 6)
     mac_str = ":".join(f"{b:02x}" for b in mac_bytes)
@@ -517,7 +494,6 @@ def read_efuse_full(
         logger.warning("EEPROM cap: %s", w)
 
     return EFUSEFullInfo(
-        chip_id=chip_id,
         version=version,
         fae=fae,
         mac_address=mac_str,
