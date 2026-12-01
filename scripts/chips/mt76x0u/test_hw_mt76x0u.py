@@ -2,13 +2,9 @@
 
   --phase probe : USB enumeration + claim + MAC_CSR0 read (M0).
   --phase fw    : probe + FW upload + FW_READY ack (M1).
-  --phase mcu   : fw + MCU CMD_RANDOM_READ round-trip + EFUSE summary (M2).
-  --phase mac    : mcu + init_mac_registers + wait_for_txrx_idle (M3a).
-  --phase bbp    : mac + init_bbp (M3b).
+  --phase bbp    : fw + init_bbp (M3b).
   --phase eeprom : bbp + full EEPROM init + mac_setaddr (M3c).
-  --phase ant    : eeprom + phy_ant_select (M3d.1).
-  --phase phy    : ant + phy_rf_init + set_rxpath + set_txdac (M3d.2 → full M3 done).
-  --phase set_ch6 : phy + set_channel(6) full chain (M4a).
+  --phase set_ch6 : eeprom + set_channel(6) full chain (M4a).
   --phase rx_drain : set_ch6 + bulk-IN drain on EP 0x84 for 3s (M4b).
   --phase rx_parse : rx_drain + RX descriptor decode + WlanFrameParser hookup (M4c).
   --phase scan_2g  : hop 2.4 GHz ch 1-13 with 400 ms dwell (M5a).
@@ -606,61 +602,6 @@ async def phase_rx_inventory(driver: MT76x0UDriver, channel: int,
         info("    or unicast DATA is being filtered (check unicast count above).")
 
 
-async def phase_phy(driver: MT76x0UDriver) -> None:
-    """M3d.2 — confirm full phy_init landed (RF init + rxpath + txdac)."""
-    step("M3d.2 — phy_init assertions")
-    if driver.bbp_agc0_after_phy is None:
-        fail("MT_BBP(AGC, 0) post-phy not populated")
-    if driver.bbp_txbe5_after_phy is None:
-        fail("MT_BBP(TXBE, 5) post-phy not populated")
-    agc0 = driver.bbp_agc0_after_phy
-    txbe5 = driver.bbp_txbe5_after_phy
-    # set_rxpath for 1T1R clears BIT(3) and BIT(4) of AGC(0).
-    if agc0 & ((1 << 3) | (1 << 4)):
-        fail(f"MT_BBP(AGC, 0)=0x{agc0:08x} — BIT(3) or BIT(4) still set "
-             f"(set_rxpath should have cleared both for 1T1R)")
-    ok(f"MT_BBP(AGC, 0) post-phy = 0x{agc0:08x} (BIT 3|4 cleared → single-stream RX)")
-    # set_txdac for 1T1R clears bits 0+1 of TXBE(5).
-    if txbe5 & 0x3:
-        fail(f"MT_BBP(TXBE, 5)=0x{txbe5:08x} — bits 0/1 still set "
-             f"(set_txdac should have cleared for 1T1R)")
-    ok(f"MT_BBP(TXBE, 5) post-phy = 0x{txbe5:08x} (bits 0/1 cleared → single-stream TX)")
-    if driver.rf_b0_r22_after_phy is not None:
-        # The freq cal writes min(efuse_full.freq_offset & 0xff, 0xbf) → MT_RF(0, 22).
-        expected = min(driver.efuse_full.freq_offset & 0xFF, 0xBF)
-        if driver.rf_b0_r22_after_phy != expected:
-            fail(f"MT_RF(0, 22) readback 0x{driver.rf_b0_r22_after_phy:02x} != "
-                 f"expected 0x{expected:02x} (freq_offset={driver.efuse_full.freq_offset})")
-        ok(f"MT_RF(0, 22) freq cal = 0x{driver.rf_b0_r22_after_phy:02x} "
-           f"(matches min(freq_offset, 0xbf) = 0x{expected:02x})")
-    else:
-        info("MT_RF(0, 22) readback skipped (MCU read failed earlier)")
-    ok("M3d.2 complete — full M3 done")
-
-
-async def phase_ant(driver: MT76x0UDriver) -> None:
-    """M3d.1 — confirm phy_ant_select landed."""
-    step("M3d.1 — phy_ant_select assertions")
-    if driver.wlan_fun_ctrl_after_ant is None or driver.coexcfg3_after_ant is None:
-        fail("ant_select post-state not populated")
-    wlan = driver.wlan_fun_ctrl_after_ant
-    coex3 = driver.coexcfg3_after_ant
-    # Kernel guarantees: WLAN_FUN_CTRL bit 5 (FRC_WL_ANT_SEL) is cleared.
-    if wlan & (1 << 5):
-        fail(f"WLAN_FUN_CTRL=0x{wlan:08x} has FRC_WL_ANT_SEL (BIT 5) set "
-             f"(should be cleared by ant_select)")
-    ok(f"WLAN_FUN_CTRL post-ant = 0x{wlan:08x} (FRC_WL_ANT_SEL cleared)")
-    # COEXCFG3: bits 2-5 are cleared, then per-mode bits set. For dual-band
-    # single-antenna we expect BIT(3)|BIT(4) set.
-    if (coex3 & 0x18) != 0x18:
-        info(f"COEXCFG3=0x{coex3:08x} — BIT(3)|BIT(4) not both set; mode "
-             f"may differ from single-antenna 2.4+5GHz (check log)")
-    else:
-        ok(f"COEXCFG3 post-ant = 0x{coex3:08x} (BIT(3)|BIT(4) set — "
-           f"single antenna, dual-band)")
-    ok("M3d.1 complete")
-
-
 async def phase_eeprom(driver: MT76x0UDriver) -> None:
     """M3c — confirm full EEPROM init + mac_setaddr landed."""
     step("M3c — EEPROM init + mac_setaddr assertions")
@@ -706,44 +647,11 @@ async def phase_bbp(driver: MT76x0UDriver) -> None:
     ok("M3b complete")
 
 
-async def phase_mac(driver: MT76x0UDriver) -> None:
-    """M3a — confirm MAC init landed and TX|RX is idle."""
-    step("M3a — MAC init assertions")
-    if driver.mac_status_after_init is None:
-        fail("MAC_STATUS post-init not populated — was connect() called?")
-    mac_status = driver.mac_status_after_init
-    tx_bit = mac_status & 0x1
-    rx_bit = (mac_status >> 1) & 0x1
-    if tx_bit or rx_bit:
-        fail(f"MAC_STATUS=0x{mac_status:08x} — TX or RX bit still set "
-             f"(TX={tx_bit} RX={rx_bit})")
-    ok(f"MAC_STATUS post-init = 0x{mac_status:08x} (TX|RX = 0, idle)")
-    ok("M3a complete")
-
-
-async def phase_mcu(driver: MT76x0UDriver) -> None:
-    """M2 — confirm MCU smoke landed. (EFUSE moved to phase_eeprom in M3c.)"""
-    step("M2 — MCU assertions")
-    if driver.mcu_smoke is None:
-        fail("MCU smoke result not populated — was connect() called?")
-    if not driver.mcu_smoke["match"]:
-        fail(
-            f"MCU smoke mismatch: direct=0x{driver.mcu_smoke['via_vendor_read']:08x} "
-            f"vs MCU=0x{driver.mcu_smoke['via_mcu_read']:08x}"
-        )
-    ok(
-        f"MCU CMD_RANDOM_READ round-trip OK "
-        f"(MAC_CSR0 via MCU = 0x{driver.mcu_smoke['via_mcu_read']:08x}, "
-        f"matches direct read)"
-    )
-    ok("M2 complete")
-
-
 def main() -> int:
     parser = argparse.ArgumentParser(description="MT76x0U hardware test driver")
     parser.add_argument(
         "--phase",
-        choices=["probe", "fw", "mcu", "mac", "bbp", "eeprom", "ant", "phy",
+        choices=["probe", "fw", "bbp", "eeprom",
                  "set_ch6", "rx_drain", "rx_parse", "scan_2g", "scan_full",
                  "tx_smoke", "rx_inventory", "all"],
         default="all",
@@ -785,29 +693,21 @@ def main() -> int:
         # Every phase pulls in all upstream phases — connect()/asserts must run
         # in order. Adding a new --phase X requires appending "X" to every
         # tuple ABOVE the X clause.
-        ALL_PHASES = ("fw", "mcu", "mac", "bbp", "eeprom", "ant", "phy",
+        ALL_PHASES = ("fw", "bbp", "eeprom",
                       "set_ch6", "rx_drain", "rx_parse",
                       "scan_2g", "scan_full", "all")
         if args.phase in ALL_PHASES:
             # driver.connect() runs M1+M2+M3a+M3b+M3c+M3d together.
             asyncio.run(phase_fw(driver))
         if args.phase in ALL_PHASES[1:]:
-            asyncio.run(phase_mcu(driver))
-        if args.phase in ALL_PHASES[2:]:
-            asyncio.run(phase_mac(driver))
-        if args.phase in ALL_PHASES[3:]:
             asyncio.run(phase_bbp(driver))
-        if args.phase in ALL_PHASES[4:]:
+        if args.phase in ALL_PHASES[2:]:
             asyncio.run(phase_eeprom(driver))
-        if args.phase in ALL_PHASES[5:]:
-            asyncio.run(phase_ant(driver))
-        if args.phase in ALL_PHASES[6:]:
-            asyncio.run(phase_phy(driver))
-        if args.phase in ALL_PHASES[7:]:
+        if args.phase in ALL_PHASES[3:]:
             asyncio.run(phase_set_ch6(driver))
-        if args.phase in ALL_PHASES[8:]:
+        if args.phase in ALL_PHASES[4:]:
             asyncio.run(phase_rx_drain(driver, args.rx_seconds))
-        if args.phase in ALL_PHASES[9:]:
+        if args.phase in ALL_PHASES[5:]:
             asyncio.run(phase_rx_parse(driver, args.rx_seconds))
         # scan_* and tx_smoke phases stop here — they wrap connect()/set_channel
         # but don't pull in rx_parse (which targets ch 6 only).

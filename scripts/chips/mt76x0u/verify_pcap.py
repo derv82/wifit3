@@ -33,6 +33,8 @@ DEFAULT_CAP = "driver_captures/captures_mt76x0u_2/capture-1.pcap"
 
 _TXWI_LEN = 20
 _DMA_INFO_LEN = 4
+# The captured 0e8d:7610's high-speed ep0: bMaxPacketSize0 = 64, so usb->data_len = 64 (usb.c:1083).
+_CAPTURED_DATA_LEN = 64
 _FC_NAME = {0xc0: "deauth", 0xa0: "disassoc", 0xb0: "auth", 0x40: "probe_req",
             0x50: "probe_resp", 0x48: "null", 0x88: "qos_null", 0x80: "beacon"}
 
@@ -69,7 +71,9 @@ def _fw_file() -> Path:
 async def _run_bringup(walk: E.Walk) -> None:
     async def go(dev):
         try:
-            return await MT76x0UDriver(dev, SUPPORTED_IDS[0])._bringup(_fw_file())
+            driver = MT76x0UDriver(dev, SUPPORTED_IDS[0])
+            driver.transport.data_len = _CAPTURED_DATA_LEN   # claim runs in connect(), not _bringup()
+            return await driver._bringup(_fw_file())
         except BringUpError as e:
             if isinstance(e.__cause__, E.Divergence):
                 raise e.__cause__

@@ -68,6 +68,7 @@ class MT76x0UTransport:
         self.timeout_ms = timeout_ms
         self._interface_claimed = False
         self.removed = False   # MT76_REMOVED
+        self.data_len = 0      # usb->data_len, filled by claim
 
     def _vendor_request(self, bmRequestType: int, bRequest: int, wValue: int, wIndex: int,
                         data_or_wLength):
@@ -100,6 +101,10 @@ class MT76x0UTransport:
         """Detach the kernel driver (Linux), then claim interface 0. Idempotent."""
         if self._interface_claimed:
             return
+        maxpacket = self.dev.bMaxPacketSize0   # usb->data_len [SRC] usb.c:1083-1085
+        if self.dev.speed >= usb.util.SPEED_SUPER:   # USB 3 ep0: bMaxPacketSize0 is the exponent
+            maxpacket = 1 << maxpacket
+        self.data_len = max(maxpacket, 32)
         # On Windows + WinUSB the configuration is already set by Zadig.
         # Skipping set_configuration here matches the mt76x2u sibling and
         # avoids a known PyUSB pitfall on WinUSB ("device or resource busy"
@@ -178,6 +183,23 @@ class MT76x0UTransport:
         new_val = val & ~mask
         self.write32(addr, new_val)
         return new_val
+
+    def mt76u_copy(self, offset: int, data: bytes) -> None:
+        """mt76u_copy [SRC] usb.c:158-188: MT_VEND_MULTI_WRITE in usb->data_len batches."""
+        length = (len(data) + 3) & ~3   # round_up(len, 4)
+        data = data.ljust(length, b"\x00")
+        i = 0
+        while i < length:
+            current_batch_size = min(self.data_len, length - i)
+            batch = data[i:i + current_batch_size]
+            ret = self._vendor_request(0x40, MT_VEND_MULTI_WRITE, 0, (offset + i) & 0xFFFF, batch)
+            if ret is None:
+                break
+            if WIRE_LOG.enabled:
+                WIRE_LOG.emit(fmt_vendor(MT_VEND_MULTI_WRITE, is_in=False, wValue=0,
+                                         wIndex=(offset + i) & 0xFFFF,
+                                         wLength=current_batch_size, data=batch))
+            i += current_batch_size
 
     # ------------------------------------------------------------------
     # MT_VEND_WRITE_FCE single_wr — 32-bit value split into two control

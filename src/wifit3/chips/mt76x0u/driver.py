@@ -28,7 +28,6 @@ from .constants import (
     MT_EFUSE_CTRL,
     MT_EFUSE_CTRL_SEL,
     MT_MAC_CSR0,
-    MT_MAC_STATUS,
     MT_MAC_SYS_CTRL,
     MT_MAC_SYS_CTRL_ENABLE_RX,
     MT_MAC_SYS_CTRL_ENABLE_TX,
@@ -46,7 +45,7 @@ from .mac import (
     wait_for_txrx_idle,
     wait_for_wpdma,
 )
-from .mcu import MCUChannel, MCUError, mcu_init_smoke_test
+from .mcu import MCUChannel, MCUError
 from .phy import PHYInitError, init_bbp, phy_init, set_channel_20mhz
 from . import rx as rx_mod
 from .transport import MT76x0UTransport
@@ -99,15 +98,8 @@ class MT76x0UDriver(Driver):
         # M1 + M2 + M3a + M3b + M3c + M3d results, populated by connect().
         self.fw_info: Optional[dict] = None
         self.efuse_full: Optional[EFUSEFullInfo] = None
-        self.mcu_smoke: Optional[dict] = None
-        self.mac_status_after_init: Optional[int] = None
         self.bbp_version: Optional[int] = None
         self.rxfilter_default: Optional[int] = None
-        self.wlan_fun_ctrl_after_ant: Optional[int] = None
-        self.coexcfg3_after_ant: Optional[int] = None
-        self.bbp_agc0_after_phy: Optional[int] = None
-        self.bbp_txbe5_after_phy: Optional[int] = None
-        self.rf_b0_r22_after_phy: Optional[int] = None
         # M4a.1 result from set_channel().
         self.current_channel: Optional[int] = None
         self.last_set_channel_state: Optional[dict] = None
@@ -322,9 +314,8 @@ class MT76x0UDriver(Driver):
             logger.error("MT7610U: init_usb_dma failed: %s", e)
             return False
 
-        # ---- M3a step 7: wait_for_wpdma. [SRC] mt76x02_dma.h:54-60,
-        # [SRC] mt76x0/init.c:175. Returns immediately on USB (no WPDMA busy).
-        if not wait_for_wpdma(self.transport):
+        # ---- M3a step 7: wait_for_wpdma [SRC] mt76x0/init.c:175.
+        if not wait_for_wpdma(self.transport, timeout_us=1000):
             logger.error("MT7610U: wait_for_wpdma timed out")
             return False
 
@@ -354,25 +345,6 @@ class MT76x0UDriver(Driver):
             logger.error("MT7610U: MCU Q_SELECT failed: %s", e)
             return False
 
-        # ---- M2 diagnostic: MCU smoke-test ----------------------------
-        # Verifies the MCU command channel before we drive the init tables
-        # through it. Kept from M2 — not strictly in kernel flow but cheap.
-        try:
-            self.mcu_smoke = mcu_init_smoke_test(self.mcu, self.transport)
-            if not self.mcu_smoke["match"]:
-                logger.error(
-                    "MT7610U: MCU smoke test mismatch (direct=0x%08x vs mcu=0x%08x)",
-                    self.mcu_smoke["via_vendor_read"], self.mcu_smoke["via_mcu_read"],
-                )
-                return False
-            logger.debug(
-                "MT7610U: MCU CMD_RANDOM_READ round-trip OK "
-                "(MAC_CSR0 via MCU = 0x%08x)", self.mcu_smoke["via_mcu_read"],
-            )
-        except (MCUError, usb.core.USBError) as e:
-            logger.error("MT7610U: MCU smoke test failed: %s", e)
-            return False
-
         # ---- M3a step 11: init_mac_registers [SRC] mt76x0/init.c:187.
         # Uploads common_mac_reg_table + mt76x0_mac_reg_table via MCU, then
         # 4 direct register tweaks (release MAC reset, EXT_CCA_CFG, FCE_L2_STUFF,
@@ -387,9 +359,6 @@ class MT76x0UDriver(Driver):
         if not wait_for_txrx_idle(self.transport):
             logger.error("MT7610U: wait_for_txrx_idle timed out")
             return False
-        self.mac_status_after_init = self.transport.read32(MT_MAC_STATUS)
-        logger.debug("MT7610U: MAC_STATUS after init = 0x%08x (TX|RX idle)",
-                    self.mac_status_after_init)
 
         # ---- M3b: init_bbp [SRC] mt76x0/init.c:192.
         # phy_wait_bbp_ready, then bbp_init_tab (58 pairs MCU), then 20
@@ -477,26 +446,6 @@ class MT76x0UDriver(Driver):
             logger.error("MT7610U: phy_init failed: %s", e)
             return False
 
-        # Readback for assertions. We capture state after the full phy_init.
-        from .constants import (
-            MT_BBP_AGC,
-            MT_BBP_TXBE,
-            MT_COEXCFG3 as _MT_COEXCFG3,
-            MT_MCU_MEMMAP_RF,
-            MT_RF,
-            MT_WLAN_FUN_CTRL as _MT_WLAN_FUN_CTRL,
-        )
-        self.wlan_fun_ctrl_after_ant = self.transport.read32(_MT_WLAN_FUN_CTRL)
-        self.coexcfg3_after_ant = self.transport.read32(_MT_COEXCFG3)
-        self.bbp_agc0_after_phy = self.transport.read32(MT_BBP_AGC(0))
-        self.bbp_txbe5_after_phy = self.transport.read32(MT_BBP_TXBE(5))
-        # Read MT_RF(0, 22) via MCU to confirm freq cal write landed.
-        try:
-            rf22 = self.mcu.random_read(MT_MCU_MEMMAP_RF, [MT_RF(0, 22)])[0]
-            self.rf_b0_r22_after_phy = rf22 & 0xFF
-        except (MCUError, usb.core.USBError) as e:
-            logger.warning("MT7610U: MT_RF(0,22) readback failed (non-fatal): %s", e)
-
         # ----- M6 (TX-on-air): missing pieces at the bottom of
         # mt76x0u_init_hardware + mt76x0u_start. Without these the chip
         # accepts bulk-OUT but EDCA never grants TXOP, so frames queue
@@ -537,7 +486,7 @@ class MT76x0UDriver(Driver):
         # MT_MAC_SYS_CTRL_ENABLE_RX / _ENABLE_TX already imported at top.
         try:
             self.transport.write32(MT_MAC_SYS_CTRL, MT_MAC_SYS_CTRL_ENABLE_TX)
-            wait_for_wpdma(self.transport, timeout_ms=200)
+            wait_for_wpdma(self.transport, timeout_us=200_000)   # [SRC] mt76x02_usb_core.c:30
             # MONITOR-mode RX filter. Take cached default (0x00017f97) and
             # CLEAR bit 2 (MT_RX_FILTR_CFG_PROMISC). The kernel name is
             # misleading: the bit actually means "DROP unicast not
@@ -592,7 +541,7 @@ class MT76x0UDriver(Driver):
                 MT_MAC_SYS_CTRL,
                 MT_MAC_SYS_CTRL_ENABLE_TX | MT_MAC_SYS_CTRL_ENABLE_RX,
             )
-            wait_for_wpdma(self.transport, timeout_ms=50)
+            wait_for_wpdma(self.transport, timeout_us=50)   # [SRC] mt76x02_usb_core.c:39
         except (usb.core.USBError, MACInitError) as e:
             logger.error("MT7610U: mac_start failed: %s", e)
             return False

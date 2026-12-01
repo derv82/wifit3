@@ -63,31 +63,14 @@ class MACInitError(RuntimeError):
     """A MAC init step failed (wait_for_wpdma timeout, table upload failure, ...)."""
 
 
-def wait_for_wpdma(
-    transport: MT76x0UTransport, timeout_ms: int = 1000,
-) -> bool:
-    """`mt76x02_wait_for_wpdma` — poll MT_WPDMA_GLO_CFG until TX_DMA_BUSY
-    and RX_DMA_BUSY are both clear.
-
-    [SRC] mt76x02_dma.h:54-60. Kernel uses `__mt76_poll` (per-1ms poll)
-    with the given timeout in ms.
-
-    On USB the WPDMA registers may not be meaningful (it's a PCIe-path
-    concept), but the kernel still calls this for mt76x0u so we mirror.
-    Typically returns immediately on USB. [WIRE] capture-2:f413 (single
-    read of 0x0208 — clears on first poll).
-    """
+def wait_for_wpdma(transport: MT76x0UTransport, timeout_us: int) -> bool:
+    """mt76x02_wait_for_wpdma [SRC] mt76x02_dma.h:54-60: __mt76_poll re-reads, the udelay(10) not slept."""
     mask = MT_WPDMA_GLO_CFG_TX_DMA_BUSY | MT_WPDMA_GLO_CFG_RX_DMA_BUSY
-    deadline = time.monotonic() + timeout_ms / 1000
-    while time.monotonic() < deadline:
+    for _ in range(timeout_us // 10 + 1):   # [SRC] util.c:14-21
         val = transport.read32(MT_WPDMA_GLO_CFG)
         if (val & mask) == 0:
-            logger.debug("wait_for_wpdma: WPDMA_GLO_CFG=0x%08x — busy bits clear",
-                         val)
             return True
-        time.sleep(0.001)
-    logger.warning("wait_for_wpdma: timed out after %d ms (last val=0x%08x)",
-                   timeout_ms, val)
+    logger.warning("wait_for_wpdma: timed out (WPDMA_GLO_CFG=0x%08x)", val)
     return False
 
 
@@ -232,9 +215,7 @@ def clear_shared_keys(transport: MT76x0UTransport) -> None:
 
     Per (vif_idx, key_idx) iteration:
       1. RMW MT_SKEY_MODE(vif_idx): clear the 4 cipher bits for this key.
-      2. Write 32 zero bytes to MT_SKEY(vif_idx, key_idx) (= 8× u32 writes).
-
-    For 16 vifs × 4 keys = 64 iterations × 10 transactions = ~640 transactions.
+      2. Copy 32 zero bytes to MT_SKEY(vif_idx, key_idx).
     """
     logger.debug("clear_shared_keys: 16 vifs × 4 keys = 64 entries")
     zero32 = b"\x00" * 32
@@ -247,13 +228,7 @@ def clear_shared_keys(transport: MT76x0UTransport) -> None:
             val &= ~(MT_SKEY_MODE_MASK << shift)
             val |= MT76X02_CIPHER_NONE << shift   # = 0
             transport.write32(skey_mode_reg, val)
-            # mt76_wr_copy(MT_SKEY(...), zero_data, 32) → 8× u32 writes.
-            skey_base = MT_SKEY(vif_idx, key_idx)
-            for word_i in range(8):
-                word_val = int.from_bytes(
-                    zero32[word_i * 4: word_i * 4 + 4], "little"
-                )
-                transport.write32(skey_base + word_i * 4, word_val)
+            transport.mt76u_copy(MT_SKEY(vif_idx, key_idx), zero32)
     logger.debug("clear_shared_keys: done")
 
 
@@ -264,10 +239,7 @@ def clear_wcids(transport: MT76x0UTransport) -> None:
     vif_idx=0, mac=NULL:
       - attr = (BSS_IDX=0, BSS_IDX_EXT=0) = 0.
       - mt76_wr(MT_WCID_ATTR(idx), 0).
-      - If idx < 128: write zero mt76_wcid_addr (8 bytes = 2× u32) to
-        MT_WCID_ADDR(idx).
-
-    256 iterations × 1-3 transactions each = ~512 transactions.
+      - If idx < 128: copy a zero mt76_wcid_addr (8 bytes) to MT_WCID_ADDR(idx).
     """
     logger.debug("clear_wcids: 256 entries")
     for idx in range(256):
@@ -278,7 +250,5 @@ def clear_wcids(transport: MT76x0UTransport) -> None:
         )
         transport.write32(MT_WCID_ATTR(idx), attr)
         if idx < 128:
-            # mt76_wr_copy(MT_WCID_ADDR(idx), zero_addr, 8) → 2× u32 writes.
-            transport.write32(MT_WCID_ADDR(idx), 0)
-            transport.write32(MT_WCID_ADDR(idx) + 4, 0)
+            transport.mt76u_copy(MT_WCID_ADDR(idx), bytes(8))   # struct mt76_wcid_addr
     logger.debug("clear_wcids: done")

@@ -246,22 +246,3 @@ class MCUChannel:
                 )
             values.append(val)
         return values
-
-
-def mcu_init_smoke_test(mcu: MCUChannel, transport: MT76x0UTransport) -> dict:
-    """M2 demoable: send one CMD_RANDOM_READ for MT_MAC_CSR0 via MCU
-    (with base=MT_MCU_MEMMAP_WLAN) and compare to a direct vendor read of
-    the same register. If they match, the MCU channel is round-tripping
-    cleanly. The base+reg encoding matches kernel mt76x0/init.c:84.
-    """
-    from .constants import MT_MAC_CSR0, MT_MCU_MEMMAP_WLAN
-    direct = transport.read32(MT_MAC_CSR0)
-    mcu_vals = mcu.random_read(base=MT_MCU_MEMMAP_WLAN, regs=[MT_MAC_CSR0])
-    via_mcu = mcu_vals[0]
-    return {
-        "register": "MT_MAC_CSR0",
-        "addr": MT_MAC_CSR0,
-        "via_vendor_read": direct,
-        "via_mcu_read": via_mcu,
-        "match": (direct == via_mcu),
-    }
