@@ -1051,16 +1051,26 @@ class MT76x0UDriver(Driver):
 
     async def close(self) -> None:
         WIRE_LOG.marker("close")
-        if self._cal_task is not None:   # cancel_delayed_work_sync(&dev->cal_work) [SRC] mt76x0/usb.c:85
-            self._cal_task.cancel()
-            await asyncio.wait({self._cal_task})
-            self._cal_task = None
-        async with self._tx_lock:   # mt76u_stop_tx [SRC] mt76x0/usb.c:87, usb.c:994
+        # deviation: mt76x0_disconnect runs mt76x0u_stop + cleanup (mt76x0/usb.c:294-309); close leaves the
+        # chip as it is and refuses every later vendor request, as mt76x2u_disconnect (mt76x2/usb.c:98)
+        self.transport.removed = True
+        for work in (self._cal_task, self._mac_work_task):   # cancel_delayed_work_sync [SRC] mt76x0/usb.c:85-86
+            if work is not None:
+                work.cancel()
+                await asyncio.wait({work})
+        self._cal_task = None
+        self._mac_work_task = None
+        async with self._tx_lock:   # mt76u_stop_tx; a tune holds it too [SRC] mt76x0/usb.c:87, usb.c:994
             if self._stat_work is not None:   # cancel_work_sync(&dev->usb.stat_work) [SRC] usb.c:1038
                 self._stat_work.cancel()
                 await asyncio.wait({self._stat_work})
                 self._stat_work = None
-        if self._rx_drainer is not None:
+
+        def wait_for_hw_lock():
+            with self._hw_lock:   # a cal tick, mac_work, ACK filter or self-MAC thread still running
+                pass
+        await asyncio.to_thread(wait_for_hw_lock)
+        if self._rx_drainer is not None:   # mt76u_queues_deinit -> mt76u_stop_rx [SRC] mt76x0/usb.c:77, usb.c:1049
             try:
                 await self._rx_drainer.stop()
             except Exception as e:
