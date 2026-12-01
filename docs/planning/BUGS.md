@@ -156,6 +156,16 @@ Fix: a unique temp file per write (`tempfile.mkstemp`), plus a lock around read-
 that read the `.meta` before `update_meta` need the lock too, or `update_meta` takes a merge function.
 11 write call sites.
 
+## MT7612U bring-up: LOAD_CR (MCU cmd 2) times out
+
+**Problem.** `connect()` fails with `BringUpError(mcu-load-cr): LOAD_CR (BBP table) failed`
+(`MCU CMD cmd=2 wait_resp failed with [Errno 10060] Operation timed out`) right after firmware and
+the WCID/SKEY clears. 2026-11-30: once from the app (its log shows `setup.windows: Restore` rebinding
+WinUSB 15 ms before bring-up), after e51a9756 (quit skips mac_stop); a retry without a replug worked.
+Not reproduced by quit → idle 1 / 5 / 20 min → bring-up (1 run each). Earlier reports (before
+4f9db255): persistent until replug, after 7-12 warm bring-ups. Unknown: how the app session before
+the failure ended, and whether `Restore` runs on every launch.
+
 ## RTL8192FU reopen in the same process is denied
 
 **Problem.** `scripts/bringup.py --chipset 8192 -n 10` brings the card up once; cycles 2-10 fail
