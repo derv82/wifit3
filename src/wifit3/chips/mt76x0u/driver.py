@@ -56,6 +56,7 @@ from .mac import (
 )
 from .mcu import MCUChannel, MCUError
 from .phy import (
+    MT76x02Calibration,
     PHYInitError,
     init_bbp,
     mt76x0_chan_max_power,
@@ -117,9 +118,9 @@ class MT76x0UDriver(Driver):
         self.bbp_version: Optional[int] = None
         self.rxfilter: int = 0   # dev->mt76.rxfilter
         self.cal_rx = MT76x02RxFreqCal()   # dev->cal.rx
-        # M4a.1 result from set_channel().
+        self.cal = MT76x02Calibration()   # dev->cal
         self.current_channel: Optional[int] = None
-        self.last_set_channel_state: Optional[dict] = None
+        self._scanning: bool = False   # last tune was set_channel(scan=True)
         # M6 — WlanInterface RX hook + background drainer (set in connect()).
         self._rx_callback: Optional[Callable[[dict], None]] = None
         self._on_lost: Optional[Callable[[Exception], None]] = None
@@ -545,16 +546,9 @@ class MT76x0UDriver(Driver):
             return False
         return True
 
-    def _set_channel_sync(self, channel: int) -> None:
-        """Sync core of `set_channel` — usable from sync contexts (M5 hop
-        loop) and from the async Protocol method below.
-
-        Short-circuits if we're already tuned to `channel`. The
-        WlanInterface hop loop calls set_channel every `interval` seconds
-        even when pinned to a single channel; re-tuning to the same channel
-        is ~150 MCU commands of wasted work that blocks the asyncio loop.
-        """
-        if channel == self.current_channel:
+    def _set_channel_sync(self, channel: int, scan: bool) -> None:
+        """Sync core of `set_channel`; mac80211 skips an unchanged chandef and scan state (main.c:151-152)."""
+        if channel == self.current_channel and scan == self._scanning:
             return
         # Block until any in-flight (incl. cancelled-but-draining) tune on
         # another executor thread finishes, so the two never interleave their
@@ -563,22 +557,13 @@ class MT76x0UDriver(Driver):
             self.current_channel = None
             WIRE_LOG.marker(f"begin set_channel({channel})")
             try:
-                # Kernel mac80211 invokes mt76x0_phy_set_channel TWICE per
-                # `iw set channel` (once via .config(CONF_CHANGE_CHANNEL), once
-                # via the chandef-update path). Empirical: 2x BW_SETTING, 2x RF
-                # writes, 6x cal commands in every kernel set_channel(N) pcap
-                # window. Single-shot leaves the chip's MCU mid-state and the
-                # next channel switch's first command wedges. See wire-diff
-                # against driver_captures/captures_mt76x0u/capture-2.pcap.
-                for _invocation in (1, 2):
-                    self.last_set_channel_state = set_channel_20mhz(
-                        self.transport, self.mcu, channel, self.cal_rx,
-                        efuse_full=self.efuse_full, is_mt7630=self.is_mt7630,
-                    )
+                set_channel_20mhz(self.transport, self.mcu, channel, self.cal_rx, cal=self.cal, scan=scan,
+                                  efuse_full=self.efuse_full, is_mt7630=self.is_mt7630)
             except (PHYInitError, MCUError, usb.core.USBError) as e:
                 WIRE_LOG.marker(f"end set_channel({channel}) FAIL: {e!r}")
                 raise
             self.current_channel = channel
+            self._scanning = scan
             logger.debug("MT7610U: set_channel(%d) OK", channel)
             WIRE_LOG.marker(f"end set_channel({channel}) OK")
 
@@ -591,7 +576,7 @@ class MT76x0UDriver(Driver):
             await asyncio.wait({self._mac_work_task})
             self._mac_work_task = None
         loop = asyncio.get_running_loop()
-        await loop.run_in_executor(None, self._set_channel_sync, channel)
+        await loop.run_in_executor(None, self._set_channel_sync, channel, scan)
 
     async def _periodic_mac_work(self) -> None:
         """mt76x02_mac_work every MT_MAC_WORK_INTERVAL, under mt76.mutex. [SRC] mt76x02_mac.c:1184-1211"""
@@ -694,7 +679,7 @@ class MT76x0UDriver(Driver):
             t0 = _time.monotonic()
             tune_failed = False
             try:
-                self._set_channel_sync(ch)
+                self._set_channel_sync(ch, scan=True)
             except Exception as e:
                 logger.warning("scan_channels: ch %d set_channel exception: %s", ch, e)
                 tune_failed = True

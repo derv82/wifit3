@@ -1,10 +1,118 @@
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
 
 import wifit3.chips.mt76x0u.driver as driver_mod
+from wifit3.chips.mt76x0u.constants import (
+    MCU_CAL_RXDCOC,
+    MT_BBP_AGC,
+    MT_MCU_MEMMAP_RF,
+    MT_RF,
+    NL80211_BAND_2GHZ,
+    RF_A_BAND,
+    RF_BW_20,
+)
 from wifit3.chips.mt76x0u.driver import MT76x0UDriver
+from wifit3.chips.mt76x0u.eeprom import MT76x02RxFreqCal
+from wifit3.chips.mt76x0u.initvals_rf import RF_2G_CHANNEL_0_TAB
 from wifit3.chips.mt76x0u.mcu import MCUError
+from wifit3.chips.mt76x0u.phy import (
+    MT76x02Calibration,
+    init_agc_gain,
+    phy_set_band_mt76x0,
+    phy_set_chan_rf_params,
+    set_channel_20mhz,
+)
+
+
+class _Transport:
+    def __init__(self, ops: list, regs: dict[int, int] | None = None):
+        self.ops = ops
+        self.regs = regs or {}
+
+    def read32(self, addr: int) -> int:
+        self.ops.append(("rr", addr))
+        return self.regs.get(addr, 0)
+
+    def write32(self, addr: int, val: int) -> None:
+        self.ops.append(("wr", addr, val))
+        self.regs[addr] = val
+
+    def set_bits(self, addr: int, mask: int) -> int:
+        self.write32(addr, self.read32(addr) | mask)
+        return self.regs[addr]
+
+    def clear_bits(self, addr: int, mask: int) -> int:
+        self.write32(addr, self.read32(addr) & ~mask)
+        return self.regs[addr]
+
+
+class _Mcu:
+    def __init__(self, ops: list):
+        self.ops = ops
+
+    def random_write(self, base: int, pairs: list[tuple[int, int]]) -> None:
+        self.ops.append(("random_write", base, list(pairs)))
+
+    def random_read(self, base: int, regs: list[int]) -> list[int]:
+        self.ops.append(("random_read", base, list(regs)))
+        return [0] * len(regs)
+
+    def calibrate(self, cal_type: int, param: int) -> None:
+        self.ops.append(("calibrate", cal_type, param))
+
+    def function_select(self, func: int, value: int) -> None:
+        self.ops.append(("function_select", func, value))
+
+
+def _tune(monkeypatch, scan: bool) -> tuple[list, MT76x02Calibration]:
+    monkeypatch.setattr("time.sleep", lambda _s: None)
+    ops: list = []
+    cal = MT76x02Calibration()
+    set_channel_20mhz(_Transport(ops), _Mcu(ops), 1, MT76x02RxFreqCal(), cal=cal, scan=scan)
+    return ops, cal
+
+
+def test_a_scan_tune_returns_after_the_vco_enable(monkeypatch):
+    ops, cal = _tune(monkeypatch, scan=True)
+    assert ops[-1] == ("random_write", MT_MCU_MEMMAP_RF, [(MT_RF(0, 4), 0x80)])
+    assert cal.low_gain == 0
+
+
+def test_a_non_scan_tune_ends_with_the_rxdcoc_calibration_and_reads_nothing_back(monkeypatch):
+    ops, cal = _tune(monkeypatch, scan=False)
+    assert ops[-1] == ("calibrate", MCU_CAL_RXDCOC, 1)
+    assert cal.low_gain == -1
+
+
+def test_init_agc_gain_stores_init_and_cur_gains_and_resets_low_gain():
+    cal = MT76x02Calibration(low_gain=2)
+    init_agc_gain(_Transport([], {MT_BBP_AGC(8): 0x16344EF0, MT_BBP_AGC(9): 0x16342A00}), cal)
+    assert cal.agc_gain_init == [0x4E, 0x2A]
+    assert cal.agc_gain_cur == cal.agc_gain_init
+    assert cal.agc_gain_cur is not cal.agc_gain_init
+    assert cal.low_gain == -1
+
+
+def test_phy_set_band_writes_rf_5_0_and_rf_6_0_as_two_rf_writes():
+    ops: list = []
+    phy_set_band_mt76x0(_Transport(ops), _Mcu(ops), NL80211_BAND_2GHZ)
+    assert [op for op in ops if op[0] == "random_write"] == [
+        ("random_write", MT_MCU_MEMMAP_RF, RF_2G_CHANNEL_0_TAB),
+        ("random_write", MT_MCU_MEMMAP_RF, [(MT_RF(5, 0), 0x45)]),
+        ("random_write", MT_MCU_MEMMAP_RF, [(MT_RF(6, 0), 0x44)]),
+    ]
+
+
+def test_chan_rf_params_sends_one_rf_write_per_register():
+    ops: list = []
+    phy_set_chan_rf_params(_Transport(ops), _Mcu(ops), 36, RF_A_BAND | RF_BW_20,
+                           efuse_full=SimpleNamespace(nic_conf_0=0))
+    writes = [op[2] for op in ops if op[0] == "random_write"]
+    assert all(len(pairs) == 1 for pairs in writes)
+    assert [pairs[0][0] for pairs in writes[:5]] == [MT_RF(0, r) for r in (37, 36, 35, 34, 33)]
+    assert len(writes) > 25
 
 
 def test_a_failed_tune_does_not_skip_the_retune_to_the_previous_channel(monkeypatch):
@@ -18,23 +126,35 @@ def test_a_failed_tune_does_not_skip_the_retune_to_the_previous_channel(monkeypa
 
     d = MT76x0UDriver(MagicMock(), MagicMock())
     monkeypatch.setattr(driver_mod, "set_channel_20mhz", recording_set_channel_20mhz)
-    d._set_channel_sync(1)
+    d._set_channel_sync(1, scan=False)
     monkeypatch.setattr(driver_mod, "set_channel_20mhz", failing_set_channel_20mhz)
     with pytest.raises(MCUError):
-        d._set_channel_sync(36)
+        d._set_channel_sync(36, scan=False)
     assert d.current_channel is None
 
     tuned.clear()
     monkeypatch.setattr(driver_mod, "set_channel_20mhz", recording_set_channel_20mhz)
-    d._set_channel_sync(1)
-    assert tuned == [1, 1]
+    d._set_channel_sync(1, scan=False)
+    assert tuned == [1]
     assert d.current_channel == 1
 
 
-def test_set_channel_tunes_with_the_cal_rx_the_rx_decode_reads(monkeypatch):
+def test_set_channel_tunes_once_with_the_cal_rx_the_rx_decode_reads(monkeypatch):
     cals = []
     monkeypatch.setattr(driver_mod, "set_channel_20mhz",
                         lambda _t, _mcu, _channel, cal_rx, **_kw: cals.append(cal_rx))
     d = MT76x0UDriver(MagicMock(), MagicMock())
-    d._set_channel_sync(1)
-    assert cals == [d.cal_rx, d.cal_rx]
+    d._set_channel_sync(1, scan=False)
+    assert cals == [d.cal_rx]
+
+
+def test_same_channel_is_skipped_only_when_the_scan_state_is_unchanged(monkeypatch):
+    tuned = []
+    monkeypatch.setattr(driver_mod, "set_channel_20mhz",
+                        lambda _t, _mcu, channel, _cal_rx, scan, **_kw: tuned.append((channel, scan)))
+    d = MT76x0UDriver(MagicMock(), MagicMock())
+    d._set_channel_sync(1, scan=True)
+    d._set_channel_sync(1, scan=True)
+    d._set_channel_sync(1, scan=False)
+    d._set_channel_sync(1, scan=False)
+    assert tuned == [(1, True), (1, False)]

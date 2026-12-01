@@ -13,6 +13,7 @@ M3d.2 will add `mt76x0_phy_rf_init` + `set_rxpath` + `set_txdac` +
 from __future__ import annotations
 
 import logging
+from dataclasses import dataclass, field
 
 from .constants import (
     MT_BBP_AGC,
@@ -74,6 +75,14 @@ logger = logging.getLogger(__name__)
 
 class PHYInitError(RuntimeError):
     """A PHY init step failed (BBP not ready, table upload failure, ...)."""
+
+
+@dataclass
+class MT76x02Calibration:
+    """`struct mt76x02_calibration` (mt76x02.h:37-63), the fields mt76x02_init_agc_gain sets."""
+    agc_gain_init: list[int] = field(default_factory=lambda: [0, 0])
+    agc_gain_cur: list[int] = field(default_factory=lambda: [0, 0])
+    low_gain: int = 0
 
 
 # ---------------------------------------------------------------------------
@@ -472,12 +481,7 @@ def phy_set_band_common(
 def phy_set_band_mt76x0(
     transport: MT76x0UTransport, mcu: MCUChannel, band: int,
 ) -> None:
-    """Port of `mt76x0_phy_set_band` (mt76x0/phy.c:205-230).
-
-    Per band: bulk-writes the channel-0 RF table for that band via MCU,
-    sets MT_RF(5, 0) and MT_RF(6, 0) to band-specific values, then writes
-    MT_TX_ALC_VGA3 + MT_TX0_RF_GAIN_CORR.
-    """
+    """`mt76x0_phy_set_band` (mt76x0/phy.c:205-230)."""
     from .constants import (
         MT_TX0_RF_GAIN_CORR,
         MT_TX_ALC_VGA3,
@@ -486,20 +490,15 @@ def phy_set_band_mt76x0(
     )
     if band == NL80211_BAND_2GHZ:
         mcu.random_write(MT_MCU_MEMMAP_RF, RF_2G_CHANNEL_0_TAB)
-        # 2 single-pair writes → 1 batched (saves 1 MCU round-trip).
-        mcu.random_write(MT_MCU_MEMMAP_RF, [
-            (MT_RF(5, 0), 0x45),
-            (MT_RF(6, 0), 0x44),
-        ])
+        rf_wr(mcu, MT_RF(5, 0), 0x45)
+        rf_wr(mcu, MT_RF(6, 0), 0x44)
         transport.write32(MT_TX_ALC_VGA3, 0x00050007)
         transport.write32(MT_TX0_RF_GAIN_CORR, 0x003E0002)
     elif band == NL80211_BAND_5GHZ:
         from .initvals_rf import RF_5G_CHANNEL_0_TAB as _5G
         mcu.random_write(MT_MCU_MEMMAP_RF, _5G)
-        mcu.random_write(MT_MCU_MEMMAP_RF, [
-            (MT_RF(5, 0), 0x44),
-            (MT_RF(6, 0), 0x45),
-        ])
+        rf_wr(mcu, MT_RF(5, 0), 0x44)
+        rf_wr(mcu, MT_RF(6, 0), 0x45)
         transport.write32(MT_TX_ALC_VGA3, 0x00000005)
         transport.write32(MT_TX0_RF_GAIN_CORR, 0x01010102)
     else:
@@ -573,25 +572,16 @@ def phy_set_chan_bbp_params(
     return writes
 
 
-def init_agc_gain(transport: MT76x0UTransport) -> tuple[int, int]:
-    """Port of `mt76x02_init_agc_gain` (mt76x02_phy.c:193-203).
-
-    Reads MT_BBP(AGC, 8) and MT_BBP(AGC, 9), extracts MT_BBP_AGC_GAIN field
-    from each. Caller is responsible for storing these for the runtime
-    calibration loop (we don't have that loop in monitor mode, but the
-    values are read for parity + future use).
-
-    Returns (agc_gain_init_0, agc_gain_init_1).
-    """
+def init_agc_gain(transport: MT76x0UTransport, cal: MT76x02Calibration) -> None:
+    """`mt76x02_init_agc_gain` (mt76x02_phy.c:193-203)."""
     from .constants import (
         MT_BBP_AGC_GAIN_MASK,
         MT_BBP_AGC_GAIN_SHIFT,
     )
-    val8 = transport.read32(MT_BBP_AGC(8))
-    val9 = transport.read32(MT_BBP_AGC(9))
-    g0 = (val8 & MT_BBP_AGC_GAIN_MASK) >> MT_BBP_AGC_GAIN_SHIFT
-    g1 = (val9 & MT_BBP_AGC_GAIN_MASK) >> MT_BBP_AGC_GAIN_SHIFT
-    return (g0, g1)
+    cal.agc_gain_init[0] = (transport.read32(MT_BBP_AGC(8)) & MT_BBP_AGC_GAIN_MASK) >> MT_BBP_AGC_GAIN_SHIFT
+    cal.agc_gain_init[1] = (transport.read32(MT_BBP_AGC(9)) & MT_BBP_AGC_GAIN_MASK) >> MT_BBP_AGC_GAIN_SHIFT
+    cal.agc_gain_cur = list(cal.agc_gain_init)
+    cal.low_gain = -1
 
 
 def phy_calibrate(
@@ -675,24 +665,7 @@ def phy_set_chan_rf_params(
     transport: MT76x0UTransport, mcu: MCUChannel,
     channel: int, rf_bw_band: int, efuse_full=None,
 ) -> None:
-    """Port of `mt76x0_phy_set_chan_rf_params` (mt76x0/phy.c:232-397).
-
-    Programs the PLL for the target channel:
-      1. Check `SDM_CHANNEL` membership → use SDM_FREQUENCY_PLAN if so.
-      2. Look up the freq_item for `channel`; updates `rf_band` from the
-         item's `band` field.
-      3. Write 5 PLL regs (R37..R33) directly + 11 RF RMW operations
-         (R32 b7b5/b4b0, R31 b7b5/b4b0, R30 sdm_reset_n/mash/bp/n_high,
-         R28 isi_iso/pfd_dly/clk_sel, R24 xo_div) + 3 plain rf_wr
-         (R29 pll_n_low, R26/R27 sdm_k low/mid).
-      4. bw_switch_tab pass: writes entries matching `rf_bw == bw_band` OR
-         (`rf_bw == bw_band & 0xFF` AND `rf_band & bw_band`).
-      5. band_switch_tab pass: writes entries with `bw_band & rf_band`.
-      6. Clear MT_RF_MISC bits 2-3.
-      7. Ext-PA branch (only if EFUSE PA_INT_X bit is clear): set MT_RF_MISC
-         BIT(2) for 5G or BIT(3) for 2G, then write matching ext_pa_tab entries.
-      8. Per-band TX gain / ALC registers (2G uses 0x63707400, 5G uses 0x686A7800).
-    """
+    """`mt76x0_phy_set_chan_rf_params` (mt76x0/phy.c:232-397)."""
     from .constants import (
         MT_EE_NIC_CONF_0_PA_INT_2G,
         MT_EE_NIC_CONF_0_PA_INT_5G,
@@ -730,16 +703,11 @@ def phy_set_chan_rf_params(
                 "pll_sdm_k=0x%05x rf_band=0x%04x",
                 channel, use_sdm, fi.pll_n, fi.pll_sdm_k, rf_band)
 
-    # PLL R37..R33 — 5 pairs batched into 1 CMD_RANDOM_WRITE (was 5
-    # separate MCU commands, each costing one host->chip->host round-trip).
-    # Chip accepts up to 24 pairs per CMD_RANDOM_WRITE.
-    mcu.random_write(MT_MCU_MEMMAP_RF, [
-        (MT_RF(0, 37), fi.pllR37),
-        (MT_RF(0, 36), fi.pllR36),
-        (MT_RF(0, 35), fi.pllR35),
-        (MT_RF(0, 34), fi.pllR34),
-        (MT_RF(0, 33), fi.pllR33),
-    ])
+    rf_wr(mcu, MT_RF(0, 37), fi.pllR37)
+    rf_wr(mcu, MT_RF(0, 36), fi.pllR36)
+    rf_wr(mcu, MT_RF(0, 35), fi.pllR35)
+    rf_wr(mcu, MT_RF(0, 34), fi.pllR34)
+    rf_wr(mcu, MT_RF(0, 33), fi.pllR33)
 
     # R32: top 3 bits (mask 0xE0), then bottom 5 bits (PLL_DEN_MASK).
     rf_rmw(mcu, MT_RF(0, 32), 0xE0, fi.pllR32_b7b5)
@@ -777,35 +745,15 @@ def phy_set_chan_rf_params(
     # R24 bits 1:0 — xo_div.
     rf_rmw(mcu, MT_RF(0, 24), MT_RF_XO_DIV_MASK, fi.pllR24_b1b0)
 
-    # bw_switch_tab — per-channel-bw RF tweaks. Kernel:
-    #   if (rf_bw == item->bw_band) write;
-    #   else if ((rf_bw == (item->bw_band & 0xFF)) && (rf_band & item->bw_band)) write;
-    #
-    # Filter then batch into a single CMD_RANDOM_WRITE — was N
-    # separate MCU commands (typically 9 for our default ch6 G+BW20).
-    bw_pairs = [
-        (reg, value)
-        for bw_band, reg, value in RF_BW_SWITCH_TAB
-        if rf_bw == bw_band
-        or (rf_bw == (bw_band & 0xFF) and (rf_band & bw_band))
-    ]
-    if bw_pairs:
-        mcu.random_write(MT_MCU_MEMMAP_RF, bw_pairs)
-    logger.debug("phy_set_chan_rf_params: rf_bw_switch_tab → %d writes "
-                "(batched) for rf_bw=0x%02x rf_band=0x%04x",
-                len(bw_pairs), rf_bw, rf_band)
+    for bw_band, reg, value in RF_BW_SWITCH_TAB:
+        if rf_bw == bw_band:
+            rf_wr(mcu, reg, value)
+        elif rf_bw == (bw_band & 0xFF) and (rf_band & bw_band):
+            rf_wr(mcu, reg, value)
 
-    # band_switch_tab — per-band RF tweaks. Filter + batch (was 10
-    # separate MCU commands for our G band default).
-    band_pairs = [
-        (reg, value)
-        for bw_band, reg, value in RF_BAND_SWITCH_TAB
-        if bw_band & rf_band
-    ]
-    if band_pairs:
-        mcu.random_write(MT_MCU_MEMMAP_RF, band_pairs)
-    logger.debug("phy_set_chan_rf_params: rf_band_switch_tab → %d writes (batched)",
-                len(band_pairs))
+    for bw_band, reg, value in RF_BAND_SWITCH_TAB:
+        if bw_band & rf_band:
+            rf_wr(mcu, reg, value)
 
     # Clear MT_RF_MISC bits 2-3 (will be set in the ext_pa branch below).
     transport.clear_bits(MT_RF_MISC, 0xC)
@@ -828,16 +776,9 @@ def phy_set_chan_rf_params(
             transport.set_bits(MT_RF_MISC, MT_RF_MISC_EXT_PA_A_BAND)
         else:
             transport.set_bits(MT_RF_MISC, MT_RF_MISC_EXT_PA_G_BAND)
-        # Filter + batch (was up to 11 per-entry MCU commands on 5G).
-        ext_pairs = [
-            (reg, value)
-            for bw_band, reg, value in RF_EXT_PA_TAB
-            if bw_band & rf_band
-        ]
-        if ext_pairs:
-            mcu.random_write(MT_MCU_MEMMAP_RF, ext_pairs)
-        logger.debug("phy_set_chan_rf_params: ext PA enabled → %d ext_pa_tab writes (batched)",
-                    len(ext_pairs))
+        for bw_band, reg, value in RF_EXT_PA_TAB:
+            if bw_band & rf_band:
+                rf_wr(mcu, reg, value)
 
     # Per-band TX gain / ALC.
     if rf_band & RF_G_BAND:
@@ -930,19 +871,10 @@ def mt76x0_phy_set_txpower(
 
 def set_channel_20mhz(
     transport: MT76x0UTransport, mcu: MCUChannel, channel: int,
-    cal_rx: MT76x02RxFreqCal, efuse_full=None, is_mt7630: bool = False,
-) -> dict:
-    """Port of `mt76x0_phy_set_channel` for 20 MHz monitor RX.
-
-    [SRC] mt76x0/phy.c:913-1016.
-
-    For a 20 MHz channel:
-      - ch_group_index = 0
-      - rf_bw_band = (G_BAND if channel<=14 else A_BAND) | RF_BW_20
-      - width = NL80211_CHAN_WIDTH_20
-
-    Returns a dict with the post-state register values for assertion.
-    """
+    cal_rx: MT76x02RxFreqCal, cal: MT76x02Calibration, scan: bool,
+    efuse_full=None, is_mt7630: bool = False,
+) -> None:
+    """`mt76x0_phy_set_channel` (mt76x0/phy.c:913-1016) for a 20 MHz chandef."""
     from .constants import (
         MT_BBP_CORE,
         MT_EXT_CCA_CFG,
@@ -951,7 +883,6 @@ def set_channel_20mhz(
         MT_EXT_CCA_CFG_CCA2_MASK,
         MT_EXT_CCA_CFG_CCA3_MASK,
         MT_EXT_CCA_CFG_CCA_MASK_MASK,
-        MT_TX_BAND_CFG,
         NL80211_BAND_2GHZ,
         NL80211_BAND_5GHZ,
         NL80211_CHAN_WIDTH_20,
@@ -1014,11 +945,10 @@ def set_channel_20mhz(
 
     # Step 13: enable VCO. [SRC] mt76x0/phy.c:1006.
     rf_set(mcu, MT_RF(0, 4), 0x80)
+    if scan:   # MT76_SCANNING [SRC] mt76x0/phy.c:938, :1007
+        return
 
-    # Step 15: mt76x02_init_agc_gain — read AGC gain init values.
-    agc_gain_init = init_agc_gain(transport)
-    logger.debug("set_channel_20mhz: agc_gain_init = [0x%02x, 0x%02x]",
-                agc_gain_init[0], agc_gain_init[1])
+    init_agc_gain(transport, cal)
 
     # Step 16: mt76x0_phy_calibrate(power_on=False).
     phy_calibrate(transport, mcu, channel=channel, power_on=False,
@@ -1029,36 +959,6 @@ def set_channel_20mhz(
     if efuse_full is not None:
         txpower_conf = mt76x0_chan_max_power(efuse_full.cache, channel) * 2   # mt76x0/main.c:72
         mt76x0_phy_set_txpower(transport, efuse_full.cache, channel, txpower_conf)
-
-    # Read post-state for assertions.
-    from .constants import MT_BBP_TXBE
-    state = {
-        "tx_band_cfg": transport.read32(MT_TX_BAND_CFG),
-        "ext_cca_cfg": transport.read32(MT_EXT_CCA_CFG),
-        "bbp_core_1":  transport.read32(MT_BBP_CORE(1)),
-        "bbp_agc_0":   transport.read32(MT_BBP_AGC(0)),
-        "bbp_txbe_0":  transport.read32(MT_BBP_TXBE(0)),
-    }
-
-    # PLL readbacks for M4a.2 assertion — confirm the freq_item landed.
-    rf_regs_to_read = [MT_RF(0, r) for r in (4, 29, 33, 34, 35, 36, 37)]
-    try:
-        rf_vals = mcu.random_read(MT_MCU_MEMMAP_RF, rf_regs_to_read)
-        state["rf_b0_r4"]  = rf_vals[0] & 0xFF   # VCO enable bit 7
-        state["rf_b0_r29"] = rf_vals[1] & 0xFF   # pll_n low byte
-        state["rf_b0_r33"] = rf_vals[2] & 0xFF
-        state["rf_b0_r34"] = rf_vals[3] & 0xFF
-        state["rf_b0_r35"] = rf_vals[4] & 0xFF
-        state["rf_b0_r36"] = rf_vals[5] & 0xFF
-        state["rf_b0_r37"] = rf_vals[6] & 0xFF
-    except Exception as e:
-        logger.warning("set_channel_20mhz: PLL readback failed (non-fatal): %s", e)
-
-    # M4a.3 readbacks: BBP(AGC, 8) and AGC init gains.
-    state["bbp_agc_8"] = transport.read32(MT_BBP_AGC(8))
-    state["agc_gain_init_0"] = agc_gain_init[0]
-    state["agc_gain_init_1"] = agc_gain_init[1]
-    return state
 
 
 def phy_init(

@@ -189,7 +189,7 @@ def test_power_on_calibrate_runs_on_the_last_registered_bands_first_channel(monk
 
 async def test_set_channel_cancels_mac_work_and_does_not_restart_it(monkeypatch):
     d = _driver(monkeypatch, FakeTransport({}))
-    monkeypatch.setattr(d, "_set_channel_sync", lambda channel: None)
+    monkeypatch.setattr(d, "_set_channel_sync", lambda channel, scan: None)
     d._mac_work_task = task = asyncio.create_task(d._periodic_mac_work())
     await d.set_channel(1)
     assert task.cancelled()

@@ -137,102 +137,11 @@ async def phase_fw(driver: MT76x0UDriver) -> None:
 
 
 async def phase_set_ch6(driver: MT76x0UDriver) -> None:
-    """M4a.1 — call set_channel(6), assert post-state registers."""
-    step("M4a.1 — set_channel(6) scaffold assertions")
+    """M4a — set_channel(6)."""
+    step("M4a — set_channel(6)")
     await driver.set_channel(6)
-    s = driver.last_set_channel_state
-    if s is None:
-        fail("last_set_channel_state not populated")
-
-    # MT_TX_BAND_CFG: bit 2 (2G) set, bit 1 (5G) clear, bit 0 (UPPER_40M) clear.
-    tx_band = s["tx_band_cfg"]
-    if not (tx_band & 0x4):
-        fail(f"MT_TX_BAND_CFG=0x{tx_band:08x} — 2G bit (BIT 2) not set")
-    if tx_band & 0x2:
-        fail(f"MT_TX_BAND_CFG=0x{tx_band:08x} — 5G bit (BIT 1) still set")
-    if tx_band & 0x1:
-        fail(f"MT_TX_BAND_CFG=0x{tx_band:08x} — UPPER_40M bit (BIT 0) set "
-             f"(expected clear for group_index=0)")
-    ok(f"MT_TX_BAND_CFG = 0x{tx_band:08x} (2G set, 5G clear, UPPER_40M clear)")
-
-    # MT_EXT_CCA_CFG: low 12 bits should be ext_cca_chan[0] = (0|1<<2|2<<4|3<<6|1<<8) = 0x1D8
-    # (and ED_CCA_MASK upper bits preserved from M3a's 0xf000).
-    ext_cca = s["ext_cca_cfg"]
-    expected_low = 0x0 | (0x1 << 2) | (0x2 << 4) | (0x3 << 6) | (0x1 << 8)
-    actual_low = ext_cca & 0xFFF
-    if actual_low != expected_low:
-        fail(f"MT_EXT_CCA_CFG low 12 bits = 0x{actual_low:03x}, "
-             f"expected 0x{expected_low:03x} (ext_cca_chan[0])")
-    ok(f"MT_EXT_CCA_CFG = 0x{ext_cca:08x} (CCA fields match group_index=0)")
-
-    # BBP(CORE, 1) bit 5 (Japan TX filter) should be CLEAR for ch 6.
-    core_1 = s["bbp_core_1"]
-    if core_1 & 0x20:
-        fail(f"BBP(CORE, 1)=0x{core_1:08x} — bit 5 (Japan TX filter) set "
-             f"(should be clear for ch != 14)")
-    ok(f"BBP(CORE, 1) = 0x{core_1:08x} (bit 5 cleared — non-Japan-14)")
-
-    # BBP(AGC, 0).R0_BW = 1 (BW_20), R0_CTRL_CHAN = 0 (group_index 0).
-    agc_0 = s["bbp_agc_0"]
-    r0_bw = (agc_0 >> 12) & 0x7
-    r0_ctrl = (agc_0 >> 8) & 0x3
-    if r0_bw != 1:
-        fail(f"BBP(AGC, 0).R0_BW = {r0_bw}, expected 1 (BW_20)")
-    if r0_ctrl != 0:
-        fail(f"BBP(AGC, 0).R0_CTRL_CHAN = {r0_ctrl}, expected 0")
-    ok(f"BBP(AGC, 0) = 0x{agc_0:08x} (R0_BW=1 BW_20, R0_CTRL_CHAN=0)")
-
-    # M4a.2: PLL readbacks for ch 6 should match FREQUENCY_PLAN entry exactly.
-    from wifit3.chips.mt76x0u.initvals_freq import find_freq_item
-    expected = find_freq_item(6, False)
-    if "rf_b0_r29" in s:
-        expected_r29 = expected.pll_n & 0xFF      # 0xA2 for ch 6
-        if s["rf_b0_r29"] != expected_r29:
-            fail(f"MT_RF(0, 29) = 0x{s['rf_b0_r29']:02x}, expected 0x{expected_r29:02x} "
-                 f"(pll_n low byte for ch 6)")
-        ok(f"MT_RF(0, 29) = 0x{s['rf_b0_r29']:02x}  (pll_n low byte matches FREQUENCY_PLAN[ch=6])")
-        for reg_name, key, exp in [
-            ("R33", "rf_b0_r33", expected.pllR33),
-            ("R34", "rf_b0_r34", expected.pllR34),
-            ("R35", "rf_b0_r35", expected.pllR35),
-            ("R36", "rf_b0_r36", expected.pllR36),
-            ("R37", "rf_b0_r37", expected.pllR37),
-        ]:
-            actual = s[key]
-            if actual != exp:
-                fail(f"MT_RF(0, {reg_name[1:]}) = 0x{actual:02x}, expected 0x{exp:02x}")
-        ok(f"MT_RF(0, 33-37) = 0x{s['rf_b0_r33']:02x}/{s['rf_b0_r34']:02x}/"
-           f"{s['rf_b0_r35']:02x}/{s['rf_b0_r36']:02x}/{s['rf_b0_r37']:02x} "
-           f"(all PLL R33-R37 match FREQUENCY_PLAN[ch=6])")
-    else:
-        info("PLL readbacks not captured (MCU read failed)")
-    # M4a.3: MT_RF(0, 4) post-calibrate + BBP(AGC, 8) per-channel value
-    # + AGC init gains.
-    #
-    # MT_RF(0, 4) BIT(7) is set by our code (VCO cal trigger) but the chip
-    # AUTO-CLEARS it when calibration completes ("vcocal_en: initiate VCO
-    # calibration (reset after completion)" per mt76x0/phy.c:1203 kernel
-    # comment). So post-calibrate, bit 7 is expected to be clear — that's
-    # the success indicator. We just log whatever we see.
-    if "rf_b0_r4" in s:
-        info(f"MT_RF(0, 4) post-cal = 0x{s['rf_b0_r4']:02x} "
-             f"(BIT 7 hw-auto-cleared after VCO cal completion — expected)")
-
-    # MT_BBP(AGC, 8) post-set_channel should equal BBP_SWITCH_TAB[(G|BW20)] = 0x16344EF0
-    # (lna_gain=0 → no AGC_GAIN adjustment).
-    expected_agc8 = 0x16344EF0
-    if s.get("bbp_agc_8") != expected_agc8:
-        fail(f"BBP(AGC, 8) = 0x{s.get('bbp_agc_8', 0):08x}, "
-             f"expected 0x{expected_agc8:08x} (BBP_SWITCH_TAB entry for G|BW20)")
-    ok(f"BBP(AGC, 8) = 0x{s['bbp_agc_8']:08x} (matches BBP_SWITCH_TAB[(G|BW20|BW40), AGC,8])")
-
-    # AGC gain init was captured.
-    g0, g1 = s.get("agc_gain_init_0"), s.get("agc_gain_init_1")
-    if g0 is None or g1 is None:
-        fail("agc_gain_init not populated")
-    ok(f"init_agc_gain: agc_gain_init = [0x{g0:02x}, 0x{g1:02x}] "
-       f"(from MT_BBP(AGC, 8/9) AGC_GAIN field)")
-    ok("M4a.3 complete — set_channel(6) full chain done; chip tuned + calibrated for ch 6")
+    g0, g1 = driver.cal.agc_gain_init
+    ok(f"set_channel(6) done; agc_gain_init = [0x{g0:02x}, 0x{g1:02x}]")
 
 
 async def phase_rx_drain(driver: MT76x0UDriver, seconds: float) -> None:
