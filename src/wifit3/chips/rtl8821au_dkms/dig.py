@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import NamedTuple
 
 from .mac import REG_RCR, REG_RXDMA_STATUS
@@ -333,6 +333,8 @@ HAL_RF_TX_PWR_TRACK = 1 << 0
 HAL_RF_IQK = 1 << 1
 HAL_RF_LCK = 1 << 2
 RF_T_METER_NEW = 0x42              # phydm_reg.h:46
+DELTA_SWINGIDX_SIZE = 30           # halrf_powertracking_ce.h:41
+BAND_NUM = 4                       # halrf_powertracking_ce.h:43
 
 
 @dataclass
@@ -343,8 +345,24 @@ class _hal_rf_:
 
 @dataclass
 class dm_rf_calibration_struct:
-    """The dm_rf_calibration_struct (dm->rf_calibrate_info) field the watchdog uses, halrf_powertracking_ce.h:92."""
+    """The dm_rf_calibration_struct (dm->rf_calibrate_info) fields the 8821A uses, halrf_powertracking_ce.h:92."""
     tm_trigger: int = 0
+    delta_swing_table_idx_2g_cck_a_p: list[int] = field(default_factory=lambda: [0] * DELTA_SWINGIDX_SIZE)
+    delta_swing_table_idx_2g_cck_a_n: list[int] = field(default_factory=lambda: [0] * DELTA_SWINGIDX_SIZE)
+    delta_swing_table_idx_2g_cck_b_p: list[int] = field(default_factory=lambda: [0] * DELTA_SWINGIDX_SIZE)
+    delta_swing_table_idx_2g_cck_b_n: list[int] = field(default_factory=lambda: [0] * DELTA_SWINGIDX_SIZE)
+    delta_swing_table_idx_2ga_p: list[int] = field(default_factory=lambda: [0] * DELTA_SWINGIDX_SIZE)
+    delta_swing_table_idx_2ga_n: list[int] = field(default_factory=lambda: [0] * DELTA_SWINGIDX_SIZE)
+    delta_swing_table_idx_2gb_p: list[int] = field(default_factory=lambda: [0] * DELTA_SWINGIDX_SIZE)
+    delta_swing_table_idx_2gb_n: list[int] = field(default_factory=lambda: [0] * DELTA_SWINGIDX_SIZE)
+    delta_swing_table_idx_5ga_p: list[list[int]] = field(
+        default_factory=lambda: [[0] * DELTA_SWINGIDX_SIZE for _ in range(BAND_NUM)])
+    delta_swing_table_idx_5ga_n: list[list[int]] = field(
+        default_factory=lambda: [[0] * DELTA_SWINGIDX_SIZE for _ in range(BAND_NUM)])
+    delta_swing_table_idx_5gb_p: list[list[int]] = field(
+        default_factory=lambda: [[0] * DELTA_SWINGIDX_SIZE for _ in range(BAND_NUM)])
+    delta_swing_table_idx_5gb_n: list[list[int]] = field(
+        default_factory=lambda: [[0] * DELTA_SWINGIDX_SIZE for _ in range(BAND_NUM)])
 
 
 def halrf_supportability_init(rf: _hal_rf_) -> None:

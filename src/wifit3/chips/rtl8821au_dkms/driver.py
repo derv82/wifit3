@@ -190,6 +190,7 @@ class Rtl8821auDkmsDriver(Driver):
             bb.phy_bb_config(t, crystal_cap=self._crystal_cap,
                              params=self._jaguar_params)        # M3: BB PHY_REG + AGC + xtal
             rf.phy_rf_config(t, self._jaguar_params)  # M3: RadioA
+            rf.odm_config_rf_with_tx_pwr_track_header_file(self.rf_calibrate_info)   # rtl8812a_rf6052.c:120-127
             chan.set_chnl_bw(t, _DEFAULT_CHANNEL, self._bb_swing_2g,
                              self._ext_lna_2g, self.is_mp_chip,
                              self.drv_ant_band_switch, self.dm_ra_table)   # M4: 2.4 GHz tune

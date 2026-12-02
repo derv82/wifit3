@@ -102,3 +102,23 @@ def test_training_word_wraps_like_u32():
     t = FakeT()
     txpower.set_tx_power_5g(t, 36, PathTxPwr((), (23,) * 14, (), (0, 0, 0), (0, 0, 0)), True)
     assert t.regs[0x0C54] == 0x00FF050D
+
+
+def test_tracking_tables_match_c():
+    from wifit3.chips.rtl8821au_dkms import dig, rf
+
+    cali_info = dig.dm_rf_calibration_struct()
+    rf.odm_config_rf_with_tx_pwr_track_header_file(cali_info)
+    # halhwimg8821a_rf.c:1130-1157 (TxPowerTrack_USB.TXT)
+    assert cali_info.delta_swing_table_idx_2ga_p[:6] == [0, 0, 1, 1, 2, 2]
+    assert cali_info.delta_swing_table_idx_2ga_p[-6:] == [12] * 6
+    assert cali_info.delta_swing_table_idx_2ga_n[:6] == [0, 1, 1, 2, 2, 2]
+    assert cali_info.delta_swing_table_idx_2ga_n[-1] == 10
+    assert cali_info.delta_swing_table_idx_2g_cck_a_p == cali_info.delta_swing_table_idx_2ga_p
+    assert cali_info.delta_swing_table_idx_2g_cck_b_n == cali_info.delta_swing_table_idx_2ga_n
+    row = [0, 0, 1, 2, 3, 3, 4, 5, 6, 6, 7, 8, 9, 9, 10, 11, 12, 12, 13, 14, 15, 15] + [16] * 8
+    for band in range(3):
+        assert cali_info.delta_swing_table_idx_5ga_p[band] == row
+        assert cali_info.delta_swing_table_idx_5gb_n[band] == row
+    # odm_move_memory copies DELTA_SWINGIDX_SIZE * 3: the 4th of BAND_NUM rows stays zero.
+    assert cali_info.delta_swing_table_idx_5ga_p[3] == [0] * dig.DELTA_SWINGIDX_SIZE
