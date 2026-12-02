@@ -11,6 +11,8 @@ then writes. The 8821 skips the rCCAonSec toggle that the 8812 C-cut does.
 """
 from __future__ import annotations
 
+import time
+
 from .phy_cond import JaguarParams, apply_table
 from .rf_radioa_tbl import RF_RADIOA
 
@@ -22,7 +24,6 @@ _RF3WIRE = {RF_PATH_A: 0x0C90, RF_PATH_B: 0x0E90}
 _PI_MODE_REG = {RF_PATH_A: 0x0C00, RF_PATH_B: 0x0E00}
 _SI_READBACK = {RF_PATH_A: 0x0D08, RF_PATH_B: 0x0D48}
 _PI_READBACK = {RF_PATH_A: 0x0D04, RF_PATH_B: 0x0D44}
-_RF_DELAY_ADDRS = {0xFE, 0xFFE, 0xFD, 0xFC, 0xFB, 0xFA, 0xF9}
 
 
 def _shift(mask: int) -> int:
@@ -58,12 +59,21 @@ def set_rf_reg(t, path: int, addr: int, mask: int, val: int) -> None:
     t.write32(_RF3WIRE[path], (((addr & 0xFF) << 20) | (val & 0xFFFFF)) & 0x0FFFFFFF)
 
 
-def _radioa_write(t, addr, data):
-    if addr in _RF_DELAY_ADDRS:
-        return                                              # delay pseudo-addr — no write
-    set_rf_reg(t, RF_PATH_A, addr, RFREG_WRITE_MASK, data)
+def odm_config_rf_reg_8821a(t, addr, data, delay=time.sleep):
+    """RadioA row: 0xF9-0xFE / 0xFFE are delay rows. Sub-ms delays (us) are not slept."""
+    if addr == 0xFE or addr == 0xFFE:
+        delay(0.050)
+    elif addr == 0xFD:
+        delay(0.005)
+    elif addr == 0xFC:
+        delay(0.001)
+    elif addr in (0xFB, 0xFA, 0xF9):
+        pass
+    else:
+        set_rf_reg(t, RF_PATH_A, addr, RFREG_WRITE_MASK, data)
 
 
-def phy_rf_config(t, params: JaguarParams | None = None) -> None:
-    """M3 part 2: RadioA table (path-A SIPI writes)."""
-    apply_table(RF_RADIOA, lambda a, d: _radioa_write(t, a, d), params or JaguarParams())
+def phy_rf_config(t, params: JaguarParams | None = None, delay=time.sleep) -> None:
+    """odm_read_and_config_mp_8821a_radioa: walk the RadioA table on path A."""
+    apply_table(RF_RADIOA, lambda a, d: odm_config_rf_reg_8821a(t, a, d, delay),
+                params or JaguarParams())
