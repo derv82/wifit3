@@ -103,8 +103,11 @@ def test_bt_coexist_policy_rereads_multi_func_ctrl_for_8821():
     assert efuse._parse_bt_coexist(_EfuseWire(multi_func_ctrl=efuse.C.BIT_BT_FUNC_EN), bytes(m),
                                    autoload_fail=False) == (True, 1)
     assert efuse._parse_bt_coexist(_EfuseWire(multi_func_ctrl=0), bytes(m), autoload_fail=False) == (False, 1)
+
+
+def test_autoload_fail_bt_ant_num():
     t = _EfuseWire(multi_func_ctrl=efuse.C.BIT_BT_FUNC_EN)
-    assert efuse._parse_bt_coexist(t, bytes(m), autoload_fail=True) == (False, 1)
+    assert efuse._parse_bt_coexist(t, _map(), autoload_fail=True) == (False, efuse.C.Ant_x2)
     assert t.ops == []
 
 
@@ -226,6 +229,7 @@ def test_chip_version_decode():
 def test_read_chip_params_hidden_reads_after_access_off(monkeypatch):
     monkeypatch.setattr(efuse, "_read_logical_map", lambda t: _map())
     t = _EfuseWire()
+    t.regs[efuse.C.REG_9346CR] = efuse.C.EEPROM_EN
 
     efuse.read_chip_params(t)
 
@@ -234,6 +238,51 @@ def test_read_chip_params_hidden_reads_after_access_off(monkeypatch):
     assert after[0] == ("R", efuse.C.REG_MULTI_FUNC_CTRL, 0x80001804)
     assert _efuse_addrs_read(after) == [1019, 1021]
     assert _efuse_addrs_read(t.ops[:off]) == []
+
+
+def test_eeprom_en_clear_skips_physical_read(monkeypatch):
+    def fail(t):
+        raise AssertionError("physical efuse read")
+
+    monkeypatch.setattr(efuse, "_read_logical_map", fail)
+    for ee, map_byte in ((0x00, 0xFF), (efuse.C.BOOT_FROM_EEPROM, 0x00),
+                         (efuse.C.BOOT_FROM_EEPROM | efuse.C.EEPROM_EN, 0x00)):
+        t = _EfuseWire()
+        t.regs[efuse.C.REG_9346CR] = ee
+
+        params = efuse.read_chip_params(t)
+
+        assert ("W", efuse.C.REG_EFUSE_ACCESS, efuse.C.EFUSE_ACCESS_ON) not in t.ops
+        assert params.autoload_fail is True
+        assert params.channel_plan == map_byte
+
+
+def test_efuse_power_on_sets_loader_bits(monkeypatch):
+    monkeypatch.setattr(efuse, "_read_logical_map", lambda t: _map())
+    t = _EfuseWire()
+    t.regs[efuse.C.REG_9346CR] = efuse.C.EEPROM_EN
+    t.regs[efuse.C.REG_SYS_FUNC_EN] = 0x0001
+    t.regs[efuse.C.REG_SYS_CLKR] = efuse.C.ANA8M
+
+    efuse.read_chip_params(t)
+
+    on = t.ops.index(("W", efuse.C.REG_EFUSE_ACCESS, efuse.C.EFUSE_ACCESS_ON))
+    assert t.ops[on + 1:on + 6] == [
+        ("R", efuse.C.REG_SYS_ISO_CTRL, 0),
+        ("R", efuse.C.REG_SYS_FUNC_EN, 0x0001),
+        ("W16", efuse.C.REG_SYS_FUNC_EN, 0x0001 | efuse.C.FEN_ELDR),
+        ("R", efuse.C.REG_SYS_CLKR, efuse.C.ANA8M),
+        ("W16", efuse.C.REG_SYS_CLKR, efuse.C.ANA8M | efuse.C.LOADER_CLK_EN),
+    ]
+
+    t = _EfuseWire()
+    t.regs[efuse.C.REG_9346CR] = efuse.C.EEPROM_EN
+    t.regs[efuse.C.REG_SYS_FUNC_EN] = efuse.C.FEN_ELDR
+    t.regs[efuse.C.REG_SYS_CLKR] = efuse.C.ANA8M | efuse.C.LOADER_CLK_EN
+
+    efuse.read_chip_params(t)
+
+    assert not [op for op in t.ops if op[0] == "W16"]
 
 
 

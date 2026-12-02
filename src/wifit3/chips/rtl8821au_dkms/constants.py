@@ -163,6 +163,14 @@ EEPROM_DEFAULT_SUBCUSTOMER_ID = 0xCD
 EEPROM_DEFAULT_BOARD_OPTION = 0x00
 
 BIT_BT_FUNC_EN = BIT(18)
+Ant_x2 = 0                      # hal_pg.h:964
+
+# hal_com_reg.h:1181, 1216-1224
+FEN_ELDR = BIT(12)              # REG_SYS_FUNC_EN
+ANA8M = BIT(1)                  # REG_SYS_CLKR
+LOADER_CLK_EN = BIT(5)          # REG_SYS_CLKR
+BOOT_FROM_EEPROM = BIT(4)       # REG_9346CR
+EEPROM_EN = BIT(5)              # REG_9346CR
 
 # REG_SYS_CFG fields [SRC] hal_com_reg.h:1297-1312
 EXT_VENDOR_ID = BIT(18) | BIT(19)

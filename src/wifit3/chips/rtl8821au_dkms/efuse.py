@@ -422,7 +422,7 @@ def _ext_amplifier_flags(m: bytes, autoload_fail: bool) -> tuple[int, int, int, 
 def _parse_bt_coexist(t, m: bytes, autoload_fail: bool) -> tuple[bool, int]:
     """Hal_EfuseParseBTCoexistInfo8812A, 8821 arm (rtl8812a_hal_init.c:831-846)."""
     if autoload_fail:
-        return False, 1
+        return False, C.Ant_x2
     tmp_u32 = t.read32(C.REG_MULTI_FUNC_CTRL)
     return bool(tmp_u32 & C.BIT_BT_FUNC_EN), m[C.EEPROM_RF_BT_SETTING_8821] & 0x1
 
@@ -500,18 +500,34 @@ def read_chip_version(t) -> HAL_VERSION:
 
 
 def read_chip_params(t) -> ChipParams:
-    """read_chip_version_8812a, Efuse_ReadAllMap, then the parsers in
-    InitAdapterVariablesByPROM_8812AU order (usb_halinit.c:2241-2288)."""
+    """read_chip_version_8812a, Hal_ReadPROMContent_8812A (usb_halinit.c:2290-2305): hal_InitPGData_8812A,
+    then the parsers in InitAdapterVariablesByPROM_8812AU order (usb_halinit.c:2241-2288)."""
     version_id = read_chip_version(t)
-    ee = t.read8(C.REG_9346CR)
-    autoload_fail = not (ee & (1 << 5))            # bit5 = EEPROM present
+    eeValue = t.read8(C.REG_9346CR)
+    EepromOrEfuse = bool(eeValue & C.BOOT_FROM_EEPROM)
+    autoload_fail = not (eeValue & C.EEPROM_EN)
 
-    t.write8(C.REG_EFUSE_ACCESS, C.EFUSE_ACCESS_ON)
-    t.read16(0x0000)                               # EFUSE power-switch status reads
-    t.read16(0x0002)
-    t.read16(0x0008)
-    m = _read_logical_map(t)
-    t.write8(C.REG_EFUSE_ACCESS, C.EFUSE_ACCESS_OFF)
+    # hal_InitPGData_8812A (usb_halinit.c:1997-2053), non-8812AU arms
+    if EepromOrEfuse:
+        # TODO: verify, untested here, needs an EEPROM-boot board
+        m = bytes(C.EFUSE_MAP_LEN_JAGUAR)          # efuse_eeprom_data left as rtw_zvmalloc zeros (hal_intf.c:143)
+    elif autoload_fail:
+        # TODO: verify, untested here, needs a card with 9346CR EEPROM_EN clear
+        m = b"\xFF" * C.EFUSE_MAP_LEN_JAGUAR       # EFUSE_ShadowMapUpdate (rtw_efuse.c:3221-3222)
+    else:
+        # Efuse_ReadAllMap; Hal_EfusePowerSwitch8812A (rtl8812a_hal_init.c:1533-1555)
+        t.write8(C.REG_EFUSE_ACCESS, C.EFUSE_ACCESS_ON)
+        t.read16(C.REG_SYS_ISO_CTRL)               # PWC_EV12V: the C's write is commented out
+        tmpV16 = t.read16(C.REG_SYS_FUNC_EN)
+        if not (tmpV16 & C.FEN_ELDR):
+            tmpV16 |= C.FEN_ELDR
+            t.write16(C.REG_SYS_FUNC_EN, tmpV16)
+        tmpV16 = t.read16(C.REG_SYS_CLKR)
+        if not (tmpV16 & C.LOADER_CLK_EN) or not (tmpV16 & C.ANA8M):
+            tmpV16 |= C.LOADER_CLK_EN | C.ANA8M
+            t.write16(C.REG_SYS_CLKR, tmpV16)
+        m = _read_logical_map(t)
+        t.write8(C.REG_EFUSE_ACCESS, C.EFUSE_ACCESS_OFF)
 
     eeprom_id_valid = _eeprom_id_valid(m)           # Hal_EfuseParseIDCode8812A
     autoload_fail = not eeprom_id_valid
