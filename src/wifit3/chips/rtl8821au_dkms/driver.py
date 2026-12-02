@@ -97,12 +97,16 @@ class Rtl8821auDkmsDriver(Driver):
 
     async def connect(self, progress_cb: Optional[ProgressCallback] = None) -> bool:
         loop = asyncio.get_running_loop()
-        # All bring-up is blocking synchronous USB I/O; keep it off the event loop.
-
         # Hold the WLAN interface for the session: unclaimed, WinUSB claims and releases it around
         # every EP0 transfer, and that churn intermittently fails with "Entity not found".
         wlan_interface = self.transport.wlan_interface().bInterfaceNumber
         await loop.run_in_executor(None, usb.util.claim_interface, self.transport.dev, wlan_interface)
+        return await self._bringup(progress_cb)
+
+    async def _bringup(self, progress_cb: Optional[ProgressCallback] = None) -> bool:
+        """Everything connect() does that appears on the wire; verify_pcap drives this directly."""
+        loop = asyncio.get_running_loop()
+        # All bring-up is blocking synchronous USB I/O; keep it off the event loop.
 
         # EFUSE read (probe phase, before power-on, like the vendor): crystal_cap (AFE
         # trim) + the per-rate TX-power base/diffs + the MAC address.
