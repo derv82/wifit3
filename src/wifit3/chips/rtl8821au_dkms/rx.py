@@ -12,8 +12,7 @@ wifit3 driver delivers FCS-stripped frames so the parser can trust frame_end==MP
 
 The RX-status-desc layout is identical to the 8814au sibling; the PHY-status RSSI
 formulas are 8821a-specific (see decode_rssi). The 8821a monitor RCR clears
-RCR_ACRC32|RCR_AICV, so the HW drops CRC/ICV-error frames before the FIFO — the
-in-walk crc/icv skip below is then just defensive.
+RCR_ACRC32|RCR_AICV, so the HW drops CRC/ICV-error frames before the FIFO.
 """
 from __future__ import annotations
 
@@ -80,23 +79,21 @@ def _rnd8(x: int) -> int:
 
 
 def iter_frames(buf: bytes, is_mp_chip: bool) -> Iterator[Tuple[bytes, int]]:
-    """[SRC] recvbuf2recvframe — walk the aggregated bulk-IN buffer.
-
-    Yields (frame, rssi_dbm) for each good NORMAL_RX MPDU, FCS stripped. C2H reports
-    and crc/icv-error frames are skipped but still advance the walk; only a malformed
-    length ends it.
-    """
+    """recvbuf2recvframe (usb_ops_linux.c (hal):104): yields (frame, rssi_dbm) per NORMAL_RX MPDU, FCS stripped.
+    A crc/icv error or a malformed length ends the walk."""
     transfer_len = len(buf)
     off = 0
     while transfer_len >= RXDESC_SIZE:
         dw0, _, dw2, dw3 = struct.unpack_from("<IIII", buf, off)
+        if dw0 & 0xC000:                            # crc_err | icv_err
+            break
         pkt_len = dw0 & 0x3FFF
         drvinfo_sz = ((dw0 >> 16) & 0xF) * 8
         shift_sz = (dw0 >> 24) & 0x3
         pkt_offset = RXDESC_SIZE + drvinfo_sz + shift_sz + pkt_len
         if pkt_len <= 0 or pkt_offset > transfer_len:
             break
-        if not (dw0 & 0xC000 or dw2 & 0x10000000) and pkt_len > FCS_LEN:
+        if not dw2 & 0x10000000 and pkt_len > FCS_LEN:
             phy_start = off + RXDESC_SIZE
             start = phy_start + drvinfo_sz + shift_sz
             if dw0 & (1 << 26) and drvinfo_sz >= 6:

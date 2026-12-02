@@ -41,13 +41,16 @@ def test_iter_frames_single_strips_fcs():
     assert out == [(mpdu, rx._RSSI_UNKNOWN)]
 
 
-def test_iter_frames_skip_crc_then_continue():
+def test_crc_error_ends_aggregate():
+    first = bytes(range(20))
     good = bytes(range(40))
     bad = bytes(range(20))
-    bad_pkt = _desc(len(bad) + rx.FCS_LEN, crc=1) + bad + b"\0" * rx.FCS_LEN
+    first_pkt = _pkt(first + b"\0" * rx.FCS_LEN)
     good_pkt = _pkt(good + b"\0" * rx.FCS_LEN)
-    frames = [f for f, _ in rx.iter_frames(bad_pkt + good_pkt, True)]
-    assert frames == [good]
+    for crc, icv in ((1, 0), (0, 1)):
+        bad_pkt = _desc(len(bad) + rx.FCS_LEN, crc=crc, icv=icv) + bad + b"\0" * rx.FCS_LEN
+        frames = [f for f, _ in rx.iter_frames(first_pkt + bad_pkt + good_pkt, True)]
+        assert frames == [first]
 
 
 def test_iter_frames_skips_firmware_report():
