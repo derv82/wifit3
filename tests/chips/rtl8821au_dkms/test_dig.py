@@ -2,7 +2,7 @@ import logging
 
 import pytest
 
-from wifit3.chips.rtl8821au_dkms import dig
+from wifit3.chips.rtl8821au_dkms import chan, dig
 
 
 class _FakeRegs:
@@ -114,7 +114,8 @@ def test_tick_order_shell(caplog):
     with caplog.at_level(logging.INFO, logger=dig.__name__):
         tick = dig.rtw_dynamic_chk_wk_hdl(regs, dig.phydm_fa_struct(), dig.phydm_dig_struct(cur_ig_value=0x20),
                                           dig.phydm_cckpd_struct(cck_pd_lv=dig.CCK_PD_LV_1),
-                                          dig.phydm_adaptivity_struct())
+                                          dig.phydm_adaptivity_struct(),
+                                          dig.ra_table(rrsr_val_init=0x15F, dynamic_rrsr_en=True))
 
     fa_reset = [(op, reg) for reg in (0x09A4, 0x09A4, 0x0A2C, 0x0A2C, 0x0B58, 0x0B58) for op in ("R", "W")]
     assert regs.ops == [
@@ -128,11 +129,50 @@ def test_tick_order_shell(caplog):
         ("R", 0x0C50), ("W", 0x0C50),                   # DIG: 4500 FA steps IGI +1
         ("W", 0x0A0A),                                  # CCK-PD: cck_fa 0 drops to LV_0
         *[("R", 0x08A4), ("W", 0x08A4)] * 2,           # adaptivity: L2H, H2L from the new IGI
+        ("R", 0x0440), ("W", 0x0440),                   # phydm_rrsr_mask: rrsr_val_curr 0 != rrsr_val_init
     ]
     assert tick.igi == 0x21
     assert regs.values[0x08A4] == 0x1D25
     assert "REG_TXDMA_STATUS:0x00000001" in caplog.text
     assert "REG_RXDMA_STATUS:0x00000002" in caplog.text
+
+
+class _ByteRegs(_TickRegs):
+    """Byte accesses land in their dword."""
+
+    def read8(self, addr: int) -> int:
+        self.ops.append(("R", addr))
+        return (self.values.get(addr & ~3, 0) >> (8 * (addr & 3))) & 0xFF
+
+    def write8(self, addr: int, value: int) -> None:
+        self.ops.append(("W", addr))
+        shift = 8 * (addr & 3)
+        self.values[addr & ~3] = (self.values.get(addr & ~3, 0) & ~(0xFF << shift)) | ((value & 0xFF) << shift)
+
+
+def test_rrsr_rewritten_after_band_switch():
+    regs = _ByteRegs({0x0440: 0xABC1015F})
+    ra_tab = dig.ra_table()
+    dig.phydm_ra_info_init(regs, ra_tab)
+    regs.ops.clear()
+
+    dig.phydm_rrsr_mask(regs, ra_tab)               # dynamic_rrsr_en off
+    assert regs.ops == []
+
+    ra_tab.dynamic_rrsr_en = True
+    dig.phydm_rrsr_mask(regs, ra_tab)               # rrsr_val_curr 0 != rrsr_val_init
+    dig.phydm_rrsr_mask(regs, ra_tab)               # unchanged: no I/O
+    assert regs.ops == [("R", 0x0440), ("W", 0x0440)]
+    assert regs.values[0x0440] == 0xABC1015F
+
+    chan._update_tx_basic_rate(regs, 0x0150, ra_tab)   # 5 GHz band switch; RRSR+2 low nibble cleared
+    assert (ra_tab.rrsr_val_init, regs.values[0x0440]) == (0xABC10150, 0xABC00150)
+    regs.ops.clear()
+
+    dig.phydm_rrsr_mask(regs, ra_tab)               # next tick writes rrsr_val_init[19:0] back
+    dig.phydm_rrsr_mask(regs, ra_tab)
+    assert regs.ops == [("R", 0x0440), ("W", 0x0440)]
+    assert regs.values[0x0440] == 0xABC10150
 
 
 @pytest.mark.parametrize(("cur_ig_value", "fa_cnt", "new_igi"), [

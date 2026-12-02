@@ -160,10 +160,32 @@ def _lna_setting(t, *, enable: bool) -> None:
     set_rf_reg(t, RF_PATH_A, 0xEF, 0x80000, 0x0)                 # close gain page
 
 
-def phydm_ra_info_init(t) -> int:
-    """phydm_rainfo.c:2033-2066; returns rrsr_val_init. The other fields and the ARFR/RA-mask
-    inits do no I/O on the 8821A."""
-    return t.read32(0x0440)
+R_0x440 = 0x0440                   # phydm_regtable.h:523
+
+
+@dataclass
+class ra_table:
+    """The ra_table (dm->dm_ra_table) fields phydm_rrsr_mask uses, phydm_rainfo.h:202-204."""
+    rrsr_val_init: int = 0
+    rrsr_val_curr: int = 0
+    dynamic_rrsr_en: bool = False
+
+
+def phydm_ra_info_init(t, ra_tab: ra_table) -> None:
+    """phydm_rainfo.c:2033-2066; the other fields and the ARFR/RA-mask inits do no I/O on the 8821A."""
+    ra_tab.rrsr_val_init = t.read32(R_0x440)
+    ra_tab.dynamic_rrsr_en = False
+
+
+def phydm_rrsr_mask(t, ra_tab: ra_table) -> None:
+    """phydm_rainfo.c:1934-1950, phydm_masked_rrsr_set_register (:1922-1931) inline; monitor mode is never
+    linked (phydm.c:450), so the linked arm (:1952-1994) is unported."""
+    if not ra_tab.dynamic_rrsr_en:
+        return
+    if ra_tab.rrsr_val_curr == ra_tab.rrsr_val_init:
+        return
+    ra_tab.rrsr_val_curr = ra_tab.rrsr_val_init
+    set_bb(t, R_0x440, 0xFFFFF, ra_tab.rrsr_val_init)
 
 
 def phydm_psd_init(t) -> None:
@@ -307,7 +329,7 @@ def phydm_adaptivity(t, adaptivity: phydm_adaptivity_struct, dig_t: phydm_dig_st
 
 
 def init_hal_dm(t, adaptivity: phydm_adaptivity_struct, dig_t: phydm_dig_struct,
-                cckpd_t: phydm_cckpd_struct, search_edcca: bool = True) -> None:
+                cckpd_t: phydm_cckpd_struct, ra_tab: ra_table, search_edcca: bool = True) -> None:
     """rtl8812_InitHalDm. ``search_edcca=False`` skips the live EDCCA search (verify_pcap)."""
     _init_gpio(t)
     _common_info_self_init(t)
@@ -316,7 +338,7 @@ def init_hal_dm(t, adaptivity: phydm_adaptivity_struct, dig_t: phydm_dig_struct,
     _env_monitor_init(t)
     if search_edcca:
         _adaptivity_init(t, adaptivity)
-    phydm_ra_info_init(t)
+    phydm_ra_info_init(t, ra_tab)
     # phydm_rssi_monitor_init, phydm_cfo_tracking_init, phydm_rf_init (phydm.c:1815-1817): no I/O on the 8821A.
     phydm_psd_init(t)
 
@@ -576,15 +598,18 @@ def phydm_dig(t, dig_t: phydm_dig_struct, fa_cnt: int) -> int:
 
 
 def phydm_watchdog(t, fa_t: phydm_fa_struct, dig_t: phydm_dig_struct,
-                   cckpd_t: phydm_cckpd_struct, adaptivity: phydm_adaptivity_struct) -> DigTick:
+                   cckpd_t: phydm_cckpd_struct, adaptivity: phydm_adaptivity_struct,
+                   ra_tab: ra_table) -> DigTick:
     """phydm.c:2382-2477 (no link, not in LPS)."""
     phydm_hw_setting(t)
     phydm_false_alarm_counter_statistics(t, fa_t)
     igi = phydm_dig(t, dig_t, fa_t.cnt_all)
     phydm_cck_pd_th(t, fa_t, cckpd_t)
     phydm_adaptivity(t, adaptivity, dig_t)
-    # TODO: phydm_ra_info_watchdog, halrf_watchdog and phydm_env_mntr_watchdog (phydm.c:2431-2464)
-    # are unported.
+    # phydm_ra_info_watchdog (phydm_rainfo.c:1996-2007): unlinked and without ODM_BB_DYNAMIC_ARFR
+    # (phydm.c:1115-1128), only phydm_rrsr_mask does I/O.
+    phydm_rrsr_mask(t, ra_tab)
+    # TODO: halrf_watchdog and phydm_env_mntr_watchdog (phydm.c:2450-2461) are unported.
     return DigTick(igi, fa_t.cnt_all, fa_t.cnt_ofdm_fail, fa_t.cnt_cck_fail)
 
 
@@ -603,19 +628,21 @@ def rtl8812_sreset_linked_status_check(t) -> None:
 
 
 def rtl8812_HalDmWatchDog(t, fa_t: phydm_fa_struct, dig_t: phydm_dig_struct,
-                          cckpd_t: phydm_cckpd_struct, adaptivity: phydm_adaptivity_struct) -> DigTick:
+                          cckpd_t: phydm_cckpd_struct, adaptivity: phydm_adaptivity_struct,
+                          ra_tab: ra_table) -> DigTick:
     """rtl8812a_dm.c:230-285 -> rtw_phydm_watchdog (hal_dm.c:1859-1935)."""
     # HW_VAR_FWLPS_RF_ON (hal_com.c:13605-13625): bFwPSAwake only gates rtw_hal_check_rxfifo_full,
     # which does no I/O at check_hw_status=0 (os_intfs.c:348).
     t.read32(REG_RCR)
-    return phydm_watchdog(t, fa_t, dig_t, cckpd_t, adaptivity)
+    return phydm_watchdog(t, fa_t, dig_t, cckpd_t, adaptivity, ra_tab)
 
 
 def rtw_dynamic_chk_wk_hdl(t, fa_t: phydm_fa_struct, dig_t: phydm_dig_struct,
-                           cckpd_t: phydm_cckpd_struct, adaptivity: phydm_adaptivity_struct) -> DigTick:
+                           cckpd_t: phydm_cckpd_struct, adaptivity: phydm_adaptivity_struct,
+                           ra_tab: ra_table) -> DigTick:
     """rtw_cmd.c:2992-3040 with DBG_CONFIG_ERROR_DETECT (autoconf.h:301)."""
     rtl8812_sreset_xmit_status_check(t)
     rtl8812_sreset_linked_status_check(t)
     # TODO: dm_DynamicUsbTxAgg (hal_com.c:14899-14927): the 8821U arm writes REG_RXDMA_AGG_PG_TH only under
     # WIFI_ASOC_STATE (hal_com.c:14920), yet the captures write 0x280 every tick; unported until settled.
-    return rtl8812_HalDmWatchDog(t, fa_t, dig_t, cckpd_t, adaptivity)
+    return rtl8812_HalDmWatchDog(t, fa_t, dig_t, cckpd_t, adaptivity, ra_tab)

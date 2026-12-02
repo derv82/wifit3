@@ -14,6 +14,7 @@ The 2.4 GHz RFE pinmux (phy_SetRFEReg8821) branches on the runtime ``ext_lna_2g`
 """
 from __future__ import annotations
 
+from .dig import ra_table
 from .rf import RF_APK_Jaguar, RF_CHNLBW, RF_PATH_A, RF_PATH_B, RFREG_WRITE_MASK, set_bb, set_rf_reg
 
 BB_SWING_DEFAULT = (0x200, 0x200)   # 0 dB on (RF_PATH_A, RF_PATH_B)
@@ -55,7 +56,7 @@ def _set_rfe_2g(t, ext_lna_2g: bool) -> None:
 
 
 def _switch_band_2g(t, bb_swing: tuple[int, int], ext_lna_2g: bool, is_mp_chip: bool,
-                    drv_ant_band_switch: bool) -> None:
+                    drv_ant_band_switch: bool, ra_tab: ra_table) -> None:
     """[SRC] PHY_SwitchWirelessBand8812(BAND_ON_2_4G), 8821a path."""
     if drv_ant_band_switch:                  # rtl8812a_phycfg.c:1236-1241 (AntDivCfg is always 0)
         _ext_band_switch(t, band_5g=False)
@@ -67,13 +68,14 @@ def _switch_band_2g(t, bb_swing: tuple[int, int], ext_lna_2g: bool, is_mp_chip: 
         set_bb(t, 0x082C, 0x00000003, 0x0)   # rAGC_table_Jaguar[1:0]
     set_bb(t, 0x080C, 0x000000F0, 0x1)       # rTxPath
     set_bb(t, 0x0A04, 0x0F000000, 0x1)       # rCCK_RX
-    _update_tx_basic_rate(t, 0x015F)         # 2.4G 11BG basic rates
+    _update_tx_basic_rate(t, 0x015F, ra_tab)   # 2.4G 11BG basic rates
     t.write8(REG_CCK_CHECK, t.read8(REG_CCK_CHECK) & ~0x80)  # clear BIT7 (2.4 GHz)
     set_bb(t, 0x0C1C, 0xFFE00000, bb_swing[RF_PATH_A])   # phy_SetBBSwingByBand_8812A, rtl8812a_phycfg.c:1150-1151
     set_bb(t, 0x0E1C, 0xFFE00000, bb_swing[RF_PATH_B])
 
 
-def _switch_band_5g(t, bb_swing: tuple[int, int], is_mp_chip: bool, drv_ant_band_switch: bool) -> None:
+def _switch_band_5g(t, bb_swing: tuple[int, int], is_mp_chip: bool, drv_ant_band_switch: bool,
+                    ra_tab: ra_table) -> None:
     """[SRC] PHY_SwitchWirelessBand8812(BAND_ON_5G), 8821a path. The phy_SwBand band
     marker (REG_CCK_CHECK BIT7) is read by the caller; this sets it for 5 GHz."""
     if drv_ant_band_switch:                  # rtl8812a_phycfg.c:1293-1298 (AntDivCfg is always 0)
@@ -97,16 +99,17 @@ def _switch_band_5g(t, bb_swing: tuple[int, int], is_mp_chip: bool, drv_ant_band
         set_bb(t, 0x082C, 0x00000003, 0x1)   # rAGC_table_Jaguar[1:0]
     set_bb(t, 0x080C, 0x000000F0, 0x0)       # rTxPath
     set_bb(t, 0x0A04, 0x0F000000, 0xF)       # rCCK_RX
-    _update_tx_basic_rate(t, 0x0150)         # 5G 11A basic rates (OFDM only)
+    _update_tx_basic_rate(t, 0x0150, ra_tab)   # 5G 11A basic rates (OFDM only)
     set_bb(t, 0x0C1C, 0xFFE00000, bb_swing[RF_PATH_A])   # phy_SetBBSwingByBand_8812A, rtl8812a_phycfg.c:1150-1151
     set_bb(t, 0x0E1C, 0xFFE00000, bb_swing[RF_PATH_B])
 
 
-def _update_tx_basic_rate(t, brate_cfg: int) -> None:
-    # [SRC] update_tx_basic_rate -> HW_VAR_BASIC_RATE: RRSR rate bitmap (masked RMW) +
-    # clear the RRSR+2 low nibble.
-    temp = (t.read32(0x0440) & 0xFFFF0000) | brate_cfg
-    set_bb(t, 0x0440, 0x000FFFFF, temp)
+def _update_tx_basic_rate(t, brate_cfg: int, ra_tab: ra_table) -> None:
+    """HW_VAR_BASIC_RATE's register writes, hal_com.c:13238-13243."""
+    temp_RRSR = (t.read32(0x0440) & 0xFFFF0000) | brate_cfg
+    # rtw_phydm_set_rrsr(temp_RRSR, TRUE), hal_dm.c:1811-1823; rtw_rrsr_value is 0xFFFFFFFF (os_intfs.c:1018).
+    ra_tab.rrsr_val_init = temp_RRSR
+    set_bb(t, 0x0440, 0x000FFFFF, temp_RRSR)
     t.write8(0x0442, t.read8(0x0442) & 0xF0)
 
 
@@ -139,14 +142,14 @@ def _rf_mod_ag(t, ch: int) -> None:
 
 
 def _sw_chnl(t, ch: int, bb_swing_2g: tuple[int, int], bb_swing_5g: tuple[int, int], ext_lna_2g: bool, is_mp_chip: bool,
-             drv_ant_band_switch: bool) -> None:
+             drv_ant_band_switch: bool, ra_tab: ra_table) -> None:
     """[SRC] phy_SwChnl8812: phy_SwBand (conditional band switch) + fc_area + channel."""
     cur_5g = bool(t.read8(REG_CCK_CHECK) & 0x80)   # phy_SwBand8812 band marker
     want_5g = ch > 14
     if want_5g and not cur_5g:
-        _switch_band_5g(t, bb_swing_5g, is_mp_chip, drv_ant_band_switch)
+        _switch_band_5g(t, bb_swing_5g, is_mp_chip, drv_ant_band_switch, ra_tab)
     elif cur_5g and not want_5g:
-        _switch_band_2g(t, bb_swing_2g, ext_lna_2g, is_mp_chip, drv_ant_band_switch)
+        _switch_band_2g(t, bb_swing_2g, ext_lna_2g, is_mp_chip, drv_ant_band_switch, ra_tab)
     _fc_area(t, ch)
     _rf_mod_ag(t, ch)
     set_rf_reg(t, RF_PATH_A, RF_CHNLBW, 0xFF, ch)   # channel byte0
@@ -174,18 +177,18 @@ def _post_set_bw_20(t) -> None:
 
 
 def set_chnl_bw(t, ch: int, bb_swing_2g: tuple[int, int], ext_lna_2g: bool, is_mp_chip: bool,
-                drv_ant_band_switch: bool) -> None:
+                drv_ant_band_switch: bool, ra_tab: ra_table) -> None:
     """Connect-time tune (M4): unconditional 2.4 GHz band switch + channel + 20 MHz BW."""
-    _switch_band_2g(t, bb_swing_2g, ext_lna_2g, is_mp_chip, drv_ant_band_switch)
-    _sw_chnl(t, ch, bb_swing_2g, BB_SWING_DEFAULT, ext_lna_2g, is_mp_chip, drv_ant_band_switch)
+    _switch_band_2g(t, bb_swing_2g, ext_lna_2g, is_mp_chip, drv_ant_band_switch, ra_tab)
+    _sw_chnl(t, ch, bb_swing_2g, BB_SWING_DEFAULT, ext_lna_2g, is_mp_chip, drv_ant_band_switch, ra_tab)
     _post_set_bw_20(t)
 
 
 def set_channel_bw(t, ch: int, bSwChnl: bool, bSetChnlBW: bool, bb_swing_2g: tuple[int, int],
                    bb_swing_5g: tuple[int, int], ext_lna_2g: bool, is_mp_chip: bool,
-                   drv_ant_band_switch: bool) -> None:
+                   drv_ant_band_switch: bool, ra_tab: ra_table) -> None:
     """phy_SwChnlAndSetBwMode8812's tune, rtl8812a_phycfg.c:1791-1799."""
     if bSwChnl:
-        _sw_chnl(t, ch, bb_swing_2g, bb_swing_5g, ext_lna_2g, is_mp_chip, drv_ant_band_switch)
+        _sw_chnl(t, ch, bb_swing_2g, bb_swing_5g, ext_lna_2g, is_mp_chip, drv_ant_band_switch, ra_tab)
     if bSetChnlBW:
         _post_set_bw_20(t)

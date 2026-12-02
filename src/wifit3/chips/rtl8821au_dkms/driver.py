@@ -93,6 +93,7 @@ class Rtl8821auDkmsDriver(Driver):
         self.false_alm_cnt = dig.phydm_fa_struct()
         self.dm_dig_table = dig.phydm_dig_struct()
         self.dm_cckpd_table = dig.phydm_cckpd_struct()
+        self.dm_ra_table = dig.ra_table()
         self._rx_cb: Optional[Callable[[dict], None]] = None
         self._on_lost: Optional[Callable[[Exception], None]] = None
         self._reader: Optional[RxReaderThread] = None
@@ -189,11 +190,12 @@ class Rtl8821auDkmsDriver(Driver):
             rf.phy_rf_config(t, self._jaguar_params)  # M3: RadioA
             chan.set_chnl_bw(t, _DEFAULT_CHANNEL, self._bb_swing_2g,
                              self._ext_lna_2g, self.is_mp_chip,
-                             self.drv_ant_band_switch)      # M4: 2.4 GHz tune
+                             self.drv_ant_band_switch, self.dm_ra_table)   # M4: 2.4 GHz tune
             txpower.set_tx_power(t, _DEFAULT_CHANNEL, self._tx_power,
                                  self.is_mp_chip)     # M-TXPWR: per-rate txagc
             mac.hal_init_misc_pre(t)                  # M5 §1a: security + MISC11
-            dig.init_hal_dm(t, self.adaptivity, self.dm_dig_table, self.dm_cckpd_table, search_edcca=True)   # M5 §2: phydm DIG/AGC/EDCCA seed
+            dig.init_hal_dm(t, self.adaptivity, self.dm_dig_table, self.dm_cckpd_table, self.dm_ra_table,
+                            search_edcca=True)   # M5 §2: phydm DIG/AGC/EDCCA seed
             mac.hal_init_misc_post(t)                 # M5 §1b: turn-on tail
             # rtw_mi_set_mac_addr after hal_init, hal_intf.c:609
             monitor._write_mac_addr(t, bytes.fromhex(self.mac_address.replace(":", "")))
@@ -205,6 +207,7 @@ class Rtl8821auDkmsDriver(Driver):
 
         await loop.run_in_executor(None, _init, self.transport)
         await self.set_channel(_DEFAULT_CHANNEL)
+        self.dm_ra_table.dynamic_rrsr_en = True   # rtw_phydm_dyn_rrsr_en, hal_intf.c:642; rtw_en_dyn_rrsr=1 (os_intfs.c:1017)
 
         # M5 §5: start the bulk-IN RX reader BEFORE the monitor RCR opens the RX gate
         # (the vendor posts URBs before the gate, os_intfs.c:4026).
@@ -240,7 +243,7 @@ class Rtl8821auDkmsDriver(Driver):
                 async with self._io_lock:
                     tick = await loop.run_in_executor(None, dig.rtw_dynamic_chk_wk_hdl, self.transport,
                                                       self.false_alm_cnt, self.dm_dig_table,
-                                                      self.dm_cckpd_table, self.adaptivity)
+                                                      self.dm_cckpd_table, self.adaptivity, self.dm_ra_table)
                 logger.debug("RTL8821AU DIG: IGI=0x%02x fa=%d (ofdm=%d cck=%d)",
                              tick.igi, tick.fa_cnt, tick.ofdm_fa, tick.cck_fa)
         except asyncio.CancelledError:
@@ -289,7 +292,7 @@ class Rtl8821auDkmsDriver(Driver):
         def _tune(t):
             chan.set_channel_bw(t, channel, self.bSwChnl, self.bSetChnlBW, self._bb_swing_2g,
                                 self._bb_swing_5g, self._ext_lna_2g, self.is_mp_chip,
-                                self.drv_ant_band_switch)
+                                self.drv_ant_band_switch, self.dm_ra_table)
             self.bSwChnl = False
             self.bSetChnlBW = False
             if channel <= 14:
