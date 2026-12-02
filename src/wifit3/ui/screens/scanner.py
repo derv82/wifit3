@@ -251,6 +251,7 @@ class ScannerView(Screen):
                 self._on_pbc_window(ap)
         if self.app.screen is not self:
             return
+        self.query_one(FilterBar).set_channels(self._channel_filter)
         await array.start_hopping(
             channels=self._channel_filter, interval=0.25,
             include_dfs_channels=Config.enable_dfs_channels,
