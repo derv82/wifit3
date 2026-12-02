@@ -1,16 +1,4 @@
-"""RTL8821AU (DKMS) M1 bring-up: power-on -> LLT -> firmware download -> FW-ready.
-
-Ported 1:1 from the vendor `FirmwareDownload8812` path (`hal/rtl8812a/
-rtl8812a_hal_init.c`) and `_InitPowerOn_8812AU` (`hal/rtl8812a/usb/usb_halinit.c`),
-8821a branch. The 8821a streams the FW over EP0 control writes (196/8/1-byte
-chunks to FW_START_ADDRESS), page bank in REG_MCUFWDL+2[2:0] — it does NOT use a
-bulk-OUT / IDDMA download.
-
-The on-wire order (cold-boot capture, frames ~2543-4351):
-  card_enable_flow -> CR enable -> LLT init -> drop-incorrect-bulkout
-  -> [FW] RAM-code pre-reset -> FWDL enable -> page writes -> chksum -> disable
-  -> FW-ready (8051 reset + poll WINTINI_RDY).
-"""
+"""rtl8812au_hal_init up to FW ready: hw reset, power-on, LLT, FirmwareDownload8812."""
 from __future__ import annotations
 
 import logging
@@ -206,9 +194,44 @@ def download_firmware(t, fw_blob: bytes, delay=time.sleep) -> bool:
     return ready
 
 
+# usb_halinit.c:1271-1310
+def rtl8812au_hw_reset(t) -> None:
+    if t.read8(C.REG_MCUFWDL) & C.BIT7:
+        _8051_reset(t)
+        t.write8(C.REG_MCUFWDL, 0x00)
+        t.write32(C.rFPGA0_XCD_RFPara, t.read32(C.rFPGA0_XCD_RFPara) | C.BIT6)
+        reg_val = t.read8(C.REG_SYS_FUNC_EN)
+        reg_val &= ~(C.BIT(0) | C.BIT(1))
+        t.write8(C.REG_SYS_FUNC_EN, reg_val)
+        t.write8(C.REG_RF_CTRL, 0)
+        t.write16(C.REG_CR, 0)
+        reg_val = t.read8(C.REG_APS_FSMCO + 1)
+        reg_val |= C.BIT(1)
+        t.write8(C.REG_APS_FSMCO + 1, reg_val)
+        reg_val = t.read8(C.REG_APS_FSMCO + 1)
+        while reg_val & C.BIT(1):
+            reg_val = t.read8(C.REG_APS_FSMCO + 1)
+        reg_val |= C.BIT(0)
+        t.write8(C.REG_APS_FSMCO + 1, reg_val)
+        reg_val = t.read8(C.REG_SYS_FUNC_EN + 1)
+        reg_val &= ~(C.BIT(4) | C.BIT(7))
+        t.write8(C.REG_SYS_FUNC_EN + 1, reg_val)
+        reg_val = t.read8(C.REG_SYS_FUNC_EN + 1)
+        reg_val |= C.BIT(4) | C.BIT(7)
+        t.write8(C.REG_SYS_FUNC_EN + 1, reg_val)
+
+
 def bring_up(t, fw_blob: bytes, delay=time.sleep) -> bool:
-    """Full M1: power-on -> LLT -> drop-bulkout -> FW download -> FW-ready.
-    Returns True once WINTINI_RDY is set (wlan CPU running the firmware)."""
+    """True once WINTINI_RDY is set."""
+    # usb_halinit.c:1416-1427
+    value8 = t.read8(C.REG_SYS_CLKR + 1)
+    u1bRegCR = t.read8(C.REG_CR)
+    logger.info(" power-on :REG_SYS_CLKR 0x09=0x%02x. REG_CR 0x100=0x%02x.", value8, u1bRegCR)
+    if (value8 & C.BIT(3)) and u1bRegCR not in (0, 0xEA):
+        logger.info(" MAC has already power on.")
+    else:
+        logger.info(" MAC has not been powered on yet.")
+    rtl8812au_hw_reset(t)
     power_on(t, delay)
     init_llt(t)
     init_drop_incorrect_bulkout(t)

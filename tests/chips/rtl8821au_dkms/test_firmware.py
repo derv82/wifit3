@@ -22,3 +22,76 @@ def test_download_firmware_logs_each_step(mocker, caplog):
     assert caplog.messages[1].startswith("polling_fwdl_chksum: Checksum report OK! (1, ")
     assert caplog.messages[2].startswith("_FWFreeToGo8812: Polling FW ready OK! (1, ")
     assert caplog.messages[3].startswith("FWDL success. write_fw:2, ")
+
+
+class _Wire:
+    """Records (op, width, addr, value); each read pops `reads[addr]`, the last value repeats."""
+
+    def __init__(self, reads):
+        self.reads = reads
+        self.ops = []
+
+    def _read(self, width, a):
+        values = self.reads.get(a, [0])
+        v = values.pop(0) if len(values) > 1 else values[0]
+        self.ops.append(("R", width, a, v))
+        return v
+
+    def read8(self, a):
+        return self._read(8, a)
+
+    def read32(self, a):
+        return self._read(32, a)
+
+    def write8(self, a, v):
+        self.ops.append(("W", 8, a, v))
+
+    def write16(self, a, v):
+        self.ops.append(("W", 16, a, v))
+
+    def write32(self, a, v):
+        self.ops.append(("W", 32, a, v))
+
+
+def test_bring_up_reads_sys_clkr_and_cr_then_skips_hw_reset_when_fw_stopped(monkeypatch):
+    monkeypatch.setattr(firmware, "power_on", lambda t, delay: None)
+    monkeypatch.setattr(firmware, "init_llt", lambda t: None)
+    monkeypatch.setattr(firmware, "init_drop_incorrect_bulkout", lambda t: None)
+    monkeypatch.setattr(firmware, "download_firmware", lambda t, fw, delay: True)
+    t = _Wire({C.REG_MCUFWDL: [0x46]})
+    assert firmware.bring_up(t, b"") is True
+    assert t.ops == [("R", 8, C.REG_SYS_CLKR + 1, 0), ("R", 8, C.REG_CR, 0),
+                     ("R", 8, C.REG_MCUFWDL, 0x46)]
+
+
+def test_hw_reset_runs_when_fw_running():
+    t = _Wire({
+        C.REG_MCUFWDL: [0xC6],
+        C.REG_RSV_CTRL: [0x0E, 0x0C],
+        C.REG_RSV_CTRL + 1: [0x83, 0x82],
+        C.REG_SYS_FUNC_EN + 1: [0xD5, 0x41, 0x51],
+        C.rFPGA0_XCD_RFPara: [0x01000100],
+        C.REG_SYS_FUNC_EN: [0xE3],
+        C.REG_APS_FSMCO + 1: [0x01, 0x03, 0x02, 0x00],
+    })
+    firmware.rtl8812au_hw_reset(t)
+    assert t.ops == [
+        ("R", 8, C.REG_MCUFWDL, 0xC6),
+        # _8051Reset8812, 8821 branch
+        ("R", 8, C.REG_RSV_CTRL, 0x0E), ("W", 8, C.REG_RSV_CTRL, 0x0C),
+        ("R", 8, C.REG_RSV_CTRL + 1, 0x83), ("W", 8, C.REG_RSV_CTRL + 1, 0x82),
+        ("R", 8, C.REG_SYS_FUNC_EN + 1, 0xD5), ("W", 8, C.REG_SYS_FUNC_EN + 1, 0xD1),
+        ("R", 8, C.REG_RSV_CTRL, 0x0C), ("W", 8, C.REG_RSV_CTRL, 0x0C),
+        ("R", 8, C.REG_RSV_CTRL + 1, 0x82), ("W", 8, C.REG_RSV_CTRL + 1, 0x83),
+        ("W", 8, C.REG_SYS_FUNC_EN + 1, 0xD5),
+        ("W", 8, C.REG_MCUFWDL, 0x00),
+        ("R", 32, C.rFPGA0_XCD_RFPara, 0x01000100), ("W", 32, C.rFPGA0_XCD_RFPara, 0x01000140),
+        ("R", 8, C.REG_SYS_FUNC_EN, 0xE3), ("W", 8, C.REG_SYS_FUNC_EN, 0xE0),
+        ("W", 8, C.REG_RF_CTRL, 0x00),
+        ("W", 16, C.REG_CR, 0x0000),
+        ("R", 8, C.REG_APS_FSMCO + 1, 0x01), ("W", 8, C.REG_APS_FSMCO + 1, 0x03),
+        ("R", 8, C.REG_APS_FSMCO + 1, 0x03), ("R", 8, C.REG_APS_FSMCO + 1, 0x02),
+        ("R", 8, C.REG_APS_FSMCO + 1, 0x00), ("W", 8, C.REG_APS_FSMCO + 1, 0x01),
+        ("R", 8, C.REG_SYS_FUNC_EN + 1, 0x41), ("W", 8, C.REG_SYS_FUNC_EN + 1, 0x41),
+        ("R", 8, C.REG_SYS_FUNC_EN + 1, 0x51), ("W", 8, C.REG_SYS_FUNC_EN + 1, 0xD1),
+    ]
