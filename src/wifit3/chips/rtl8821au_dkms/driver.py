@@ -64,8 +64,8 @@ class Rtl8821auDkmsDriver(Driver):
         self._crystal_cap: int = _FALLBACK_CRYSTAL_CAP
         self._tx_power = None                    # efuse PathTxPwr (path A, 2.4 GHz)
         self._tx_power_5g = None                 # efuse PathTxPwr (path A, 5 GHz)
-        self._bb_swing_2g: int = chan.BB_SWING_DEFAULT
-        self._bb_swing_5g: int = chan.BB_SWING_DEFAULT
+        self._bb_swing_2g: tuple[int, int] = chan.BB_SWING_DEFAULT
+        self._bb_swing_5g: tuple[int, int] = chan.BB_SWING_DEFAULT
         # Runtime fuse-derived branch selectors (default = the reference AWUS036ACS values,
         # so a value-less construction reproduces the recorded card byte-for-byte).
         self._ext_lna_2g: bool = False           # efuse LNAType_2G[3] — RFE pinmux branch
@@ -138,10 +138,10 @@ class Rtl8821auDkmsDriver(Driver):
         self._jaguar_params = efuse.build_jaguar_params(params)
         self.is_mp_chip = params.version_id.ChipType == NORMAL_CHIP
         logger.info("RTL8821AU efuse: valid_id=%d autoload_fail=%d ver=0x%02x crystal=0x%02x "
-                    "thermal=0x%02x mac=%s cck_base[0]=0x%02x bb_swing 2g=0x%03x 5g=0x%03x",
+                    "thermal=0x%02x mac=%s cck_base[0]=0x%02x bb_swing 2g=0x%03x/0x%03x 5g=0x%03x/0x%03x",
                     params.eeprom_id_valid, params.autoload_fail, params.eeprom_version,
                     params.crystal_cap, params.thermal_meter, params.mac_address,
-                    params.tx_power.cck_base[0], params.bb_swing_2g, params.bb_swing_5g)
+                    params.tx_power.cck_base[0], *params.bb_swing_2g, *params.bb_swing_5g)
         logger.info("RTL8821AU ids: vid=0x%04x pid=0x%04x customer=0x%02x/0x%02x resolved=%d "
                     "regulatory=%d iface=%d chplan=0x%02x country=%s remote_wakeup=%d usb_switch=%d",
                     params.eeprom_vid, params.eeprom_pid, params.eeprom_customer_id,

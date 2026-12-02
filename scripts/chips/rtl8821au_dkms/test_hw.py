@@ -230,7 +230,8 @@ def main() -> int:
             print("[*] reading EFUSE / chip parameters...")
             params = efuse.read_chip_params(t)
             print(f"  crystal_cap=0x{params.crystal_cap:02x} mac={params.mac_address or '<blank>'} "
-                  f"bb_swing=0x{params.bb_swing_2g:03x}/0x{params.bb_swing_5g:03x} "
+                  f"bb_swing 2g={params.bb_swing_2g[0]:#05x}/{params.bb_swing_2g[1]:#05x} "
+                  f"5g={params.bb_swing_5g[0]:#05x}/{params.bb_swing_5g[1]:#05x} "
                   f"ext_lna_2g={int(params.ext_lna_2g)} bt_coexist={int(params.bt_coexist)} "
                   f"board_type=0x{params.board_type:02x}")
 

@@ -93,8 +93,8 @@ class ChipParams(NamedTuple):
     bt_ant_num: int
     tx_power: PathTxPwr      # path A, 2.4 GHz
     tx_power_5g: PathTxPwr   # path A, 5 GHz (bw40_base = 14 UNII groups; no CCK)
-    bb_swing_2g: int         # path-A TxScale (0x0C1C[31:21]) for 2.4 GHz
-    bb_swing_5g: int         # path-A TxScale for 5 GHz
+    bb_swing_2g: tuple[int, int]   # TxScale (0xC1C, 0xE1C [31:21]) per RF path, 2.4 GHz
+    bb_swing_5g: tuple[int, int]   # same, 5 GHz
     ext_lna_2g: bool         # ExternalLNA_2G — gates the phy_SetRFEReg8821 2.4 GHz pinmux
     board_type: int          # ODM ext-LNA/PA/BT bitfield — the phy_cond walker's board input
 
@@ -386,22 +386,21 @@ def _parse_tx_power_5g(m: bytes) -> PathTxPwr:
     return PathTxPwr((), bw40_base, (), ofdm_diff, bw20_diff)
 
 
-# Per-path BB-swing: a 2-bit index per path maps to an 11-bit TxScale value, band-
-# independent (only the efuse byte differs: 0xC6 = 2.4 GHz, 0xC7 = 5 GHz). [SRC]
-# PHY_GetTxBBSwing_8812A: 0->0 dB, 1->-3 dB, 2->-6 dB, 3->-9 dB.
-_BB_SWING = {0: 0x200, 1: 0x16A, 2: 0x101, 3: 0x0B6}
+_BB_SWING = {0: 0x200, 1: 0x16A, 2: 0x101, 3: 0x0B6}   # onePathSwing -> out, rtl8812a_phycfg.c:972-1001
 
 
-def _parse_bb_swing(m: bytes, byte_off: int) -> int:
-    """[SRC] PHY_GetTxBBSwing_8812A (registry AUTO) — path-A TxScale for one band.
-
-    The efuse byte packs a 2-bit swing index per path (A = bits[1:0]); an unburned byte
-    (0xFF) means 0 dB. The 8821au is 1T1R, so only path A is read.
-    """
-    sw = m[byte_off]
-    if sw == 0xFF:
-        sw = 0x00
-    return _BB_SWING[sw & 0x3]
+def _parse_bb_swing(m: bytes, autoload_fail: bool, band_5g: bool, external_pa_2g: bool) -> tuple[int, int]:
+    """phy_get_tx_bb_swing_8812a (rtl8812a_phycfg.c:878-1006) for (RF_PATH_A, RF_PATH_B), registry TxBBSwing 0xFF
+    (os_intfs.c:739-745, 1438): bbSwing is 1, so autoload fail takes the default arms."""
+    if autoload_fail:
+        if not band_5g:
+            out = 0x16A if external_pa_2g else 0x200
+        else:
+            out = 0x16A                          # external_pa_5g || IS_HARDWARE_TYPE_8821, :926
+        return out, out
+    swing = m[C.EEPROM_TX_BBSWING_5G if band_5g else C.EEPROM_TX_BBSWING_2G]
+    swing = 0x00 if swing == 0xFF else swing
+    return _BB_SWING[(swing & 0x3) >> 0], _BB_SWING[(swing & 0xC) >> 2]
 
 
 def _ext_amplifier_flags(m: bytes, autoload_fail: bool) -> tuple[int, int, int, int, bool, bool, bool, bool]:
@@ -578,8 +577,8 @@ def read_chip_params(t) -> ChipParams:
         bt_ant_num=bt_ant_num,
         tx_power=_parse_tx_power(m),
         tx_power_5g=_parse_tx_power_5g(m),
-        bb_swing_2g=_parse_bb_swing(m, C.EEPROM_TX_BBSWING_2G),
-        bb_swing_5g=_parse_bb_swing(m, C.EEPROM_TX_BBSWING_5G),
+        bb_swing_2g=_parse_bb_swing(m, autoload_fail, band_5g=False, external_pa_2g=ext[4]),
+        bb_swing_5g=_parse_bb_swing(m, autoload_fail, band_5g=True, external_pa_2g=ext[4]),
         ext_lna_2g=ext[5],
         board_type=_parse_board_type(ext, bt_coexist),
     )

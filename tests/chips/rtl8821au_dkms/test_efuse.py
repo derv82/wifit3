@@ -405,3 +405,21 @@ def test_blank_pg_uses_8821a_defaults():
     assert efuse._load_pg_txpwr_base(m, 0x16, rtl8821a_pg_txpwr_def_info=blank) == 0x2D   # generic table
     assert efuse._load_pg_txpwr_base(m, 0x16, rtl8821a_pg_txpwr_def_info=blank,
                                      pg_txpwr_def_info=blank) == efuse.C.PG_TXPWR_INVALID_BASE
+
+
+def test_bb_swing_autoload_fail():
+    # rtl8812a_phycfg.c:895-930: registry 0xFF takes the default arms; 5 GHz is -3 dB on the 8821.
+    m = _map()
+    assert efuse._parse_bb_swing(m, True, band_5g=False, external_pa_2g=False) == (0x200, 0x200)
+    assert efuse._parse_bb_swing(m, True, band_5g=False, external_pa_2g=True) == (0x16A, 0x16A)
+    assert efuse._parse_bb_swing(m, True, band_5g=True, external_pa_2g=False) == (0x16A, 0x16A)
+    assert efuse._parse_bb_swing(m, False, band_5g=True, external_pa_2g=False) == (0x200, 0x200)   # 0xFF -> 0
+
+
+def test_bb_swing_per_path_nibbles():
+    # rtl8812a_phycfg.c:972-975: path A 0xC6/0xC7[1:0], path B [3:2].
+    m = bytearray(_map())
+    m[efuse.C.EEPROM_TX_BBSWING_2G] = 0x0E           # A=2, B=3
+    m[efuse.C.EEPROM_TX_BBSWING_5G] = 0x01           # A=1, B=0
+    assert efuse._parse_bb_swing(bytes(m), False, band_5g=False, external_pa_2g=False) == (0x101, 0x0B6)
+    assert efuse._parse_bb_swing(bytes(m), False, band_5g=True, external_pa_2g=False) == (0x16A, 0x200)

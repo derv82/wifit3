@@ -130,3 +130,13 @@ def test_test_chip_rf_apk():
         t.regs[0x0454] = cur
         chan._sw_chnl(t, ch, chan.BB_SWING_DEFAULT, chan.BB_SWING_DEFAULT, False, is_mp_chip)
         assert all(addr != 0x63 for addr, _ in t.rf_writes)
+
+
+def test_path_b_tx_scale_nibble():
+    # phy_SetBBSwingByBand_8812A, rtl8812a_phycfg.c:1150-1151: 0xE1C gets the path-B swing.
+    t = BandT()
+    t.regs[0x041A] = 0x30                         # TX FIFO empty: no 5 GHz wait
+    chan._switch_band_2g(t, (0x101, 0x0B6), False, is_mp_chip=True)
+    assert (t.regs[0x0C1C] >> 21, t.regs[0x0E1C] >> 21) == (0x101, 0x0B6)
+    chan._switch_band_5g(t, (0x16A, 0x200), is_mp_chip=True)
+    assert (t.regs[0x0C1C] >> 21, t.regs[0x0E1C] >> 21) == (0x16A, 0x200)
