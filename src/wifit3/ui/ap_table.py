@@ -382,6 +382,7 @@ class APTable(ScrollView, can_focus=True):
 
         if structural:
             self._reindex()
+            self._header = None
         repaint = self._relayout()
         if repaint or structural:
             self.refresh()
@@ -600,10 +601,13 @@ class APTable(ScrollView, can_focus=True):
             cells = []
             for column in COLUMNS:
                 mark = arrow if column.key == self.sort_column else " "
+                label = column.label
+                if column.key == "ssid":
+                    label = f"{column.label} ({len(self._order)} APs)"
                 if column.right_aligned:
-                    cells.append(Text(f"{mark} {column.label}", justify="right"))
+                    cells.append(Text(f"{mark} {label}", justify="right"))
                 else:
-                    cells.append(Text(f"{column.label} {mark}", justify="left"))
+                    cells.append(Text(f"{label} {mark}", justify="left"))
             self._header = Strip(self._join_cells([None] * len(COLUMNS), cells)).simplify()
         return self._header
 
