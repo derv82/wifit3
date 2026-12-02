@@ -147,7 +147,7 @@ def _read_logical_map(t) -> bytes:
     header = ReadEFuseByte(t, addr)
     addr += 1
     if header == 0xFF:
-        return b"\xFF" * C.EFUSE_MAP_LEN_JAGUAR          # empty efuse
+        return bytes(C.EFUSE_MAP_LEN_JAGUAR)       # goto exit: efuse_eeprom_data stays rtw_zvmalloc zeros (hal_intf.c:143)
 
     while header != 0xFF and addr < C.EFUSE_REAL_CONTENT_LEN_JAGUAR:
         if (header & 0x1F) == 0x0F:               # EXT_HEADER

@@ -334,6 +334,18 @@ def test_invalid_offset_skip_quirk(monkeypatch):
     assert m[0x08:0x0A] == b"\x78\x56"
 
 
+def test_blank_efuse_leaves_zero_map(monkeypatch):
+    assert _read_logical_map_from([0xFF], monkeypatch) == bytes(512)
+
+    t = _EfuseWire()
+    t.regs[efuse.C.REG_9346CR] = efuse.C.EEPROM_EN
+    p = efuse.read_chip_params(t)
+
+    assert p.autoload_fail is True
+    assert p.channel_plan == 0x00
+    assert p.tx_power.cck_base[0] == 0x00
+
+
 def test_mask_map_read_8821a_usb():
     m = efuse.rtw_mask_map_read(bytes(512))
 
