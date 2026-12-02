@@ -7,12 +7,14 @@ import time
 from pathlib import Path
 
 from . import constants as C
+from .efuse import HAL_VERSION
 from .pwrseq import (
     CARD_DISABLE_FLOW,
     CARD_ENABLE_FLOW,
     LPS_ENTER_FLOW,
     PWR_CUT_A_MSK,
     PWR_CUT_ALL_MSK,
+    PWR_CUT_TESTCHIP_MSK,
     PWR_FAB_ALL_MSK,
     PWR_INTF_USB_MSK,
     hal_pwr_seq_cmd_parsing,
@@ -29,10 +31,13 @@ def load_firmware_blob() -> bytes:
 
 
 # --- power-on [SRC] _InitPowerOn_8812AU usb_halinit.c:304-353 ---
-def power_on(t, delay=time.sleep) -> None:
-    # 8821A MP chip on USB -> card_enable_flow, cut=A / fab=ALL / intf=USB.
-    if not hal_pwr_seq_cmd_parsing(t, PWR_CUT_A_MSK, PWR_FAB_ALL_MSK, PWR_INTF_USB_MSK,
-                                   CARD_ENABLE_FLOW, delay):
+def power_on(t, version_id: HAL_VERSION, delay=time.sleep) -> None:
+    # usb_halinit.c:315-324: IS_VENDOR_8821A_MP_CHIP, else IS_HARDWARE_TYPE_8821U (always true here).
+    if version_id.ChipType == C.NORMAL_CHIP:
+        cut = PWR_CUT_A_MSK
+    else:
+        cut = PWR_CUT_TESTCHIP_MSK  # TODO: verify, untested here, needs test-chip silicon
+    if not hal_pwr_seq_cmd_parsing(t, cut, PWR_FAB_ALL_MSK, PWR_INTF_USB_MSK, CARD_ENABLE_FLOW, delay):
         raise IOError("_InitPowerOn_8812AU: run power on flow fail")  # usb_halinit.c:317-320, :1453-1456
     # Enable MAC DMA/WMAC/SCHEDULE/SEC + 32k cal timer.
     t.write16(C.REG_CR, 0x0000)
@@ -226,7 +231,7 @@ def rtl8812au_hw_reset(t) -> None:
         t.write8(C.REG_SYS_FUNC_EN + 1, reg_val)
 
 
-def bring_up(t, fw_blob: bytes, delay=time.sleep) -> bool:
+def bring_up(t, fw_blob: bytes, version_id: HAL_VERSION, delay=time.sleep) -> bool:
     """True once WINTINI_RDY is set."""
     # usb_halinit.c:1416-1427
     value8 = t.read8(C.REG_SYS_CLKR + 1)
@@ -237,7 +242,7 @@ def bring_up(t, fw_blob: bytes, delay=time.sleep) -> bool:
     else:
         logger.info(" MAC has not been powered on yet.")
     rtl8812au_hw_reset(t)
-    power_on(t, delay)
+    power_on(t, version_id, delay)
     init_llt(t)
     init_drop_incorrect_bulkout(t)
     return download_firmware(t, fw_blob, delay)

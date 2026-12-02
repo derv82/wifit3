@@ -61,29 +61,25 @@ def _cck_rssi_8821a(lna_idx: int, vga_idx: int) -> int:
     return 0 if base is None else base - 2 * vga_idx
 
 
-def decode_rssi(phy_status: bytes, data_rate: int) -> int:
-    """Per-frame RSSI in dBm from the PHY-status struct.
-
-    [SRC] phydm_rx_phy_status_jaguar_series_parsing (phydm_phystatus.c:835/932): CCK
-    (rate<=3) reads the CCK AGC report (cck_agc_rpt_ofdm_cfosho_a, byte 5) -> lna/vga ->
-    phydm_cck_rssi_8821a. OFDM reads pwdb_all (cck_sig_qual_ofdm_pwdb_all, byte 4) as
-    ``((pwdb_all >> 1) & 0x7f) - 110`` — the byte is the AGC sum of both DC paths, so it
-    is halved before the dBm conversion. (Beacons are CCK on 2.4 GHz but OFDM on 5 GHz,
-    so a missing >>1 reads ~2x too strong and saturates 5 GHz to ~0 dBm.)
-    """
+def decode_rssi(phy_status: bytes, data_rate: int, is_mp_chip: bool) -> int:
+    """Per-frame RSSI in dBm: CCK phydm_cck_rssi_8821a, OFDM pwdb_all (phydm_phystatus.c:1171-1177)."""
     if len(phy_status) < 6:
         return _RSSI_UNKNOWN
     if data_rate <= 3:                              # CCK (1/2/5.5/11 Mbps)
         cck_agc_rpt = phy_status[5]
         return _cck_rssi_8821a((cck_agc_rpt & 0xE0) >> 5, cck_agc_rpt & 0x1F)
-    return ((phy_status[4] >> 1) & 0x7F) - 110      # OFDM/HT/VHT pwdb_all (>>1 per phydm)
+    if is_mp_chip:
+        val = phy_status[4] >> 1
+    else:
+        val = phy_status[4]
+    return (val & 0x7F) - 110
 
 
 def _rnd8(x: int) -> int:
     return (x + 7) & ~7
 
 
-def iter_frames(buf: bytes) -> Iterator[Tuple[bytes, int]]:
+def iter_frames(buf: bytes, is_mp_chip: bool) -> Iterator[Tuple[bytes, int]]:
     """[SRC] recvbuf2recvframe — walk the aggregated bulk-IN buffer.
 
     Yields (frame, rssi_dbm) for each good NORMAL_RX MPDU, FCS stripped. C2H reports
@@ -109,7 +105,11 @@ def iter_frames(buf: bytes) -> Iterator[Tuple[bytes, int]]:
                     cck_agc_rpt = buf[phy_start + 5]
                     rssi = _cck_rssi_8821a((cck_agc_rpt & 0xE0) >> 5, cck_agc_rpt & 0x1F)
                 else:
-                    rssi = ((buf[phy_start + 4] >> 1) & 0x7F) - 110
+                    if is_mp_chip:                  # phydm_phystatus.c:1172-1175
+                        val = buf[phy_start + 4] >> 1
+                    else:
+                        val = buf[phy_start + 4]
+                    rssi = (val & 0x7F) - 110
             else:
                 rssi = _RSSI_UNKNOWN
             yield buf[start:start + pkt_len - FCS_LEN], rssi

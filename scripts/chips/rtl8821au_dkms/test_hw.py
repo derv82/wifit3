@@ -236,7 +236,11 @@ def main() -> int:
 
         fw = firmware.load_firmware_blob()
         print(f"[*] FW blob {len(fw)} bytes; running bring_up()...")
-        ready = firmware.bring_up(t, fw)
+        if params is not None:
+            version_id = params.version_id
+        else:
+            version_id = efuse.read_chip_version(t)
+        ready = firmware.bring_up(t, fw, version_id)
         mcu = t.read32(C.REG_MCUFWDL)
         bits = [n for n, b in (("MCUFWDL_RDY", C.MCUFWDL_RDY), ("FWDL_ChkSum_rpt", C.FWDL_ChkSum_rpt),
                                ("WINTINI_RDY", C.WINTINI_RDY), ("RAM_DL_SEL", C.RAM_DL_SEL))

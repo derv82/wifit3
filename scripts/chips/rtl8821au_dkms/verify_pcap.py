@@ -359,7 +359,7 @@ def validate_rx(bufs: list[bytes]) -> str:
     frames = parsed = beacons = 0
     bssids = set()
     for buf in bufs:
-        for frame, rssi in iter_frames(buf):
+        for frame, rssi in iter_frames(buf, True):     # both captured cards: SYS_CFG RTL_ID clear
             frames += 1
             packet = WlanFrameParser.parse_80211_frame(frame, rssi)
             if packet is not None:

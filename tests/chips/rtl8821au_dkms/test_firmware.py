@@ -2,6 +2,10 @@ import pytest
 
 from wifit3.chips.rtl8821au_dkms import constants as C
 from wifit3.chips.rtl8821au_dkms import firmware
+from wifit3.chips.rtl8821au_dkms.efuse import HAL_VERSION
+from wifit3.chips.rtl8821au_dkms.pwrseq import PWR_CUT_A_MSK, PWR_CUT_TESTCHIP_MSK
+
+_NORMAL = HAL_VERSION(C.NORMAL_CHIP, C.CHIP_VENDOR_TSMC, 0)
 
 
 def test_download_firmware_rewrites_the_image_after_a_failed_page_write(mocker):
@@ -56,12 +60,12 @@ class _Wire:
 
 
 def test_bring_up_reads_sys_clkr_and_cr_then_skips_hw_reset_when_fw_stopped(monkeypatch):
-    monkeypatch.setattr(firmware, "power_on", lambda t, delay: None)
+    monkeypatch.setattr(firmware, "power_on", lambda t, version_id, delay: None)
     monkeypatch.setattr(firmware, "init_llt", lambda t: None)
     monkeypatch.setattr(firmware, "init_drop_incorrect_bulkout", lambda t: None)
     monkeypatch.setattr(firmware, "download_firmware", lambda t, fw, delay: True)
     t = _Wire({C.REG_MCUFWDL: [0x46]})
-    assert firmware.bring_up(t, b"") is True
+    assert firmware.bring_up(t, b"", _NORMAL) is True
     assert t.ops == [("R", 8, C.REG_SYS_CLKR + 1, 0), ("R", 8, C.REG_CR, 0),
                      ("R", 8, C.REG_MCUFWDL, 0x46)]
 
@@ -123,4 +127,14 @@ def test_hal_poweroff_8812au_finishes_after_a_polling_timeout(mocker):
 def test_power_on_raises_on_a_polling_timeout(mocker):
     mocker.patch.object(firmware, "hal_pwr_seq_cmd_parsing", return_value=False)
     with pytest.raises(IOError, match="run power on flow fail"):
-        firmware.power_on(mocker.Mock())
+        firmware.power_on(mocker.Mock(), _NORMAL)
+
+
+@pytest.mark.parametrize("ChipType, cut", [(C.NORMAL_CHIP, PWR_CUT_A_MSK), (C.TEST_CHIP, PWR_CUT_TESTCHIP_MSK)])
+def test_power_on_test_chip_mask(mocker, ChipType, cut):
+    parsing = mocker.patch.object(firmware, "hal_pwr_seq_cmd_parsing", return_value=True)
+    t = mocker.Mock()
+    t.read8.return_value = 0
+    t.read16.return_value = 0
+    firmware.power_on(t, HAL_VERSION(ChipType, C.CHIP_VENDOR_TSMC, 0))
+    assert parsing.call_args.args[1] == cut

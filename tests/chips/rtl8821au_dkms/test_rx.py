@@ -37,7 +37,7 @@ def test_query_rx_desc_fields():
 
 def test_iter_frames_single_strips_fcs():
     mpdu = bytes(range(30))
-    out = list(rx.iter_frames(_pkt(mpdu + b"\xde\xad\xbe\xef")))
+    out = list(rx.iter_frames(_pkt(mpdu + b"\xde\xad\xbe\xef"), True))
     assert out == [(mpdu, rx._RSSI_UNKNOWN)]
 
 
@@ -46,20 +46,31 @@ def test_iter_frames_skip_crc_then_continue():
     bad = bytes(range(20))
     bad_pkt = _desc(len(bad) + rx.FCS_LEN, crc=1) + bad + b"\0" * rx.FCS_LEN
     good_pkt = _pkt(good + b"\0" * rx.FCS_LEN)
-    frames = [f for f, _ in rx.iter_frames(bad_pkt + good_pkt)]
+    frames = [f for f, _ in rx.iter_frames(bad_pkt + good_pkt, True)]
     assert frames == [good]
 
 
 def test_iter_frames_skips_firmware_report():
     body = bytes(range(24))
     pkt = _desc(len(body) + rx.FCS_LEN, rpt_sel=1) + body + b"\0" * rx.FCS_LEN
-    assert list(rx.iter_frames(pkt)) == []
+    assert list(rx.iter_frames(pkt, True)) == []
 
 
 def test_iter_frames_uses_drvinfo_for_rssi():
     mpdu = b"WXYZ"
     drvinfo = bytes([0, 0, 0, 0, 0x80, 0])
     (frame, rssi), = rx.iter_frames(
-        _pkt(mpdu + b"\0" * rx.FCS_LEN, drvinfo_sz=32, physt=1, rate=4, drvinfo=drvinfo))
+        _pkt(mpdu + b"\0" * rx.FCS_LEN, drvinfo_sz=32, physt=1, rate=4, drvinfo=drvinfo), True)
     assert frame == mpdu
     assert rssi == 0x40 - 110
+
+
+def test_pwdb_unshifted_on_test_chip():
+    drvinfo = bytes([0, 0, 0, 0, 0x50, 0])
+    pkt = _pkt(b"WXYZ" + bytes(rx.FCS_LEN), drvinfo_sz=32, physt=1, rate=4, drvinfo=drvinfo)
+    (_, rssi), = rx.iter_frames(pkt, False)
+    assert rssi == 0x50 - 110
+    (_, rssi), = rx.iter_frames(pkt, True)
+    assert rssi == 0x28 - 110
+    assert rx.decode_rssi(drvinfo, 4, False) == 0x50 - 110
+    assert rx.decode_rssi(drvinfo, 4, True) == 0x28 - 110

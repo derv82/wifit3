@@ -32,7 +32,7 @@ from wifit3.dot11.parser import WlanFrameParser
 
 from ..rx_reader import RxReaderThread
 from . import bb, chan, dig, efuse, firmware, led, mac, monitor, phy_cond, rf, txpower
-from .constants import BIT, CHANNEL_WIDTH_20, CHANNEL_WIDTH_MAX, HAL_PRIME_CHNL_OFFSET_DONT_CARE
+from .constants import BIT, CHANNEL_WIDTH_20, CHANNEL_WIDTH_MAX, HAL_PRIME_CHNL_OFFSET_DONT_CARE, NORMAL_CHIP
 from .rx import iter_frames
 from .transport import RTL8821AUDkmsTransport
 from .tx import DESC_RATE1M, DESC_RATE6M, RATEID_IDX_B, RATEID_IDX_G, build_mgmt_txdesc
@@ -71,6 +71,7 @@ class Rtl8821auDkmsDriver(Driver):
         self._ext_lna_2g: bool = False           # efuse LNAType_2G[3] — RFE pinmux branch
         self._bt_coexist: bool = False           # EEPROMBluetoothCoexist, hal_btcoex_IsBtExist
         self._jaguar_params = phy_cond.JaguarParams()  # phy_cond walker inputs (board_type)
+        self.is_mp_chip: bool = True             # dm->is_mp_chip, IS_NORMAL_CHIP (hal_dm.c:370)
         # pHalData channel state, PHY_HandleSwChnlAndSetBW8812 (rtl8812a_phycfg.c:1828)
         self.current_channel: int = 0
         self.current_channel_bw: int = CHANNEL_WIDTH_20
@@ -135,6 +136,7 @@ class Rtl8821auDkmsDriver(Driver):
         self._ext_lna_2g = params.ext_lna_2g
         self._bt_coexist = params.bt_coexist
         self._jaguar_params = efuse.build_jaguar_params(params)
+        self.is_mp_chip = params.version_id.ChipType == NORMAL_CHIP
         logger.info("RTL8821AU efuse: valid_id=%d autoload_fail=%d ver=0x%02x crystal=0x%02x "
                     "thermal=0x%02x mac=%s cck_base[0]=0x%02x bb_swing 2g=0x%03x 5g=0x%03x",
                     params.eeprom_id_valid, params.autoload_fail, params.eeprom_version,
@@ -159,7 +161,8 @@ class Rtl8821auDkmsDriver(Driver):
             progress_cb(0.2, "Uploading firmware")
         fw = _load_firmware()
         # usb_halinit.c:1483-1494: a failed download is logged and hal_init continues.
-        self.bFWReady = await loop.run_in_executor(None, firmware.bring_up, self.transport, fw)
+        self.bFWReady = await loop.run_in_executor(None, firmware.bring_up, self.transport, fw,
+                                                     params.version_id)
         if self.bFWReady:
             logger.info("rtl8812au_hal_init: Download Firmware Success!!")
         else:
@@ -244,7 +247,7 @@ class Rtl8821auDkmsDriver(Driver):
         cb = self._rx_cb
         if cb is None and not self._ack_detect_on:
             return
-        for frame, rssi in iter_frames(buf):
+        for frame, rssi in iter_frames(buf, self.is_mp_chip):
             # A 10-byte 0xD4 frame is an ACK (the parser drops control frames); the base tallies it
             # iff the ACK tap is armed and RA=frame[4:10] is a MAC we inject as.
             if len(frame) == 10 and frame[0] == 0xD4:
