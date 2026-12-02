@@ -90,10 +90,6 @@ class _TickRegs(_FakeRegs):
         super().__init__(values)
         self.ops: list[tuple[str, int]] = []
 
-    def read16(self, addr: int) -> int:
-        self.ops.append(("R", addr))
-        return self.values.get(addr, 0) & 0xFFFF
-
     def read32(self, addr: int) -> int:
         self.ops.append(("R", addr))
         return super().read32(addr)
@@ -107,6 +103,10 @@ class _TickRegs(_FakeRegs):
         super().write8(addr, value)
 
 
+_FA_STATISTICS_REGS = (0x0FCC, 0x0FD0, 0x0FBC, 0x0FC0, 0x0FC4, 0x0FC8, 0x0F48, 0x0A5C,
+                       0x0F08, 0x0F04, 0x0F14, 0x0F1C, 0x0F10, 0x0F18, 0x0F0C, 0x0F54, 0x0808)
+
+
 def test_tick_order_shell(caplog):
     regs = _TickRegs({0x0210: 0x1, 0x0288: 0x2, 0x0F48: 4500, 0x0C50: 0x20})
 
@@ -118,7 +118,7 @@ def test_tick_order_shell(caplog):
         ("R", 0x0210), ("R", 0x0288),                   # sreset xmit / linked status checks
         ("R", 0x0608),                                  # HW_VAR_FWLPS_RF_ON
         ("W", 0x04CF), ("R", 0x0830), ("W", 0x0830), ("R", 0x0834), ("W", 0x0834),   # phydm_hw_setting
-        ("R", 0x0F48), ("R", 0x0A5C), ("R", 0x0808),    # FA statistics
+        *[("R", reg) for reg in _FA_STATISTICS_REGS],
         *fa_reset,
         ("R", 0x0C50), ("R", 0x0C50), ("W", 0x0C50),    # DIG: 4500 FA steps IGI +1
     ]
@@ -148,3 +148,18 @@ def test_hw_setting_rssi_min_branches(rssi_min, writes):
     dig.odm_dynamic_packet_detection_th_8821a(regs, rssi_min)
 
     assert regs.writes == writes
+
+
+@pytest.mark.parametrize(("rx_path", "cnt_all", "cnt_cca_all"), [
+    (1 << 28, 0x1234 + 0x0056, 0x0789 + 0x0ABC),
+    (0, 0x1234, 0x0ABC),
+])
+def test_fa_statistics_reads(rx_path, cnt_all, cnt_cca_all):
+    regs = _TickRegs({0x0F48: 0xFFFF1234, 0x0A5C: 0xFFFF0056, 0x0F08: 0x0ABC0789, 0x0808: rx_path})
+
+    fa_t = dig.phydm_fa_cnt_statistics_ac(regs)
+
+    assert regs.ops == [("R", reg) for reg in _FA_STATISTICS_REGS]
+    assert (fa_t.cnt_ofdm_fail, fa_t.cnt_cck_fail) == (0x1234, 0x0056)
+    assert (fa_t.cnt_ofdm_cca, fa_t.cnt_cck_cca) == (0x0ABC, 0x0789)
+    assert (fa_t.cnt_all, fa_t.cnt_cca_all) == (cnt_all, cnt_cca_all)

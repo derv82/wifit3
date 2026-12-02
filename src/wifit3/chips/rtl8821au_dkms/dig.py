@@ -227,11 +227,20 @@ def init_hal_dm(t, adaptivity: phydm_adaptivity_struct, search_edcca: bool = Tru
 # Runtime DIG watchdog (phydm_dig, no-link single-path) — the long-session payoff
 # ---------------------------------------------------------------------------
 
-# FA counters [SRC] phydm_fa_cnt_statistics_ac + phydm_regdefine11ac.h.
-_REG_OFDM_FA = 0x0F48          # OFDM false-alarm count (low 16 bits)
-_REG_CCK_FA = 0x0A5C           # ODM_REG_CCK_FA_11AC (low 16 bits)
-_REG_BB_RX_PATH = 0x0808       # ODM_REG_BB_RX_PATH_11AC; BIT28 = CCK enabled (2.4G)
-_CCK_ENABLE_BIT = 1 << 28
+# phydm_regdefine11ac.h
+ODM_REG_BB_RX_PATH_11AC = 0x0808
+ODM_REG_CCK_FA_11AC = 0x0A5C
+ODM_REG_CCK_CRC32_CNT_11AC = 0x0F04
+ODM_REG_CCK_CCA_CNT_11AC = 0x0F08
+ODM_REG_VHT_CRC32_CNT_11AC = 0x0F0C
+ODM_REG_HT_CRC32_CNT_11AC = 0x0F10
+ODM_REG_OFDM_CRC32_CNT_11AC = 0x0F14
+ODM_REG_OFDM_FA_TYPE1_11AC = 0x0FCC
+ODM_REG_OFDM_FA_TYPE2_11AC = 0x0FD0
+ODM_REG_OFDM_FA_TYPE3_11AC = 0x0FBC
+ODM_REG_OFDM_FA_TYPE4_11AC = 0x0FC0
+ODM_REG_OFDM_FA_TYPE5_11AC = 0x0FC4
+ODM_REG_OFDM_FA_TYPE6_11AC = 0x0FC8
 
 # No-link (always-monitor) DIG parameters [SRC] phydm_dig.c:
 #   fa_th  = {2000, 4000, 5000}  phydm_fa_threshold_check (!linked, !dfs)
@@ -251,13 +260,46 @@ class DigTick(NamedTuple):
     cck_fa: int
 
 
-def _read_fa_cnt(t):
-    """[SRC] phydm_fa_cnt_statistics_ac — cnt_all = OFDM-FA (+ CCK-FA on 2.4G)."""
-    ofdm_fa = t.read16(_REG_OFDM_FA)
-    cck_fa = t.read16(_REG_CCK_FA)
-    cck_enabled = bool(t.read32(_REG_BB_RX_PATH) & _CCK_ENABLE_BIT)
-    cnt_all = ofdm_fa + cck_fa if cck_enabled else ofdm_fa
-    return cnt_all, ofdm_fa, cck_fa
+@dataclass
+class phydm_fa_struct:
+    """The phydm_fa_struct fields the watchdog reads back."""
+    cnt_ofdm_fail: int = 0
+    cnt_cck_fail: int = 0
+    cnt_ofdm_cca: int = 0
+    cnt_cck_cca: int = 0
+    cnt_all: int = 0
+    cnt_cca_all: int = 0
+
+
+def phydm_fa_cnt_statistics_ac(t) -> phydm_fa_struct:
+    fa_t = phydm_fa_struct()
+    # The FA-type and CRC32 counts feed only PHYDM debug output and phydm_cmn_info_query.
+    t.read32(ODM_REG_OFDM_FA_TYPE1_11AC)
+    t.read32(ODM_REG_OFDM_FA_TYPE2_11AC)
+    t.read32(ODM_REG_OFDM_FA_TYPE3_11AC)
+    t.read32(ODM_REG_OFDM_FA_TYPE4_11AC)
+    t.read32(ODM_REG_OFDM_FA_TYPE5_11AC)
+    t.read32(ODM_REG_OFDM_FA_TYPE6_11AC)
+    fa_t.cnt_ofdm_fail = query_bb(t, 0x0F48, 0xFFFF)
+    fa_t.cnt_cck_fail = query_bb(t, ODM_REG_CCK_FA_11AC, 0xFFFF)
+    ret_value = t.read32(ODM_REG_CCK_CCA_CNT_11AC)
+    fa_t.cnt_ofdm_cca = (ret_value & 0xFFFF0000) >> 16
+    fa_t.cnt_cck_cca = ret_value & 0xFFFF
+    t.read32(ODM_REG_CCK_CRC32_CNT_11AC)
+    t.read32(ODM_REG_OFDM_CRC32_CNT_11AC)
+    t.read32(0x0F1C)
+    t.read32(ODM_REG_HT_CRC32_CNT_11AC)
+    t.read32(0x0F18)
+    t.read32(ODM_REG_VHT_CRC32_CNT_11AC)
+    t.read32(0x0F54)
+    cck_enable = query_bb(t, ODM_REG_BB_RX_PATH_11AC, 1 << 28)
+    if cck_enable:
+        fa_t.cnt_all = fa_t.cnt_ofdm_fail + fa_t.cnt_cck_fail
+        fa_t.cnt_cca_all = fa_t.cnt_cck_cca + fa_t.cnt_ofdm_cca
+    else:
+        fa_t.cnt_all = fa_t.cnt_ofdm_fail
+        fa_t.cnt_cca_all = fa_t.cnt_ofdm_cca
+    return fa_t
 
 
 def _reset_fa_cnt(t) -> None:
@@ -305,12 +347,11 @@ def phydm_hw_setting(t) -> None:
     odm_dynamic_packet_detection_th_8821a(t, rssi_min)
 
 
-def phydm_false_alarm_counter_statistics(t):
-    """phydm_dig.c:1940-1967; returns (cnt_all, cnt_ofdm_fail, cnt_cck_fail)."""
-    cnt_all, ofdm_fa, cck_fa = _read_fa_cnt(t)
+def phydm_false_alarm_counter_statistics(t) -> phydm_fa_struct:
+    fa_t = phydm_fa_cnt_statistics_ac(t)
     # TODO: phydm_get_dbg_port_info (phydm_dig.c:1966) is unported.
     _reset_fa_cnt(t)
-    return cnt_all, ofdm_fa, cck_fa
+    return fa_t
 
 
 def phydm_dig(t, fa_cnt: int) -> int:
@@ -326,11 +367,11 @@ def phydm_dig(t, fa_cnt: int) -> int:
 def phydm_watchdog(t) -> DigTick:
     """phydm.c:2382-2477 (no link, not in LPS)."""
     phydm_hw_setting(t)
-    fa_cnt, ofdm_fa, cck_fa = phydm_false_alarm_counter_statistics(t)
-    igi = phydm_dig(t, fa_cnt)
+    fa_t = phydm_false_alarm_counter_statistics(t)
+    igi = phydm_dig(t, fa_t.cnt_all)
     # TODO: phydm_cck_pd_th, phydm_adaptivity, phydm_ra_info_watchdog, halrf_watchdog and
     # phydm_env_mntr_watchdog (phydm.c:2416-2464) are unported.
-    return DigTick(igi, fa_cnt, ofdm_fa, cck_fa)
+    return DigTick(igi, fa_t.cnt_all, fa_t.cnt_ofdm_fail, fa_t.cnt_cck_fail)
 
 
 def rtl8812_sreset_xmit_status_check(t) -> None:
