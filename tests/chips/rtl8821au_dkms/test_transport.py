@@ -216,3 +216,26 @@ def test_wlan_interface_is_interface_0_without_a_vendor_interface(mocker):
         FakeInterface(1, 0x00, [FakeEndpoint(0x81, BULK)]),
     ])
     assert RTL8821AUDkmsTransport(dev).wlan_interface().bInterfaceNumber == 0
+
+
+def test_out_ep_count(mocker):
+    # usb_intf.c:617-620 counts bulk-OUT on the WLAN interface only; usb_halinit.c:26-61 maps the count.
+    dev = mocker.Mock()
+    dev.get_active_configuration.return_value = FakeConfiguration([
+        FakeInterface(0, 0xE0, [FakeEndpoint(0x02, BULK), FakeEndpoint(0x03, BULK)]),
+        FakeInterface(1, 0xFF, [FakeEndpoint(0x84, BULK), FakeEndpoint(0x05, BULK), FakeEndpoint(0x87, INTERRUPT),
+                                FakeEndpoint(0x06, INTERRUPT), FakeEndpoint(0x08, BULK)]),
+    ])
+    transport = RTL8821AUDkmsTransport(dev)
+    assert transport.out_ep_config() == (0x05, 2)
+    assert transport.out_ep_config() == (0x05, 2)
+    assert dev.get_active_configuration.call_count == 1
+
+
+@pytest.mark.parametrize(("NumOutPipe", "expected"), [
+    (4, (0x0F, 4)), (3, (0x07, 3)), (2, (0x05, 2)), (1, (0x01, 1)), (0, (0, 0)), (5, (0, 0)),
+])
+def test_config_chip_out_ep(NumOutPipe, expected):
+    transport = RTL8821AUDkmsTransport(None)
+    transport._ConfigChipOutEP_8812(NumOutPipe)
+    assert (transport.OutEpQueueSel, transport.OutEpNumber) == expected

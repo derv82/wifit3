@@ -176,6 +176,7 @@ class ReplayTransport(RTL8821AUDkmsTransport):
     def __init__(self, cursor: ReplayCursor):
         super().__init__(cursor)
         self._in_ep = BULK_IN_EP      # skips the PyUSB descriptor walk; no wire bytes
+        self._ConfigChipOutEP_8812(4)  # both captured cards have 4 bulk-OUT
 
     def close(self) -> None:
         pass

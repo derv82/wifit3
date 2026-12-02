@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import errno
 import logging
+from typing import Optional
 
 import usb.core
 import usb.util
@@ -27,6 +28,10 @@ from .constants import (
     REALTEK_USB_VENQT_CMD_REQ,
     REALTEK_USB_VENQT_READ,
     REALTEK_USB_VENQT_WRITE,
+    TX_SELE_EQ,
+    TX_SELE_HQ,
+    TX_SELE_LQ,
+    TX_SELE_NQ,
     USB_INTERFACE_CLASS_VENDOR,
 )
 
@@ -48,6 +53,8 @@ class RTL8821AUDkmsTransport:
     def __init__(self, dev: usb.core.Device):
         self.dev = dev
         self._in_ep = None  # bulk-IN (RX) endpoint address, probed lazily
+        self.OutEpQueueSel: Optional[int] = None  # set by _ConfigChipOutEP_8812 on first out_ep_config()
+        self.OutEpNumber: Optional[int] = None
         self.continual_io_error = 0
         self.surprise_removed = False
 
@@ -157,6 +164,36 @@ class RTL8821AUDkmsTransport:
                 self._in_ep = ep.bEndpointAddress
                 return self._in_ep
         raise RuntimeError("RTL8821AU: no bulk-IN endpoint on the WLAN interface")
+
+    def _ConfigChipOutEP_8812(self, NumOutPipe: int) -> None:
+        """usb_halinit.c:26-61."""
+        self.OutEpQueueSel = 0
+        self.OutEpNumber = 0
+        if NumOutPipe == 4:
+            self.OutEpQueueSel = TX_SELE_HQ | TX_SELE_LQ | TX_SELE_NQ | TX_SELE_EQ
+            self.OutEpNumber = 4
+        elif NumOutPipe == 3:
+            self.OutEpQueueSel = TX_SELE_HQ | TX_SELE_LQ | TX_SELE_NQ
+            self.OutEpNumber = 3
+        elif NumOutPipe == 2:
+            self.OutEpQueueSel = TX_SELE_HQ | TX_SELE_NQ
+            self.OutEpNumber = 2
+        elif NumOutPipe == 1:
+            self.OutEpQueueSel = TX_SELE_HQ
+            self.OutEpNumber = 1
+        logger.info("_ConfigChipOutEP_8812 OutEpQueueSel(0x%02x), OutEpNumber(%d)",
+                    self.OutEpQueueSel, self.OutEpNumber)
+
+    def out_ep_config(self) -> tuple[int, int]:
+        """(OutEpQueueSel, OutEpNumber) from the WLAN interface's bulk-OUT count, cached. usb_intf.c:617-620."""
+        if self.OutEpQueueSel is None or self.OutEpNumber is None:
+            RtNumOutPipes = 0
+            for ep in self.wlan_interface():
+                if (usb.util.endpoint_direction(ep.bEndpointAddress) == usb.util.ENDPOINT_OUT
+                        and usb.util.endpoint_type(ep.bmAttributes) == usb.util.ENDPOINT_TYPE_BULK):
+                    RtNumOutPipes += 1
+            self._ConfigChipOutEP_8812(RtNumOutPipes)
+        return self.OutEpQueueSel, self.OutEpNumber
 
     def bulk_in(self, size: int = RX_BUF_SIZE, timeout: int = RX_TIMEOUT_MS):
         """One blocking bulk-IN read. Returns the raw buffer, or None on a benign

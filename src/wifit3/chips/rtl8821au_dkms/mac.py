@@ -6,17 +6,20 @@ Ported 1:1 from `rtl8812au_hal_init` (`hal/rtl8812a/usb/usb_halinit.c`) lines
 queue/reserved-page/buffer-boundary/page-boundary inits, the MISC02 block, and
 finally sets REG_CR MACTXEN|MACRXEN — the last write of M2.
 
-Endpoint topology of the AWUS036ACS: 4 bulk-OUT + 1 bulk-IN + 1 int-IN, HS USB 2.0
--> the 4-out-EP + USB2 branches throughout. Build flags: RX FCS appended (RCR
-BIT31), no USB-INT, wifi_spec=0. The STA-mode RCR written here is replaced by the
-always-monitor filter in a later (RX) milestone, per the monitor-mode deviation.
+Build flags: RX FCS appended (RCR BIT31), no USB-INT, wifi_spec=0, no MCC. The
+STA-mode RCR written here is replaced by the always-monitor filter in a later (RX)
+milestone, per the monitor-mode deviation.
 # TODO(8812au): 8812 uses the _8812AUsb reserved-page/transfer-page variants, a
 # different burst-pkt-len branch (0x456=0x70), and the path-B RF resets at hal-init top.
 """
 from __future__ import annotations
 
+import logging
+
 from . import constants as C
 from .mac_reg_tbl import MAC_REG_TABLE
+
+logger = logging.getLogger(__name__)
 
 # --- M2 register addresses [SRC] include/hal_com_reg.h, rtl8812a_spec.h ---
 REG_RQPN = 0x0200
@@ -87,9 +90,12 @@ NT_LINK_AP = 0x2
 RXDMA_AGG_EN = 0x04           # BIT2 of REG_TRXDMA_CTRL
 EN_AMPDU_RTY_NEW = 0x80       # BIT7 of REG_FWHW_TXQ_CTRL
 
-# Reserved-page math (4 out-EP, normal) [SRC] rtl8812a_hal.h:214,223-226
 _TX_BNDY = C.TX_PAGE_BOUNDARY_8821                 # 0xF8
-_PUBQ = C.TX_TOTAL_PAGE_NUMBER_8821 - 8 - 8 - 0 - 4  # 0xE3
+LD_RQPN = 1 << 31                                   # hal_com_reg.h:1443
+QUEUE_EXTRA = 0                                     # hal_com_reg.h:1407-1410
+QUEUE_LOW = 1
+QUEUE_NORMAL = 2
+QUEUE_HIGH = 3
 RX_DMA_BOUNDARY_8821 = 0x3E7F                       # MAX_RX_DMA_BUFFER(0x3E80)-RSVD(0)-1
 
 
@@ -99,12 +105,53 @@ def phy_mac_config(t) -> None:
         t.write8(addr, val)
 
 
+def _InitQueueReservedPage_8821AUsb(t) -> None:
+    """usb_halinit.c:402-467, normal case."""
+    OutEpQueueSel, _ = t.out_ep_config()
+    numHQ = C.NORMAL_PAGE_NUM_HPQ_8821 if OutEpQueueSel & C.TX_SELE_HQ else 0
+    numLQ = C.NORMAL_PAGE_NUM_LPQ_8821 if OutEpQueueSel & C.TX_SELE_LQ else 0
+    numNQ = C.NORMAL_PAGE_NUM_NPQ_8821 if OutEpQueueSel & C.TX_SELE_NQ else 0
+    numEQ = C.NORMAL_PAGE_NUM_EPQ_8821 if OutEpQueueSel & C.TX_SELE_EQ else 0
+    numPubQ = C.TX_TOTAL_PAGE_NUMBER_8821 - numHQ - numLQ - numNQ - numEQ
+    t.write32(REG_RQPN_NPQ, (numNQ & 0xFF) | ((numEQ & 0xFF) << 16))  # _NPQ | _EPQ
+    t.write32(REG_RQPN, (numHQ & 0xFF) | ((numLQ & 0xFF) << 8)
+              | ((numPubQ & 0xFF) << 16) | LD_RQPN)                    # _HPQ | _LPQ | _PUBQ
+
+
+def _InitNormalChipRegPriority_8812AUsb(t, beQ: int, bkQ: int, viQ: int, voQ: int, mgtQ: int,
+                                        hiQ: int) -> None:
+    """usb_halinit.c:596-613; _TXDMA_*_MAP shifts from hal_com_reg.h:1400-1405."""
+    value16 = t.read16(REG_TRXDMA_CTRL) & 0x7
+    value16 |= (((beQ & 0x3) << 8) | ((bkQ & 0x3) << 10) | ((viQ & 0x3) << 6) | ((voQ & 0x3) << 4)
+                | ((mgtQ & 0x3) << 12) | ((hiQ & 0x3) << 14))
+    t.write16(REG_TRXDMA_CTRL, value16)
+
+
+def _InitQueuePriority_8812AUsb(t) -> None:
+    """usb_halinit.c:731-751 with the Two/Three/FourOutEp arms (:616-727) inlined, typical setting."""
+    OutEpQueueSel, OutEpNumber = t.out_ep_config()
+    if OutEpNumber == 2:
+        if OutEpQueueSel == C.TX_SELE_HQ | C.TX_SELE_LQ:
+            valueHi, valueLow = QUEUE_HIGH, QUEUE_LOW
+        elif OutEpQueueSel == C.TX_SELE_NQ | C.TX_SELE_LQ:
+            valueHi, valueLow = QUEUE_NORMAL, QUEUE_LOW
+        else:
+            valueHi, valueLow = QUEUE_HIGH, QUEUE_NORMAL
+        _InitNormalChipRegPriority_8812AUsb(t, valueLow, valueLow, valueHi, valueHi, valueHi, valueHi)
+    elif OutEpNumber == 3:
+        _InitNormalChipRegPriority_8812AUsb(t, QUEUE_LOW, QUEUE_LOW, QUEUE_NORMAL, QUEUE_HIGH,
+                                            QUEUE_HIGH, QUEUE_HIGH)
+    elif OutEpNumber == 4:
+        _InitNormalChipRegPriority_8812AUsb(t, QUEUE_LOW, QUEUE_LOW, QUEUE_NORMAL, QUEUE_NORMAL,
+                                            QUEUE_EXTRA, QUEUE_HIGH)
+        t.write8(REG_HIQ_NO_LMT_EN, 0xFF)  # init_hi_queue_config_8812a_usb
+    else:
+        logger.info("_InitQueuePriority_8812AUsb(): Shall not reach here!")
+
+
 def mac_init_misc(t) -> None:
     """MISC01 + MISC02 init, ending at REG_CR MACTXEN|MACRXEN (last M2 write)."""
-    # _InitQueueReservedPage_8821AUsb (HPQ=8, LPQ=8, NPQ=0, EPQ=4, PUBQ=0xE3)
-    t.write32(REG_RQPN_NPQ, (0 & 0xFF) | ((4 & 0xFF) << 16))          # _NPQ|_EPQ
-    t.write32(REG_RQPN, (8 & 0xFF) | ((8 & 0xFF) << 8)
-              | ((_PUBQ & 0xFF) << 16) | (1 << 31))                   # _HPQ|_LPQ|_PUBQ|LD_RQPN
+    _InitQueueReservedPage_8821AUsb(t)
 
     # _InitTxBufferBoundary_8821AUsb (boundary 0xF8)
     t.write8(REG_BCNQ_BDNY, _TX_BNDY)
@@ -113,9 +160,7 @@ def mac_init_misc(t) -> None:
     t.write8(REG_TRXFF_BNDY, _TX_BNDY)
     t.write8(REG_TDECTRL + 1, _TX_BNDY)
 
-    # _InitQueuePriority_8812AUsb (4 out-EP): queue->DMA map + HIQ no-limit
-    t.write16(REG_TRXDMA_CTRL, (t.read16(REG_TRXDMA_CTRL) & 0x7) | 0xC5A0)
-    t.write8(REG_HIQ_NO_LMT_EN, 0xFF)
+    _InitQueuePriority_8812AUsb(t)
 
     # _InitPageBoundary_8812AUsb (8821): RX DMA boundary
     t.write16(REG_TRXFF_BNDY + 2, RX_DMA_BOUNDARY_8821)
