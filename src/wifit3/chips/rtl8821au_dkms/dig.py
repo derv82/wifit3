@@ -328,10 +328,37 @@ def phydm_adaptivity(t, adaptivity: phydm_adaptivity_struct, dig_t: phydm_dig_st
     phydm_edcca_thre_calc(t, adaptivity, dig_t)
 
 
+# halrf.h:428-443
+HAL_RF_TX_PWR_TRACK = 1 << 0
+HAL_RF_IQK = 1 << 1
+HAL_RF_LCK = 1 << 2
+RF_T_METER_NEW = 0x42              # phydm_reg.h:46
+
+
+@dataclass
+class _hal_rf_:
+    """The _hal_rf_ (dm->rf_table) field the 8821A reads, halrf.h:552."""
+    rf_supportability: int = 0
+
+
+@dataclass
+class dm_rf_calibration_struct:
+    """The dm_rf_calibration_struct (dm->rf_calibrate_info) field the watchdog uses, halrf_powertracking_ce.h:92."""
+    tm_trigger: int = 0
+
+
+def halrf_supportability_init(rf: _hal_rf_) -> None:
+    """halrf.c:1232-1400, default arm; halrf_set_rfsupportability (halrf.c:2254-2269) reaches it with
+    mp_mode 0 and rtw_halrf_ability 0xffffffff (os_intfs.c:913)."""
+    rf.rf_supportability = HAL_RF_TX_PWR_TRACK | HAL_RF_IQK | HAL_RF_LCK
+
+
 def init_hal_dm(t, adaptivity: phydm_adaptivity_struct, dig_t: phydm_dig_struct,
-                cckpd_t: phydm_cckpd_struct, ra_tab: ra_table, search_edcca: bool = True) -> None:
+                cckpd_t: phydm_cckpd_struct, ra_tab: ra_table, rf: _hal_rf_, search_edcca: bool = True) -> None:
     """rtl8812_InitHalDm. ``search_edcca=False`` skips the live EDCCA search (verify_pcap)."""
     _init_gpio(t)
+    # halrf_init (halrf.c:2290-2317, phydm.c:1795): only the supportability applies to the 8821A.
+    halrf_supportability_init(rf)
     _common_info_self_init(t)
     _dig_init(t, dig_t)
     phydm_cck_pd_init(t, cckpd_t)
@@ -597,9 +624,27 @@ def phydm_dig(t, dig_t: phydm_dig_struct, fa_cnt: int) -> int:
     return new_igi
 
 
+def odm_txpowertracking_check_ce(t, rf: _hal_rf_, cali_info: dm_rf_calibration_struct) -> None:
+    """halrf_powertracking_ce.c:818-883, ODM_RTL8821 arms."""
+    if not (rf.rf_supportability & HAL_RF_TX_PWR_TRACK):
+        return
+    if not cali_info.tm_trigger:
+        set_rf_reg(t, RF_PATH_A, RF_T_METER_NEW, (1 << 17) | (1 << 16), 0x03)
+        cali_info.tm_trigger = 1
+        return
+    # TODO: odm_txpowertracking_callback_thermal_meter (halphyrf_ce.c:407-853) is unported.
+    cali_info.tm_trigger = 0
+
+
+def halrf_watchdog(t, rf: _hal_rf_, cali_info: dm_rf_calibration_struct) -> None:
+    """halrf.c:1402-1416 -> phydm_rf_watchdog (halphyrf_ce.c:1169-1180); no IQK/DPK/TSSI runs in monitor mode, and
+    halrf_dpk_track returns without HAL_RF_DPK_TRACK (halrf.c:2822-2826)."""
+    odm_txpowertracking_check_ce(t, rf, cali_info)
+
+
 def phydm_watchdog(t, fa_t: phydm_fa_struct, dig_t: phydm_dig_struct,
                    cckpd_t: phydm_cckpd_struct, adaptivity: phydm_adaptivity_struct,
-                   ra_tab: ra_table) -> DigTick:
+                   ra_tab: ra_table, rf: _hal_rf_, cali_info: dm_rf_calibration_struct) -> DigTick:
     """phydm.c:2382-2477 (no link, not in LPS)."""
     phydm_hw_setting(t)
     phydm_false_alarm_counter_statistics(t, fa_t)
@@ -609,7 +654,8 @@ def phydm_watchdog(t, fa_t: phydm_fa_struct, dig_t: phydm_dig_struct,
     # phydm_ra_info_watchdog (phydm_rainfo.c:1996-2007): unlinked and without ODM_BB_DYNAMIC_ARFR
     # (phydm.c:1115-1128), only phydm_rrsr_mask does I/O.
     phydm_rrsr_mask(t, ra_tab)
-    # TODO: halrf_watchdog and phydm_env_mntr_watchdog (phydm.c:2450-2461) are unported.
+    halrf_watchdog(t, rf, cali_info)
+    # TODO: phydm_env_mntr_watchdog (phydm.c:2461) is unported.
     return DigTick(igi, fa_t.cnt_all, fa_t.cnt_ofdm_fail, fa_t.cnt_cck_fail)
 
 
@@ -629,20 +675,20 @@ def rtl8812_sreset_linked_status_check(t) -> None:
 
 def rtl8812_HalDmWatchDog(t, fa_t: phydm_fa_struct, dig_t: phydm_dig_struct,
                           cckpd_t: phydm_cckpd_struct, adaptivity: phydm_adaptivity_struct,
-                          ra_tab: ra_table) -> DigTick:
+                          ra_tab: ra_table, rf: _hal_rf_, cali_info: dm_rf_calibration_struct) -> DigTick:
     """rtl8812a_dm.c:230-285 -> rtw_phydm_watchdog (hal_dm.c:1859-1935)."""
     # HW_VAR_FWLPS_RF_ON (hal_com.c:13605-13625): bFwPSAwake only gates rtw_hal_check_rxfifo_full,
     # which does no I/O at check_hw_status=0 (os_intfs.c:348).
     t.read32(REG_RCR)
-    return phydm_watchdog(t, fa_t, dig_t, cckpd_t, adaptivity, ra_tab)
+    return phydm_watchdog(t, fa_t, dig_t, cckpd_t, adaptivity, ra_tab, rf, cali_info)
 
 
 def rtw_dynamic_chk_wk_hdl(t, fa_t: phydm_fa_struct, dig_t: phydm_dig_struct,
                            cckpd_t: phydm_cckpd_struct, adaptivity: phydm_adaptivity_struct,
-                           ra_tab: ra_table) -> DigTick:
+                           ra_tab: ra_table, rf: _hal_rf_, cali_info: dm_rf_calibration_struct) -> DigTick:
     """rtw_cmd.c:2992-3040 with DBG_CONFIG_ERROR_DETECT (autoconf.h:301)."""
     rtl8812_sreset_xmit_status_check(t)
     rtl8812_sreset_linked_status_check(t)
     # TODO: dm_DynamicUsbTxAgg (hal_com.c:14899-14927): the 8821U arm writes REG_RXDMA_AGG_PG_TH only under
     # WIFI_ASOC_STATE (hal_com.c:14920), yet the captures write 0x280 every tick; unported until settled.
-    return rtl8812_HalDmWatchDog(t, fa_t, dig_t, cckpd_t, adaptivity, ra_tab)
+    return rtl8812_HalDmWatchDog(t, fa_t, dig_t, cckpd_t, adaptivity, ra_tab, rf, cali_info)

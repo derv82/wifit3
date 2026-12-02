@@ -115,7 +115,9 @@ def test_tick_order_shell(caplog):
         tick = dig.rtw_dynamic_chk_wk_hdl(regs, dig.phydm_fa_struct(), dig.phydm_dig_struct(cur_ig_value=0x20),
                                           dig.phydm_cckpd_struct(cck_pd_lv=dig.CCK_PD_LV_1),
                                           dig.phydm_adaptivity_struct(),
-                                          dig.ra_table(rrsr_val_init=0x15F, dynamic_rrsr_en=True))
+                                          dig.ra_table(rrsr_val_init=0x15F, dynamic_rrsr_en=True),
+                                          dig._hal_rf_(rf_supportability=dig.HAL_RF_TX_PWR_TRACK),
+                                          dig.dm_rf_calibration_struct())
 
     fa_reset = [(op, reg) for reg in (0x09A4, 0x09A4, 0x0A2C, 0x0A2C, 0x0B58, 0x0B58) for op in ("R", "W")]
     assert regs.ops == [
@@ -130,6 +132,7 @@ def test_tick_order_shell(caplog):
         ("W", 0x0A0A),                                  # CCK-PD: cck_fa 0 drops to LV_0
         *[("R", 0x08A4), ("W", 0x08A4)] * 2,           # adaptivity: L2H, H2L from the new IGI
         ("R", 0x0440), ("W", 0x0440),                   # phydm_rrsr_mask: rrsr_val_curr 0 != rrsr_val_init
+        ("R", 0x0C00), ("R", 0x08B0), ("W", 0x08B0), ("R", 0x0D08), ("W", 0x0C90),   # halrf_watchdog: thermal trigger
     ]
     assert tick.igi == 0x21
     assert regs.values[0x08A4] == 0x1D25
@@ -173,6 +176,29 @@ def test_rrsr_rewritten_after_band_switch():
     dig.phydm_rrsr_mask(regs, ra_tab)
     assert regs.ops == [("R", 0x0440), ("W", 0x0440)]
     assert regs.values[0x0440] == 0xABC10150
+
+
+def test_thermal_trigger_alternate_ticks():
+    regs = _TickRegs({0x0D08: 0x0ABCD})
+    rf = dig._hal_rf_()
+    dig.halrf_supportability_init(rf)
+    cali_info = dig.dm_rf_calibration_struct()
+
+    dig.halrf_watchdog(regs, rf, cali_info)          # RF 0x42[17:16] = 3
+    assert regs.writes[-1] == (0x0C90, 0x0423ABCD)
+    assert cali_info.tm_trigger == 1
+    regs.ops.clear()
+
+    dig.halrf_watchdog(regs, rf, cali_info)          # callback tick
+    assert (regs.ops, cali_info.tm_trigger) == ([], 0)
+
+    dig.halrf_watchdog(regs, rf, cali_info)
+    assert regs.ops[-1] == ("W", 0x0C90)
+
+    no_tracking = _TickRegs({})
+    dig.halrf_watchdog(no_tracking, dig._hal_rf_(rf_supportability=dig.HAL_RF_IQK | dig.HAL_RF_LCK),
+                       dig.dm_rf_calibration_struct())
+    assert no_tracking.ops == []
 
 
 @pytest.mark.parametrize(("cur_ig_value", "fa_cnt", "new_igi"), [

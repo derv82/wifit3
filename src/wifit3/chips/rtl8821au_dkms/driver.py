@@ -94,6 +94,8 @@ class Rtl8821auDkmsDriver(Driver):
         self.dm_dig_table = dig.phydm_dig_struct()
         self.dm_cckpd_table = dig.phydm_cckpd_struct()
         self.dm_ra_table = dig.ra_table()
+        self.rf_table = dig._hal_rf_()
+        self.rf_calibrate_info = dig.dm_rf_calibration_struct()
         self._rx_cb: Optional[Callable[[dict], None]] = None
         self._on_lost: Optional[Callable[[Exception], None]] = None
         self._reader: Optional[RxReaderThread] = None
@@ -194,7 +196,7 @@ class Rtl8821auDkmsDriver(Driver):
             txpower.set_tx_power(t, _DEFAULT_CHANNEL, self._tx_power,
                                  self.is_mp_chip)     # M-TXPWR: per-rate txagc
             mac.hal_init_misc_pre(t)                  # M5 §1a: security + MISC11
-            dig.init_hal_dm(t, self.adaptivity, self.dm_dig_table, self.dm_cckpd_table, self.dm_ra_table,
+            dig.init_hal_dm(t, self.adaptivity, self.dm_dig_table, self.dm_cckpd_table, self.dm_ra_table, self.rf_table,
                             search_edcca=True)   # M5 §2: phydm DIG/AGC/EDCCA seed
             mac.hal_init_misc_post(t)                 # M5 §1b: turn-on tail
             # rtw_mi_set_mac_addr after hal_init, hal_intf.c:609
@@ -243,7 +245,8 @@ class Rtl8821auDkmsDriver(Driver):
                 async with self._io_lock:
                     tick = await loop.run_in_executor(None, dig.rtw_dynamic_chk_wk_hdl, self.transport,
                                                       self.false_alm_cnt, self.dm_dig_table,
-                                                      self.dm_cckpd_table, self.adaptivity, self.dm_ra_table)
+                                                      self.dm_cckpd_table, self.adaptivity, self.dm_ra_table,
+                                                      self.rf_table, self.rf_calibrate_info)
                 logger.debug("RTL8821AU DIG: IGI=0x%02x fa=%d (ofdm=%d cck=%d)",
                              tick.igi, tick.fa_cnt, tick.ofdm_fa, tick.cck_fa)
         except asyncio.CancelledError:
