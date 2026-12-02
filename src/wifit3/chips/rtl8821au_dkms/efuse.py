@@ -353,20 +353,22 @@ def _s4(n: int) -> int:
     return n - 16 if (n & 0x8) else n
 
 
-def _parse_tx_power(m: bytes) -> PathTxPwr:
-    """[SRC] hal_load_pg_txpwr_info_path_2g — path-A base + nTX diff nibbles.
+def _load_pg_txpwr_base(m: bytes, offset: int,
+                        rtl8821a_pg_txpwr_def_info: bytes = C.rtl8821a_pg_txpwr_def_info,
+                        pg_txpwr_def_info: bytes = C.pg_txpwr_def_info) -> int:
+    """hal_load_pg_txpwr_info (hal_com_phycfg.c:1004-1063): an invalid base (> txgi_max) is refilled from the
+    IC default, then the generic default. Diffs are 4-bit nibbles, never invalid, so they always come from PG."""
+    for txpwr_map in (m, rtl8821a_pg_txpwr_def_info, pg_txpwr_def_info):
+        if txpwr_map[offset] <= C.txgi_max:
+            return txpwr_map[offset]
+    return C.PG_TXPWR_INVALID_BASE
 
-    The path-A 2.4 GHz PG block is 18 B at pg_txpwr_saddr (0x10): 6 CCK group bases, 5
-    BW40 group bases, then 7 diff bytes packing signed nibbles —
-      11: MSB=BW20[1TX] LSB=OFDM[1TX]   12: MSB=BW40[2TX] LSB=BW20[2TX]
-      13: MSB=OFDM[2TX] LSB=CCK[2TX]    14: MSB=BW40[3TX] LSB=BW20[3TX]
-      15: MSB=OFDM[3TX] LSB=CCK[3TX]    16,17: 4TX
-    CCK[1TX] has no byte (CCK base is the 1TX reference) -> 0. The 8821au is 1T1R, so
-    only the 1TX diffs are ever applied (phy_get_pg_txpwr_idx with ntx_idx==1).
-    """
+
+def _parse_tx_power(m: bytes) -> PathTxPwr:
+    """hal_load_pg_txpwr_info_path_2g, path A: 6 CCK bases, 5 BW40 bases, then the diff nibbles."""
     base = C.PG_TXPWR_SADDR
-    cck_base = tuple(m[base + i] for i in range(6))
-    bw40_base = tuple(m[base + 6 + i] for i in range(5))
+    cck_base = tuple(_load_pg_txpwr_base(m, base + i) for i in range(6))
+    bw40_base = tuple(_load_pg_txpwr_base(m, base + 6 + i) for i in range(5))
     d = [m[base + 11 + i] for i in range(7)]
     bw20_diff = (_s4(d[0] >> 4), _s4(d[1] & 0xF), _s4(d[3] & 0xF))
     ofdm_diff = (_s4(d[0] & 0xF), _s4(d[2] >> 4), _s4(d[4] >> 4))
@@ -375,16 +377,9 @@ def _parse_tx_power(m: bytes) -> PathTxPwr:
 
 
 def _parse_tx_power_5g(m: bytes) -> PathTxPwr:
-    """[SRC] hal_load_pg_txpwr_info_path_5g — path-A 5 GHz base + nTX diff nibbles.
-
-    The 24 B 5 GHz PG block follows the 18 B 2.4G block (so it starts at 0x22 for path A):
-    14 BW40 group bases (the 14 UNII groups), then the diff bytes —
-      14: MSB=BW20[1T] LSB=OFDM[1T]   15: MSB=BW40[2T] LSB=BW20[2T]
-      16: MSB=BW40[3T] LSB=BW20[3T]   18: MSB=OFDM[2T] LSB=OFDM[3T]
-    No CCK on 5 GHz. For 20 MHz only the BW40 base + OFDM/BW20 1TX diffs are used.
-    """
+    """hal_load_pg_txpwr_info_path_5g, path A: 14 BW40 bases after the 18-byte 2.4G block, then the diffs."""
     b5 = C.PG_TXPWR_SADDR + 18
-    bw40_base = tuple(m[b5 + i] for i in range(14))
+    bw40_base = tuple(_load_pg_txpwr_base(m, b5 + i) for i in range(14))
     b14, b18 = m[b5 + 14], m[b5 + 18]
     ofdm_diff = (_s4(b14 & 0xF), _s4(b18 >> 4), _s4(b18 & 0xF))   # 1T, 2T, 3T
     bw20_diff = (_s4(b14 >> 4), _s4(m[b5 + 15] & 0xF), _s4(m[b5 + 16] & 0xF))

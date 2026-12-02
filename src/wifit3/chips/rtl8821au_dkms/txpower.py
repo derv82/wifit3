@@ -19,10 +19,10 @@ Verified byte-for-byte; [WIRE] cap1 frames 7485-7607 (31 writes).
 """
 from __future__ import annotations
 
+from . import constants as C
 from .efuse import PathTxPwr
 from .rf import set_bb
 
-_TXGI_MAX = 63                       # hal_spec->txgi_max (clamp ceiling)
 _BYTE_MASK = (0x000000FF, 0x0000FF00, 0x00FF0000, 0xFF000000)
 
 # Path-A TXAGC registers [SRC] Hal8812PhyReg.h, in wire emit order. Each entry is
@@ -65,7 +65,7 @@ def _pg_idx(pp: PathTxPwr, section: str, group: int, cck_group: int, is_mp_chip:
         v = pp.bw40_base[group] + pp.ofdm_diff[0]
     else:                  # bw20: HT / VHT at 20 MHz share the BW20 diff
         v = pp.bw40_base[group] + pp.bw20_diff[0]
-    v = max(0, min(_TXGI_MAX, v))
+    v = max(0, min(C.txgi_max, v))
     # hal_com_phycfg.c:6131-6134; leaves rtl8812a_phycfg.c:548-549 nothing odd to fix
     if v % 2 == 1 and not is_mp_chip:
         v -= 1

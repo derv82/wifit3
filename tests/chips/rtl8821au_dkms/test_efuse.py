@@ -384,3 +384,24 @@ def test_board_type_gates_walker_row():
     # Ext 5 GHz PA+LNA card (APA|ALNA): the same row is now walked.
     variant = efuse.ODM_BOARD_EXT_PA_5G | efuse.ODM_BOARD_EXT_LNA_5G
     assert _collect(_BOARD_GATED, JaguarParams(board_type=variant)) == [(0x100, 0xAAAA)]
+
+
+def test_blank_pg_uses_8821a_defaults():
+    # hal_com_phycfg.c:1004-1063: bases > txgi_max refill from rtl8821a_pg_txpwr_def_info; diffs stay PG.
+    m = bytearray(b"\xFF" * 512)
+    m[0x10] = 0x3F                 # CCK G0: txgi_max is valid
+    m[0x16] = 0x40                 # BW40 G0: txgi_max + 1 is invalid
+    m[0x22] = 0x20                 # 5G BW40 G0
+    m = bytes(m)
+    p2 = efuse._parse_tx_power(m)
+    p5 = efuse._parse_tx_power_5g(m)
+    assert p2.cck_base == (0x3F,) + (0x2D,) * 5
+    assert p2.bw40_base == (0x2D,) * 5
+    assert (p2.ofdm_diff[0], p2.bw20_diff[0]) == (-1, -1)
+    assert p5.bw40_base == (0x20,) + (0x2A,) * 13
+    assert (p5.ofdm_diff[0], p5.bw20_diff[0]) == (-1, -1)
+
+    blank = b"\xFF" * 0xB8
+    assert efuse._load_pg_txpwr_base(m, 0x16, rtl8821a_pg_txpwr_def_info=blank) == 0x2D   # generic table
+    assert efuse._load_pg_txpwr_base(m, 0x16, rtl8821a_pg_txpwr_def_info=blank,
+                                     pg_txpwr_def_info=blank) == efuse.C.PG_TXPWR_INVALID_BASE
