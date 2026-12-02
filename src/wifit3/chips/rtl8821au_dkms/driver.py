@@ -240,7 +240,7 @@ class Rtl8821auDkmsDriver(Driver):
                 async with self._io_lock:
                     tick = await loop.run_in_executor(None, dig.rtw_dynamic_chk_wk_hdl, self.transport,
                                                       self.false_alm_cnt, self.dm_dig_table,
-                                                      self.dm_cckpd_table)
+                                                      self.dm_cckpd_table, self.adaptivity)
                 logger.debug("RTL8821AU DIG: IGI=0x%02x fa=%d (ofdm=%d cck=%d)",
                              tick.igi, tick.fa_cnt, tick.ofdm_fa, tick.cck_fa)
         except asyncio.CancelledError:

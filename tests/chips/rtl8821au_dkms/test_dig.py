@@ -113,7 +113,8 @@ def test_tick_order_shell(caplog):
 
     with caplog.at_level(logging.INFO, logger=dig.__name__):
         tick = dig.rtw_dynamic_chk_wk_hdl(regs, dig.phydm_fa_struct(), dig.phydm_dig_struct(cur_ig_value=0x20),
-                                          dig.phydm_cckpd_struct(cck_pd_lv=dig.CCK_PD_LV_1))
+                                          dig.phydm_cckpd_struct(cck_pd_lv=dig.CCK_PD_LV_1),
+                                          dig.phydm_adaptivity_struct())
 
     fa_reset = [(op, reg) for reg in (0x09A4, 0x09A4, 0x0A2C, 0x0A2C, 0x0B58, 0x0B58) for op in ("R", "W")]
     assert regs.ops == [
@@ -126,8 +127,10 @@ def test_tick_order_shell(caplog):
         *[("R", 0x0B04), ("W", 0x0B04)] * 4,           # phydm_set_crc32_cnt2_rate: 6M, MCS0, VHT MCS + SS
         ("R", 0x0C50), ("W", 0x0C50),                   # DIG: 4500 FA steps IGI +1
         ("W", 0x0A0A),                                  # CCK-PD: cck_fa 0 drops to LV_0
+        *[("R", 0x08A4), ("W", 0x08A4)] * 2,           # adaptivity: L2H, H2L from the new IGI
     ]
     assert tick.igi == 0x21
+    assert regs.values[0x08A4] == 0x1D25
     assert "REG_TXDMA_STATUS:0x00000001" in caplog.text
     assert "REG_RXDMA_STATUS:0x00000002" in caplog.text
 
@@ -149,6 +152,20 @@ def test_dig_uses_cur_ig_value(cur_ig_value, fa_cnt, new_igi):
     assert dig_t.cur_ig_value == new_igi
     assert regs.ops == ([("R", 0x0C50), ("W", 0x0C50)] if new_igi != cur_ig_value else [])
     assert regs.values[0x0C50] == (new_igi if new_igi != cur_ig_value else 0x7F)
+
+
+@pytest.mark.parametrize(("igi", "h2l_lb", "l2h_lb", "reg_8a4"), [
+    (0x24, 0, 0, 0xABCD1A22),       # L2H = 70 - IGI, H2L = L2H - 8
+    (0x40, 5, 12, 0xABCD050C),      # both floored by the search lower bounds
+    (0x50, -27, -20, 0xABCDEEF6),   # negative thresholds above the lower bounds, as u8
+])
+def test_edcca_thresholds_normal(igi, h2l_lb, l2h_lb, reg_8a4):
+    regs = _FakeRegs({0x08A4: 0xABCD7F7F})
+    adaptivity = dig.phydm_adaptivity_struct(h2l_lb=h2l_lb, l2h_lb=l2h_lb)
+
+    dig.phydm_adaptivity(regs, adaptivity, dig.phydm_dig_struct(cur_ig_value=igi))
+
+    assert regs.values[0x08A4] == reg_8a4
 
 
 def test_cck_pd_levels():

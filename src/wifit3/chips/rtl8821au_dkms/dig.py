@@ -284,6 +284,28 @@ def _adaptivity_init(t, adaptivity: phydm_adaptivity_struct) -> None:
     _mac_edcca_state(t)
 
 
+EDCCA_HL_DIFF_NORMAL = 8   # phydm_adaptivity.h:35
+
+
+def phydm_edcca_thre_calc(t, adaptivity: phydm_adaptivity_struct, dig_t: phydm_dig_struct) -> None:
+    """phydm_adaptivity.c:535-597, ODM_IC_PWDB_EDCCA arm in PHYDM_EDCCA_NORMAL_MODE: edcca_mode is
+    adaptivity_en (hal_dm.c:440), 0 in this build (Makefile:106, 1195-1196)."""
+    igi = dig_t.cur_ig_value
+    th_l2h = 70 - igi
+    th_h2l = th_l2h - EDCCA_HL_DIFF_NORMAL
+    if th_h2l < adaptivity.h2l_lb:
+        th_h2l = adaptivity.h2l_lb
+    if th_l2h < adaptivity.l2h_lb:
+        th_l2h = adaptivity.l2h_lb
+    _set_edcca_threshold(t, th_h2l, th_l2h)
+
+
+def phydm_adaptivity(t, adaptivity: phydm_adaptivity_struct, dig_t: phydm_dig_struct) -> None:
+    """phydm_adaptivity.c:794-844; phydm_edcca_abort (:474-503) passes: ODM_BB_ADAPTIVITY is in the
+    8821 supportability (phydm.c:1115-1128) and never paused."""
+    phydm_edcca_thre_calc(t, adaptivity, dig_t)
+
+
 def init_hal_dm(t, adaptivity: phydm_adaptivity_struct, dig_t: phydm_dig_struct,
                 cckpd_t: phydm_cckpd_struct, search_edcca: bool = True) -> None:
     """rtl8812_InitHalDm. ``search_edcca=False`` skips the live EDCCA search (verify_pcap)."""
@@ -547,21 +569,22 @@ def phydm_dig(t, dig_t: phydm_dig_struct, fa_cnt: int) -> int:
     new_igi = _new_igi_by_fa(igi, fa_cnt)
     new_igi = max(_IGI_MIN, min(_IGI_MAX, new_igi))
     if dig_t.cur_ig_value != new_igi:
-        # TODO: phydm_adaptivity on a rising IGI in PHYDM_EDCCA_ADAPT_MODE (phydm_dig.c:560-565) is unported.
+        # phydm_dig.c:560-565 runs phydm_adaptivity on a rising IGI only in PHYDM_EDCCA_ADAPT_MODE (Makefile:106).
         set_bb(t, _REG_IGI, _IGI_MASK, new_igi)
         dig_t.cur_ig_value = new_igi
     return new_igi
 
 
 def phydm_watchdog(t, fa_t: phydm_fa_struct, dig_t: phydm_dig_struct,
-                   cckpd_t: phydm_cckpd_struct) -> DigTick:
+                   cckpd_t: phydm_cckpd_struct, adaptivity: phydm_adaptivity_struct) -> DigTick:
     """phydm.c:2382-2477 (no link, not in LPS)."""
     phydm_hw_setting(t)
     phydm_false_alarm_counter_statistics(t, fa_t)
     igi = phydm_dig(t, dig_t, fa_t.cnt_all)
     phydm_cck_pd_th(t, fa_t, cckpd_t)
-    # TODO: phydm_adaptivity, phydm_ra_info_watchdog, halrf_watchdog and
-    # phydm_env_mntr_watchdog (phydm.c:2416-2464) are unported.
+    phydm_adaptivity(t, adaptivity, dig_t)
+    # TODO: phydm_ra_info_watchdog, halrf_watchdog and phydm_env_mntr_watchdog (phydm.c:2431-2464)
+    # are unported.
     return DigTick(igi, fa_t.cnt_all, fa_t.cnt_ofdm_fail, fa_t.cnt_cck_fail)
 
 
@@ -580,19 +603,19 @@ def rtl8812_sreset_linked_status_check(t) -> None:
 
 
 def rtl8812_HalDmWatchDog(t, fa_t: phydm_fa_struct, dig_t: phydm_dig_struct,
-                          cckpd_t: phydm_cckpd_struct) -> DigTick:
+                          cckpd_t: phydm_cckpd_struct, adaptivity: phydm_adaptivity_struct) -> DigTick:
     """rtl8812a_dm.c:230-285 -> rtw_phydm_watchdog (hal_dm.c:1859-1935)."""
     # HW_VAR_FWLPS_RF_ON (hal_com.c:13605-13625): bFwPSAwake only gates rtw_hal_check_rxfifo_full,
     # which does no I/O at check_hw_status=0 (os_intfs.c:348).
     t.read32(REG_RCR)
-    return phydm_watchdog(t, fa_t, dig_t, cckpd_t)
+    return phydm_watchdog(t, fa_t, dig_t, cckpd_t, adaptivity)
 
 
 def rtw_dynamic_chk_wk_hdl(t, fa_t: phydm_fa_struct, dig_t: phydm_dig_struct,
-                           cckpd_t: phydm_cckpd_struct) -> DigTick:
+                           cckpd_t: phydm_cckpd_struct, adaptivity: phydm_adaptivity_struct) -> DigTick:
     """rtw_cmd.c:2992-3040 with DBG_CONFIG_ERROR_DETECT (autoconf.h:301)."""
     rtl8812_sreset_xmit_status_check(t)
     rtl8812_sreset_linked_status_check(t)
     # TODO: dm_DynamicUsbTxAgg (hal_com.c:14899-14927): the 8821U arm writes REG_RXDMA_AGG_PG_TH only under
     # WIFI_ASOC_STATE (hal_com.c:14920), yet the captures write 0x280 every tick; unported until settled.
-    return rtl8812_HalDmWatchDog(t, fa_t, dig_t, cckpd_t)
+    return rtl8812_HalDmWatchDog(t, fa_t, dig_t, cckpd_t, adaptivity)
