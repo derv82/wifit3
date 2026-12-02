@@ -229,13 +229,13 @@ class Rtl8821auDkmsDriver(Driver):
         return True
 
     async def _dig_watchdog(self) -> None:
-        """Periodic DIG watchdog. Serialized with set_channel via _io_lock."""
+        """rtw_dynamic_chk_wk every WATCHDOG_PERIOD_S, serialized with set_channel via _io_lock."""
         loop = asyncio.get_running_loop()
         try:
             while True:
                 await asyncio.sleep(dig.WATCHDOG_PERIOD_S)
                 async with self._io_lock:
-                    tick = await loop.run_in_executor(None, dig.watchdog_tick, self.transport)
+                    tick = await loop.run_in_executor(None, dig.rtw_dynamic_chk_wk_hdl, self.transport)
                 logger.debug("RTL8821AU DIG: IGI=0x%02x fa=%d (ofdm=%d cck=%d)",
                              tick.igi, tick.fa_cnt, tick.ofdm_fa, tick.cck_fa)
         except asyncio.CancelledError:

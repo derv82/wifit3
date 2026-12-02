@@ -116,7 +116,7 @@ WATCHDOG = Waiver(
     "vendor dynamic-check watchdog tick",
     "rtw_dynamic_chk_wk (sreset checks + phydm_watchdog) every 2 s: between units, after the "
     "session's first R 0x210, a run of tick-register ops (a tick, or its rest after a tune or TX); "
-    "the port's dig.watchdog_tick is reduced and runs on its own clock",
+    "the port's dig.rtw_dynamic_chk_wk_hdl is reduced and runs on its own clock",
     lambda ops, i: _run_length(ops, i, WATCHDOG_ONLY_REGS | WATCHDOG_SHARED_REGS | LED_REGS))
 WATCHDOG_FRAGMENT = Waiver(
     "vendor watchdog fragment",

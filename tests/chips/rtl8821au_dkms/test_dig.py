@@ -1,3 +1,5 @@
+import logging
+
 from wifit3.chips.rtl8821au_dkms import dig
 
 
@@ -76,3 +78,40 @@ def test_search_keeps_lower_bounds():
     dig._adaptivity_init(capped, capped_adaptivity)
     assert capped_adaptivity == dig.phydm_adaptivity_struct(adapt_igi_up=21, h2l_lb=5, l2h_lb=12)
     assert capped.writes.count((0x08A4, 0x7F7F)) == 2    # phydm_re_search_condition re-ran the search
+
+
+class _TickRegs(_FakeRegs):
+    def __init__(self, values: dict[int, int]):
+        super().__init__(values)
+        self.ops: list[tuple[str, int]] = []
+
+    def read16(self, addr: int) -> int:
+        self.ops.append(("R", addr))
+        return self.values.get(addr, 0) & 0xFFFF
+
+    def read32(self, addr: int) -> int:
+        self.ops.append(("R", addr))
+        return super().read32(addr)
+
+    def write32(self, addr: int, value: int) -> None:
+        self.ops.append(("W", addr))
+        super().write32(addr, value)
+
+
+def test_tick_order_shell(caplog):
+    regs = _TickRegs({0x0210: 0x1, 0x0288: 0x2, 0x0F48: 4500, 0x0C50: 0x20})
+
+    with caplog.at_level(logging.INFO, logger=dig.__name__):
+        tick = dig.rtw_dynamic_chk_wk_hdl(regs)
+
+    fa_reset = [(op, reg) for reg in (0x09A4, 0x09A4, 0x0A2C, 0x0A2C, 0x0B58, 0x0B58) for op in ("R", "W")]
+    assert regs.ops == [
+        ("R", 0x0210), ("R", 0x0288),                   # sreset xmit / linked status checks
+        ("R", 0x0608),                                  # HW_VAR_FWLPS_RF_ON
+        ("R", 0x0F48), ("R", 0x0A5C), ("R", 0x0808),    # FA statistics
+        *fa_reset,
+        ("R", 0x0C50), ("R", 0x0C50), ("W", 0x0C50),    # DIG: 4500 FA steps IGI +1
+    ]
+    assert tick.igi == 0x21
+    assert "REG_TXDMA_STATUS:0x00000001" in caplog.text
+    assert "REG_RXDMA_STATUS:0x00000002" in caplog.text

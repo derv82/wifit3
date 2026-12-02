@@ -1,33 +1,21 @@
-"""RTL8821AU (DKMS) M5 §2: InitHalDm — phydm DIG/AGC/EDCCA seed + DIG watchdog.
-
-Ports `rtl8812_InitHalDm` (rtl8812a_dm.c:213) -> `odm_dm_init` (phydm.c:1786) for the
-8821a, always-monitor case. Seeds the dynamic-mechanism state the runtime DIG/AGC
-watchdog then adapts: GPIO, the CCK/rx-path self-info reads, the DIG initial-gain
-read, CCK-PD, the NHM env-monitor thresholds, the AGC RX-gain (LNA) page, the 8821a
-EDCCA lower-bound search, the RA-info RRSR read, and the PSD init.
-
-The EDCCA search (`phydm_adaptivity_init` -> `phydm_search_pwdb_lower_bound`,
-adaptivity.c:237) is **8821a/8812a-only** (ODM_IC_PWDB_EDCCA) and reads the live PSD
-debug port (0xFA0), so it is NOT byte-replayable — it is gated behind `search_edcca`
-(on for live hardware, off for the replay-diff acceptance gate) and verified live by
-the beacon count, not the differ. Everything else is deterministic and replay-diffed.
-
-The watchdog (`phydm_dig`, phydm_dig.c) is the runtime payoff: every ~2 s it steps the
-initial gain (IGI) toward fewer false alarms within the no-link clamp. It is the
-single-path (path-A 0xC50) form of the 8814au sibling's four-path watchdog — the
-8821au is 1T1R. RX-side only (reads FA counters, writes RX gain), so it is passive.
-"""
+"""rtl8812_InitHalDm (rtl8812a_dm.c:213) and the rtw_dynamic_chk_wk_hdl watchdog tick
+(rtw_cmd.c:2992-3040), 8821A no-link path."""
 from __future__ import annotations
 
+import logging
 import time
 from dataclasses import dataclass
 from typing import NamedTuple
 
+from .mac import REG_RCR, REG_RXDMA_STATUS
 from .rf import RF_PATH_A, RFREG_WRITE_MASK, query_bb, set_bb, set_rf_reg
+
+logger = logging.getLogger(__name__)
 
 _REG_IGI = 0x0C50          # ODM_REG(IGI_A) — initial-gain, field mask 0x7F
 _IGI_MASK = 0x7F
 _CCA_CAP = 14              # phydm_ccx.h NHM threshold base
+REG_TXDMA_STATUS = 0x0210  # hal_com_reg.h:175
 
 
 # ---------------------------------------------------------------------------
@@ -253,16 +241,11 @@ WATCHDOG_PERIOD_S = 2.0        # kernel DIG-watchdog cadence
 
 
 class DigTick(NamedTuple):
-    """One watchdog iteration's outcome (for the driver's debug log).
-
-    The raw FA components are surfaced so a stuck (never-reset) counter is visible
-    at a glance: a working 2 s window reads hundreds-to-low-thousands of FA, a
-    counter that is not being cleared climbs monotonically toward the 16-bit ceiling.
-    """
-    igi: int        # IGI now in force after clamp (and write, if it changed)
-    fa_cnt: int     # cnt_all consumed this window = OFDM-FA (+ CCK-FA on 2.4G)
-    ofdm_fa: int    # raw OFDM false-alarm count (0xf48)
-    cck_fa: int     # raw CCK false-alarm count (0xa5c)
+    """One tick's IGI and FA counts, for the driver's debug log."""
+    igi: int
+    fa_cnt: int
+    ofdm_fa: int
+    cck_fa: int
 
 
 def _read_fa_cnt(t):
@@ -275,13 +258,7 @@ def _read_fa_cnt(t):
 
 
 def _reset_fa_cnt(t) -> None:
-    """[SRC] phydm_false_alarm_counter_reg_reset (11AC) — the 3-pulse FA/CCA reset.
-
-    OFDM FA (0xf48) clears on the 0x9a4[17] pulse, CCK FA (0xa5c) on the 0xa2c[15]
-    pulse, and the page-F CCA counters on the 0xb58[0] pulse. The no-link IGI
-    decision consumes only the two FA counters, but all three pulses are emitted to
-    match the chip's runtime reset.
-    """
+    """phydm_false_alarm_counter_reg_reset, 11AC: OFDM FA, CCK FA and CCA counter reset pulses."""
     set_bb(t, 0x09A4, 1 << 17, 1)   # OFDM FA reset
     set_bb(t, 0x09A4, 1 << 17, 0)
     set_bb(t, 0x0A2C, 1 << 15, 0)   # CCK FA reset
@@ -301,18 +278,60 @@ def _new_igi_by_fa(igi: int, fa_cnt: int) -> int:
     return igi
 
 
-def watchdog_tick(t) -> DigTick:
-    """One DIG watchdog iteration; returns the resulting :class:`DigTick`.
-
-    [SRC] phydm_dig: read the current IGI, read+reset the FA counters, pick a new IGI
-    by FA, clamp to the no-link range, and (only if changed) write it to path A
-    (0xC50) — the 8821au is 1T1R, so the single-path write is the whole chip.
-    """
-    igi = query_bb(t, _REG_IGI, _IGI_MASK)
-    fa_cnt, ofdm_fa, cck_fa = _read_fa_cnt(t)
+def phydm_false_alarm_counter_statistics(t):
+    """phydm_dig.c:1940-1967; returns (cnt_all, cnt_ofdm_fail, cnt_cck_fail)."""
+    cnt_all, ofdm_fa, cck_fa = _read_fa_cnt(t)
+    # TODO: phydm_get_dbg_port_info (phydm_dig.c:1966) is unported.
     _reset_fa_cnt(t)
+    return cnt_all, ofdm_fa, cck_fa
+
+
+def phydm_dig(t, fa_cnt: int) -> int:
+    """No-link DIG on path A (0xC50); returns the IGI in force."""
+    igi = query_bb(t, _REG_IGI, _IGI_MASK)
     new_igi = _new_igi_by_fa(igi, fa_cnt)
     new_igi = max(_IGI_MIN, min(_IGI_MAX, new_igi))
     if new_igi != igi:
         set_bb(t, _REG_IGI, _IGI_MASK, new_igi)
-    return DigTick(new_igi, fa_cnt, ofdm_fa, cck_fa)
+    return new_igi
+
+
+def phydm_watchdog(t) -> DigTick:
+    """phydm.c:2382-2477 (no link, not in LPS)."""
+    # TODO: phydm_hw_setting (phydm.c:2397) is unported.
+    fa_cnt, ofdm_fa, cck_fa = phydm_false_alarm_counter_statistics(t)
+    igi = phydm_dig(t, fa_cnt)
+    # TODO: phydm_cck_pd_th, phydm_adaptivity, phydm_ra_info_watchdog, halrf_watchdog and
+    # phydm_env_mntr_watchdog (phydm.c:2416-2464) are unported.
+    return DigTick(igi, fa_cnt, ofdm_fa, cck_fa)
+
+
+def rtl8812_sreset_xmit_status_check(t) -> None:
+    txdma_status = t.read32(REG_TXDMA_STATUS)
+    if txdma_status != 0x00:
+        logger.info("rtl8812_sreset_xmit_status_check REG_TXDMA_STATUS:0x%08x", txdma_status)
+        # TODO: rtw_hal_sreset_reset (rtl8812a_sreset.c:33) is unported.
+    # TODO: the free_xmitbuf_cnt TX-hang check (rtl8812a_sreset.c:35-62) is unported.
+
+
+def rtl8812_sreset_linked_status_check(t) -> None:
+    rx_dma_status = t.read32(REG_RXDMA_STATUS)
+    if rx_dma_status != 0x00:
+        logger.info("rtl8812_sreset_linked_status_check REG_RXDMA_STATUS:0x%08x", rx_dma_status)
+
+
+def rtl8812_HalDmWatchDog(t) -> DigTick:
+    """rtl8812a_dm.c:230-285 -> rtw_phydm_watchdog (hal_dm.c:1859-1935)."""
+    # HW_VAR_FWLPS_RF_ON (hal_com.c:13605-13625): bFwPSAwake only gates rtw_hal_check_rxfifo_full,
+    # which does no I/O at check_hw_status=0 (os_intfs.c:348).
+    t.read32(REG_RCR)
+    return phydm_watchdog(t)
+
+
+def rtw_dynamic_chk_wk_hdl(t) -> DigTick:
+    """rtw_cmd.c:2992-3040 with DBG_CONFIG_ERROR_DETECT (autoconf.h:301)."""
+    rtl8812_sreset_xmit_status_check(t)
+    rtl8812_sreset_linked_status_check(t)
+    # TODO: dm_DynamicUsbTxAgg (hal_com.c:14899-14927): the 8821U arm writes REG_RXDMA_AGG_PG_TH only under
+    # WIFI_ASOC_STATE (hal_com.c:14920), yet the captures write 0x280 every tick; unported until settled.
+    return rtl8812_HalDmWatchDog(t)
