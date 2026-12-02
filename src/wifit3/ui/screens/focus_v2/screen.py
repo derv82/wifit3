@@ -373,7 +373,12 @@ class FocusViewV2(Screen):
         # Not while a campaign runs: it owns its cards' channels (EvilTwin's twin sits off-target).
         if self._any_campaign_active():
             return
-        await self._tune_array_to(array, target.channel)
+        needs_tune = False
+        for m in array.members:
+            if target.channel in m.supported_channels and m.current_channel != target.channel:
+                needs_tune = True
+        if needs_tune:
+            await self._tune_array_to(array, target.channel)
 
     async def _tune_array_to(self, array, channel: int) -> None:
         members_to_tune = []
