@@ -112,7 +112,8 @@ def test_tick_order_shell(caplog):
     regs = _TickRegs({0x0210: 0x1, 0x0288: 0x2, 0x0F48: 4500, 0x0C50: 0x20})
 
     with caplog.at_level(logging.INFO, logger=dig.__name__):
-        tick = dig.rtw_dynamic_chk_wk_hdl(regs, dig.phydm_fa_struct(), dig.phydm_dig_struct(cur_ig_value=0x20))
+        tick = dig.rtw_dynamic_chk_wk_hdl(regs, dig.phydm_fa_struct(), dig.phydm_dig_struct(cur_ig_value=0x20),
+                                          dig.phydm_cckpd_struct(cck_pd_lv=dig.CCK_PD_LV_1))
 
     fa_reset = [(op, reg) for reg in (0x09A4, 0x09A4, 0x0A2C, 0x0A2C, 0x0B58, 0x0B58) for op in ("R", "W")]
     assert regs.ops == [
@@ -124,6 +125,7 @@ def test_tick_order_shell(caplog):
         *fa_reset,
         *[("R", 0x0B04), ("W", 0x0B04)] * 4,           # phydm_set_crc32_cnt2_rate: 6M, MCS0, VHT MCS + SS
         ("R", 0x0C50), ("W", 0x0C50),                   # DIG: 4500 FA steps IGI +1
+        ("W", 0x0A0A),                                  # CCK-PD: cck_fa 0 drops to LV_0
     ]
     assert tick.igi == 0x21
     assert "REG_TXDMA_STATUS:0x00000001" in caplog.text
@@ -147,6 +149,44 @@ def test_dig_uses_cur_ig_value(cur_ig_value, fa_cnt, new_igi):
     assert dig_t.cur_ig_value == new_igi
     assert regs.ops == ([("R", 0x0C50), ("W", 0x0C50)] if new_igi != cur_ig_value else [])
     assert regs.values[0x0C50] == (new_igi if new_igi != cur_ig_value else 0x7F)
+
+
+def test_cck_pd_levels():
+    regs = _FakeRegs({})
+    cckpd_t = dig.phydm_cckpd_struct()
+    fa_t = dig.phydm_fa_struct()
+
+    dig.phydm_cck_pd_init(regs, cckpd_t)
+    assert regs.writes == [(0x0A0A, 0x83)]
+
+    ticks = []
+    for cnt_cck_fail in (1200, 0, 0, 0, 0, 800, 2000):
+        regs.writes.clear()
+        fa_t.cnt_cck_fail = cnt_cck_fail
+        dig.phydm_cck_pd_th(regs, fa_t, cckpd_t)
+        ticks.append((cckpd_t.cck_fa_ma, regs.writes[:]))
+
+    assert ticks == [
+        (1200, []),                             # seeds the moving average; already LV_1
+        (900, []),                              # 500..1000 holds
+        (675, []),
+        (506, []),
+        (dig.CCK_FA_MA_RESET, [(0x0A0A, 0x40)]),  # 379 < 500: LV_0 resets the average
+        (800, []),
+        (dig.CCK_FA_MA_RESET, [(0x0A0A, 0x83)]),  # 1100 > 1000: LV_1
+    ]
+
+
+@pytest.mark.parametrize(("lv", "pd_th"), [
+    (dig.CCK_PD_LV_2, 0xCD), (dig.CCK_PD_LV_3, 0xDD), (dig.CCK_PD_LV_4, 0xED)])
+def test_set_cckpd_lv_type1_thresholds(lv, pd_th):
+    regs = _FakeRegs({})
+    cckpd_t = dig.phydm_cckpd_struct(cck_pd_lv=dig.CCK_PD_LV_1, cck_fa_ma=700)
+
+    dig.phydm_set_cckpd_lv_type1(regs, cckpd_t, lv)
+
+    assert regs.writes == [(0x0A0A, pd_th)]
+    assert (cckpd_t.cck_pd_lv, cckpd_t.cck_fa_ma, cckpd_t.cur_cck_cca_thres) == (lv, dig.CCK_FA_MA_RESET, pd_th)
 
 
 def test_dig_init_seeds_cur_ig_value():

@@ -53,9 +53,78 @@ def _dig_init(t, dig_t: phydm_dig_struct) -> None:
     dig_t.cur_ig_value = t.read32(_REG_IGI) & _IGI_MASK
 
 
-def _cck_pd_init(t) -> None:
-    """[SRC] phydm_cck_pd_init — 8821a CCK packet-detection level (0xA0A = 0x83)."""
-    t.write8(0x0A0A, 0x83)
+R_0xa0a = 0x0A0A                   # phydm_regtable.h:729
+
+# phydm_cck_pd.h:37, 86-92
+CCK_FA_MA_RESET = 0xFFFFFFFF
+CCK_PD_LV_INIT = 0xFF
+CCK_PD_LV_0 = 0
+CCK_PD_LV_1 = 1
+CCK_PD_LV_2 = 2
+CCK_PD_LV_3 = 3
+CCK_PD_LV_4 = 4
+
+
+@dataclass
+class phydm_cckpd_struct:
+    """The phydm_cckpd_struct (dm->dm_cckpd_table) fields CCK-PD type1 uses."""
+    cck_pd_lv: int = CCK_PD_LV_INIT
+    cck_fa_ma: int = CCK_FA_MA_RESET
+    cur_cck_cca_thres: int = 0
+
+
+def phydm_write_cck_pd_type1(t, cckpd_t: phydm_cckpd_struct, cca_th: int) -> None:
+    t.write8(R_0xa0a, cca_th)
+    cckpd_t.cur_cck_cca_thres = cca_th
+
+
+def phydm_set_cckpd_lv_type1(t, cckpd_t: phydm_cckpd_struct, lv: int) -> None:
+    if cckpd_t.cck_pd_lv == lv:
+        return
+    cckpd_t.cck_pd_lv = lv
+    cckpd_t.cck_fa_ma = CCK_FA_MA_RESET
+    pd_th = 0
+    if lv == CCK_PD_LV_4:
+        pd_th = 0xED
+    elif lv == CCK_PD_LV_3:
+        pd_th = 0xDD
+    elif lv == CCK_PD_LV_2:
+        pd_th = 0xCD
+    elif lv == CCK_PD_LV_1:
+        pd_th = 0x83
+    elif lv == CCK_PD_LV_0:
+        pd_th = 0x40
+    phydm_write_cck_pd_type1(t, cckpd_t, pd_th)
+
+
+def phydm_cckpd_type1(t, cckpd_t: phydm_cckpd_struct) -> None:
+    """phydm_cck_pd.c:78-152, no-link arm (:112-119)."""
+    lv = CCK_PD_LV_INIT
+    is_update = True
+    if cckpd_t.cck_fa_ma > 1000:
+        lv = CCK_PD_LV_1
+    elif cckpd_t.cck_fa_ma < 500:
+        lv = CCK_PD_LV_0
+    else:
+        is_update = False
+    if is_update:
+        phydm_set_cckpd_lv_type1(t, cckpd_t, lv)
+
+
+def phydm_cck_pd_th(t, fa_t: phydm_fa_struct, cckpd_t: phydm_cckpd_struct) -> None:
+    """phydm_cck_pd.c:1617-1684; phydm_stop_cck_pd_th (:1589-1615) stops only when linked above channel 36."""
+    cck_fa = fa_t.cnt_cck_fail
+    if cckpd_t.cck_fa_ma == CCK_FA_MA_RESET:
+        cckpd_t.cck_fa_ma = cck_fa
+    else:
+        cckpd_t.cck_fa_ma = (cckpd_t.cck_fa_ma * 3 + cck_fa) >> 2
+    phydm_cckpd_type1(t, cckpd_t)
+
+
+def phydm_cck_pd_init(t, cckpd_t: phydm_cckpd_struct) -> None:
+    """phydm_cck_pd.c:1686-1718, type1 (CCK_PD_IC_TYPE1)."""
+    cckpd_t.cck_pd_lv = CCK_PD_LV_INIT
+    phydm_set_cckpd_lv_type1(t, cckpd_t, CCK_PD_LV_1)
 
 
 def _env_monitor_init(t) -> None:
@@ -216,12 +285,12 @@ def _adaptivity_init(t, adaptivity: phydm_adaptivity_struct) -> None:
 
 
 def init_hal_dm(t, adaptivity: phydm_adaptivity_struct, dig_t: phydm_dig_struct,
-                search_edcca: bool = True) -> None:
+                cckpd_t: phydm_cckpd_struct, search_edcca: bool = True) -> None:
     """rtl8812_InitHalDm. ``search_edcca=False`` skips the live EDCCA search (verify_pcap)."""
     _init_gpio(t)
     _common_info_self_init(t)
     _dig_init(t, dig_t)
-    _cck_pd_init(t)
+    phydm_cck_pd_init(t, cckpd_t)
     _env_monitor_init(t)
     if search_edcca:
         _adaptivity_init(t, adaptivity)
@@ -484,12 +553,14 @@ def phydm_dig(t, dig_t: phydm_dig_struct, fa_cnt: int) -> int:
     return new_igi
 
 
-def phydm_watchdog(t, fa_t: phydm_fa_struct, dig_t: phydm_dig_struct) -> DigTick:
+def phydm_watchdog(t, fa_t: phydm_fa_struct, dig_t: phydm_dig_struct,
+                   cckpd_t: phydm_cckpd_struct) -> DigTick:
     """phydm.c:2382-2477 (no link, not in LPS)."""
     phydm_hw_setting(t)
     phydm_false_alarm_counter_statistics(t, fa_t)
     igi = phydm_dig(t, dig_t, fa_t.cnt_all)
-    # TODO: phydm_cck_pd_th, phydm_adaptivity, phydm_ra_info_watchdog, halrf_watchdog and
+    phydm_cck_pd_th(t, fa_t, cckpd_t)
+    # TODO: phydm_adaptivity, phydm_ra_info_watchdog, halrf_watchdog and
     # phydm_env_mntr_watchdog (phydm.c:2416-2464) are unported.
     return DigTick(igi, fa_t.cnt_all, fa_t.cnt_ofdm_fail, fa_t.cnt_cck_fail)
 
@@ -508,18 +579,20 @@ def rtl8812_sreset_linked_status_check(t) -> None:
         logger.info("rtl8812_sreset_linked_status_check REG_RXDMA_STATUS:0x%08x", rx_dma_status)
 
 
-def rtl8812_HalDmWatchDog(t, fa_t: phydm_fa_struct, dig_t: phydm_dig_struct) -> DigTick:
+def rtl8812_HalDmWatchDog(t, fa_t: phydm_fa_struct, dig_t: phydm_dig_struct,
+                          cckpd_t: phydm_cckpd_struct) -> DigTick:
     """rtl8812a_dm.c:230-285 -> rtw_phydm_watchdog (hal_dm.c:1859-1935)."""
     # HW_VAR_FWLPS_RF_ON (hal_com.c:13605-13625): bFwPSAwake only gates rtw_hal_check_rxfifo_full,
     # which does no I/O at check_hw_status=0 (os_intfs.c:348).
     t.read32(REG_RCR)
-    return phydm_watchdog(t, fa_t, dig_t)
+    return phydm_watchdog(t, fa_t, dig_t, cckpd_t)
 
 
-def rtw_dynamic_chk_wk_hdl(t, fa_t: phydm_fa_struct, dig_t: phydm_dig_struct) -> DigTick:
+def rtw_dynamic_chk_wk_hdl(t, fa_t: phydm_fa_struct, dig_t: phydm_dig_struct,
+                           cckpd_t: phydm_cckpd_struct) -> DigTick:
     """rtw_cmd.c:2992-3040 with DBG_CONFIG_ERROR_DETECT (autoconf.h:301)."""
     rtl8812_sreset_xmit_status_check(t)
     rtl8812_sreset_linked_status_check(t)
     # TODO: dm_DynamicUsbTxAgg (hal_com.c:14899-14927): the 8821U arm writes REG_RXDMA_AGG_PG_TH only under
     # WIFI_ASOC_STATE (hal_com.c:14920), yet the captures write 0x280 every tick; unported until settled.
-    return rtl8812_HalDmWatchDog(t, fa_t, dig_t)
+    return rtl8812_HalDmWatchDog(t, fa_t, dig_t, cckpd_t)
