@@ -461,7 +461,7 @@ class WifiteApp(App):
                     if res.status is Status.FAILED:
                         self.notify(res.message, severity="error")
                     elif res.status is Status.READY:
-                        self.notify(f"{dev.description} added", severity="information")
+                        self.notify(f"{dev.description} plugged in", title="New Device", severity="information")
         finally:
             self.device_watch.resume()
 
