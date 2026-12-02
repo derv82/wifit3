@@ -70,6 +70,7 @@ class Rtl8821auDkmsDriver(Driver):
         # so a value-less construction reproduces the recorded card byte-for-byte).
         self._ext_lna_2g: bool = False           # efuse LNAType_2G[3] — RFE pinmux branch
         self._bt_coexist: bool = False           # EEPROMBluetoothCoexist, hal_btcoex_IsBtExist
+        self._interface_sel: int = 0             # InterfaceSel, Hal_ReadBoardType8812A
         self._jaguar_params = phy_cond.JaguarParams()  # phy_cond walker inputs (board_type)
         self.is_mp_chip: bool = True             # dm->is_mp_chip, IS_NORMAL_CHIP (hal_dm.c:370)
         # pHalData channel state, PHY_HandleSwChnlAndSetBW8812 (rtl8812a_phycfg.c:1828)
@@ -135,6 +136,7 @@ class Rtl8821auDkmsDriver(Driver):
         self._bb_swing_5g = params.bb_swing_5g
         self._ext_lna_2g = params.ext_lna_2g
         self._bt_coexist = params.bt_coexist
+        self._interface_sel = params.interface_sel
         self._jaguar_params = efuse.build_jaguar_params(params)
         self.is_mp_chip = params.version_id.ChipType == NORMAL_CHIP
         logger.info("RTL8821AU efuse: valid_id=%d autoload_fail=%d ver=0x%02x crystal=0x%02x "
@@ -343,7 +345,7 @@ class Rtl8821auDkmsDriver(Driver):
         loop = asyncio.get_running_loop()
         try:
             async with self._io_lock:
-                await loop.run_in_executor(None, led.turn_on, self.transport)
+                await loop.run_in_executor(None, led.turn_on, self.transport, self._interface_sel)
             await asyncio.sleep(led.TX_BLINK_INTERVAL_S)
         except asyncio.CancelledError:
             raise
@@ -352,7 +354,7 @@ class Rtl8821auDkmsDriver(Driver):
         finally:
             try:
                 async with self._io_lock:
-                    await loop.run_in_executor(None, led.turn_off, self.transport)
+                    await loop.run_in_executor(None, led.turn_off, self.transport, self._interface_sel)
             except Exception:  # noqa: BLE001 — closing/unplugged devices can reject LED-off
                 logger.debug("RTL8821AU TX LED off failed", exc_info=True)
 
