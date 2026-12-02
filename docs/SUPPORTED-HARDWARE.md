@@ -330,9 +330,9 @@ live in each chip's `<CHIP>.md` (linked under its table).
 → [RTL8822CU.md](../src/wifit3/chips/rtl8822cu/RTL8822CU.md)
 
 ### RTL8922AU
-<img align="right" width="140" height="154" src="../assets/cardart/card-asusbe93.png" alt="ASUS USB-BE93">
+<img align="right" width="140" src="../assets/cardart/stack-rtl8922au.png" alt="ASUS USB-BE93 (top) / TP-Link TL-7DN9200 (bottom)">
 
-*ASUS USB-BE93 · 2.4 / 5 GHz · Wi-Fi 7 (rtw89 8922A)*
+*ASUS USB-BE93 / TP-Link TL-7DN9200 · 2.4 / 5 GHz · Wi-Fi 7 (rtw89 8922A)*
 
 | Capability | Status | Date | Notes |
 |---|:--:|---|---|

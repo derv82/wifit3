@@ -52,6 +52,7 @@ _LABELS = {
     "pau0b":     "Panda PAU0B",
 
     # TP-Link
+    "tp7dn9200":       "TP-Link TL-7DN9200",
     "tpwn722nv23":     "TP-Link TL-WN722N",
     "tpwn821nv56":     "TP-Link TL-WN821N",
     "tpwn822nv4":      "TP-Link TL-WN822N",
@@ -84,6 +85,7 @@ _STACKS = {
     "stack-ar9271":    ["card-awus036nha", "card-tpwn722nv23", "card-dlinkdwa126"],
     "stack-mt7921au":  ["card-awus036axml", "card-pau0f"],
     "stack-rtl8814au": ["card-awus1900", "card-asusac68"],
+    "stack-rtl8922au": ["card-asusbe93", "card-tp7dn9200"],
     "stack-rtl8821au": ["card-awus036acs", "card-archert2uplus", "card-archert2u"],
     "stack-rtl8822au": ["card-archert3uplus", "card-archert4uplus"],
     "stack-rt3070":    ["card-awus036nh", "card-dlinkdwa140"],
