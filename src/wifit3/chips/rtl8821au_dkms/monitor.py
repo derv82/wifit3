@@ -50,7 +50,6 @@ def enter_monitor(t) -> None:
 
 
 def _write_mac_addr(t, mac6) -> None:
-    """[SRC] SetHwReg(HW_VAR_MAC_ADDR) — REG_MACID 0x610-0x615. The cold monitor path never
-    sets it; active-monitor re-points it so the hardware HW-ACKs frames to ``mac6``."""
+    """HW_VAR_MAC_ADDR: rtw_hal_set_macaddr_port (hal_com.c:3254-3276), HW_PORT0 REG_MACID."""
     for i, b in enumerate(mac6):
         t.write8(REG_MAC_ADDR + i, b)

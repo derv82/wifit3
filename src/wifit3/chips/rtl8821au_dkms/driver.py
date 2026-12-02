@@ -126,7 +126,7 @@ class Rtl8821auDkmsDriver(Driver):
         logger.info("RTL8821AU efuse: valid_id=%d autoload_fail=%d ver=0x%02x crystal=0x%02x "
                     "thermal=0x%02x mac=%s cck_base[0]=0x%02x bb_swing 2g=0x%03x 5g=0x%03x",
                     params.eeprom_id_valid, params.autoload_fail, params.eeprom_version,
-                    params.crystal_cap, params.thermal_meter, params.mac_address or "<blank>",
+                    params.crystal_cap, params.thermal_meter, params.mac_address,
                     params.tx_power.cck_base[0], params.bb_swing_2g, params.bb_swing_5g)
         logger.info("RTL8821AU ids: vid=0x%04x pid=0x%04x customer=0x%02x/0x%02x resolved=%d "
                     "regulatory=%d iface=%d chplan=0x%02x country=%s remote_wakeup=%d usb_switch=%d",
@@ -170,6 +170,8 @@ class Rtl8821auDkmsDriver(Driver):
             mac.hal_init_misc_pre(t)                  # M5 §1a: security + MISC11
             dig.init_hal_dm(t, self.adaptivity, search_edcca=True)   # M5 §2: phydm DIG/AGC/EDCCA seed
             mac.hal_init_misc_post(t)                 # M5 §1b: turn-on tail
+            # rtw_mi_set_mac_addr after hal_init, hal_intf.c:609
+            monitor._write_mac_addr(t, bytes.fromhex(self.mac_address.replace(":", "")))
 
         await loop.run_in_executor(None, _init, self.transport)
         self._channel = _DEFAULT_CHANNEL

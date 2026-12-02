@@ -24,8 +24,9 @@ PG TX-power block (starting at pg_txpwr_saddr=0x10) is decoded.
 from __future__ import annotations
 
 import logging
+import random
 import time
-from typing import NamedTuple, Optional
+from typing import NamedTuple
 
 from . import constants as C
 from .phy_cond import JaguarParams
@@ -52,7 +53,7 @@ class PathTxPwr(NamedTuple):
 
 class ChipParams(NamedTuple):
     crystal_cap: int
-    mac_address: Optional[str]
+    mac_address: str
     chip_version: int
     autoload_fail: bool
     eeprom_id_valid: bool
@@ -462,14 +463,15 @@ def hal_ReadUsbType_8812AU(t) -> tuple[int, int, bool]:
     return antenna, wmode, antenna == 2 and wmode == 2
 
 
-def _parse_mac_address(m: bytes, autoload_fail: bool) -> Optional[str]:
-    """[SRC] hal_config_macaddr — ignore hardware PG MAC when autoload/ID validation fails."""
-    if autoload_fail:
-        return None
-    mac = m[C.EEPROM_MAC_ADDR_8821AU:C.EEPROM_MAC_ADDR_8821AU + 6]
-    if len(mac) != 6 or all(b == 0xFF for b in mac) or all(b == 0 for b in mac):
-        return None
-    return ":".join(f"{b:02x}" for b in mac)
+def _parse_mac_address(m: bytes, autoload_fail: bool) -> str:
+    """hal_config_macaddr (hal_com.c:14617-14667), then rtw_macaddr_cfg (rtw_ieee80211.c:1752-1800)."""
+    mac = bytes(6) if autoload_fail else m[C.EEPROM_MAC_ADDR_8821AU:C.EEPROM_MAC_ADDR_8821AU + 6]
+    # rtw_check_invalid_mac_address(mac, _TRUE), rtw_ieee80211.c:1714-1745
+    if mac == bytes(6) or mac == b"\xff" * 6 or mac[0] & C.BIT0 or mac[0] & C.BIT1:
+        logger.error("invalid mac addr:%s, assign random MAC", mac.hex(":"))
+        rtw_random32 = random.getrandbits(32)
+        mac = bytes([0x00, 0xE0, 0x4C]) + (rtw_random32 >> 8).to_bytes(3, "little")
+    return mac.hex(":")
 
 
 def read_chip_params(t) -> ChipParams:

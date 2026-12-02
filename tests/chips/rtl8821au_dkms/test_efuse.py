@@ -139,15 +139,26 @@ def test_board_option_country_usb_and_mac_parsers():
     m[efuse.C.EEPROM_COUNTRY_CODE_8812:efuse.C.EEPROM_COUNTRY_CODE_8812 + 2] = b"US"
     m[efuse.C.EEPROM_USB_OPTIONAL_FUNCTION0_8811AU] = efuse.C.BIT1
     m[efuse.C.EEPROM_USB_MODE_8812] = efuse.C.BIT1
-    m[efuse.C.EEPROM_MAC_ADDR_8821AU:efuse.C.EEPROM_MAC_ADDR_8821AU + 6] = b"\x02\x11\x22\x33\x44\x55"
+    m[efuse.C.EEPROM_MAC_ADDR_8821AU:efuse.C.EEPROM_MAC_ADDR_8821AU + 6] = b"\x00\x11\x22\x33\x44\x55"
 
     assert efuse._parse_regulatory(bytes(m), autoload_fail=False) == 0x05
     assert efuse._parse_interface_sel(bytes(m), autoload_fail=False) == 0x05
     assert efuse._parse_country_code(bytes(m)) == "US"
     assert efuse._parse_remote_wakeup(bytes(m), autoload_fail=False) is True
     assert efuse._parse_usb_mode_switch(bytes(m), autoload_fail=False) is True
-    assert efuse._parse_mac_address(bytes(m), autoload_fail=False) == "02:11:22:33:44:55"
-    assert efuse._parse_mac_address(bytes(m), autoload_fail=True) is None
+    assert efuse._parse_mac_address(bytes(m), autoload_fail=False) == "00:11:22:33:44:55"
+
+
+def test_invalid_mac_gets_random_00e04c(monkeypatch):
+    monkeypatch.setattr(efuse.random, "getrandbits", lambda n: 0xAABBCCDD)
+    offset = efuse.C.EEPROM_MAC_ADDR_8821AU
+    for burned in (bytes(6), b"\xff" * 6, b"\x01\x11\x22\x33\x44\x55", b"\x02\x11\x22\x33\x44\x55"):
+        m = bytearray(_map())
+        m[offset:offset + 6] = burned
+        assert efuse._parse_mac_address(bytes(m), autoload_fail=False) == "00:e0:4c:cc:bb:aa"
+    m = bytearray(_map())
+    m[offset:offset + 6] = b"\x00\x11\x22\x33\x44\x55"
+    assert efuse._parse_mac_address(bytes(m), autoload_fail=True) == "00:e0:4c:cc:bb:aa"
 
 
 def _efuse_addrs_read(ops):
