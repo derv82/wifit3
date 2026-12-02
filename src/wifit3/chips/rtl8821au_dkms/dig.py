@@ -20,6 +20,7 @@ single-path (path-A 0xC50) form of the 8814au sibling's four-path watchdog — t
 from __future__ import annotations
 
 import time
+from dataclasses import dataclass
 from typing import NamedTuple
 
 from .rf import RF_PATH_A, RFREG_WRITE_MASK, query_bb, set_bb, set_rf_reg
@@ -133,26 +134,30 @@ def _set_edcca_threshold(t, h2l: int, l2h: int) -> None:
     set_bb(t, 0x08A4, 0x0000FF00, h2l & 0xFF)
 
 
-def _dbg_port_read(t, port: int) -> int:
-    """[SRC] phydm_set/get/release_bb_dbg_port (11AC) — one PSD debug-port sample.
+@dataclass
+class phydm_adaptivity_struct:
+    """The phydm_adaptivity.h fields the EDCCA search sets; zeroed as phydm_adaptivity_init (:736-738)."""
+    adapt_igi_up: int = 0
+    h2l_lb: int = 0
+    l2h_lb: int = 0
 
-    Latch the port index (0x8FC), read the live value (0xFA0), release the header
-    select (0x8F8[25:22]=0). The priority gate in phydm always permits here because
-    every set is release-paired, so it is elided.
-    """
-    set_bb(t, 0x08FC, 0xFFFFFFFF, port)
-    val = t.read32(0x0FA0)
+
+def phydm_set_bb_dbg_port(t, debug_port: int) -> None:
+    """phydm_debug.c:132-155, 11AC; no clock-enable write (8821A is not ODM_IC_11AC_2_SERIES)."""
+    set_bb(t, 0x08FC, 0xFFFFFFFF, debug_port)
+
+
+def phydm_get_bb_dbg_port_val(t) -> int:
+    return t.read32(0x0FA0)
+
+
+def phydm_release_bb_dbg_port(t) -> None:
+    """phydm_debug.c:157-166: phydm_bb_dbg_port_header_sel(dm, 0)."""
     set_bb(t, 0x08F8, 0x03C00000, 0)
-    return val
 
 
-def _search_pwdb_lower_bound(t) -> int:
-    """[SRC] phydm_search_pwdb_lower_bound — walk the L2H threshold up until the
-    EDCCA signal stops firing, finding the no-link noise-floor lower bound.
-
-    Returns the final IGI (used by phydm_re_search_condition). Reads the live PSD
-    debug port, so it never runs under the replay differ.
-    """
+def _search_pwdb_lower_bound(t, adaptivity: phydm_adaptivity_struct) -> None:
+    """phydm_adaptivity.c:237-310. Reads the live debug port, so the replay never runs it."""
     _lna_setting(t, enable=False)
     igi = _IGI_BASE + 30 + _TH_L2H_INI - _TH_EDCCA_HL_DIFF
     th_l2h = min(_TH_L2H_INI + (_IGI_TARGET_DC - igi), 10)
@@ -162,16 +167,22 @@ def _search_pwdb_lower_bound(t) -> int:
 
     is_adjust = True
     while is_adjust:
-        # Wait out an in-progress CCA (debug port 0x0, BIT3), bounded to 3 retries.
-        reg = _dbg_port_read(t, 0x0)
-        tries = 0
-        while (reg & (1 << 3)) and tries < 3:
+        phydm_set_bb_dbg_port(t, 0x0)
+        reg_value32 = phydm_get_bb_dbg_port_val(t)
+        try_count = 0
+        while (reg_value32 & (1 << 3)) and try_count < 3:
             time.sleep(0.003)
-            tries += 1
-            reg = _dbg_port_read(t, 0x0)
-        # Count EDCCA-signal=1 (BIT29) over 20 samples of the adaptivity port.
-        tx_edcca1 = sum(1 for _ in range(20)
-                        if _dbg_port_read(t, _ADAPTIVITY_DBG_PORT) & (1 << 29))
+            try_count += 1
+            reg_value32 = phydm_get_bb_dbg_port_val(t)
+        phydm_release_bb_dbg_port(t)
+
+        tx_edcca1 = 0
+        for _ in range(20):
+            phydm_set_bb_dbg_port(t, _ADAPTIVITY_DBG_PORT)
+            value32 = phydm_get_bb_dbg_port_val(t)
+            phydm_release_bb_dbg_port(t)
+            if value32 & (1 << 29):
+                tx_edcca1 += 1
         if tx_edcca1 > 1:
             igi -= 1
             th_l2h = min(th_l2h + 1, 10)
@@ -182,9 +193,12 @@ def _search_pwdb_lower_bound(t) -> int:
         else:
             is_adjust = False
 
+    adaptivity.adapt_igi_up = igi - _ADAPT_DC_BACKOFF
+    adaptivity.h2l_lb = th_h2l + _ADAPT_DC_BACKOFF
+    adaptivity.l2h_lb = th_l2h + _ADAPT_DC_BACKOFF
+
     _lna_setting(t, enable=True)
     _set_edcca_threshold(t, 0x7F, 0x7F)        # resume to the no-link state
-    return igi
 
 
 def _mac_edcca_state(t) -> None:
@@ -193,29 +207,26 @@ def _mac_edcca_state(t) -> None:
     set_bb(t, 0x0524, 1 << 11, 1)
 
 
-def _adaptivity_init(t) -> None:
-    """[SRC] phydm_adaptivity_init (8821a PWDB-EDCCA path) — live PSD lower-bound
-    search (re-run once if the result lands below the IGI bound), then DONT_IGNORE."""
-    igi = _search_pwdb_lower_bound(t)
-    if igi <= _RESEARCH_IGI_UB:                # phydm_re_search_condition
-        _search_pwdb_lower_bound(t)
+def _adaptivity_init(t, adaptivity: phydm_adaptivity_struct) -> None:
+    """phydm_adaptivity.c:736-738, 766-774 (ODM_IC_PWDB_EDCCA path)."""
+    adaptivity.adapt_igi_up = 0
+    adaptivity.h2l_lb = 0
+    adaptivity.l2h_lb = 0
+    _search_pwdb_lower_bound(t, adaptivity)
+    if adaptivity.adapt_igi_up + _ADAPT_DC_BACKOFF <= _RESEARCH_IGI_UB:   # phydm_re_search_condition
+        _search_pwdb_lower_bound(t, adaptivity)
     _mac_edcca_state(t)
 
 
-def init_hal_dm(t, search_edcca: bool = True) -> None:
-    """rtl8812_InitHalDm: GPIO + the phydm DIG/AGC/EDCCA seed.
-
-    ``search_edcca`` runs the live 8821a EDCCA PSD search; the replay-diff gate
-    passes ``False`` (that block reads live PSD and is verified live, not byte-wise).
-    Wrap this between mac.hal_init_misc_pre (§1a) and mac.hal_init_misc_post (§1b).
-    """
+def init_hal_dm(t, adaptivity: phydm_adaptivity_struct, search_edcca: bool = True) -> None:
+    """rtl8812_InitHalDm. ``search_edcca=False`` skips the live EDCCA search (verify_pcap)."""
     _init_gpio(t)
     _common_info_self_init(t)
     _dig_init(t)
     _cck_pd_init(t)
     _env_monitor_init(t)
     if search_edcca:
-        _adaptivity_init(t)
+        _adaptivity_init(t, adaptivity)
     phydm_ra_info_init(t)
     # phydm_rssi_monitor_init, phydm_cfo_tracking_init, phydm_rf_init (phydm.c:1815-1817): no I/O on the 8821A.
     phydm_psd_init(t)

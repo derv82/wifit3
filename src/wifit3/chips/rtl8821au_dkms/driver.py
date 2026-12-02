@@ -75,6 +75,7 @@ class Rtl8821auDkmsDriver(Driver):
         # Runtime DIG/AGC watchdog. Toggleable so a fixed-channel A/B can isolate the
         # watchdog's effect on RX breadth (scan_hw.py --no-dig).
         self.enable_dig: bool = True
+        self.adaptivity = dig.phydm_adaptivity_struct()
         self._rx_cb: Optional[Callable[[dict], None]] = None
         self._on_lost: Optional[Callable[[Exception], None]] = None
         self._reader: Optional[RxReaderThread] = None
@@ -167,7 +168,7 @@ class Rtl8821auDkmsDriver(Driver):
                              self._ext_lna_2g)        # M4: 2.4 GHz tune
             txpower.set_tx_power(t, _DEFAULT_CHANNEL, self._tx_power)  # M-TXPWR: per-rate txagc
             mac.hal_init_misc_pre(t)                  # M5 §1a: security + MISC11
-            dig.init_hal_dm(t, search_edcca=True)     # M5 §2: phydm DIG/AGC/EDCCA seed
+            dig.init_hal_dm(t, self.adaptivity, search_edcca=True)   # M5 §2: phydm DIG/AGC/EDCCA seed
             mac.hal_init_misc_post(t)                 # M5 §1b: turn-on tail
 
         await loop.run_in_executor(None, _init, self.transport)
