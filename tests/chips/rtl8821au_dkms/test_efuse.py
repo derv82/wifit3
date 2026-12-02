@@ -53,10 +53,10 @@ def test_ext_flags_full_decode():
 
 
 class _EfuseWire:
-    """Records ops; EFUSE_CTRL serves `hidden` (default 0xFF) at the address in EFUSE_CTRL+1/+2."""
+    """Records ops; EFUSE_CTRL serves `physical_efuse` (default 0xFF) at the address in EFUSE_CTRL+1/+2."""
 
-    def __init__(self, hidden=None, multi_func_ctrl=0x80001804, ready=True, sys_cfg=0):
-        self.hidden = hidden or {}
+    def __init__(self, physical_efuse=None, multi_func_ctrl=0x80001804, ready=True, sys_cfg=0):
+        self.physical_efuse = physical_efuse or {}
         self.multi_func_ctrl = multi_func_ctrl
         self.sys_cfg = sys_cfg
         self.ready = ready
@@ -68,7 +68,7 @@ class _EfuseWire:
 
     def read8(self, a):
         if a == efuse.C.REG_EFUSE_CTRL:
-            v = self.hidden.get(self._addr(), 0xFF)
+            v = self.physical_efuse.get(self._addr(), 0xFF)
         elif a == efuse.C.REG_EFUSE_CTRL + 3:
             v = 0x90 if self.ready else 0x10
         else:
@@ -82,7 +82,10 @@ class _EfuseWire:
         return v
 
     def read32(self, a):
-        v = {efuse.C.REG_MULTI_FUNC_CTRL: self.multi_func_ctrl, efuse.C.REG_SYS_CFG: self.sys_cfg}.get(a, 0)
+        if a == efuse.C.REG_EFUSE_CTRL:
+            v = (0x90 if self.ready else 0x10) << 24 | self.physical_efuse.get(self._addr(), 0xFF)
+        else:
+            v = {efuse.C.REG_MULTI_FUNC_CTRL: self.multi_func_ctrl, efuse.C.REG_SYS_CFG: self.sys_cfg}.get(a, 0)
         self.ops.append(("R", a, v))
         return v
 
@@ -168,17 +171,21 @@ def test_board_option_country_usb_and_mac_parsers():
     assert efuse._parse_mac_address(bytes(m), autoload_fail=False) == "00:11:22:33:44:55"
 
 
-def test_invalid_mac_gets_random_00e04c(monkeypatch):
-    monkeypatch.setattr(efuse.random, "getrandbits", lambda n: 0xAABBCCDD)
+def test_invalid_mac_gets_random_00e04c():
     offset = efuse.C.EEPROM_MAC_ADDR_8821AU
     for burned in (bytes(6), b"\xff" * 6, b"\x01\x11\x22\x33\x44\x55", b"\x02\x11\x22\x33\x44\x55"):
         m = bytearray(_map())
         m[offset:offset + 6] = burned
-        assert efuse._parse_mac_address(bytes(m), autoload_fail=False) == "00:e0:4c:cc:bb:aa"
+        assert efuse._parse_mac_address(bytes(m), autoload_fail=False,
+                                        rtw_random32=lambda: 0xAABBCCDD) == "00:e0:4c:cc:bb:aa"
     m = bytearray(_map())
     m[offset:offset + 6] = b"\x00\x11\x22\x33\x44\x55"
-    assert efuse._parse_mac_address(bytes(m), autoload_fail=True) == "00:e0:4c:cc:bb:aa"
+    assert efuse._parse_mac_address(bytes(m), autoload_fail=True,
+                                    rtw_random32=lambda: 0xAABBCCDD) == "00:e0:4c:cc:bb:aa"
 
+
+# PG header 0x0E: section 0 word 0 = RTL_EEPROM_ID; then end of stream
+_PG_EEPROM_ID = [0x0E, *efuse.C.RTL_EEPROM_ID.to_bytes(2, "little"), 0xFF]
 
 _TSMC = efuse.HAL_VERSION(efuse.C.NORMAL_CHIP, efuse.C.CHIP_VENDOR_TSMC, 0)
 
@@ -189,14 +196,14 @@ def _efuse_addrs_read(ops):
 
 
 def test_hal_ReadUsbType_8812AU_stops_at_first_nonzero_field():
-    t = _EfuseWire(hidden={1019: 0x04, 1021: 0x08})
+    t = _EfuseWire(physical_efuse={1019: 0x04, 1021: 0x08})
 
     assert efuse.hal_ReadUsbType_8812AU(t, _TSMC) == (2, 2, True)
     assert _efuse_addrs_read(t.ops) == [1019, 1021]
 
 
 def test_efuse_OneByteRead_ops():
-    t = _EfuseWire(hidden={1019: 0x5A})
+    t = _EfuseWire(physical_efuse={1019: 0x5A})
 
     assert efuse.efuse_OneByteRead(t, 1019, _TSMC) == 0x5A
     ctrl = efuse.C.REG_EFUSE_CTRL
@@ -206,7 +213,7 @@ def test_efuse_OneByteRead_ops():
 
 
 def test_efuse_OneByteRead_returns_ff_after_100_polls():
-    t = _EfuseWire(hidden={1019: 0x5A}, ready=False)
+    t = _EfuseWire(physical_efuse={1019: 0x5A}, ready=False)
     sleeps = []
 
     assert efuse.efuse_OneByteRead(t, 1019, _TSMC, delay=sleeps.append) == 0xFF
@@ -214,7 +221,7 @@ def test_efuse_OneByteRead_returns_ff_after_100_polls():
 
 
 def test_smic_clears_0x34_bit11():
-    t = _EfuseWire(hidden={1019: 0x5A})
+    t = _EfuseWire(physical_efuse={1019: 0x5A})
     t.regs[0x34] = 0x0F00
     smic = efuse.HAL_VERSION(efuse.C.NORMAL_CHIP, efuse.C.CHIP_VENDOR_SMIC, 0)
 
@@ -236,9 +243,8 @@ def test_chip_version_decode():
                          ("R", efuse.C.REG_MULTI_FUNC_CTRL, 0x80001804)]
 
 
-def test_read_chip_params_hidden_reads_after_access_off(monkeypatch):
-    monkeypatch.setattr(efuse, "_read_logical_map", lambda t: _map())
-    t = _EfuseWire()
+def test_read_chip_params_hidden_reads_after_access_off():
+    t = _EfuseWire(physical_efuse=dict(enumerate(_PG_EEPROM_ID)))
     t.regs[efuse.C.REG_9346CR] = efuse.C.EEPROM_EN
 
     efuse.read_chip_params(t)
@@ -247,14 +253,10 @@ def test_read_chip_params_hidden_reads_after_access_off(monkeypatch):
     after = t.ops[off + 1:]
     assert after[0] == ("R", efuse.C.REG_MULTI_FUNC_CTRL, 0x80001804)
     assert _efuse_addrs_read(after) == [1019, 1021]
-    assert _efuse_addrs_read(t.ops[:off]) == []
+    assert 1019 not in _efuse_addrs_read(t.ops[:off])
 
 
-def test_eeprom_en_clear_skips_physical_read(monkeypatch):
-    def fail(t):
-        raise AssertionError("physical efuse read")
-
-    monkeypatch.setattr(efuse, "_read_logical_map", fail)
+def test_eeprom_en_clear_skips_physical_read():
     for ee, map_byte in ((0x00, 0xFF), (efuse.C.BOOT_FROM_EEPROM, 0x00),
                          (efuse.C.BOOT_FROM_EEPROM | efuse.C.EEPROM_EN, 0x00)):
         t = _EfuseWire()
@@ -263,12 +265,12 @@ def test_eeprom_en_clear_skips_physical_read(monkeypatch):
         params = efuse.read_chip_params(t)
 
         assert ("W", efuse.C.REG_EFUSE_ACCESS, efuse.C.EFUSE_ACCESS_ON) not in t.ops
+        assert _efuse_addrs_read(t.ops) == [1019, 1021]
         assert params.autoload_fail is True
         assert params.channel_plan == map_byte
 
 
-def test_efuse_power_on_sets_loader_bits(monkeypatch):
-    monkeypatch.setattr(efuse, "_read_logical_map", lambda t: _map())
+def test_efuse_power_on_sets_loader_bits():
     t = _EfuseWire()
     t.regs[efuse.C.REG_9346CR] = efuse.C.EEPROM_EN
     t.regs[efuse.C.REG_SYS_FUNC_EN] = 0x0001
@@ -303,39 +305,33 @@ def test_board_type_bits():
     assert efuse._parse_board_type((0, 0, 0, 0, False, True, False, False)) == efuse.ODM_BOARD_EXT_LNA_2G
 
 
-class _UnusedTransport:
-    pass
+def _read_logical_map_from(raw):
+    return efuse._read_logical_map(_EfuseWire(physical_efuse=dict(enumerate(raw))))
 
 
-def _read_logical_map_from(raw, monkeypatch):
-    data = dict(enumerate(raw))
-    monkeypatch.setattr(efuse, "ReadEFuseByte", lambda t, addr: data.get(addr, 0xFF))
-    return efuse._read_logical_map(_UnusedTransport())
-
-
-def test_logical_map_continues_after_disabled_extended_header(monkeypatch):
-    m = _read_logical_map_from([0x0F, 0x0F, 0x2E, 0x34, 0x12, 0xFF], monkeypatch)
+def test_logical_map_continues_after_disabled_extended_header():
+    m = _read_logical_map_from([0x0F, 0x0F, 0x2E, 0x34, 0x12, 0xFF])
 
     assert m[0x10:0x12] == b"\x34\x12"
 
 
-def test_ext_header_ff_continues(monkeypatch):
-    m = _read_logical_map_from([0x0F, 0xFF, 0x2E, 0x34, 0x12, 0xFF], monkeypatch)
+def test_ext_header_ff_continues():
+    m = _read_logical_map_from([0x0F, 0xFF, 0x2E, 0x34, 0x12, 0xFF])
 
     assert m[0x10:0x12] == b"\x34\x12"
 
 
-def test_invalid_offset_skip_quirk(monkeypatch):
+def test_invalid_offset_skip_quirk():
     junk = [0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0x11, 0x22, 0x33]
-    m = _read_logical_map_from([0x0F, 0x8E, *junk, 0x1E, 0x78, 0x56, 0xFF], monkeypatch)
+    m = _read_logical_map_from([0x0F, 0x8E, *junk, 0x1E, 0x78, 0x56, 0xFF])
     assert m[0x08:0x0A] == b"\x78\x56"
 
-    m = _read_logical_map_from([0x0F, 0x81, 0x1E, 0x78, 0x56, 0xFF], monkeypatch)
+    m = _read_logical_map_from([0x0F, 0x81, 0x1E, 0x78, 0x56, 0xFF])
     assert m[0x08:0x0A] == b"\x78\x56"
 
 
-def test_blank_efuse_leaves_zero_map(monkeypatch):
-    assert _read_logical_map_from([0xFF], monkeypatch) == bytes(512)
+def test_blank_efuse_leaves_zero_map():
+    assert _read_logical_map_from([0xFF]) == bytes(512)
 
     t = _EfuseWire()
     t.regs[efuse.C.REG_9346CR] = efuse.C.EEPROM_EN
@@ -355,11 +351,9 @@ def test_mask_map_read_8821a_usb():
     assert [m[i] for i in masked] == [0xFF] * len(masked)
 
 
-def test_read_chip_params_masks_efuse_map(monkeypatch):
-    raw = bytearray(_map())
-    raw[efuse.C.EEPROM_USB_OPTIONAL_FUNCTION0_8811AU] = 0x00
-    monkeypatch.setattr(efuse, "_read_logical_map", lambda t: bytes(raw))
-    t = _EfuseWire()
+def test_read_chip_params_masks_efuse_map():
+    # ext header 0x0F 0x4B: section 0x20 word 2 = logical 0x104 (EEPROM_USB_OPTIONAL_FUNCTION0_8811AU) burned 0x00
+    t = _EfuseWire(physical_efuse=dict(enumerate([*_PG_EEPROM_ID[:-1], 0x0F, 0x4B, 0x00, 0x00, 0xFF])))
     t.regs[efuse.C.REG_9346CR] = efuse.C.EEPROM_EN
 
     assert efuse.read_chip_params(t).remote_wakeup is True
