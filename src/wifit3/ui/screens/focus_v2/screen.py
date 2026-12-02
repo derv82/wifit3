@@ -155,14 +155,16 @@ class FocusViewV2(Screen):
     ]
     VERTICAL_BREAKPOINTS = [(0, "-compact-height"), (32, "-short"), (36, "-tall")]
 
-    # Attack hotkeys come from the campaign registry
     BINDINGS = [
         Binding("escape", "go_back", "Back", show=True),
-        *[Binding(cls.hotkey[0], f"campaign('{cls.key}')", cls.hotkey[1], show=True)
-          for cls in fm.BUTTON_CAMPAIGNS if cls.hotkey],
+        Binding("r", "campaign('wep')", "Replay", show=True),
         Binding("c", "campaign('chop')", "ChopChop", show=True),
-        Binding("w", "wps_pbc_mode", "WPS PBC", show=True),
+        Binding("h", "campaign('decloak')", "Decloak", show=True),
+        Binding("p", "campaign('pmkid')", "PMKID", show=True),
         Binding("d", "deauth_all", "Deauth", show=True),
+        Binding("D", "campaign('deauth')", "AutoDeauth", show=True),
+        Binding("i", "campaign('wps')", "WPS PIN", show=True),
+        Binding("w", "wps_pbc_mode", "WPS PBC", show=True),
         Binding("n", "set_nickname", "Nickname", show=True),
         Binding("s", "silence", "Silence", show=True),
         Binding("s", "unsilence", "unSilence", show=True),

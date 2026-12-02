@@ -36,7 +36,6 @@ class DeauthCampaign(Campaign):
 
     button_id = "btn-deauth"
     key = "deauth"
-    hotkey = ("D", "AutoDeauth")
     idle_label = "AutoDeauth"
     run_label = "Stop Deauth"
     idle_variant = "primary"

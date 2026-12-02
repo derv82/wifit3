@@ -101,7 +101,6 @@ class DecloakCampaign(Campaign):
 
     button_id = "btn-decloak"
     key = "decloak"
-    hotkey = ("h", "Decloak")
     idle_label = "Decloak"
     run_label = "Stop Decloak"
 
@@ -287,7 +286,6 @@ class KnownDecloakCampaign(DecloakCampaign):
 
     button_id = "btn-known-decloak"
     key = "known_decloak"
-    hotkey = None
     idle_variant = "success"
 
     @classmethod

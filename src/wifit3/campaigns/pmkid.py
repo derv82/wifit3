@@ -61,7 +61,6 @@ class PmkidHarvestAttack(Campaign):
 
     button_id = "btn-pmkid"
     key = "pmkid"
-    hotkey = ("p", "PMKID")
     stoppable = True
     idle_label = "PMKID"
     run_label = "Stop PMKID"
