@@ -142,6 +142,16 @@ def test_ids_and_customer_overrides():
         efuse.C.RT_CID_DEFAULT)
 
 
+def test_customer_id_alpha_dlink():
+    m = bytearray(_map())
+    m[efuse.C.EEPROM_VID_8821AU:efuse.C.EEPROM_VID_8821AU + 2] = (0x2001).to_bytes(2, "little")
+    m[efuse.C.EEPROM_PID_8821AU:efuse.C.EEPROM_PID_8821AU + 2] = (0x330E).to_bytes(2, "little")
+    m[efuse.C.EEPROM_CUSTOM_ID_8812] = efuse.C.EEPROM_CID_DEFAULT
+
+    # rtw_eeprom.h:96 RT_CID_819x_ALPHA_Dlink = 44
+    assert efuse._parse_ids(bytes(m), autoload_fail=False)[4] == 44
+
+
 def test_board_option_country_usb_and_mac_parsers():
     m = bytearray(_map())
     m[efuse.C.EEPROM_RF_BOARD_OPTION_8821AU] = 0xA5
