@@ -7,8 +7,11 @@ import time
 from dataclasses import dataclass, field
 from typing import NamedTuple
 
+from . import txpower
+from .efuse import PathTxPwr
 from .mac import REG_RCR, REG_RXDMA_STATUS
 from .rf import RF_PATH_A, RFREG_WRITE_MASK, query_bb, query_rf_reg, set_bb, set_rf_reg
+from .txpowertrack_usb_tbl import tx_scaling_table_jaguar
 
 logger = logging.getLogger(__name__)
 
@@ -343,11 +346,33 @@ IQK_THRESHOLD = 8                  # halrf.h:405
 AVG_THERMAL_NUM_8812A = 4          # halrf_8812a_ce.h:23
 RF_T_METER_8812A = 0x42            # halrf_8812a_ce.h:24
 MAX_PATH_NUM_8821A = 1             # phydm_pre_define.h:65
-# ieee80211.h:849-854
+REG_A_TX_SCALE_JAGUAR = 0x0C1C     # rA_TxScale_Jaguar, Hal8812PhyReg.h:117
+# ieee80211.h:849-903, enum MGN_RATE
 MGN_1M = 0x02
 MGN_2M = 0x04
 MGN_5_5M = 0x0B
+MGN_6M = 0x0C
 MGN_11M = 0x16
+MGN_48M = 0x60
+MGN_54M = 0x6C
+MGN_MCS32 = 0x7F
+MGN_MCS0 = MGN_MCS32 + 1
+MGN_MCS2 = MGN_MCS0 + 2
+MGN_MCS3 = MGN_MCS0 + 3
+MGN_MCS4 = MGN_MCS0 + 4
+MGN_MCS5 = MGN_MCS0 + 5
+MGN_MCS7 = MGN_MCS0 + 7
+MGN_VHT1SS_MCS0 = MGN_MCS0 + 32
+MGN_VHT1SS_MCS2 = MGN_VHT1SS_MCS0 + 2
+MGN_VHT1SS_MCS3 = MGN_VHT1SS_MCS0 + 3
+MGN_VHT1SS_MCS4 = MGN_VHT1SS_MCS0 + 4
+MGN_VHT1SS_MCS5 = MGN_VHT1SS_MCS0 + 5
+MGN_VHT1SS_MCS6 = MGN_VHT1SS_MCS0 + 6
+MGN_VHT1SS_MCS7 = MGN_VHT1SS_MCS0 + 7
+MGN_VHT1SS_MCS8 = MGN_VHT1SS_MCS0 + 8
+MGN_VHT1SS_MCS9 = MGN_VHT1SS_MCS0 + 9
+IEEE80211_CCK_RATE_1MB = 0x02      # ieee80211.h:793
+IEEE80211_OFDM_RATE_6MB = 0x0C     # ieee80211.h:798
 
 
 @dataclass
@@ -386,6 +411,11 @@ class dm_rf_calibration_struct:
     delta_power_index: list[int] = field(default_factory=lambda: [0] * MAX_RF_PATH)
     delta_power_index_last: list[int] = field(default_factory=lambda: [0] * MAX_RF_PATH)
     absolute_ofdm_swing_idx: list[int] = field(default_factory=lambda: [0] * MAX_RF_PATH)
+    default_ofdm_index: int = 0
+    default_cck_index: int = 0
+    remnant_ofdm_swing_idx: list[int] = field(default_factory=lambda: [0] * MAX_RF_PATH)
+    remnant_cck_swing_idx: int = 0
+    modify_tx_agc_flag_path_a: bool = False
     delta_swing_table_idx_2g_cck_a_p: list[int] = field(default_factory=lambda: [0] * DELTA_SWINGIDX_SIZE)
     delta_swing_table_idx_2g_cck_a_n: list[int] = field(default_factory=lambda: [0] * DELTA_SWINGIDX_SIZE)
     delta_swing_table_idx_2g_cck_b_p: list[int] = field(default_factory=lambda: [0] * DELTA_SWINGIDX_SIZE)
@@ -730,8 +760,81 @@ def odm_get_tracking_table(rf: _hal_rf_, cali_info: dm_rf_calibration_struct, th
         cali_info.absolute_ofdm_swing_idx[p] = cali_info.delta_power_index[p]
 
 
+def _s8(value: int) -> int:
+    return ((value + 0x80) & 0xFF) - 0x80
+
+
+def odm_tx_pwr_track_set_pwr8821a(t, rf: _hal_rf_, cali_info: dm_rf_calibration_struct, rf_path: int,
+                                  channel: int, tx_power: PathTxPwr, is_mp_chip: bool) -> None:
+    """halrf_8821a_ce.c:46-205, MIX_MODE: the only method odm_pwrtrk_method passes the 8821."""
+    pwr_tracking_limit = 26
+    # mp_mode 0, forced_data_rate 0 (ForcedDataRate, hal_dm.c:471), number_linked_client 0.
+    tx_rate = rf.p_rate_index
+    if tx_rate != 0xFF:
+        if MGN_1M <= tx_rate <= MGN_5_5M or tx_rate == MGN_11M:
+            pwr_tracking_limit = 32
+        elif MGN_6M <= tx_rate <= MGN_48M:
+            pwr_tracking_limit = 30
+        elif tx_rate == MGN_54M:
+            pwr_tracking_limit = 28
+        elif MGN_MCS0 <= tx_rate <= MGN_MCS2:
+            pwr_tracking_limit = 34
+        elif MGN_MCS3 <= tx_rate <= MGN_MCS4:
+            pwr_tracking_limit = 30
+        elif MGN_MCS5 <= tx_rate <= MGN_MCS7:
+            pwr_tracking_limit = 28
+        elif MGN_VHT1SS_MCS0 <= tx_rate <= MGN_VHT1SS_MCS2:
+            pwr_tracking_limit = 34
+        elif MGN_VHT1SS_MCS3 <= tx_rate <= MGN_VHT1SS_MCS4:
+            pwr_tracking_limit = 30
+        elif MGN_VHT1SS_MCS5 <= tx_rate <= MGN_VHT1SS_MCS6:
+            pwr_tracking_limit = 28
+        elif tx_rate == MGN_VHT1SS_MCS7:
+            pwr_tracking_limit = 26
+        elif tx_rate == MGN_VHT1SS_MCS8:
+            pwr_tracking_limit = 24
+        elif tx_rate == MGN_VHT1SS_MCS9:
+            pwr_tracking_limit = 22
+        else:
+            pwr_tracking_limit = 24
+
+    # u8 sums: a negative swing below the default index wraps past the limit.
+    final_cck_swing_index = (cali_info.default_cck_index + cali_info.absolute_ofdm_swing_idx[rf_path]) & 0xFF
+    final_ofdm_swing_index = (cali_info.default_ofdm_index + cali_info.absolute_ofdm_swing_idx[rf_path]) & 0xFF
+    if rf_path != RF_PATH_A:
+        return
+    if final_ofdm_swing_index > pwr_tracking_limit:
+        cali_info.remnant_cck_swing_idx = _s8(final_cck_swing_index - pwr_tracking_limit)
+        cali_info.remnant_ofdm_swing_idx[rf_path] = _s8(final_ofdm_swing_index - pwr_tracking_limit)
+        set_bb(t, REG_A_TX_SCALE_JAGUAR, 0xFFE00000, tx_scaling_table_jaguar[pwr_tracking_limit])
+        cali_info.modify_tx_agc_flag_path_a = True
+        txpower.phy_set_tx_power_level_by_path(t, channel, tx_power, is_mp_chip)
+    elif final_ofdm_swing_index <= 0:
+        cali_info.remnant_cck_swing_idx = _s8(final_cck_swing_index)
+        cali_info.remnant_ofdm_swing_idx[rf_path] = final_ofdm_swing_index
+        set_bb(t, REG_A_TX_SCALE_JAGUAR, 0xFFE00000, tx_scaling_table_jaguar[0])
+        cali_info.modify_tx_agc_flag_path_a = True
+        txpower.phy_set_tx_power_level_by_path(t, channel, tx_power, is_mp_chip)
+    else:
+        set_bb(t, REG_A_TX_SCALE_JAGUAR, 0xFFE00000, tx_scaling_table_jaguar[final_ofdm_swing_index])
+        if cali_info.modify_tx_agc_flag_path_a:
+            cali_info.remnant_cck_swing_idx = 0
+            cali_info.remnant_ofdm_swing_idx[rf_path] = 0
+            txpower.phy_set_tx_power_level_by_path(t, channel, tx_power, is_mp_chip)
+            cali_info.modify_tx_agc_flag_path_a = False
+
+
+def odm_pwrtrk_method(t, rf: _hal_rf_, cali_info: dm_rf_calibration_struct, channel: int,
+                      tx_power: PathTxPwr, is_mp_chip: bool) -> None:
+    """halphyrf_ce.c:371-386, the ODM_RTL8821 MIX_MODE arm."""
+    c = txpwrtrack_cfg()
+    configure_txpower_track_8821a(c)
+    for p in range(RF_PATH_A, c.rf_path_count):
+        odm_tx_pwr_track_set_pwr8821a(t, rf, cali_info, p, channel, tx_power, is_mp_chip)
+
+
 def odm_txpowertracking_callback_thermal_meter(t, rf: _hal_rf_, cali_info: dm_rf_calibration_struct,
-                                               channel: int) -> None:
+                                               channel: int, tx_power: PathTxPwr, is_mp_chip: bool) -> None:
     """halphyrf_ce.c:407-853, ODM_RTL8821 arms."""
     c = txpwrtrack_cfg()
     configure_txpower_track_8821a(c)
@@ -769,14 +872,16 @@ def odm_txpowertracking_callback_thermal_meter(t, rf: _hal_rf_, cali_info: dm_rf
     else:
         for p in range(RF_PATH_A, c.rf_path_count):
             cali_info.power_index_offset[p] = 0
-    # TODO: on a nonzero power_index_offset, odm_pwrtrk_method (halphyrf_ce.c:699-748, 371-404) calls
-    # odm_tx_pwr_track_set_pwr8821a in MIX_MODE (halrf_8821a_ce.c:46-205); unported.
+    if any(cali_info.power_index_offset):
+        # halphyrf_ce.c:699-748: both thermal arms run odm_pwrtrk_method; the 8814A arm is another chip.
+        odm_pwrtrk_method(t, rf, cali_info, channel, tx_power, is_mp_chip)
     cali_info.thermal_value = thermal_value
     # The thermal IQK (halphyrf_ce.c:794-809) needs dm->is_linked, never set in monitor mode.
     cali_info.tx_powercount = 0
 
 
-def odm_txpowertracking_check_ce(t, rf: _hal_rf_, cali_info: dm_rf_calibration_struct, channel: int) -> None:
+def odm_txpowertracking_check_ce(t, rf: _hal_rf_, cali_info: dm_rf_calibration_struct, channel: int,
+                                 tx_power: PathTxPwr, is_mp_chip: bool) -> None:
     """halrf_powertracking_ce.c:818-883, ODM_RTL8821 arms."""
     if not (rf.rf_supportability & HAL_RF_TX_PWR_TRACK):
         return
@@ -784,19 +889,21 @@ def odm_txpowertracking_check_ce(t, rf: _hal_rf_, cali_info: dm_rf_calibration_s
         set_rf_reg(t, RF_PATH_A, RF_T_METER_NEW, (1 << 17) | (1 << 16), 0x03)
         cali_info.tm_trigger = 1
         return
-    odm_txpowertracking_callback_thermal_meter(t, rf, cali_info, channel)
+    odm_txpowertracking_callback_thermal_meter(t, rf, cali_info, channel, tx_power, is_mp_chip)
     cali_info.tm_trigger = 0
 
 
-def halrf_watchdog(t, rf: _hal_rf_, cali_info: dm_rf_calibration_struct, channel: int) -> None:
+def halrf_watchdog(t, rf: _hal_rf_, cali_info: dm_rf_calibration_struct, channel: int, tx_power: PathTxPwr,
+                   is_mp_chip: bool) -> None:
     """halrf.c:1402-1416 -> phydm_rf_watchdog (halphyrf_ce.c:1169-1180); no IQK/DPK/TSSI runs in monitor mode, and
     halrf_dpk_track returns without HAL_RF_DPK_TRACK (halrf.c:2822-2826)."""
-    odm_txpowertracking_check_ce(t, rf, cali_info, channel)
+    odm_txpowertracking_check_ce(t, rf, cali_info, channel, tx_power, is_mp_chip)
 
 
 def phydm_watchdog(t, fa_t: phydm_fa_struct, dig_t: phydm_dig_struct,
                    cckpd_t: phydm_cckpd_struct, adaptivity: phydm_adaptivity_struct,
-                   ra_tab: ra_table, rf: _hal_rf_, cali_info: dm_rf_calibration_struct, channel: int) -> DigTick:
+                   ra_tab: ra_table, rf: _hal_rf_, cali_info: dm_rf_calibration_struct, channel: int,
+                   tx_power: PathTxPwr, is_mp_chip: bool) -> DigTick:
     """phydm.c:2382-2477 (no link, not in LPS)."""
     phydm_hw_setting(t)
     phydm_false_alarm_counter_statistics(t, fa_t)
@@ -806,7 +913,7 @@ def phydm_watchdog(t, fa_t: phydm_fa_struct, dig_t: phydm_dig_struct,
     # phydm_ra_info_watchdog (phydm_rainfo.c:1996-2007): unlinked and without ODM_BB_DYNAMIC_ARFR
     # (phydm.c:1115-1128), only phydm_rrsr_mask does I/O.
     phydm_rrsr_mask(t, ra_tab)
-    halrf_watchdog(t, rf, cali_info, channel)
+    halrf_watchdog(t, rf, cali_info, channel, tx_power, is_mp_chip)
     # TODO: phydm_env_mntr_watchdog (phydm.c:2461) is unported.
     return DigTick(igi, fa_t.cnt_all, fa_t.cnt_ofdm_fail, fa_t.cnt_cck_fail)
 
@@ -825,26 +932,35 @@ def rtl8812_sreset_linked_status_check(t) -> None:
         logger.info("rtl8812_sreset_linked_status_check REG_RXDMA_STATUS:0x%08x", rx_dma_status)
 
 
+def _rtw_phydm_pwr_tracking_rate_check(current_channel: int) -> int:
+    """hal_dm.c:1721-1762, one iface, P2P role disabled: pmlmeext->tx_rate, which update_tx_basic_rate
+    (rtw_wlan_util.c:3212-3215) sets per band from PHY_SwitchWirelessBand8812 (rtl8812a_phycfg.c:1284, 1360)."""
+    if current_channel > 14:
+        return IEEE80211_OFDM_RATE_6MB
+    return IEEE80211_CCK_RATE_1MB
+
+
 def rtl8812_HalDmWatchDog(t, fa_t: phydm_fa_struct, dig_t: phydm_dig_struct,
                           cckpd_t: phydm_cckpd_struct, adaptivity: phydm_adaptivity_struct,
                           ra_tab: ra_table, rf: _hal_rf_, cali_info: dm_rf_calibration_struct,
-                          channel: int) -> DigTick:
+                          channel: int, tx_power: PathTxPwr, is_mp_chip: bool) -> DigTick:
     """rtl8812a_dm.c:230-285 -> rtw_phydm_watchdog (hal_dm.c:1859-1935)."""
     # HW_VAR_FWLPS_RF_ON (hal_com.c:13605-13625): bFwPSAwake only gates rtw_hal_check_rxfifo_full,
     # which does no I/O at check_hw_status=0 (os_intfs.c:348).
     t.read32(REG_RCR)
-    # TODO: HALRF_CMNINFO_RATE_INDEX (hal_dm.c:1909-1912, _rtw_phydm_pwr_tracking_rate_check) is unported;
-    # rf.p_rate_index stays 0.
-    return phydm_watchdog(t, fa_t, dig_t, cckpd_t, adaptivity, ra_tab, rf, cali_info, channel)
+    # HALRF_CMNINFO_RATE_INDEX, hal_dm.c:1909-1912 (unlinked).
+    rf.p_rate_index = _rtw_phydm_pwr_tracking_rate_check(channel)
+    return phydm_watchdog(t, fa_t, dig_t, cckpd_t, adaptivity, ra_tab, rf, cali_info, channel, tx_power, is_mp_chip)
 
 
 def rtw_dynamic_chk_wk_hdl(t, fa_t: phydm_fa_struct, dig_t: phydm_dig_struct,
                            cckpd_t: phydm_cckpd_struct, adaptivity: phydm_adaptivity_struct,
                            ra_tab: ra_table, rf: _hal_rf_, cali_info: dm_rf_calibration_struct,
-                           channel: int) -> DigTick:
+                           channel: int, tx_power: PathTxPwr, is_mp_chip: bool) -> DigTick:
     """rtw_cmd.c:2992-3040 with DBG_CONFIG_ERROR_DETECT (autoconf.h:301)."""
     rtl8812_sreset_xmit_status_check(t)
     rtl8812_sreset_linked_status_check(t)
     # TODO: dm_DynamicUsbTxAgg (hal_com.c:14899-14927): the 8821U arm writes REG_RXDMA_AGG_PG_TH only under
     # WIFI_ASOC_STATE (hal_com.c:14920), yet the captures write 0x280 every tick; unported until settled.
-    return rtl8812_HalDmWatchDog(t, fa_t, dig_t, cckpd_t, adaptivity, ra_tab, rf, cali_info, channel)
+    return rtl8812_HalDmWatchDog(t, fa_t, dig_t, cckpd_t, adaptivity, ra_tab, rf, cali_info, channel, tx_power,
+                                 is_mp_chip)

@@ -99,21 +99,29 @@ def _training_word(bw20_idx: int) -> int:
     return writeData
 
 
+def phy_set_tx_power_level_by_path(t, channel: int, pp: PathTxPwr, is_mp_chip: bool) -> None:
+    """hal_com_phycfg.c:2762-2800, path A: the per-rate txagc, CCK on 2.4 GHz only; no training."""
+    if channel <= 14:
+        g, cck_g = _ch_group_2g(channel)
+        rate_regs = _RATE_REGS
+    else:
+        g, cck_g = _ch_group_5g(channel), 0
+        rate_regs = _RATE_REGS_5G
+    for reg, section, n_bytes in rate_regs:
+        idx = _pg_idx(pp, section, g, cck_g, is_mp_chip)
+        for b in range(n_bytes):
+            set_bb(t, reg, _BYTE_MASK[b], idx)
+
+
 def set_tx_power(t, channel: int, pp: PathTxPwr, is_mp_chip: bool) -> None:
     """[SRC] PHY_SetTxPowerLevel8812 (path A) — write the 2.4 GHz per-rate txagc + training."""
+    phy_set_tx_power_level_by_path(t, channel, pp, is_mp_chip)
     g, cck_g = _ch_group_2g(channel)
-    idx = {s: _pg_idx(pp, s, g, cck_g, is_mp_chip) for s in ("cck", "ofdm", "bw20")}
-    for reg, section, n_bytes in _RATE_REGS:
-        for b in range(n_bytes):
-            set_bb(t, reg, _BYTE_MASK[b], idx[section])
-    set_bb(t, _REG_A_TXPWR_TRAINING, 0x00FFFFFF, _training_word(idx["bw20"]))
+    set_bb(t, _REG_A_TXPWR_TRAINING, 0x00FFFFFF, _training_word(_pg_idx(pp, "bw20", g, cck_g, is_mp_chip)))
 
 
 def set_tx_power_5g(t, channel: int, pp: PathTxPwr, is_mp_chip: bool) -> None:
     """[SRC] PHY_SetTxPowerLevel8812 (path A, 5 GHz) — per-rate txagc + training, no CCK."""
-    g = _ch_group_5g(channel)
-    idx = {"ofdm": _pg_idx(pp, "ofdm", g, 0, is_mp_chip), "bw20": _pg_idx(pp, "bw20", g, 0, is_mp_chip)}
-    for reg, section, n_bytes in _RATE_REGS_5G:
-        for b in range(n_bytes):
-            set_bb(t, reg, _BYTE_MASK[b], idx[section])
-    set_bb(t, _REG_A_TXPWR_TRAINING, 0x00FFFFFF, _training_word(idx["bw20"]))
+    phy_set_tx_power_level_by_path(t, channel, pp, is_mp_chip)
+    bw20_idx = _pg_idx(pp, "bw20", _ch_group_5g(channel), 0, is_mp_chip)
+    set_bb(t, _REG_A_TXPWR_TRAINING, 0x00FFFFFF, _training_word(bw20_idx))

@@ -245,10 +245,12 @@ class Rtl8821auDkmsDriver(Driver):
             while True:
                 await asyncio.sleep(dig.WATCHDOG_PERIOD_S)
                 async with self._io_lock:
+                    tx_power = self._tx_power if self.current_channel <= 14 else self._tx_power_5g
                     tick = await loop.run_in_executor(None, dig.rtw_dynamic_chk_wk_hdl, self.transport,
                                                       self.false_alm_cnt, self.dm_dig_table,
                                                       self.dm_cckpd_table, self.adaptivity, self.dm_ra_table,
-                                                      self.rf_table, self.rf_calibrate_info, self.current_channel)
+                                                      self.rf_table, self.rf_calibrate_info, self.current_channel,
+                                                      tx_power, self.is_mp_chip)
                 logger.debug("RTL8821AU DIG: IGI=0x%02x fa=%d (ofdm=%d cck=%d)",
                              tick.igi, tick.fa_cnt, tick.ofdm_fa, tick.cck_fa)
         except asyncio.CancelledError:

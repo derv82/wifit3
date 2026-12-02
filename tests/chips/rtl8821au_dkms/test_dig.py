@@ -4,6 +4,11 @@ import pytest
 
 from wifit3.chips.rtl8821au_dkms import chan, dig
 from wifit3.chips.rtl8821au_dkms import rf as rf_mod
+from wifit3.chips.rtl8821au_dkms.efuse import PathTxPwr
+from wifit3.chips.rtl8821au_dkms.txpowertrack_usb_tbl import tx_scaling_table_jaguar
+
+_PP = PathTxPwr(cck_base=(0x31,) * 6, bw40_base=(0x2B,) * 14, cck_diff=(0, 0, 0), ofdm_diff=(2, 0, 0),
+                bw20_diff=(0, 0, 0))
 
 
 class _FakeRegs:
@@ -118,7 +123,7 @@ def test_tick_order_shell(caplog):
                                           dig.phydm_adaptivity_struct(),
                                           dig.ra_table(rrsr_val_init=0x15F, dynamic_rrsr_en=True),
                                           dig._hal_rf_(rf_supportability=dig.HAL_RF_TX_PWR_TRACK),
-                                          dig.dm_rf_calibration_struct(), 1)
+                                          dig.dm_rf_calibration_struct(), 1, _PP, True)
 
     fa_reset = [(op, reg) for reg in (0x09A4, 0x09A4, 0x0A2C, 0x0A2C, 0x0B58, 0x0B58) for op in ("R", "W")]
     assert regs.ops == [
@@ -185,27 +190,27 @@ def test_thermal_trigger_alternate_ticks():
     dig.halrf_supportability_init(rf)
     cali_info = dig.dm_rf_calibration_struct()
 
-    dig.halrf_watchdog(regs, rf, cali_info, 1)       # RF 0x42[17:16] = 3
+    dig.halrf_watchdog(regs, rf, cali_info, 1, _PP, True)       # RF 0x42[17:16] = 3
     assert regs.writes[-1] == (0x0C90, 0x0423ABCD)
     assert cali_info.tm_trigger == 1
     regs.ops.clear()
 
-    dig.halrf_watchdog(regs, rf, cali_info, 1)       # callback tick: RF 0x42 read, then txpowertrack_control 0
+    dig.halrf_watchdog(regs, rf, cali_info, 1, _PP, True)       # callback tick: RF 0x42 read, txpowertrack_control 0
     assert (regs.ops, cali_info.tm_trigger) == ([("R", 0x0C00), ("R", 0x08B0), ("W", 0x08B0), ("R", 0x0D08)], 0)
     assert cali_info.txpowertracking_callback_cnt == 1
 
-    dig.halrf_watchdog(regs, rf, cali_info, 1)
+    dig.halrf_watchdog(regs, rf, cali_info, 1, _PP, True)
     assert regs.ops[-1] == ("W", 0x0C90)
 
     no_tracking = _TickRegs({})
     dig.halrf_watchdog(no_tracking, dig._hal_rf_(rf_supportability=dig.HAL_RF_IQK | dig.HAL_RF_LCK),
-                       dig.dm_rf_calibration_struct(), 1)
+                       dig.dm_rf_calibration_struct(), 1, _PP, True)
     assert no_tracking.ops == []
 
 
 def _tracking_tick(thermal: int, rf: dig._hal_rf_, cali_info: dig.dm_rf_calibration_struct, channel: int) -> None:
     regs = _TickRegs({0x0D08: thermal << 10})
-    dig.odm_txpowertracking_callback_thermal_meter(regs, rf, cali_info, channel)
+    dig.odm_txpowertracking_callback_thermal_meter(regs, rf, cali_info, channel, _PP, True)
 
 
 def test_tracking_delta_from_thermal():
@@ -237,6 +242,76 @@ def test_tracking_delta_from_thermal():
     no_pg = dig.dm_rf_calibration_struct(txpowertrack_control=1)
     _tracking_tick(0x28, dig._hal_rf_(eeprom_thermal=0xFF), no_pg, 1)
     assert (no_pg.thermal_value, no_pg.thermal_value_avg[0]) == (0, 0)
+
+
+def _swing(regs) -> int:
+    return regs.values[0x0C1C] >> 21
+
+
+_TXAGC_OPS = ([op for reg in (0x0C20, 0x0C24, 0x0C28, 0x0C2C, 0x0C30, 0x0C3C, 0x0C40)
+               for op in [("R", reg), ("W", reg)] * 4]
+              + [("R", 0x0C44), ("W", 0x0C44)] * 2)
+
+
+def test_mix_mode_swing():
+    regs = _TickRegs({})
+    rf = dig._hal_rf_(p_rate_index=dig.MGN_1M)       # CCK: pwr_tracking_limit 32
+    cali_info = dig.dm_rf_calibration_struct(default_ofdm_index=24, default_cck_index=20)
+
+    def set_pwr(absolute: int, rf_path: int = 0) -> None:
+        regs.ops.clear()
+        cali_info.absolute_ofdm_swing_idx[rf_path] = absolute
+        dig.odm_tx_pwr_track_set_pwr8821a(regs, rf, cali_info, rf_path, 1, _PP, True)
+
+    set_pwr(2)                                       # 26: BB swing only
+    assert (_swing(regs), regs.ops) == (tx_scaling_table_jaguar[26], [("R", 0x0C1C), ("W", 0x0C1C)])
+
+    set_pwr(10)                                      # 34 > 32: cap, remnant, TXAGC re-set without training
+    assert _swing(regs) == tx_scaling_table_jaguar[32]
+    assert (cali_info.remnant_ofdm_swing_idx[0], cali_info.remnant_cck_swing_idx) == (2, -2)
+    assert cali_info.modify_tx_agc_flag_path_a
+    assert regs.ops[2:] == _TXAGC_OPS
+    assert regs.values[0x0C24] == 0x2D2D2D2D
+
+    set_pwr(-3)                                      # back in range: remnant cleared, TXAGC re-set once
+    assert (_swing(regs), cali_info.remnant_ofdm_swing_idx[0], cali_info.remnant_cck_swing_idx) == (
+        tx_scaling_table_jaguar[21], 0, 0)
+    assert regs.ops[2:] == _TXAGC_OPS and not cali_info.modify_tx_agc_flag_path_a
+
+    set_pwr(-24)                                     # exactly 0: lower bound
+    assert (_swing(regs), cali_info.remnant_ofdm_swing_idx[0], cali_info.remnant_cck_swing_idx) == (
+        tx_scaling_table_jaguar[0], 0, -4)
+    assert regs.ops[2:] == _TXAGC_OPS
+
+    set_pwr(-30)                                     # u8 wrap: 250 > 32 takes the cap arm
+    assert (_swing(regs), cali_info.remnant_ofdm_swing_idx[0], cali_info.remnant_cck_swing_idx) == (
+        tx_scaling_table_jaguar[32], -38, -42)
+
+    set_pwr(3, rf_path=1)                            # path B: no I/O
+    assert regs.ops == []
+
+    five_ghz = _TickRegs({})
+    dig.odm_tx_pwr_track_set_pwr8821a(five_ghz, dig._hal_rf_(p_rate_index=dig.MGN_6M),
+                                      dig.dm_rf_calibration_struct(default_ofdm_index=40), 0, 36, _PP, True)
+    assert _swing(five_ghz) == tx_scaling_table_jaguar[30]
+    assert ("W", 0x0C20) not in five_ghz.ops and ("W", 0x0C24) in five_ghz.ops
+
+
+@pytest.mark.parametrize(("tx_rate", "pwr_tracking_limit"), [
+    (dig.MGN_11M, 32), (dig.MGN_48M, 30), (dig.MGN_54M, 28),
+    (dig.MGN_MCS2, 34), (dig.MGN_MCS3, 30), (dig.MGN_MCS7, 28),
+    (dig.MGN_VHT1SS_MCS0, 34), (dig.MGN_VHT1SS_MCS4, 30), (dig.MGN_VHT1SS_MCS5, 28), (dig.MGN_VHT1SS_MCS7, 26),
+    (dig.MGN_VHT1SS_MCS8, 24), (dig.MGN_VHT1SS_MCS9, 22), (dig.MGN_MCS32, 24), (0xFF, 26),
+])
+def test_mix_mode_limit_by_rate(tx_rate, pwr_tracking_limit):
+    cali_info = dig.dm_rf_calibration_struct(default_ofdm_index=40)
+    dig.odm_tx_pwr_track_set_pwr8821a(_TickRegs({}), dig._hal_rf_(p_rate_index=tx_rate), cali_info, 0, 1, _PP, True)
+    assert cali_info.remnant_ofdm_swing_idx[0] == 40 - pwr_tracking_limit
+
+
+def test_tracking_rate_index_by_band():
+    assert [dig._rtw_phydm_pwr_tracking_rate_check(ch) for ch in (1, 14, 36, 165)] == (
+        [dig.IEEE80211_CCK_RATE_1MB] * 2 + [dig.IEEE80211_OFDM_RATE_6MB] * 2)
 
 
 def test_delta_swing_table_by_rate_and_band():

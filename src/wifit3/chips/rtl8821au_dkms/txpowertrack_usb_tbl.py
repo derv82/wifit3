@@ -1,4 +1,5 @@
-# Auto-extracted from vendor C halhwimg8821a_rf.c (TxPowerTrack_USB.TXT, g_delta_swing_table_idx_mp_*).
+# Auto-extracted from vendor C halhwimg8821a_rf.c (TxPowerTrack_USB.TXT, g_delta_swing_table_idx_mp_*)
+# and halrf_powertracking_ce.c (tx_scaling_table_jaguar).
 # Regenerate with scripts/chips/rtl8821au_dkms/extract_txpowertrack_usb_tbl.py.
 g_delta_swing_table_idx_mp_2ga_p_txpowertrack_usb_8821a = (0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 12, 12, 12, 12)
 g_delta_swing_table_idx_mp_2ga_n_txpowertrack_usb_8821a = (0, 1, 1, 2, 2, 2, 3, 3, 3, 4, 4, 4, 5, 5, 5, 6, 6, 6, 7, 7, 7, 8, 8, 8, 9, 9, 9, 10, 10, 10)
@@ -28,3 +29,4 @@ g_delta_swing_table_idx_mp_5gb_n_txpowertrack_usb_8821a = (
     (0, 0, 1, 2, 3, 3, 4, 5, 6, 6, 7, 8, 9, 9, 10, 11, 12, 12, 13, 14, 15, 15, 16, 16, 16, 16, 16, 16, 16, 16),
     (0, 0, 1, 2, 3, 3, 4, 5, 6, 6, 7, 8, 9, 9, 10, 11, 12, 12, 13, 14, 15, 15, 16, 16, 16, 16, 16, 16, 16, 16),
 )
+tx_scaling_table_jaguar = (0x081, 0x088, 0x090, 0x099, 0x0A2, 0x0AC, 0x0B6, 0x0C0, 0x0CC, 0x0D8, 0x0E5, 0x0F2, 0x101, 0x110, 0x120, 0x131, 0x143, 0x156, 0x16A, 0x180, 0x197, 0x1AF, 0x1C8, 0x1E3, 0x200, 0x21E, 0x23E, 0x261, 0x285, 0x2AB, 0x2D3, 0x2FE, 0x32B, 0x35C, 0x38E, 0x3C4, 0x3FE)

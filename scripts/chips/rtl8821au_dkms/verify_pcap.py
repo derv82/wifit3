@@ -212,9 +212,11 @@ class ReplayCursor:
         start = self.i
         end = _tick_end(self.ops, start)
         self.tick = (start, end)
+        tx_power = driver._tx_power if driver.current_channel <= 14 else driver._tx_power_5g
         dig.rtw_dynamic_chk_wk_hdl(driver.transport, driver.false_alm_cnt, driver.dm_dig_table,
                                    driver.dm_cckpd_table, driver.adaptivity, driver.dm_ra_table,
-                                   driver.rf_table, driver.rf_calibrate_info, driver.current_channel)
+                                   driver.rf_table, driver.rf_calibrate_info, driver.current_channel,
+                                   tx_power, driver.is_mp_chip)
         for op in self.ops[self.i:end]:
             self.skip_tick_op(op)
         self.tick = None
