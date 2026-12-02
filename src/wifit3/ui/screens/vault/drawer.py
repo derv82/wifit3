@@ -53,7 +53,6 @@ class VaultDrawer(ModalScreen):
         Binding("i", "import_captures", "Import", show=True),
         Binding("z", "export_zip", "Export .zip", show=True),
         Binding("d", "delete_ap", "Delete AP", show=True),
-        Binding("q", "app.quit", "Quit", show=True),
     ]
 
     CSS = """

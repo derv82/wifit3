@@ -142,7 +142,6 @@ class SplashView(Screen):
     """
 
     BINDINGS = [
-        ("q", "app.quit", "Quit"),
         Binding("enter", "enter", "Start", priority=True),
     ]
 

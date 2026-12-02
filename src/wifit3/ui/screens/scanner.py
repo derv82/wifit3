@@ -159,7 +159,6 @@ class ScannerView(Screen):
     """
 
     BINDINGS = [
-        Binding("q", "app.quit", "Quit", show=True),
         Binding("v", "open_vault", "Vault", show=True),
         Binding("n", "set_nickname", "Nickname", show=True),
         Binding("e", "focus_encryption", "Encryption", show=True),

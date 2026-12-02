@@ -61,11 +61,14 @@ class WifiteApp(App):
 
     ENABLE_COMMAND_PALETTE = False
     BINDINGS = [
+        Binding("v", "toggle_vault", "Vault"),
         Binding("ctrl+p", "preferences", "Prefs"),
-        Binding("v", "toggle_vault", "Vault")
+        Binding("q", "quit", "Quit"),
     ]
 
     CSS = """
+    Footer FooterKey:last-child { dock: right; }
+
     /* Force single-line header to avoid Textual's "click to expand" behavior */
     Header {
         height: 1 !important;
