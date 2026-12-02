@@ -4,10 +4,11 @@ Self-contained by design: this package shares no code with the other Realtek dri
 (anti-DRY — a fix in a shared base would force re-verification across every card). The
 register sequences are re-ported here verbatim from the vendor `rtl8821cu-5.12.0.4` tree.
 
-Full RTL8821CU/8811CU VID:PID set from the vendor rtl8821cu table (``.driver_info = RTL8821C``).
+Full RTL8821CU/8811CU VID:PID set from the vendor rtl8821cu table (``.driver_info = RTL8821C``),
+plus 2c4e:0105 from morrownr/8821cu-20210916 PR #206.
 """
 from wifit3.models.device_id import DeviceID
-from wifit3.chips.products import Auscoumer, DLink, Edimax, TOTOLINK
+from wifit3.chips.products import Auscoumer, DLink, Edimax, Mercusys, TOTOLINK
 
 _IDS = (
     (0x0BDA, 0xC820, "RTL8821CU", None, Auscoumer._600),
@@ -24,6 +25,7 @@ _IDS = (
     (0x7392, 0xC811, "RTL8821CU", None, Edimax._8811CU),
     (0x7392, 0xD811, "RTL8821CU", None, Edimax._8811CU),
     (0x2001, 0x331D, "RTL8821CU", None, DLink.DWA_171C),
+    (0x2C4E, 0x0105, "RTL8821CU", None, Mercusys.MU6H_V1_30),
 )
 
 SUPPORTED_IDS = [

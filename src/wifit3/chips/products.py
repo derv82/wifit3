@@ -269,6 +269,7 @@ class Mercusys(ProductName):
     MA30H = "Mercusys MA30H"
     MA30N = "Mercusys MA30N"
     MW150US = "Mercusys MW150US"  # 2c4e:0102, rtl8xxxu core.c:7984
+    MU6H_V1_30 = "Mercusys MU6H v1.30"  # 2c4e:0105, morrownr/8821cu-20210916 PR #206
 
 
 class Microsoft(ProductName):
