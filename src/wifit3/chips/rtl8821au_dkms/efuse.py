@@ -140,13 +140,7 @@ def efuse_OneByteRead(t, addr: int, version_id: HAL_VERSION, delay=time.sleep) -
 
 
 def _read_logical_map(t) -> bytes:
-    """[SRC] efuse_ReadEFuse — physical efuse PG stream -> 512 B logical map.
-
-    Same PG-block format as the rtl8814au_dkms sibling: each block has a header
-    (section offset + 4-bit word-enable, or an EXT_HEADER form) and contributes two
-    bytes per enabled word to eFuseWord[section][word]; the 64x4 words flatten into the
-    logical map at ``section*8 + word*2``.
-    """
+    """Hal_EfuseReadEFuse8812A (rtl8812a_hal_init.c:1577-1758): physical PG stream -> 512 B logical map."""
     word = [[0xFFFF] * C.EFUSE_MAX_WORD_UNIT for _ in range(C.EFUSE_MAX_SECTION_JAGUAR)]
     addr = 0
 
@@ -159,15 +153,15 @@ def _read_logical_map(t) -> bytes:
         if (header & 0x1F) == 0x0F:               # EXT_HEADER
             offset_2_0 = (header & 0xE0) >> 5
             ext = ReadEFuseByte(t, addr)
-            addr += 1
-            if ext == 0xFF:
-                break
-            if (ext & 0x0F) == 0x0F:              # ALL_WORDS_DISABLED
-                header = ReadEFuseByte(t, addr)
+            if (ext & 0x0F) == 0x0F:              # ALL_WORDS_DISABLED, also ext == 0xFF
                 addr += 1
+                header = ReadEFuseByte(t, addr)
+                if header != 0xFF and addr < C.EFUSE_REAL_CONTENT_LEN_JAGUAR:
+                    addr += 1
                 continue
             offset = ((ext & 0xF0) >> 1) | offset_2_0
             wden = ext & 0x0F
+            addr += 1
         else:
             offset = (header >> 4) & 0x0F
             wden = header & 0x0F
@@ -186,9 +180,9 @@ def _read_logical_map(t) -> bytes:
                 word[offset][i] |= (data << 8) & 0xFF00
                 if addr >= C.EFUSE_REAL_CONTENT_LEN_JAGUAR:
                     break
-        else:                                     # invalid offset — skip its words
+        else:                                     # invalid offset: the C never shifts wren here
             for i in range(C.EFUSE_MAX_WORD_UNIT):
-                if wden & (1 << i):
+                if wden & 0x01:
                     continue
                 addr += 1
                 if addr >= C.EFUSE_REAL_CONTENT_LEN_JAGUAR:
@@ -198,7 +192,7 @@ def _read_logical_map(t) -> bytes:
                     break
 
         header = ReadEFuseByte(t, addr)
-        if header != 0xFF:
+        if header != 0xFF and addr < C.EFUSE_REAL_CONTENT_LEN_JAGUAR:
             addr += 1
 
     tbl = bytearray(b"\xFF" * C.EFUSE_MAP_LEN_JAGUAR)
@@ -207,6 +201,22 @@ def _read_logical_map(t) -> bytes:
             tbl[i * 8 + j * 2] = word[i][j] & 0xFF
             tbl[i * 8 + j * 2 + 1] = (word[i][j] >> 8) & 0xFF
     return bytes(tbl)
+
+
+def EFUSE_IsAddressMasked_MP_8821A_MUSB(Offset: int) -> bool:
+    """HalEfuseMask8821A_USB.c:81-93, the 8821 USB arm of efuse_IsMasked (rtw_efuse.c:133-154)."""
+    r = Offset // 16
+    c = (Offset % 16) // 2
+    if c < 4:
+        result = C.Array_MP_8821A_MUSB[r] & (0x10 << c)
+    else:
+        result = C.Array_MP_8821A_MUSB[r] & (0x01 << (c - 4))
+    return not result > 0
+
+
+def rtw_mask_map_read(data: bytes) -> bytes:
+    """rtw_efuse.c:637-656 with boffefusemask and bFileMaskEfuse at their default 0 (os_intfs.c:747, 751)."""
+    return bytes(0xFF if EFUSE_IsAddressMasked_MP_8821A_MUSB(i) else b for i, b in enumerate(data))
 
 
 def _le16(m: bytes, off: int) -> int:
@@ -528,6 +538,7 @@ def read_chip_params(t) -> ChipParams:
             t.write16(C.REG_SYS_CLKR, tmpV16)
         m = _read_logical_map(t)
         t.write8(C.REG_EFUSE_ACCESS, C.EFUSE_ACCESS_OFF)
+        m = rtw_mask_map_read(m)                   # EFUSE_ShadowMapUpdate (rtw_efuse.c:3247)
 
     eeprom_id_valid = _eeprom_id_valid(m)           # Hal_EfuseParseIDCode8812A
     autoload_fail = not eeprom_id_valid

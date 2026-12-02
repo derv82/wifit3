@@ -309,10 +309,38 @@ def test_logical_map_continues_after_disabled_extended_header(monkeypatch):
     assert m[0x10:0x12] == b"\x34\x12"
 
 
-def test_logical_map_invalid_extended_offset_skips_enabled_words(monkeypatch):
-    m = _read_logical_map_from([0x0F, 0x8E, 0xAA, 0xBB, 0x1E, 0x78, 0x56, 0xFF], monkeypatch)
+def test_ext_header_ff_continues(monkeypatch):
+    m = _read_logical_map_from([0x0F, 0xFF, 0x2E, 0x34, 0x12, 0xFF], monkeypatch)
 
+    assert m[0x10:0x12] == b"\x34\x12"
+
+
+def test_invalid_offset_skip_quirk(monkeypatch):
+    junk = [0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0x11, 0x22, 0x33]
+    m = _read_logical_map_from([0x0F, 0x8E, *junk, 0x1E, 0x78, 0x56, 0xFF], monkeypatch)
     assert m[0x08:0x0A] == b"\x78\x56"
+
+    m = _read_logical_map_from([0x0F, 0x81, 0x1E, 0x78, 0x56, 0xFF], monkeypatch)
+    assert m[0x08:0x0A] == b"\x78\x56"
+
+
+def test_mask_map_read_8821a_usb():
+    m = efuse.rtw_mask_map_read(bytes(512))
+
+    kept = (0x00, 0x0F, 0x10, 0x1B, 0x22, 0x30, 0x36, 0xB8, 0xBF, 0xC0, 0xCB, 0x100, 0x106, 0x107, 0x13F, 0x140)
+    masked = (0x1C, 0x1F, 0x20, 0x21, 0x32, 0x38, 0x40, 0xAF, 0xB0, 0xB7, 0xCC, 0x104, 0x105, 0x144, 0x1FF)
+    assert [m[i] for i in kept] == [0x00] * len(kept)
+    assert [m[i] for i in masked] == [0xFF] * len(masked)
+
+
+def test_read_chip_params_masks_efuse_map(monkeypatch):
+    raw = bytearray(_map())
+    raw[efuse.C.EEPROM_USB_OPTIONAL_FUNCTION0_8811AU] = 0x00
+    monkeypatch.setattr(efuse, "_read_logical_map", lambda t: bytes(raw))
+    t = _EfuseWire()
+    t.regs[efuse.C.REG_9346CR] = efuse.C.EEPROM_EN
+
+    assert efuse.read_chip_params(t).remote_wakeup is True
 
 
 def test_build_jaguar_params_threads_board_type():
