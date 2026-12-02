@@ -26,6 +26,7 @@ sys.path.insert(0, str(REPO / "scripts" / "porting"))
 import rtw88_pcap_replay as rp
 from pcap_slicer import parse_log
 
+from wifit3.chips.rtl8821au_dkms import dig
 from wifit3.chips.rtl8821au_dkms.driver import Rtl8821auDkmsDriver
 from wifit3.chips.rtl8821au_dkms.rx import iter_frames
 from wifit3.chips.rtl8821au_dkms.transport import RTL8821AUDkmsTransport
@@ -81,6 +82,7 @@ AIRMON_STOP_REGS = frozenset({
     *(REG_BSSID + k for k in range(6)), *(REG_MACID + k for k in range(6))}) | LED_REGS
 # Tick registers other units also touch: RF access, 0x440, 0x808, 0xC1C (tunes), 0x608 (airmon-ng stop).
 WATCHDOG_SHARED_REGS = frozenset({0xC00, 0x8B0, 0xD04, 0xC90, 0x440, 0x808, 0xC1C, 0x608})
+WATCHDOG_TICK_REGS = WATCHDOG_ONLY_REGS | WATCHDOG_SHARED_REGS | LED_REGS
 
 
 def _is_read(op: dict, addr: int) -> bool:
@@ -93,6 +95,20 @@ def _run_length(ops: list[dict], i: int, regs: frozenset[int]) -> int:
     while i + n < len(ops) and ops[i + n]["dir"] != "BULK" and ops[i + n]["wval"] in regs:
         n += 1
     return n
+
+
+def _tick_end(ops: list[dict], start: int) -> int:
+    """End of the vendor tick opened by the R 0x210 at ops[start]: its run of tick-register ops,
+    across the bulk-OUTs and LED ops TX interleaves, up to the next R 0x210."""
+    end = k = start + 1
+    while k < len(ops):
+        op = ops[k]
+        if op["dir"] != "BULK" and op["wval"] not in LED_REGS:
+            if op["wval"] not in WATCHDOG_TICK_REGS or _is_read(op, REG_TXDMA_STATUS):
+                break
+            end = k + 1
+        k += 1
+    return end
 
 
 def _sta_opmode_length(ops: list[dict], i: int) -> int:
@@ -112,17 +128,6 @@ LED = Waiver(
     "the vendor blinks the link LED from a timer (REG_LEDCFG2 / REG_GPIO_PIN_CTRL_2), anywhere in "
     "the op stream; waived while the port's next op is not an LED op",
     lambda ops, i: _run_length(ops, i, LED_REGS))
-WATCHDOG = Waiver(
-    "vendor dynamic-check watchdog tick",
-    "rtw_dynamic_chk_wk (sreset checks + phydm_watchdog) every 2 s: between units, after the "
-    "session's first R 0x210, a run of tick-register ops (a tick, or its rest after a tune or TX); "
-    "the port's dig.rtw_dynamic_chk_wk_hdl is reduced and runs on its own clock",
-    lambda ops, i: _run_length(ops, i, WATCHDOG_ONLY_REGS | WATCHDOG_SHARED_REGS | LED_REGS))
-WATCHDOG_FRAGMENT = Waiver(
-    "vendor watchdog fragment",
-    "watchdog ops interleaved with a tune or TX, after the session's first tick: watchdog-only "
-    "registers the port's next op does not match",
-    lambda ops, i: _run_length(ops, i, WATCHDOG_ONLY_REGS))
 STA_OPMODE = Waiver(
     "STA opmode",
     "rtw_hal_init_opmode on a STA-type iface (the STA->monitor dance), hal_intf.c:494-518; a "
@@ -133,7 +138,11 @@ AIRMON_STOP = Waiver(
     "the vendor's monitor->STA iface switch + LED (AIRMON_STOP_REGS) after the airmon-ng stop "
     "step; the port has no STA mode, its session runs on to close() at rmmod",
     lambda ops, i: _run_length(ops, i, AIRMON_STOP_REGS))
-WAIVERS = (LED, STA_OPMODE, WATCHDOG, WATCHDOG_FRAGMENT, AIRMON_STOP)
+WAIVERS = (LED, STA_OPMODE, AIRMON_STOP)
+TICK_WAIVER = ("vendor tick ops the port's tick skips",
+               "each vendor tick (R 0x210 to the end of its tick-register run) must contain the "
+               "port's dig.rtw_dynamic_chk_wk_hdl ops in order; the rest are phydm_watchdog parts "
+               "the port does not run yet; LED ops and TX URBs inside a tick go to their waivers")
 TX_URB_WAIVER = ("aireplay-ng TX URBs",
                  "bulk-OUT consumed and counted, not byte-compared: aireplay-ng picks the "
                  "descriptor; TX is verified by the lab scripts")
@@ -194,25 +203,57 @@ class ReplayCursor:
         self.waived: dict[Waiver, list[int]] = {waiver: [] for waiver in WAIVERS}
         self.tx_urbs = 0
         self.port_led_ops = 0
-        self.passed_watchdog_opener = False
         self.passed_airmon_stop = False
+        self.tick: Optional[tuple[int, int]] = None
+        self.tick_waived: Counter = Counter()
+
+    def drive_tick(self, driver: Rtl8821auDkmsDriver) -> None:
+        """Runs the port's tick against the vendor tick opened by the R 0x210 at the cursor."""
+        start = self.i
+        end = _tick_end(self.ops, start)
+        self.tick = (start, end)
+        dig.rtw_dynamic_chk_wk_hdl(driver.transport, driver.false_alm_cnt, driver.dm_dig_table)
+        for op in self.ops[self.i:end]:
+            self.skip_tick_op(op)
+        self.tick = None
+        self.i = end
+
+    def skip_tick_op(self, op: dict) -> None:
+        if op["dir"] == "BULK":
+            self.tx_urbs += 1
+        elif op["wval"] in LED_REGS:
+            self.waived[LED].append(op["frame"])
+        else:
+            self.tick_waived[op["wval"]] += 1
+
+    def tick_op(self, is_in: bool, bRequest: int, wValue: int, wIndex: int, data_or_wLength):
+        """Matches a port tick op against the next vendor tick op equal to it; skipped vendor ops
+        are counted by register."""
+        payload = b"" if is_in else bytes(data_or_wLength)
+        start, end = self.tick
+        while self.i < end:
+            op = self.ops[self.i]
+            self.i += 1
+            if op["dir"] == ("IN" if is_in else "OUT") and op["breq"] == bRequest and op["wval"] == wValue \
+                    and op["widx"] == wIndex and (op["width"] == data_or_wLength if is_in else op["data"] == payload):
+                self.matched += 1
+                return op["data"] if is_in else len(payload)
+            self.skip_tick_op(op)
+        want = f"{'IN' if is_in else 'OUT'} 0x{wValue:04x}" + ("" if is_in else f"={payload.hex()}")
+        raise rp.Divergence(f"op#{start}-{end}: port tick issued {want}, not in the rest of the vendor tick")
 
     def absorb(self, direction: Optional[str], addr: Optional[int]) -> None:
         """Waive async ops at the cursor that the port's next op (direction, addr) does not match;
-        (None, None) is a unit boundary, the only place WATCHDOG is tried."""
+        at a unit boundary (None, None), stops at a vendor tick's R 0x210."""
         while self.i < len(self.ops):
             op = self.ops[self.i]
             if op["dir"] == direction and (direction == "BULK" or op["wval"] == addr):
                 return
-            if _is_read(op, REG_TXDMA_STATUS):
-                self.passed_watchdog_opener = True
+            if direction is None and _is_read(op, REG_TXDMA_STATUS):
+                return
             span = 0
             for waiver in WAIVERS:
-                if waiver in (WATCHDOG, WATCHDOG_FRAGMENT) and not self.passed_watchdog_opener:
-                    continue
                 if waiver is AIRMON_STOP and not self.passed_airmon_stop:
-                    continue
-                if waiver is WATCHDOG and direction is not None:
                     continue
                 span = waiver.match(self.ops, self.i)
                 if span:
@@ -245,6 +286,8 @@ class ReplayCursor:
     def ctrl_transfer(self, bmRequestType: int, bRequest: int, wValue: int, wIndex: int,
                       data_or_wLength, timeout: Optional[int] = None):
         is_in = bool(bmRequestType & 0x80)
+        if self.tick is not None:
+            return self.tick_op(is_in, bRequest, wValue, wIndex, data_or_wLength)
         if wValue in LED_REGS:
             return self.port_led_op(is_in, bRequest, wValue, wIndex, data_or_wLength)
         self.absorb("IN" if is_in else "OUT", wValue)
@@ -321,8 +364,7 @@ async def drive(cursor: ReplayCursor, steps: list[tuple[int, Step]], counts: Cou
                 k += 1
                 if step is Step.BRINGUP:
                     driver = Rtl8821auDkmsDriver(ReplayTransport(cursor))
-                    driver.enable_dig = False     # its 2 s clock is not the capture's; the vendor's ticks are waived
-                    cursor.passed_watchdog_opener = False
+                    driver.enable_dig = False     # its 2 s clock is not the capture's; ticks run at the vendor's R 0x210
                     cursor.passed_airmon_stop = False
                     await driver._bringup()
                     counts["_bringup"] += 1
@@ -341,7 +383,10 @@ async def drive(cursor: ReplayCursor, steps: list[tuple[int, Step]], counts: Cou
             if j >= len(cursor.ops) or driver is None:
                 return
             op = cursor.ops[j]
-            if _is_read(op, REG_CCK_CHECK):
+            if _is_read(op, REG_TXDMA_STATUS):
+                cursor.drive_tick(driver)
+                counts["tick"] += 1
+            elif _is_read(op, REG_CCK_CHECK):
                 channel = peek_hop_channel(cursor.ops, j, steps[k][0] if k < len(steps) else len(cursor.ops))
                 if channel is None:
                     return
@@ -399,10 +444,14 @@ def run(cap: Optional[str] = None, verbose: bool = False) -> int:
 
     pct = 100.0 * cursor.matched / len(ops)
     print(f"byte-matched: {cursor.matched}/{len(ops)} = {pct:.2f}%  (_bringup x{counts['_bringup']}, "
-          f"set_channel x{counts['set_channel']}, inject_frame x{counts['inject_frame']}, close x{counts['close']})")
+          f"set_channel x{counts['set_channel']}, inject_frame x{counts['inject_frame']}, close x{counts['close']}, "
+          f"tick x{counts['tick']})")
     for waiver, frames in cursor.waived.items():
         if frames:
             print(f"  waived {len(frames)} ops: {waiver.name} [f{frames[0]}-f{frames[-1]}] -- {waiver.reason}")
+    print(f"  waived {sum(cursor.tick_waived.values())} ops: {TICK_WAIVER[0]} -- {TICK_WAIVER[1]}")
+    for reg, n in sorted(cursor.tick_waived.items()):
+        print(f"    0x{reg:04x} x{n}")
     print(f"  waived {cursor.tx_urbs} ops: {TX_URB_WAIVER[0]} -- {TX_URB_WAIVER[1]}")
     print(f"  passed {cursor.port_led_ops}: {PORT_LED_WAIVER[0]} -- {PORT_LED_WAIVER[1]}")
     print(validate_rx(rp.extract_bulk_in_ops(pcap, dev)))

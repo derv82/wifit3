@@ -112,7 +112,7 @@ def test_tick_order_shell(caplog):
     regs = _TickRegs({0x0210: 0x1, 0x0288: 0x2, 0x0F48: 4500, 0x0C50: 0x20})
 
     with caplog.at_level(logging.INFO, logger=dig.__name__):
-        tick = dig.rtw_dynamic_chk_wk_hdl(regs, dig.phydm_fa_struct())
+        tick = dig.rtw_dynamic_chk_wk_hdl(regs, dig.phydm_fa_struct(), dig.phydm_dig_struct(cur_ig_value=0x20))
 
     fa_reset = [(op, reg) for reg in (0x09A4, 0x09A4, 0x0A2C, 0x0A2C, 0x0B58, 0x0B58) for op in ("R", "W")]
     assert regs.ops == [
@@ -123,11 +123,38 @@ def test_tick_order_shell(caplog):
         *_DBG_PORT_INFO_OPS,
         *fa_reset,
         *[("R", 0x0B04), ("W", 0x0B04)] * 4,           # phydm_set_crc32_cnt2_rate: 6M, MCS0, VHT MCS + SS
-        ("R", 0x0C50), ("R", 0x0C50), ("W", 0x0C50),    # DIG: 4500 FA steps IGI +1
+        ("R", 0x0C50), ("W", 0x0C50),                   # DIG: 4500 FA steps IGI +1
     ]
     assert tick.igi == 0x21
     assert "REG_TXDMA_STATUS:0x00000001" in caplog.text
     assert "REG_RXDMA_STATUS:0x00000002" in caplog.text
+
+
+@pytest.mark.parametrize(("cur_ig_value", "fa_cnt", "new_igi"), [
+    (0x24, 4500, 0x25),     # +1
+    (0x24, 6000, 0x26),     # +2
+    (0x24, 3000, 0x24),     # stable: no I/O
+    (0x24, 100, 0x22),      # -2
+    (0x1D, 100, 0x1C),      # rx_gain_range_min clamp
+    (0x2A, 6000, 0x2A),     # rx_gain_range_max clamp: no I/O
+])
+def test_dig_uses_cur_ig_value(cur_ig_value, fa_cnt, new_igi):
+    regs = _TickRegs({0x0C50: 0x7F})
+    dig_t = dig.phydm_dig_struct(cur_ig_value=cur_ig_value)
+
+    assert dig.phydm_dig(regs, dig_t, fa_cnt) == new_igi
+
+    assert dig_t.cur_ig_value == new_igi
+    assert regs.ops == ([("R", 0x0C50), ("W", 0x0C50)] if new_igi != cur_ig_value else [])
+    assert regs.values[0x0C50] == (new_igi if new_igi != cur_ig_value else 0x7F)
+
+
+def test_dig_init_seeds_cur_ig_value():
+    dig_t = dig.phydm_dig_struct()
+
+    dig._dig_init(_FakeRegs({0x0C50: 0x80 | 0x26}), dig_t)
+
+    assert dig_t.cur_ig_value == 0x26
 
 
 def test_hw_setting_no_link():

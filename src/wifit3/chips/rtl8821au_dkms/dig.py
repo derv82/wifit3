@@ -42,9 +42,15 @@ def _common_info_self_init(t) -> None:
     t.read32(0x0808)
 
 
-def _dig_init(t) -> int:
-    """[SRC] phydm_dig_init — read the AGC-default IGI (no write at init)."""
-    return t.read32(_REG_IGI) & _IGI_MASK
+@dataclass
+class phydm_dig_struct:
+    """The phydm_dig_struct (dm->dm_dig_table) field the no-link DIG uses."""
+    cur_ig_value: int = 0
+
+
+def _dig_init(t, dig_t: phydm_dig_struct) -> None:
+    """phydm_dig.c:994: cur_ig_value from the AGC-default IGI (no write at init)."""
+    dig_t.cur_ig_value = t.read32(_REG_IGI) & _IGI_MASK
 
 
 def _cck_pd_init(t) -> None:
@@ -209,11 +215,12 @@ def _adaptivity_init(t, adaptivity: phydm_adaptivity_struct) -> None:
     _mac_edcca_state(t)
 
 
-def init_hal_dm(t, adaptivity: phydm_adaptivity_struct, search_edcca: bool = True) -> None:
+def init_hal_dm(t, adaptivity: phydm_adaptivity_struct, dig_t: phydm_dig_struct,
+                search_edcca: bool = True) -> None:
     """rtl8812_InitHalDm. ``search_edcca=False`` skips the live EDCCA search (verify_pcap)."""
     _init_gpio(t)
     _common_info_self_init(t)
-    _dig_init(t)
+    _dig_init(t, dig_t)
     _cck_pd_init(t)
     _env_monitor_init(t)
     if search_edcca:
@@ -464,21 +471,24 @@ def phydm_false_alarm_counter_statistics(t, fa_t: phydm_fa_struct) -> None:
         phydm_set_crc32_cnt2_rate(t, fa_t, ODM_RATEVHTSS1MCS0)
 
 
-def phydm_dig(t, fa_cnt: int) -> int:
-    """No-link DIG on path A (0xC50); returns the IGI in force."""
-    igi = query_bb(t, _REG_IGI, _IGI_MASK)
+def phydm_dig(t, dig_t: phydm_dig_struct, fa_cnt: int) -> int:
+    """No-link DIG on path A from cur_ig_value (phydm_dig.c:1344), odm_write_dig (:513-576) inline;
+    returns the IGI in force."""
+    igi = dig_t.cur_ig_value
     new_igi = _new_igi_by_fa(igi, fa_cnt)
     new_igi = max(_IGI_MIN, min(_IGI_MAX, new_igi))
-    if new_igi != igi:
+    if dig_t.cur_ig_value != new_igi:
+        # TODO: phydm_adaptivity on a rising IGI in PHYDM_EDCCA_ADAPT_MODE (phydm_dig.c:560-565) is unported.
         set_bb(t, _REG_IGI, _IGI_MASK, new_igi)
+        dig_t.cur_ig_value = new_igi
     return new_igi
 
 
-def phydm_watchdog(t, fa_t: phydm_fa_struct) -> DigTick:
+def phydm_watchdog(t, fa_t: phydm_fa_struct, dig_t: phydm_dig_struct) -> DigTick:
     """phydm.c:2382-2477 (no link, not in LPS)."""
     phydm_hw_setting(t)
     phydm_false_alarm_counter_statistics(t, fa_t)
-    igi = phydm_dig(t, fa_t.cnt_all)
+    igi = phydm_dig(t, dig_t, fa_t.cnt_all)
     # TODO: phydm_cck_pd_th, phydm_adaptivity, phydm_ra_info_watchdog, halrf_watchdog and
     # phydm_env_mntr_watchdog (phydm.c:2416-2464) are unported.
     return DigTick(igi, fa_t.cnt_all, fa_t.cnt_ofdm_fail, fa_t.cnt_cck_fail)
@@ -498,18 +508,18 @@ def rtl8812_sreset_linked_status_check(t) -> None:
         logger.info("rtl8812_sreset_linked_status_check REG_RXDMA_STATUS:0x%08x", rx_dma_status)
 
 
-def rtl8812_HalDmWatchDog(t, fa_t: phydm_fa_struct) -> DigTick:
+def rtl8812_HalDmWatchDog(t, fa_t: phydm_fa_struct, dig_t: phydm_dig_struct) -> DigTick:
     """rtl8812a_dm.c:230-285 -> rtw_phydm_watchdog (hal_dm.c:1859-1935)."""
     # HW_VAR_FWLPS_RF_ON (hal_com.c:13605-13625): bFwPSAwake only gates rtw_hal_check_rxfifo_full,
     # which does no I/O at check_hw_status=0 (os_intfs.c:348).
     t.read32(REG_RCR)
-    return phydm_watchdog(t, fa_t)
+    return phydm_watchdog(t, fa_t, dig_t)
 
 
-def rtw_dynamic_chk_wk_hdl(t, fa_t: phydm_fa_struct) -> DigTick:
+def rtw_dynamic_chk_wk_hdl(t, fa_t: phydm_fa_struct, dig_t: phydm_dig_struct) -> DigTick:
     """rtw_cmd.c:2992-3040 with DBG_CONFIG_ERROR_DETECT (autoconf.h:301)."""
     rtl8812_sreset_xmit_status_check(t)
     rtl8812_sreset_linked_status_check(t)
     # TODO: dm_DynamicUsbTxAgg (hal_com.c:14899-14927): the 8821U arm writes REG_RXDMA_AGG_PG_TH only under
     # WIFI_ASOC_STATE (hal_com.c:14920), yet the captures write 0x280 every tick; unported until settled.
-    return rtl8812_HalDmWatchDog(t, fa_t)
+    return rtl8812_HalDmWatchDog(t, fa_t, dig_t)
