@@ -2,9 +2,12 @@ from wifit3.chips.rtl8821au_dkms import mac
 
 
 class RecordingTransport:
-    def __init__(self, reg_0420: int = 0, out_ep_config: tuple[int, int] = (0x0F, 4), reg_010c: int = 0):
+    def __init__(self, reg_0420: int = 0, out_ep_config: tuple[int, int] = (0x0F, 4), reg_010c: int = 0,
+                 reg_fe17: int = 0, reg_0290: int = 0):
         self.reg_0420 = reg_0420
         self.reg_010c = reg_010c
+        self.reg_fe17 = reg_fe17
+        self.reg_0290 = reg_0290
         self._out_ep_config = out_ep_config
         self.ops = []
 
@@ -17,7 +20,7 @@ class RecordingTransport:
 
     def read8(self, a):
         self.ops.append(("R8", a))
-        return 0
+        return {0xFE17: self.reg_fe17, 0x0290: self.reg_0290}.get(a, 0)
 
     def read32(self, a):
         self.ops.append(("R32", a))
@@ -86,3 +89,16 @@ def test_queue_init_two_ep_low_queue_arms():
 def test_queue_init_one_ep_writes_no_priority():
     assert _queue_init_ops((0x01, 1)) == [
         ("W32", 0x0214, 0x00000000), ("W32", 0x0200, 0x80EF0008), *QUEUE_INIT_BOUNDARY_OPS]
+
+
+def _rxdma_pro_write(reg_fe17):
+    t = RecordingTransport(reg_fe17=reg_fe17, reg_0290=0x10)
+    mac.mac_init_misc(t)
+    return [op for op in t.ops if op[:2] == ("W8", 0x0290)]
+
+
+def test_burst_pkt_len_full_speed():
+    # usb_halinit.c:238-240: 0xFE17[5:4] != 0 -> BIT5|3|2|1 set, BIT4 clear (64 B burst).
+    assert _rxdma_pro_write(0x10) == [("W8", 0x0290, 0x2E)]
+    assert _rxdma_pro_write(0x20) == [("W8", 0x0290, 0x2E)]
+    assert _rxdma_pro_write(0xCF) == [("W8", 0x0290, 0x1E)]

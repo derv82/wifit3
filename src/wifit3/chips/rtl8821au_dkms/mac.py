@@ -234,8 +234,13 @@ def mac_init_misc(t) -> None:
     t.write32(REG_AMPDU_MAX_LENGTH, 0xFFFFFFFF)
     t.write8(REG_USTIME_TSF, 0x50)
     t.write8(REG_USTIME_EDCA, 0x50)
-    t.read8(0xFE17)                                                  # HS/FS detect (no write)
-    t.write8(REG_RXDMA_PRO, (t.read8(REG_RXDMA_PRO) | 0x1E) & ~0x20)  # BIT4|3|2|1, clear BIT5
+    # usb_halinit.c:232-242; IS_HARDWARE_TYPE_8821U takes the USB2/1.1 arm. UsbBulkOutSize has no consumer here.
+    temp = t.read8(0xFE17)
+    provalue = t.read8(REG_RXDMA_PRO)
+    if ((temp >> 4) & 0x03) == 0:
+        t.write8(REG_RXDMA_PRO, (provalue | (1 << 4) | (1 << 3) | (1 << 2) | (1 << 1)) & ~(1 << 5))  # 512B
+    else:
+        t.write8(REG_RXDMA_PRO, (provalue | (1 << 5) | (1 << 3) | (1 << 2) | (1 << 1)) & ~(1 << 4))  # 64B
     t.write8(C.REG_SYS_FUNC_EN, t.read8(C.REG_SYS_FUNC_EN) & ~(1 << 10) & 0xFF)
     t.write8(REG_HT_SINGLE_AMPDU, t.read8(REG_HT_SINGLE_AMPDU) | 0x80)
     t.write8(REG_RX_PKT_LIMIT, 0x18)
