@@ -1243,8 +1243,8 @@ def rtl8812_sreset_xmit_status_check(t) -> None:
     txdma_status = t.read32(REG_TXDMA_STATUS)
     if txdma_status != 0x00:
         logger.info("rtl8812_sreset_xmit_status_check REG_TXDMA_STATUS:0x%08x", txdma_status)
-        # TODO: rtw_hal_sreset_reset (rtl8812a_sreset.c:33) is unported.
-    # TODO: the free_xmitbuf_cnt TX-hang check (rtl8812a_sreset.c:35-62) is unported.
+        # rtw_hal_sreset_reset -> sreset_reset is empty: DBG_CONFIG_ERROR_RESET is off (autoconf.h:303).
+    # The TX-hang check (rtl8812a_sreset.c:35-62) only logs, from xmitbuf counters the port has no pool for.
 
 
 def rtl8812_sreset_linked_status_check(t) -> None:
