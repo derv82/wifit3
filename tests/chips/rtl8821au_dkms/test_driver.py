@@ -16,6 +16,16 @@ async def test_set_channel_rejects_an_unsupported_channel_before_any_write():
     assert drv.transport.method_calls == []
 
 
+async def test_scan_hop_applies_tx_power(monkeypatch):
+    for name in ("chan", "txpower"):
+        monkeypatch.setattr(driver_module, name, MagicMock())
+    drv = Rtl8821auDkmsDriver(MagicMock())
+    await drv.set_channel(6, scan=True)
+    await drv.set_channel(36, scan=True)
+    driver_module.txpower.set_tx_power.assert_called_once_with(drv.transport, 6, drv._tx_power)
+    driver_module.txpower.set_tx_power_5g.assert_called_once_with(drv.transport, 36, drv._tx_power_5g)
+
+
 async def test_bringup_continues_after_fwdl_failure(monkeypatch, caplog):
     for name in ("efuse", "mac", "bb", "rf", "chan", "txpower", "dig", "monitor", "RxReaderThread"):
         monkeypatch.setattr(driver_module, name, MagicMock())
