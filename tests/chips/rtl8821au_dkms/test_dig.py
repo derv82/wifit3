@@ -1,5 +1,7 @@
 import logging
 
+import pytest
+
 from wifit3.chips.rtl8821au_dkms import dig
 
 
@@ -16,6 +18,9 @@ class _FakeRegs:
     def write32(self, addr: int, value: int) -> None:
         self.writes.append((addr, value & 0xFFFFFFFF))
         self.values[addr] = value & 0xFFFFFFFF
+
+    def write8(self, addr: int, value: int) -> None:
+        self.writes.append((addr, value & 0xFF))
 
 
 def test_psd_init_fields():
@@ -97,6 +102,10 @@ class _TickRegs(_FakeRegs):
         self.ops.append(("W", addr))
         super().write32(addr, value)
 
+    def write8(self, addr: int, value: int) -> None:
+        self.ops.append(("W", addr))
+        super().write8(addr, value)
+
 
 def test_tick_order_shell(caplog):
     regs = _TickRegs({0x0210: 0x1, 0x0288: 0x2, 0x0F48: 4500, 0x0C50: 0x20})
@@ -108,6 +117,7 @@ def test_tick_order_shell(caplog):
     assert regs.ops == [
         ("R", 0x0210), ("R", 0x0288),                   # sreset xmit / linked status checks
         ("R", 0x0608),                                  # HW_VAR_FWLPS_RF_ON
+        ("W", 0x04CF), ("R", 0x0830), ("W", 0x0830), ("R", 0x0834), ("W", 0x0834),   # phydm_hw_setting
         ("R", 0x0F48), ("R", 0x0A5C), ("R", 0x0808),    # FA statistics
         *fa_reset,
         ("R", 0x0C50), ("R", 0x0C50), ("W", 0x0C50),    # DIG: 4500 FA steps IGI +1
@@ -115,3 +125,26 @@ def test_tick_order_shell(caplog):
     assert tick.igi == 0x21
     assert "REG_TXDMA_STATUS:0x00000001" in caplog.text
     assert "REG_RXDMA_STATUS:0x00000002" in caplog.text
+
+
+def test_hw_setting_no_link():
+    regs = _FakeRegs({0x0830: 0x2AAAEEC8, 0x0834: 0x0})
+
+    dig.phydm_hw_setting(regs)
+
+    assert regs.writes == [(0x04CF, 0x00), (0x0830, 0x2AAAF1A8), (0x0834, 0x04000000)]
+
+
+@pytest.mark.parametrize(("rssi_min", "writes"), [
+    (19, [(0x04CF, 0x00), (0x0830, 0x2AAAF1A8), (0x0834, 0x04000000)]),
+    (22, [(0x0830, 0x2AAAF1A8), (0x0834, 0x04000000)]),
+    (27, [(0x04CF, 0x02)]),
+    (30, [(0x04CF, 0x02), (0x0830, 0x2AAAEEC8), (0x0834, 0x0)]),
+])
+def test_hw_setting_rssi_min_branches(rssi_min, writes):
+    regs = _FakeRegs({0x0830: 0x2AAAF1A8, 0x0834: 0x04000000})
+
+    dig.odm_dynamic_try_state_agg_8821a(regs, rssi_min)
+    dig.odm_dynamic_packet_detection_th_8821a(regs, rssi_min)
+
+    assert regs.writes == writes

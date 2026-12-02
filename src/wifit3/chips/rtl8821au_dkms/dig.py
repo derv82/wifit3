@@ -16,6 +16,9 @@ _REG_IGI = 0x0C50          # ODM_REG(IGI_A) — initial-gain, field mask 0x7F
 _IGI_MASK = 0x7F
 _CCA_CAP = 14              # phydm_ccx.h NHM threshold base
 REG_TXDMA_STATUS = 0x0210  # hal_com_reg.h:175
+REG_RA_TRY_RATE_AGG_LMT = 0x04CF   # hal_com_reg.h:305
+REG_PWED_TH_JAGUAR = 0x0830        # Hal8812PhyReg.h:31
+REG_BW_INDICATION_JAGUAR = 0x0834  # Hal8812PhyReg.h:34
 
 
 # ---------------------------------------------------------------------------
@@ -278,6 +281,30 @@ def _new_igi_by_fa(igi: int, fa_cnt: int) -> int:
     return igi
 
 
+def odm_dynamic_try_state_agg_8821a(t, rssi_min: int) -> None:
+    if rssi_min > 25:
+        t.write8(REG_RA_TRY_RATE_AGG_LMT, 0x02)
+    elif rssi_min < 20:
+        t.write8(REG_RA_TRY_RATE_AGG_LMT, 0x00)
+
+
+def odm_dynamic_packet_detection_th_8821a(t, rssi_min: int) -> None:
+    if rssi_min <= 25:
+        set_bb(t, REG_PWED_TH_JAGUAR, 0x1FF0, 0x11A)
+        set_bb(t, REG_BW_INDICATION_JAGUAR, 1 << 26, 1)
+    elif rssi_min >= 30:
+        set_bb(t, REG_PWED_TH_JAGUAR, 0x1FF0, 0xEC)
+        set_bb(t, REG_BW_INDICATION_JAGUAR, 1 << 26, 0)
+
+
+def phydm_hw_setting(t) -> None:
+    """phydm.c:547-551 -> odm_hw_setting_8821a (phydm_rtl8821a.c:93-97)."""
+    # phydm_rssi_monitor_init zeroes rssi_min (phydm_rssi_monitor.c:186); no link never updates it (:122).
+    rssi_min = 0
+    odm_dynamic_try_state_agg_8821a(t, rssi_min)
+    odm_dynamic_packet_detection_th_8821a(t, rssi_min)
+
+
 def phydm_false_alarm_counter_statistics(t):
     """phydm_dig.c:1940-1967; returns (cnt_all, cnt_ofdm_fail, cnt_cck_fail)."""
     cnt_all, ofdm_fa, cck_fa = _read_fa_cnt(t)
@@ -298,7 +325,7 @@ def phydm_dig(t, fa_cnt: int) -> int:
 
 def phydm_watchdog(t) -> DigTick:
     """phydm.c:2382-2477 (no link, not in LPS)."""
-    # TODO: phydm_hw_setting (phydm.c:2397) is unported.
+    phydm_hw_setting(t)
     fa_cnt, ofdm_fa, cck_fa = phydm_false_alarm_counter_statistics(t)
     igi = phydm_dig(t, fa_cnt)
     # TODO: phydm_cck_pd_th, phydm_adaptivity, phydm_ra_info_watchdog, halrf_watchdog and
