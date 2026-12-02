@@ -72,3 +72,43 @@ async def test_bringup_runs_init_hw_mlme_ext_after_the_mac_write(monkeypatch):
         call.txpower.set_tx_power(order.transport, 1, drv._tx_power),
         call.enter_monitor(order.transport),
     ]
+
+
+def _closing_driver(transport):
+    drv = Rtl8821auDkmsDriver(transport)
+    drv.bup = True
+    drv.bFWReady = True
+    return drv
+
+
+async def test_close_runs_hal_deinit():
+    transport = MagicMock(surprise_removed=False)
+    transport.read8.side_effect = lambda a: 0x80 if a == 0x0080 else 0   # MCUFWDL RAM_DL_SEL
+    transport.read16.return_value = 0
+    drv = _closing_driver(transport)
+    await drv.close()
+    calls = transport.method_calls
+    assert calls[:9] == [
+        call.read16(0x0040), call.write16(0x0040, 0),
+        call.write32(0x00B4, 0xFFFFFFFF), call.write32(0x00BC, 0xFFFFFFFF),
+        call.write32(0x00B0, 0), call.write32(0x00B8, 0),
+        call.read16(0x0004), call.write16(0x0004, 0), call.read8(0x04EC),
+    ]
+    assert call.write8(0x0522, 0xFF) in calls                 # LPS_ENTER flow
+    assert call.write8(0x001D, 0x01) in calls                 # _8051Reset8812
+    assert calls[-2:] == [call.write8(0x004A, 0x01), call.close()]   # CARD_DISABLE flow, then USB release
+    assert transport.surprise_removed is True
+    assert drv.bFWReady is False and drv.bup is False
+
+
+async def test_close_after_unplug_writes_nothing():
+    transport = MagicMock(surprise_removed=True)
+    await _closing_driver(transport).close()
+    assert transport.method_calls == [call.close()]
+
+
+async def test_close_releases_usb_when_hal_deinit_fails():
+    transport = MagicMock(surprise_removed=False)
+    transport.read16.side_effect = OSError("No such device")
+    await _closing_driver(transport).close()
+    assert transport.method_calls[-1] == call.close()

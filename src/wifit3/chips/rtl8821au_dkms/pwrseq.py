@@ -1,20 +1,11 @@
-"""RTL8821A power sequences + HalPwrSeqCmd runtime.
-
-Rows are transcribed verbatim from `include/Hal8821APwrSeq.h` as
-(offset, cut_msk, fab_msk, intf_msk, base, cmd, msk, value); the flows are the
-same concatenations the vendor builds in `hal/rtl8812a/Hal8821APwrSeq.c`. The
-runtime mirrors `HalPwrSeqCmdParsing` (`hal/HalPwrSeqCmd.c`): a row runs only when
-cut/fab/intf masks all intersect the chip's, WRITE is a read-modify-write under
-`msk`, POLLING reads until `(v & msk) == (value & msk)`.
-
-For the AWUS036ACS bring-up the chip is the 8821A MP chip on USB, so the card is
-driven with cut=CUT_A, fab=ALL, intf=USB — only USB+cut-A rows execute
-(SDIO/PCI/test-chip rows fall out).  # TODO(8812au): the 8812 path runs
-Rtl8812_NIC_ENABLE_FLOW with PWR_CUT_ALL.
-"""
+"""RTL8821A power sequences (include/Hal8821APwrSeq.h, flows as hal/rtl8812a/Hal8821APwrSeq.c) and
+HalPwrSeqCmdParsing (hal/HalPwrSeqCmd.c)."""
 from __future__ import annotations
 
+import logging
 import time
+
+logger = logging.getLogger(__name__)
 
 # Command codes [SRC] include/HalPwrSeqCmd.h:23-50
 PWR_CMD_READ = 0x00
@@ -120,13 +111,33 @@ RTL8821A_TRANS_CARDEMU_TO_CARDDIS = [
     (0x0086, _CA, _FA, _SDIOI, _SDIO, PWR_CMD_POLLING, B1, 0),
 ]
 
+# [SRC] include/Hal8821APwrSeq.h:151-166
+RTL8821A_TRANS_ACT_TO_LPS = [
+    (0x0301, _CA, _FA, _PCI, _MAC, PWR_CMD_WRITE, 0xFF, 0xFF),
+    (0x0522, _CA, _FA, _ALL, _MAC, PWR_CMD_WRITE, 0xFF, 0xFF),
+    (0x05F8, _CA, _FA, _ALL, _MAC, PWR_CMD_POLLING, 0xFF, 0),
+    (0x05F9, _CA, _FA, _ALL, _MAC, PWR_CMD_POLLING, 0xFF, 0),
+    (0x05FA, _CA, _FA, _ALL, _MAC, PWR_CMD_POLLING, 0xFF, 0),
+    (0x05FB, _CA, _FA, _ALL, _MAC, PWR_CMD_POLLING, 0xFF, 0),
+    (0x0002, _CA, _FA, _ALL, _MAC, PWR_CMD_WRITE, B0, 0),
+    (0x0002, _CA, _FA, _ALL, _MAC, PWR_CMD_DELAY, 0, PWRSEQ_DELAY_US),
+    (0x0002, _CA, _FA, _ALL, _MAC, PWR_CMD_WRITE, B1, 0),
+    (0x0100, _CA, _FA, _ALL, _MAC, PWR_CMD_WRITE, 0xFF, 0x03),
+    (0x0101, _CA, _FA, _ALL, _MAC, PWR_CMD_WRITE, B1, 0),
+    (0x0093, _CA, _FA, _SDIOI, _MAC, PWR_CMD_WRITE, 0xFF, 0x00),
+    (0x0553, _CA, _FA, _ALL, _MAC, PWR_CMD_WRITE, B5, B5),
+]
+
 # Flows [SRC] hal/rtl8812a/Hal8821APwrSeq.c:38-49
+# TODO(8812au): the 8812 path runs Rtl8812_NIC_ENABLE_FLOW with PWR_CUT_ALL.
 CARD_ENABLE_FLOW = RTL8821A_TRANS_CARDDIS_TO_CARDEMU + RTL8821A_TRANS_CARDEMU_TO_ACT
 CARD_DISABLE_FLOW = RTL8821A_TRANS_ACT_TO_CARDEMU + RTL8821A_TRANS_CARDEMU_TO_CARDDIS
+LPS_ENTER_FLOW = RTL8821A_TRANS_ACT_TO_LPS  # rtl8821A_enter_lps_flow, Hal8821APwrSeq.c:75-79
 
 
-def hal_pwr_seq_cmd_parsing(t, cut, fab, intf, flow, delay=time.sleep):
-    """HalPwrSeqCmdParsing: pollingCount spans the whole flow; the poll's udelay(10) is not ported."""
+def hal_pwr_seq_cmd_parsing(t, cut, fab, intf, flow, delay=time.sleep) -> bool:
+    """HalPwrSeqCmdParsing: False on a polling timeout (HalPwrSeqCmd.c:137-157). pollingCount spans the
+    whole flow; the poll's udelay(10) is not ported."""
     polling_count = 0
     for offset, cut_msk, fab_msk, intf_msk, _base, cmd, msk, value in flow:
         if not (cut_msk & cut and fab_msk & fab and intf_msk & intf):
@@ -138,9 +149,11 @@ def hal_pwr_seq_cmd_parsing(t, cut, fab, intf, flow, delay=time.sleep):
             while True:
                 polling_bit = (t.read8(offset) & msk) == (value & msk)
                 if polling_count > POLL_MAX:
-                    raise IOError(f"pwr-seq polling timeout @0x{offset:04x}")
+                    logger.error("HalPwrSeqCmdParsing: Fail to polling Offset[0x%x]", offset)
+                    return False
                 polling_count += 1
                 if polling_bit:
                     break
         elif cmd == PWR_CMD_DELAY:
             delay(offset * (1e-3 if value == PWRSEQ_DELAY_MS else 1e-6))
+    return True

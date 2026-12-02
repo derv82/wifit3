@@ -1,3 +1,5 @@
+import pytest
+
 from wifit3.chips.rtl8821au_dkms import constants as C
 from wifit3.chips.rtl8821au_dkms import firmware
 
@@ -95,3 +97,30 @@ def test_hw_reset_runs_when_fw_running():
         ("R", 8, C.REG_SYS_FUNC_EN + 1, 0x41), ("W", 8, C.REG_SYS_FUNC_EN + 1, 0x41),
         ("R", 8, C.REG_SYS_FUNC_EN + 1, 0x51), ("W", 8, C.REG_SYS_FUNC_EN + 1, 0xD1),
     ]
+
+
+def test_rtl8812au_hal_deinit_bt_exist_skips_gpio_muxcfg_and_restores_fsmco_bit15(mocker):
+    t = mocker.Mock()
+    t.read8.return_value = 0
+    t.read16.return_value = 0x8012
+    firmware.rtl8812au_hal_deinit(t, bBtExist=True, bFWReady=False)
+    assert mocker.call.read16(C.REG_GPIO_MUXCFG) not in t.method_calls
+    assert t.method_calls[:2] == [mocker.call.write32(0x00B4, 0xFFFFFFFF), mocker.call.write32(0x00BC, 0xFFFFFFFF)]
+    assert mocker.call.read8(C.REG_RSV_CTRL) not in t.method_calls     # no _8051Reset8812 without bFWReady
+    assert t.method_calls[-2:] == [mocker.call.read16(C.REG_APS_FSMCO), mocker.call.write16(C.REG_APS_FSMCO, 0x8012)]
+
+
+def test_hal_poweroff_8812au_finishes_after_a_polling_timeout(mocker):
+    t = mocker.Mock()
+    t.read8.side_effect = lambda a: 0xFF if a == 0x05F8 else 0x80    # TX never drains; RAM_DL_SEL set
+    t.read16.return_value = 0
+    firmware.hal_poweroff_8812au(t, bFWReady=True)
+    assert mocker.call.write8(C.REG_RSV_CTRL + 1, 0x80) in t.method_calls   # _8051Reset8812
+    assert mocker.call.write8(C.REG_MCUFWDL, 0x00) in t.method_calls
+    assert t.method_calls[-1] == mocker.call.write8(0x004A, 0x81)            # CARD_DISABLE flow ran
+
+
+def test_power_on_raises_on_a_polling_timeout(mocker):
+    mocker.patch.object(firmware, "hal_pwr_seq_cmd_parsing", return_value=False)
+    with pytest.raises(IOError, match="run power on flow fail"):
+        firmware.power_on(mocker.Mock())

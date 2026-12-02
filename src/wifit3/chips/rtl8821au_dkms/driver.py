@@ -69,10 +69,12 @@ class Rtl8821auDkmsDriver(Driver):
         # Runtime fuse-derived branch selectors (default = the reference AWUS036ACS values,
         # so a value-less construction reproduces the recorded card byte-for-byte).
         self._ext_lna_2g: bool = False           # efuse LNAType_2G[3] — RFE pinmux branch
+        self._bt_coexist: bool = False           # EEPROMBluetoothCoexist, hal_btcoex_IsBtExist
         self._jaguar_params = phy_cond.JaguarParams()  # phy_cond walker inputs (board_type)
         self._channel: Optional[int] = None
         self.is_warm: bool = False
         self.bFWReady: bool = False
+        self.bup: bool = False
         # Runtime DIG/AGC watchdog. Toggleable so a fixed-channel A/B can isolate the
         # watchdog's effect on RX breadth (scan_hw.py --no-dig).
         self.enable_dig: bool = True
@@ -123,6 +125,7 @@ class Rtl8821auDkmsDriver(Driver):
         self._bb_swing_2g = params.bb_swing_2g
         self._bb_swing_5g = params.bb_swing_5g
         self._ext_lna_2g = params.ext_lna_2g
+        self._bt_coexist = params.bt_coexist
         self._jaguar_params = efuse.build_jaguar_params(params)
         logger.info("RTL8821AU efuse: valid_id=%d autoload_fail=%d ver=0x%02x crystal=0x%02x "
                     "thermal=0x%02x mac=%s cck_base[0]=0x%02x bb_swing 2g=0x%03x 5g=0x%03x",
@@ -201,6 +204,7 @@ class Rtl8821auDkmsDriver(Driver):
         else:
             logger.info("RTL8821AU DIG watchdog disabled (IGI stays at the InitHalDm seed)")
 
+        self.bup = True
         if progress_cb:
             progress_cb(1.0, f"Tuned to channel {_DEFAULT_CHANNEL} @ 20 MHz (monitor)")
         return True
@@ -353,7 +357,7 @@ class Rtl8821auDkmsDriver(Driver):
             await loop.run_in_executor(None, monitor._write_mac_addr, self.transport, real)
 
     async def close(self) -> None:
-        # Stop the DIG watchdog and the reader before releasing the USB handle.
+        """rtw_dev_unload (os_intfs.c:4796-4856), then release USB."""
         if self._dig_task is not None:
             self._dig_task.cancel()
             try:
@@ -369,5 +373,15 @@ class Rtl8821auDkmsDriver(Driver):
         if self._reader is not None:
             await self._reader.stop()
             self._reader = None
+        loop = asyncio.get_running_loop()
         async with self._io_lock:
+            if self.bup and not self.transport.surprise_removed:
+                try:
+                    await loop.run_in_executor(None, firmware.rtl8812au_hal_deinit, self.transport,
+                                               self._bt_coexist, self.bFWReady)
+                except OSError:
+                    logger.warning("rtl8812au_hal_deinit failed", exc_info=True)
+                self.bFWReady = False
+                self.transport.surprise_removed = True
+            self.bup = False
             self.transport.close()

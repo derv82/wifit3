@@ -32,6 +32,7 @@ REG_APS_FSMCO = 0x0004          # :41  (pwr-seq touches 0x04/0x05/0x06 byte-wise
 REG_SYS_CLKR = 0x0008           # :42
 REG_RSV_CTRL = 0x001C           # :52  (8051 reset wrapper)
 REG_RF_CTRL = 0x001F            # :53
+REG_GPIO_MUXCFG = 0x0040        # :68
 REG_MULTI_FUNC_CTRL = 0x0068     # :78  (BT_FUNC_EN probe in EFUSE parse)
 REG_MCUFWDL = 0x0080            # :88  (FW download ctrl; +2 = page idx / 8051 rst hold)
 REG_SYS_CFG = 0x00F0            # :102 (no REG_SYS_CFG1/CFG2 in this tree)
@@ -40,6 +41,14 @@ REG_LLT_INIT = 0x01E0           # :159
 REG_HMETFR = 0x01CC             # :153  (H2C trigger; InitializeFirmwareVars8812 writes 0x0F)
 REG_TXDMA_OFFSET_CHK = 0x020C   # :174
 REG_AUTO_LLT = 0x0224           # :179
+REG_TX_RPT_CTRL = 0x04EC        # :329
+
+# [SRC] include/rtl8812a_spec.h:45-48, 187
+REG_HIMR0_8812 = 0x00B0
+REG_HISR0_8812 = 0x00B4
+REG_HIMR1_8812 = 0x00B8
+REG_HISR1_8812 = 0x00BC
+IMR_DISABLED_8812 = 0
 
 rFPGA0_XCD_RFPara = 0x8B4       # Hal8812PhyReg.h:424
 

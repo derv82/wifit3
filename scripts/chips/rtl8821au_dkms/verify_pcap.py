@@ -45,6 +45,14 @@ REG_FWHW_TXQ_CTRL = 0x0420      # hal_com_reg.h:256
 REG_TBTT_PROHIBIT = 0x0540      # hal_com_reg.h:369
 REG_BCN_CTRL = 0x0550           # hal_com_reg.h:372
 REG_MACID = 0x0610              # hal_com_reg.h:419
+REG_INIRTS_RATE_SEL = 0x0480    # hal_com_reg.h:286
+REG_DUAL_TSF_RST = 0x0553       # hal_com_reg.h:375
+REG_RCR = 0x0608                # hal_com_reg.h:414
+REG_BSSID = 0x0618              # hal_com_reg.h:420
+REG_CAMCMD = 0x0670             # hal_com_reg.h:480
+REG_RXFLTMAP0 = 0x06A0          # hal_com_reg.h:493-495
+REG_RXFLTMAP1 = 0x06A2
+REG_RXFLTMAP2 = 0x06A4
 # hw_var_set_opmode(_HW_STATE_STATION_) on port0, rtl8812a_hal_init.c:3746, 3853-3889
 STA_OPMODE_OPS = (
     *(("OUT", REG_MACID + k) for k in range(6)),                       # HW_VAR_MAC_ADDR
@@ -64,6 +72,13 @@ WATCHDOG_ONLY_REGS = frozenset({
     0x9A0, 0x9A4, 0xA0A, 0xA2C, 0xA5C, 0xB04, 0xB58, 0xC50, 0xF04, 0xF08, 0xF0C, 0xF10, 0xF14,
     0xF18, 0xF1C, 0xF48, 0xF54, 0xFA0, 0xFA4, 0xFA8, 0xFAC, 0xFB0, 0xFB4, 0xFBC, 0xFC0, 0xFC4,
     0xFC8, 0xFCC, 0xFD0})
+# Registers of the vendor's monitor->STA switch at airmon-ng stop: leave-BSS resets (RXFLTMAP2, TSF,
+# BSSID, RCR, MSR, CAM clear, 0x480), hw_var_set_opmode's monitor-exit restore (rtl8812a_hal_init.c:
+# 3718-3734) and STA opmode (STA_OPMODE_OPS), then the vendor LED.
+AIRMON_STOP_REGS = frozenset({
+    REG_RXFLTMAP0, REG_RXFLTMAP1, REG_RXFLTMAP2, REG_DUAL_TSF_RST, REG_BCN_CTRL, REG_RCR, MSR,
+    REG_CAMCMD, REG_INIRTS_RATE_SEL, REG_FWHW_TXQ_CTRL + 2, REG_TBTT_PROHIBIT + 1, REG_TBTT_PROHIBIT + 2,
+    *(REG_BSSID + k for k in range(6)), *(REG_MACID + k for k in range(6))}) | LED_REGS
 # Tick registers other units also touch: RF access, 0x440, 0x808, 0xC1C (tunes), 0x608 (airmon-ng stop).
 WATCHDOG_SHARED_REGS = frozenset({0xC00, 0x8B0, 0xD04, 0xC90, 0x440, 0x808, 0xC1C, 0x608})
 
@@ -113,7 +128,12 @@ STA_OPMODE = Waiver(
     "rtw_hal_init_opmode on a STA-type iface (the STA->monitor dance), hal_intf.c:494-518; a "
     "monitor-type iface returns at hal_intf.c:514",
     _sta_opmode_length)
-WAIVERS = (LED, STA_OPMODE, WATCHDOG, WATCHDOG_FRAGMENT)
+AIRMON_STOP = Waiver(
+    "airmon-ng stop",
+    "the vendor's monitor->STA iface switch + LED (AIRMON_STOP_REGS) after the airmon-ng stop "
+    "step; the port has no STA mode, its session runs on to close() at rmmod",
+    lambda ops, i: _run_length(ops, i, AIRMON_STOP_REGS))
+WAIVERS = (LED, STA_OPMODE, WATCHDOG, WATCHDOG_FRAGMENT, AIRMON_STOP)
 TX_URB_WAIVER = ("aireplay-ng TX URBs",
                  "bulk-OUT consumed and counted, not byte-compared: aireplay-ng picks the "
                  "descriptor; TX is verified by the lab scripts")
@@ -125,11 +145,12 @@ PORT_LED_WAIVER = ("port LED ops",
 class Step(enum.Enum):
     BRINGUP = "new driver, driver._bringup()"
     CLOSE = "driver.close()"
+    AIRMON_STOP = "no driver call; arms the AIRMON_STOP waiver"
 
 
 def session_steps(pcap: Path, ops: list[dict]) -> list[tuple[int, Step]]:
-    """(first op index, step) of each main.log phase that opens (plug-in, modprobe) or closes
-    (airmon-ng stop, rmmod) a driver session."""
+    """(first op index, step) of each main.log phase that opens (plug-in, modprobe) or closes (rmmod)
+    a driver session, or leaves monitor mode (airmon-ng stop)."""
     frame_numbers, epochs = rp.frame_epochs(pcap)
     op_frames = [op["frame"] for op in ops]
     steps: list[tuple[int, Step]] = []
@@ -137,7 +158,9 @@ def session_steps(pcap: Path, ops: list[dict]) -> list[tuple[int, Step]]:
         cmd = phase["cmd"]
         if cmd == "<hardware_plugin_and_initialization>" or re.search(r"\bmodprobe\b", cmd):
             step = Step.BRINGUP
-        elif "airmon-ng stop" in cmd or re.search(r"\brmmod\b", cmd):
+        elif "airmon-ng stop" in cmd:
+            step = Step.AIRMON_STOP
+        elif re.search(r"\brmmod\b", cmd):
             step = Step.CLOSE
         else:
             continue
@@ -170,6 +193,7 @@ class ReplayCursor:
         self.tx_urbs = 0
         self.port_led_ops = 0
         self.passed_watchdog_opener = False
+        self.passed_airmon_stop = False
 
     def absorb(self, direction: Optional[str], addr: Optional[int]) -> None:
         """Waive async ops at the cursor that the port's next op (direction, addr) does not match;
@@ -183,6 +207,8 @@ class ReplayCursor:
             span = 0
             for waiver in WAIVERS:
                 if waiver in (WATCHDOG, WATCHDOG_FRAGMENT) and not self.passed_watchdog_opener:
+                    continue
+                if waiver is AIRMON_STOP and not self.passed_airmon_stop:
                     continue
                 if waiver is WATCHDOG and direction is not None:
                     continue
@@ -295,9 +321,13 @@ async def drive(cursor: ReplayCursor, steps: list[tuple[int, Step]], counts: Cou
                     driver = Rtl8821auDkmsDriver(ReplayTransport(cursor))
                     driver.enable_dig = False     # its 2 s clock is not the capture's; the vendor's ticks are waived
                     cursor.passed_watchdog_opener = False
+                    cursor.passed_airmon_stop = False
                     await driver._bringup()
                     counts["_bringup"] += 1
+                elif step is Step.AIRMON_STOP:
+                    cursor.passed_airmon_stop = True
                 elif driver is not None:
+                    cursor.passed_airmon_stop = False
                     await driver.close()
                     driver = None
                     counts["close"] += 1

@@ -1,4 +1,5 @@
-"""rtl8812au_hal_init up to FW ready: hw reset, power-on, LLT, FirmwareDownload8812."""
+"""rtl8812au_hal_init up to FW ready (hw reset, power-on, LLT, FirmwareDownload8812) and
+rtl8812au_hal_deinit."""
 from __future__ import annotations
 
 import logging
@@ -7,8 +8,11 @@ from pathlib import Path
 
 from . import constants as C
 from .pwrseq import (
+    CARD_DISABLE_FLOW,
     CARD_ENABLE_FLOW,
+    LPS_ENTER_FLOW,
     PWR_CUT_A_MSK,
+    PWR_CUT_ALL_MSK,
     PWR_FAB_ALL_MSK,
     PWR_INTF_USB_MSK,
     hal_pwr_seq_cmd_parsing,
@@ -27,8 +31,9 @@ def load_firmware_blob() -> bytes:
 # --- power-on [SRC] _InitPowerOn_8812AU usb_halinit.c:304-353 ---
 def power_on(t, delay=time.sleep) -> None:
     # 8821A MP chip on USB -> card_enable_flow, cut=A / fab=ALL / intf=USB.
-    hal_pwr_seq_cmd_parsing(t, PWR_CUT_A_MSK, PWR_FAB_ALL_MSK, PWR_INTF_USB_MSK,
-                            CARD_ENABLE_FLOW, delay)
+    if not hal_pwr_seq_cmd_parsing(t, PWR_CUT_A_MSK, PWR_FAB_ALL_MSK, PWR_INTF_USB_MSK,
+                                   CARD_ENABLE_FLOW, delay):
+        raise IOError("_InitPowerOn_8812AU: run power on flow fail")  # usb_halinit.c:317-320, :1453-1456
     # Enable MAC DMA/WMAC/SCHEDULE/SEC + 32k cal timer.
     t.write16(C.REG_CR, 0x0000)
     cr = t.read16(C.REG_CR)
@@ -236,3 +241,35 @@ def bring_up(t, fw_blob: bytes, delay=time.sleep) -> bool:
     init_llt(t)
     init_drop_incorrect_bulkout(t)
     return download_firmware(t, fw_blob, delay)
+
+
+# usb_halinit.c:1739-1797. bMacPwrCtrlOn holds: the caller runs it only after hal_init. Both flows'
+# results are ignored (:1767, :1784).
+def hal_poweroff_8812au(t, bFWReady: bool) -> None:
+    ori_fsmc0 = utemp = t.read16(C.REG_APS_FSMCO)
+    t.write16(C.REG_APS_FSMCO, utemp & ~0x8000)
+    u1bTmp = t.read8(C.REG_TX_RPT_CTRL)
+    t.write8(C.REG_TX_RPT_CTRL, u1bTmp & ~C.BIT1)
+    t.write8(C.REG_CR, 0x0)
+    hal_pwr_seq_cmd_parsing(t, PWR_CUT_ALL_MSK, PWR_FAB_ALL_MSK, PWR_INTF_USB_MSK, LPS_ENTER_FLOW)
+    if (t.read8(C.REG_MCUFWDL) & C.RAM_DL_SEL) and bFWReady:
+        _8051_reset(t)
+    u1bTmp = t.read8(C.REG_SYS_FUNC_EN + 1)
+    t.write8(C.REG_SYS_FUNC_EN + 1, u1bTmp & ~C.BIT2)
+    t.write8(C.REG_MCUFWDL, 0x00)
+    hal_pwr_seq_cmd_parsing(t, PWR_CUT_ALL_MSK, PWR_FAB_ALL_MSK, PWR_INTF_USB_MSK, CARD_DISABLE_FLOW)
+    if ori_fsmc0 & 0x8000:
+        utemp = t.read16(C.REG_APS_FSMCO)
+        t.write16(C.REG_APS_FSMCO, utemp | 0x8000)
+
+
+# usb_halinit.c:1809-1856. bSupportUSB3 is FALSE on 8821U (:230-247); hwpwrp_detect defaults to 0
+# (os_intfs.c:444), so rtl8812au_hw_power_down never runs.
+def rtl8812au_hal_deinit(t, bBtExist: bool, bFWReady: bool) -> None:
+    if not bBtExist:  # TODO: verify, untested here, needs a BT combo card
+        t.write16(C.REG_GPIO_MUXCFG, t.read16(C.REG_GPIO_MUXCFG) & ~C.BIT(12))
+    t.write32(C.REG_HISR0_8812, 0xFFFFFFFF)
+    t.write32(C.REG_HISR1_8812, 0xFFFFFFFF)
+    t.write32(C.REG_HIMR0_8812, C.IMR_DISABLED_8812)
+    t.write32(C.REG_HIMR1_8812, C.IMR_DISABLED_8812)
+    hal_poweroff_8812au(t, bFWReady)
