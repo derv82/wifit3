@@ -180,8 +180,9 @@ class Rtl8821auDkmsDriver(Driver):
                              params=self._jaguar_params)        # M3: BB PHY_REG + AGC + xtal
             rf.phy_rf_config(t, self._jaguar_params)  # M3: RadioA
             chan.set_chnl_bw(t, _DEFAULT_CHANNEL, self._bb_swing_2g,
-                             self._ext_lna_2g)        # M4: 2.4 GHz tune
-            txpower.set_tx_power(t, _DEFAULT_CHANNEL, self._tx_power)  # M-TXPWR: per-rate txagc
+                             self._ext_lna_2g, self.is_mp_chip)   # M4: 2.4 GHz tune
+            txpower.set_tx_power(t, _DEFAULT_CHANNEL, self._tx_power,
+                                 self.is_mp_chip)     # M-TXPWR: per-rate txagc
             mac.hal_init_misc_pre(t)                  # M5 §1a: security + MISC11
             dig.init_hal_dm(t, self.adaptivity, search_edcca=True)   # M5 §2: phydm DIG/AGC/EDCCA seed
             mac.hal_init_misc_post(t)                 # M5 §1b: turn-on tail
@@ -276,13 +277,13 @@ class Rtl8821auDkmsDriver(Driver):
 
         def _tune(t):
             chan.set_channel_bw(t, channel, self.bSwChnl, self.bSetChnlBW, self._bb_swing_2g,
-                                self._bb_swing_5g, self._ext_lna_2g)
+                                self._bb_swing_5g, self._ext_lna_2g, self.is_mp_chip)
             self.bSwChnl = False
             self.bSetChnlBW = False
             if channel <= 14:
-                txpower.set_tx_power(t, channel, self._tx_power)
+                txpower.set_tx_power(t, channel, self._tx_power, self.is_mp_chip)
             else:
-                txpower.set_tx_power_5g(t, channel, self._tx_power_5g)
+                txpower.set_tx_power_5g(t, channel, self._tx_power_5g, self.is_mp_chip)
 
         async with self._io_lock:   # don't race the DIG watchdog's control I/O
             if self.current_channel != channel:

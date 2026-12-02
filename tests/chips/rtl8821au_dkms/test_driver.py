@@ -22,8 +22,9 @@ async def test_scan_hop_applies_tx_power(monkeypatch):
     drv = Rtl8821auDkmsDriver(MagicMock())
     await drv.set_channel(6, scan=True)
     await drv.set_channel(36, scan=True)
-    driver_module.txpower.set_tx_power.assert_called_once_with(drv.transport, 6, drv._tx_power)
-    driver_module.txpower.set_tx_power_5g.assert_called_once_with(drv.transport, 36, drv._tx_power_5g)
+    driver_module.txpower.set_tx_power.assert_called_once_with(drv.transport, 6, drv._tx_power, drv.is_mp_chip)
+    driver_module.txpower.set_tx_power_5g.assert_called_once_with(drv.transport, 36, drv._tx_power_5g,
+                                                                  drv.is_mp_chip)
 
 
 async def test_bringup_continues_after_fwdl_failure(monkeypatch, caplog):
@@ -79,8 +80,8 @@ async def test_bringup_runs_init_hw_mlme_ext_after_the_mac_write(monkeypatch):
         call.transport.read16(0x06A2),
         call.transport.write16(0x06A2, 0x0500),
         call.chan.set_channel_bw(order.transport, 1, True, True, drv._bb_swing_2g, drv._bb_swing_5g,
-                                 drv._ext_lna_2g),
-        call.txpower.set_tx_power(order.transport, 1, drv._tx_power),
+                                 drv._ext_lna_2g, drv.is_mp_chip),
+        call.txpower.set_tx_power(order.transport, 1, drv._tx_power, drv.is_mp_chip),
         call.enter_monitor(order.transport),
     ]
 

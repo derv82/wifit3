@@ -13,8 +13,7 @@ non-binding, and amends (TPC/BTC) are 0 at init. So
     PowerIndex = phy_get_pg_txpwr_idx = base[rate-section][ch-group] + diff[1TX]
 
 clamped to [0, txgi_max=63]. base/diff come from the efuse (efuse.PathTxPwr); for ch1 this
-reproduces the wire exactly (CCK 0x31, OFDM 0x2d, HT/VHT 0x2b). The AWUS036ACS is a normal
-chip, so the JAGUAR test-chip "odd index -> even" workaround does not apply. The 8821au is
+reproduces the wire exactly (CCK 0x31, OFDM 0x2d, HT/VHT 0x2b). The 8821au is
 1T1R, so only path A and the 1SS rate sections are written (HT MCS8-15 / VHT 2-3SS skipped).
 Verified byte-for-byte; [WIRE] cap1 frames 7485-7607 (31 writes).
 """
@@ -58,15 +57,19 @@ def _ch_group_2g(channel: int) -> tuple:
     return g, (5 if channel == 14 else g)
 
 
-def _pg_idx(pp: PathTxPwr, section: str, group: int, cck_group: int) -> int:
-    """[SRC] phy_get_pg_txpwr_idx (2.4G, ntx_idx=1) — base[section][group] + 1TX diff."""
+def _pg_idx(pp: PathTxPwr, section: str, group: int, cck_group: int, is_mp_chip: bool) -> int:
+    """hal_com_get_txpwr_idx: phy_get_pg_txpwr_idx (base + 1TX diff), clamped, test-chip odd -> even."""
     if section == "cck":
         v = pp.cck_base[cck_group] + pp.cck_diff[0]
     elif section == "ofdm":
         v = pp.bw40_base[group] + pp.ofdm_diff[0]
     else:                  # bw20: HT / VHT at 20 MHz share the BW20 diff
         v = pp.bw40_base[group] + pp.bw20_diff[0]
-    return max(0, min(_TXGI_MAX, v))
+    v = max(0, min(_TXGI_MAX, v))
+    # hal_com_phycfg.c:6131-6134; leaves rtl8812a_phycfg.c:548-549 nothing odd to fix
+    if v % 2 == 1 and not is_mp_chip:
+        v -= 1
+    return v
 
 
 # [SRC] rtw_get_ch_group (5G) — channel -> one of 14 UNII groups (the per-channel BW40
@@ -96,20 +99,20 @@ def _training_word(bw20_idx: int) -> int:
     return wd
 
 
-def set_tx_power(t, channel: int, pp: PathTxPwr) -> None:
+def set_tx_power(t, channel: int, pp: PathTxPwr, is_mp_chip: bool) -> None:
     """[SRC] PHY_SetTxPowerLevel8812 (path A) — write the 2.4 GHz per-rate txagc + training."""
     g, cck_g = _ch_group_2g(channel)
-    idx = {s: _pg_idx(pp, s, g, cck_g) for s in ("cck", "ofdm", "bw20")}
+    idx = {s: _pg_idx(pp, s, g, cck_g, is_mp_chip) for s in ("cck", "ofdm", "bw20")}
     for reg, section, n_bytes in _RATE_REGS:
         for b in range(n_bytes):
             set_bb(t, reg, _BYTE_MASK[b], idx[section])
     set_bb(t, _REG_A_TXPWR_TRAINING, 0x00FFFFFF, _training_word(idx["bw20"]))
 
 
-def set_tx_power_5g(t, channel: int, pp: PathTxPwr) -> None:
+def set_tx_power_5g(t, channel: int, pp: PathTxPwr, is_mp_chip: bool) -> None:
     """[SRC] PHY_SetTxPowerLevel8812 (path A, 5 GHz) — per-rate txagc + training, no CCK."""
     g = _ch_group_5g(channel)
-    idx = {"ofdm": _pg_idx(pp, "ofdm", g, 0), "bw20": _pg_idx(pp, "bw20", g, 0)}
+    idx = {"ofdm": _pg_idx(pp, "ofdm", g, 0, is_mp_chip), "bw20": _pg_idx(pp, "bw20", g, 0, is_mp_chip)}
     for reg, section, n_bytes in _RATE_REGS_5G:
         for b in range(n_bytes):
             set_bb(t, reg, _BYTE_MASK[b], idx[section])

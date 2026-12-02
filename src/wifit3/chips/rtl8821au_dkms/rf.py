@@ -18,6 +18,7 @@ from .rf_radioa_tbl import RF_RADIOA
 
 RF_PATH_A, RF_PATH_B = 0, 1
 RF_CHNLBW = 0x18                   # RF_CHNLBW_Jaguar
+RF_APK_Jaguar = 0x63               # Hal8812PhyReg.h:288
 RFREG_WRITE_MASK = 0x000FFFFF      # bLSSIWrite_data_Jaguar (full -> direct write, no read)
 REG_HSSI_READ = 0x08B0            # rHSSIRead_Jaguar
 _RF3WIRE = {RF_PATH_A: 0x0C90, RF_PATH_B: 0x0E90}

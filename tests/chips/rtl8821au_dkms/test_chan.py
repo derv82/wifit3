@@ -59,8 +59,8 @@ def test_switch_band_2g_rfe_images():
     # Full 2.4 GHz band switch: 0xCB4 carries _ext_band_switch's DPDT(0x77)+band-2.4G
     # (0x10000000), then the RFE inv bit. Matches the vendor's documented 0xCB4 images.
     ref, var = BandT(), BandT()
-    chan._switch_band_2g(ref, chan.BB_SWING_DEFAULT, ext_lna_2g=False)
-    chan._switch_band_2g(var, chan.BB_SWING_DEFAULT, ext_lna_2g=True)
+    chan._switch_band_2g(ref, chan.BB_SWING_DEFAULT, ext_lna_2g=False, is_mp_chip=True)
+    chan._switch_band_2g(var, chan.BB_SWING_DEFAULT, ext_lna_2g=True, is_mp_chip=True)
     assert ref.regs[0x0CB0] == 0x7777 and ref.regs[0x0CB4] == 0x10000077   # bypass
     assert var.regs[0x0CB0] == 0x7272 and var.regs[0x0CB4] == 0x10100077   # ext LNA on
 
@@ -73,7 +73,7 @@ async def test_same_channel_same_bw_returns_early(monkeypatch):
     await drv.set_channel(6)
     await drv.set_channel(6)
     driver_module.chan.set_channel_bw.assert_called_once_with(
-        drv.transport, 6, True, True, drv._bb_swing_2g, drv._bb_swing_5g, drv._ext_lna_2g)
+        drv.transport, 6, True, True, drv._bb_swing_2g, drv._bb_swing_5g, drv._ext_lna_2g, drv.is_mp_chip)
     driver_module.txpower.set_tx_power.assert_called_once()
 
 
@@ -87,3 +87,46 @@ async def test_same_channel_bw_change_sets_bw_only(monkeypatch):
     assert driver_module.chan.set_channel_bw.call_args.args[1:4] == (36, False, True)
     assert driver_module.txpower.set_tx_power_5g.call_count == 2
     assert (drv.bSwChnl, drv.bSetChnlBW, drv.current_channel_bw) == (False, False, CHANNEL_WIDTH_20)
+
+
+class RfT(BandT):
+    """BandT + RF writes recorded as (addr, 20-bit data) from the rf3wire word at 0xC90."""
+    def __init__(self):
+        super().__init__()
+        self.rf_writes = []
+
+    def write32(self, a, v):
+        super().write32(a, v)
+        if a == 0x0C90:
+            self.rf_writes.append(((v >> 20) & 0xFF, v & 0xFFFFF))
+
+
+def test_test_chip_agc_select():
+    # rtl8812a_phycfg.c:1269-1272, 1340-1343: non-MP silicon selects the AGC table in 0x82C[1:0].
+    mp, test = BandT(), BandT()
+    for t in (mp, test):
+        t.regs[0x082C] = 0x3
+        t.regs[0x0C1C] = 0xF00
+        t.regs[0x041A] = 0x30                     # TX FIFO empty: no 5 GHz wait
+    chan._switch_band_2g(mp, chan.BB_SWING_DEFAULT, False, is_mp_chip=True)
+    chan._switch_band_2g(test, chan.BB_SWING_DEFAULT, False, is_mp_chip=False)
+    assert (mp.regs[0x082C] & 0x3, mp.regs[0x0C1C] & 0xF00) == (0x3, 0x000)
+    assert (test.regs[0x082C] & 0x3, test.regs[0x0C1C] & 0xF00) == (0x0, 0xF00)
+    chan._switch_band_5g(mp, chan.BB_SWING_DEFAULT, is_mp_chip=True)
+    chan._switch_band_5g(test, chan.BB_SWING_DEFAULT, is_mp_chip=False)
+    assert (mp.regs[0x082C] & 0x3, mp.regs[0x0C1C] & 0xF00) == (0x3, 0x100)
+    assert (test.regs[0x082C] & 0x3, test.regs[0x0C1C] & 0xF00) == (0x1, 0xF00)
+
+
+def test_test_chip_rf_apk():
+    # rtl8812a_phycfg.c:1737-1744: 8821U test chip writes RF_APK per 5 GHz subband; MP chip and 2.4 GHz don't.
+    for ch, apk in ((36, 0x710E7), (64, 0x710E7), (100, 0x716E9), (140, 0x716E9), (149, 0x714E9)):
+        t = RfT()
+        t.regs[0x0454] = 0x80                     # already on 5 GHz: no band switch
+        chan._sw_chnl(t, ch, chan.BB_SWING_DEFAULT, chan.BB_SWING_DEFAULT, False, is_mp_chip=False)
+        assert t.rf_writes[-1] == (0x63, apk)
+    for ch, cur, is_mp_chip in ((36, 0x80, True), (6, 0x00, False)):
+        t = RfT()
+        t.regs[0x0454] = cur
+        chan._sw_chnl(t, ch, chan.BB_SWING_DEFAULT, chan.BB_SWING_DEFAULT, False, is_mp_chip)
+        assert all(addr != 0x63 for addr, _ in t.rf_writes)

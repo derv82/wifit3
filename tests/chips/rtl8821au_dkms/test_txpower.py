@@ -38,19 +38,19 @@ def test_ch_group_2g():
 
 
 def test_pg_idx_ch1_matches_wire():
-    assert txpower._pg_idx(_PP, "cck", 0, 0) == 0x31
-    assert txpower._pg_idx(_PP, "ofdm", 0, 0) == 0x2D
-    assert txpower._pg_idx(_PP, "bw20", 0, 0) == 0x2B
+    assert txpower._pg_idx(_PP, "cck", 0, 0, True) == 0x31
+    assert txpower._pg_idx(_PP, "ofdm", 0, 0, True) == 0x2D
+    assert txpower._pg_idx(_PP, "bw20", 0, 0, True) == 0x2B
 
 
 def test_pg_idx_clamps():
     hot = PathTxPwr((0xFF,) * 6, (0xFF,) * 5, (0, 0, 0), (8, 0, 0), (0, 0, 0))
-    assert txpower._pg_idx(hot, "ofdm", 0, 0) == 63   # 0xFF + 8 clamped to txgi_max
+    assert txpower._pg_idx(hot, "ofdm", 0, 0, True) == 63   # 0xFF + 8 clamped to txgi_max
 
 
 def test_set_tx_power_writes_wire_values():
     t = FakeT()
-    txpower.set_tx_power(t, 1, _PP)
+    txpower.set_tx_power(t, 1, _PP, True)
     assert t.regs[0x0C20] == 0x31313131            # CCK
     assert t.regs[0x0C24] == 0x2D2D2D2D            # OFDM 6-18
     assert t.regs[0x0C28] == 0x2D2D2D2D            # OFDM 24-54
@@ -72,8 +72,21 @@ def test_set_tx_power_5g_no_cck():
     pp5 = PathTxPwr(cck_base=(), bw40_base=(0x2C,) * 14, cck_diff=(),
                     ofdm_diff=(1, 0, 0), bw20_diff=(0, 0, 0))
     t = FakeT()
-    txpower.set_tx_power_5g(t, 36, pp5)             # group 0
+    txpower.set_tx_power_5g(t, 36, pp5, True)       # group 0
     assert 0x0C20 not in t.regs                    # no CCK on 5 GHz
     assert t.regs[0x0C24] == 0x2D2D2D2D            # OFDM = 0x2c + 1
     assert t.regs[0x0C2C] == 0x2C2C2C2C            # HT/VHT (bw20) = 0x2c + 0
     assert t.regs[0x0C54] == txpower._training_word(0x2C)
+
+
+def test_test_chip_even_index():
+    # hal_com_phycfg.c:6131-6134: !IS_NORMAL_CHIP drops an odd index to even, after the clamp.
+    hot = PathTxPwr((0xFF,) * 6, (0xFF,) * 5, (0, 0, 0), (8, 0, 0), (0, 0, 0))
+    assert txpower._pg_idx(_PP, "cck", 0, 0, False) == 0x30
+    assert txpower._pg_idx(_PP, "ofdm", 0, 0, False) == 0x2C
+    assert txpower._pg_idx(hot, "ofdm", 0, 0, False) == 62
+    t = FakeT()
+    txpower.set_tx_power(t, 1, _PP, False)
+    assert t.regs[0x0C20] == 0x30303030
+    assert t.regs[0x0C2C] == 0x2A2A2A2A
+    assert t.regs[0x0C54] == txpower._training_word(0x2A)

@@ -15,7 +15,7 @@ reads 0x200 (0 dB / unburned fuse) on this card, both bands wire-confirmed.
 """
 from __future__ import annotations
 
-from .rf import RF_CHNLBW, RF_PATH_A, RF_PATH_B, set_bb, set_rf_reg
+from .rf import RF_APK_Jaguar, RF_CHNLBW, RF_PATH_A, RF_PATH_B, RFREG_WRITE_MASK, set_bb, set_rf_reg
 
 BB_SWING_DEFAULT = 0x200   # 0 dB (efuse-unburned fallback)
 _RF_MOD_AG = (1 << 18) | (1 << 17) | (1 << 16) | (1 << 9) | (1 << 8)   # RF_CHNLBW band bits
@@ -55,12 +55,15 @@ def _set_rfe_2g(t, ext_lna_2g: bool) -> None:
         set_bb(t, 0x0CB0, 0x00000700, 0x7)   # 0xCB0[10:8]=b'111
 
 
-def _switch_band_2g(t, bb_swing: int, ext_lna_2g: bool = False) -> None:
+def _switch_band_2g(t, bb_swing: int, ext_lna_2g: bool, is_mp_chip: bool) -> None:
     """[SRC] PHY_SwitchWirelessBand8812(BAND_ON_2_4G), 8821a path."""
     _ext_band_switch(t, band_5g=False)
     set_bb(t, 0x808, 0x30000000, 0x3)        # rOFDMCCKEN: OFDM + CCK on
     _set_rfe_2g(t, ext_lna_2g)               # phy_SetRFEReg8821 (ExternalLNA_2G-gated)
-    set_bb(t, 0x0C1C, 0x00000F00, 0x0)       # AGC table select (MP chip)
+    if is_mp_chip:                           # AGC table select, IS_VENDOR_8821A_MP_CHIP
+        set_bb(t, 0x0C1C, 0x00000F00, 0x0)   # rA_TxScale_Jaguar[11:8]
+    else:
+        set_bb(t, 0x082C, 0x00000003, 0x0)   # rAGC_table_Jaguar[1:0]
     set_bb(t, 0x080C, 0x000000F0, 0x1)       # rTxPath
     set_bb(t, 0x0A04, 0x0F000000, 0x1)       # rCCK_RX
     _update_tx_basic_rate(t, 0x015F)         # 2.4G 11BG basic rates
@@ -69,7 +72,7 @@ def _switch_band_2g(t, bb_swing: int, ext_lna_2g: bool = False) -> None:
     set_bb(t, 0x0E1C, 0xFFE00000, bb_swing)  # bb_swing path B (unconditional)
 
 
-def _switch_band_5g(t, bb_swing: int) -> None:
+def _switch_band_5g(t, bb_swing: int, is_mp_chip: bool) -> None:
     """[SRC] PHY_SwitchWirelessBand8812(BAND_ON_5G), 8821a path. The phy_SwBand band
     marker (REG_CCK_CHECK BIT7) is read by the caller; this sets it for 5 GHz."""
     _ext_band_switch(t, band_5g=True)
@@ -86,7 +89,10 @@ def _switch_band_5g(t, bb_swing: int) -> None:
     while (t.read16(REG_TXPKT_EMPTY) & 0x30) != 0x30 and count < 50:
         count += 1
     set_bb(t, 0x808, 0x30000000, 0x3)        # rOFDMCCKEN: OFDM + CCK on
-    set_bb(t, 0x0C1C, 0x00000F00, 0x1)       # AGC table select (5 GHz, MP chip)
+    if is_mp_chip:                           # AGC table select, IS_VENDOR_8821A_MP_CHIP
+        set_bb(t, 0x0C1C, 0x00000F00, 0x1)   # rA_TxScale_Jaguar[11:8]
+    else:
+        set_bb(t, 0x082C, 0x00000003, 0x1)   # rAGC_table_Jaguar[1:0]
     set_bb(t, 0x080C, 0x000000F0, 0x0)       # rTxPath
     set_bb(t, 0x0A04, 0x0F000000, 0xF)       # rCCK_RX
     _update_tx_basic_rate(t, 0x0150)         # 5G 11A basic rates (OFDM only)
@@ -130,17 +136,26 @@ def _rf_mod_ag(t, ch: int) -> None:
     set_rf_reg(t, RF_PATH_A, RF_CHNLBW, _RF_MOD_AG, v)
 
 
-def _sw_chnl(t, ch: int, bb_swing_2g: int, bb_swing_5g: int, ext_lna_2g: bool = False) -> None:
+def _sw_chnl(t, ch: int, bb_swing_2g: int, bb_swing_5g: int, ext_lna_2g: bool, is_mp_chip: bool) -> None:
     """[SRC] phy_SwChnl8812: phy_SwBand (conditional band switch) + fc_area + channel."""
     cur_5g = bool(t.read8(REG_CCK_CHECK) & 0x80)   # phy_SwBand8812 band marker
     want_5g = ch > 14
     if want_5g and not cur_5g:
-        _switch_band_5g(t, bb_swing_5g)
+        _switch_band_5g(t, bb_swing_5g, is_mp_chip)
     elif cur_5g and not want_5g:
-        _switch_band_2g(t, bb_swing_2g, ext_lna_2g)
+        _switch_band_2g(t, bb_swing_2g, ext_lna_2g, is_mp_chip)
     _fc_area(t, ch)
     _rf_mod_ag(t, ch)
     set_rf_reg(t, RF_PATH_A, RF_CHNLBW, 0xFF, ch)   # channel byte0
+    # IS_HARDWARE_TYPE_8821U && !IS_NORMAL_CHIP, rtl8812a_phycfg.c:1737-1744
+    if not is_mp_chip and ch > 14:
+        if 36 <= ch <= 64:
+            v = 0x710E7
+        elif 100 <= ch <= 140:
+            v = 0x716E9
+        else:
+            v = 0x714E9
+        set_rf_reg(t, RF_PATH_A, RF_APK_Jaguar, RFREG_WRITE_MASK, v)   # bRFRegOffsetMask
 
 
 def _post_set_bw_20(t) -> None:
@@ -155,18 +170,17 @@ def _post_set_bw_20(t) -> None:
     set_rf_reg(t, RF_PATH_B, RF_CHNLBW, (1 << 11) | (1 << 10), 3)
 
 
-def set_chnl_bw(t, ch: int = 1, bb_swing_2g: int = BB_SWING_DEFAULT,
-                ext_lna_2g: bool = False) -> None:
+def set_chnl_bw(t, ch: int, bb_swing_2g: int, ext_lna_2g: bool, is_mp_chip: bool) -> None:
     """Connect-time tune (M4): unconditional 2.4 GHz band switch + channel + 20 MHz BW."""
-    _switch_band_2g(t, bb_swing_2g, ext_lna_2g)
-    _sw_chnl(t, ch, bb_swing_2g, BB_SWING_DEFAULT, ext_lna_2g)
+    _switch_band_2g(t, bb_swing_2g, ext_lna_2g, is_mp_chip)
+    _sw_chnl(t, ch, bb_swing_2g, BB_SWING_DEFAULT, ext_lna_2g, is_mp_chip)
     _post_set_bw_20(t)
 
 
-def set_channel_bw(t, ch: int, bSwChnl: bool, bSetChnlBW: bool, bb_swing_2g: int = BB_SWING_DEFAULT,
-                   bb_swing_5g: int = BB_SWING_DEFAULT, ext_lna_2g: bool = False) -> None:
+def set_channel_bw(t, ch: int, bSwChnl: bool, bSetChnlBW: bool, bb_swing_2g: int, bb_swing_5g: int,
+                   ext_lna_2g: bool, is_mp_chip: bool) -> None:
     """phy_SwChnlAndSetBwMode8812's tune, rtl8812a_phycfg.c:1791-1799."""
     if bSwChnl:
-        _sw_chnl(t, ch, bb_swing_2g, bb_swing_5g, ext_lna_2g)
+        _sw_chnl(t, ch, bb_swing_2g, bb_swing_5g, ext_lna_2g, is_mp_chip)
     if bSetChnlBW:
         _post_set_bw_20(t)
