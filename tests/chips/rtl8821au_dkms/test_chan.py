@@ -4,7 +4,12 @@ phy_SetRFEReg8821 turns off RF PA/LNA (0xCB0[15:12]/[7:4]=7) then either bypasse
 2.4 GHz external LNA (reference, ext_lna_2g=0 -> pinmux b'111) or turns it on
 (ext_lna_2g=1 -> 0xCB4 BIT20 + pinmux b'010). Pins both branches to their register images.
 """
+from unittest.mock import MagicMock
+
 from wifit3.chips.rtl8821au_dkms import chan
+from wifit3.chips.rtl8821au_dkms import driver as driver_module
+from wifit3.chips.rtl8821au_dkms.constants import CHANNEL_WIDTH_20, CHANNEL_WIDTH_MAX
+from wifit3.chips.rtl8821au_dkms.driver import Rtl8821auDkmsDriver
 
 
 class FakeT:
@@ -58,3 +63,27 @@ def test_switch_band_2g_rfe_images():
     chan._switch_band_2g(var, chan.BB_SWING_DEFAULT, ext_lna_2g=True)
     assert ref.regs[0x0CB0] == 0x7777 and ref.regs[0x0CB4] == 0x10000077   # bypass
     assert var.regs[0x0CB0] == 0x7272 and var.regs[0x0CB4] == 0x10100077   # ext LNA on
+
+
+async def test_same_channel_same_bw_returns_early(monkeypatch):
+    # PHY_HandleSwChnlAndSetBW8812, rtl8812a_phycfg.c:1857-1880: no tune and no TX power when nothing changes.
+    for name in ("chan", "txpower"):
+        monkeypatch.setattr(driver_module, name, MagicMock())
+    drv = Rtl8821auDkmsDriver(MagicMock())
+    await drv.set_channel(6)
+    await drv.set_channel(6)
+    driver_module.chan.set_channel_bw.assert_called_once_with(
+        drv.transport, 6, True, True, drv._bb_swing_2g, drv._bb_swing_5g, drv._ext_lna_2g)
+    driver_module.txpower.set_tx_power.assert_called_once()
+
+
+async def test_same_channel_bw_change_sets_bw_only(monkeypatch):
+    for name in ("chan", "txpower"):
+        monkeypatch.setattr(driver_module, name, MagicMock())
+    drv = Rtl8821auDkmsDriver(MagicMock())
+    await drv.set_channel(36)
+    drv.current_channel_bw = CHANNEL_WIDTH_MAX
+    await drv.set_channel(36)
+    assert driver_module.chan.set_channel_bw.call_args.args[1:4] == (36, False, True)
+    assert driver_module.txpower.set_tx_power_5g.call_count == 2
+    assert (drv.bSwChnl, drv.bSetChnlBW, drv.current_channel_bw) == (False, False, CHANNEL_WIDTH_20)

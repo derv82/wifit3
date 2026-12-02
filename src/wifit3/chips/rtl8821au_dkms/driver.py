@@ -32,7 +32,7 @@ from wifit3.dot11.parser import WlanFrameParser
 
 from ..rx_reader import RxReaderThread
 from . import bb, chan, dig, efuse, firmware, led, mac, monitor, phy_cond, rf, txpower
-from .constants import BIT
+from .constants import BIT, CHANNEL_WIDTH_20, CHANNEL_WIDTH_MAX, HAL_PRIME_CHNL_OFFSET_DONT_CARE
 from .rx import iter_frames
 from .transport import RTL8821AUDkmsTransport
 from .tx import DESC_RATE1M, DESC_RATE6M, RATEID_IDX_B, RATEID_IDX_G, build_mgmt_txdesc
@@ -71,7 +71,15 @@ class Rtl8821auDkmsDriver(Driver):
         self._ext_lna_2g: bool = False           # efuse LNAType_2G[3] — RFE pinmux branch
         self._bt_coexist: bool = False           # EEPROMBluetoothCoexist, hal_btcoex_IsBtExist
         self._jaguar_params = phy_cond.JaguarParams()  # phy_cond walker inputs (board_type)
-        self._channel: Optional[int] = None
+        # pHalData channel state, PHY_HandleSwChnlAndSetBW8812 (rtl8812a_phycfg.c:1828)
+        self.current_channel: int = 0
+        self.current_channel_bw: int = CHANNEL_WIDTH_20
+        self.nCur40MhzPrimeSC: int = HAL_PRIME_CHNL_OFFSET_DONT_CARE
+        self.nCur80MhzPrimeSC: int = HAL_PRIME_CHNL_OFFSET_DONT_CARE
+        self.CurrentCenterFrequencyIndex1: int = 0
+        self.bChnlBWInitialized: bool = False
+        self.bSwChnl: bool = False
+        self.bSetChnlBW: bool = False
         self.is_warm: bool = False
         self.bFWReady: bool = False
         self.bup: bool = False
@@ -178,7 +186,8 @@ class Rtl8821auDkmsDriver(Driver):
             monitor._write_mac_addr(t, bytes.fromhex(self.mac_address.replace(":", "")))
             # init_hw_mlme_ext, hal_intf.c:619: current_channel = 0, HW_VAR_ENABLE_RX_BAR
             # (hal_com.c:13477-13483), then set_channel_bwmode as the set_channel below
-            self._channel = 0
+            self.current_channel = 0
+            self.current_channel_bw = CHANNEL_WIDTH_MAX
             t.write16(monitor.REG_RXFLTMAP1, t.read16(monitor.REG_RXFLTMAP1) | BIT(8))
 
         await loop.run_in_executor(None, _init, self.transport)
@@ -257,23 +266,43 @@ class Rtl8821auDkmsDriver(Driver):
         return
 
     async def set_channel(self, channel: int, scan: bool = False) -> None:
-        """Tune to a 2.4 GHz or 5 GHz channel at 20 MHz, then apply TX power on every switch
-        (rtl8812a_phycfg.c:1802); ``scan`` is unused."""
+        """PHY_SetSwChnlBWMode8812 at 20 MHz (rtl8812a_phycfg.c:1828-1934); ``scan`` is unused."""
         if channel not in self.SUPPORTED_CHANNELS:
             raise SetChannelError(f"RTL8821AU: channel {channel} not supported")
         loop = asyncio.get_running_loop()
 
         def _tune(t):
-            chan.set_channel_bw(t, channel, self._bb_swing_2g, self._bb_swing_5g,
-                                self._ext_lna_2g)
+            chan.set_channel_bw(t, channel, self.bSwChnl, self.bSetChnlBW, self._bb_swing_2g,
+                                self._bb_swing_5g, self._ext_lna_2g)
+            self.bSwChnl = False
+            self.bSetChnlBW = False
             if channel <= 14:
                 txpower.set_tx_power(t, channel, self._tx_power)
             else:
                 txpower.set_tx_power_5g(t, channel, self._tx_power_5g)
 
         async with self._io_lock:   # don't race the DIG watchdog's control I/O
+            if self.current_channel != channel:
+                self.bSwChnl = True
+            if not self.bChnlBWInitialized:
+                self.bChnlBWInitialized = True
+                self.bSetChnlBW = True
+            elif (self.current_channel_bw != CHANNEL_WIDTH_20
+                  or self.nCur40MhzPrimeSC != HAL_PRIME_CHNL_OFFSET_DONT_CARE
+                  or self.nCur80MhzPrimeSC != HAL_PRIME_CHNL_OFFSET_DONT_CARE
+                  or self.CurrentCenterFrequencyIndex1 != channel):
+                self.bSetChnlBW = True
+            if not self.bSetChnlBW and not self.bSwChnl:
+                return
+            if self.bSwChnl:
+                self.current_channel = channel
+                self.CurrentCenterFrequencyIndex1 = channel
+            if self.bSetChnlBW:
+                self.current_channel_bw = CHANNEL_WIDTH_20
+                self.nCur40MhzPrimeSC = HAL_PRIME_CHNL_OFFSET_DONT_CARE
+                self.nCur80MhzPrimeSC = HAL_PRIME_CHNL_OFFSET_DONT_CARE
+                self.CurrentCenterFrequencyIndex1 = channel
             await loop.run_in_executor(None, _tune, self.transport)
-        self._channel = channel
 
     async def _inject_frame(self, frame_bytes: bytes) -> None:
         """Transmit one 802.11 frame (M6) — deauth, fake-auth, or WEP ARP replay.
@@ -293,7 +322,7 @@ class Rtl8821auDkmsDriver(Driver):
         bmc = bool(frame_bytes[4] & 0x01)   # addr1 group-address (multicast) bit
         # [SRC] rtl8812a_phycfg.c:1360 "avoid using cck rate in 5G band": 6M OFDM, rate group G
         # (rtw_wlan_util.c:3217, rtw_mlme_ext.c:7803-7808).
-        hw_rate, rate_id = ((DESC_RATE6M, RATEID_IDX_G) if self._channel > 14
+        hw_rate, rate_id = ((DESC_RATE6M, RATEID_IDX_G) if self.current_channel > 14
                             else (DESC_RATE1M, RATEID_IDX_B))
         payload = build_mgmt_txdesc(len(frame_bytes), hw_rate=hw_rate, rate_id=rate_id,
                                     bmc=bmc) + frame_bytes

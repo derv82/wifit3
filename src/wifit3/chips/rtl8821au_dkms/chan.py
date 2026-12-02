@@ -163,8 +163,10 @@ def set_chnl_bw(t, ch: int = 1, bb_swing_2g: int = BB_SWING_DEFAULT,
     _post_set_bw_20(t)
 
 
-def set_channel_bw(t, ch: int, bb_swing_2g: int = BB_SWING_DEFAULT,
+def set_channel_bw(t, ch: int, bSwChnl: bool, bSetChnlBW: bool, bb_swing_2g: int = BB_SWING_DEFAULT,
                    bb_swing_5g: int = BB_SWING_DEFAULT, ext_lna_2g: bool = False) -> None:
-    """Runtime hop (M7): phy_SwChnl (band switch only on a 2.4<->5 crossing) + channel + BW."""
-    _sw_chnl(t, ch, bb_swing_2g, bb_swing_5g, ext_lna_2g)
-    _post_set_bw_20(t)
+    """phy_SwChnlAndSetBwMode8812's tune, rtl8812a_phycfg.c:1791-1799."""
+    if bSwChnl:
+        _sw_chnl(t, ch, bb_swing_2g, bb_swing_5g, ext_lna_2g)
+    if bSetChnlBW:
+        _post_set_bw_20(t)

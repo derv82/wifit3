@@ -180,5 +180,10 @@ RT_CID_CC_C = 38
 RT_CID_819X_SERCOMM_NETGEAR = 43
 RT_CID_DNI_BUFFALO = 46
 
+# --- Channel width / primary-channel offset [SRC] cmn_info/rtw_sta_info.h:69,76; rtw_rf.h:92 ---
+CHANNEL_WIDTH_20 = 0
+CHANNEL_WIDTH_MAX = 7
+HAL_PRIME_CHNL_OFFSET_DONT_CARE = 0
+
 # Bit shorthands used by inline pokes.
 BIT0, BIT1, BIT2, BIT6, BIT7 = BIT(0), BIT(1), BIT(2), BIT(6), BIT(7)

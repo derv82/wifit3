@@ -78,7 +78,8 @@ async def test_bringup_runs_init_hw_mlme_ext_after_the_mac_write(monkeypatch):
     assert after_mac_write == [
         call.transport.read16(0x06A2),
         call.transport.write16(0x06A2, 0x0500),
-        call.chan.set_channel_bw(order.transport, 1, drv._bb_swing_2g, drv._bb_swing_5g, drv._ext_lna_2g),
+        call.chan.set_channel_bw(order.transport, 1, True, True, drv._bb_swing_2g, drv._bb_swing_5g,
+                                 drv._ext_lna_2g),
         call.txpower.set_tx_power(order.transport, 1, drv._tx_power),
         call.enter_monitor(order.transport),
     ]

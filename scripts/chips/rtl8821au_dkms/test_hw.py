@@ -286,7 +286,7 @@ def main() -> int:
             else:
                 chan.set_chnl_bw(t, ch=1, bb_swing_2g=params.bb_swing_2g,
                                  ext_lna_2g=params.ext_lna_2g)
-                chan.set_channel_bw(t, channel, params.bb_swing_2g, params.bb_swing_5g,
+                chan.set_channel_bw(t, channel, True, True, params.bb_swing_2g, params.bb_swing_5g,
                                     params.ext_lna_2g)
                 txpower.set_tx_power_5g(t, channel, params.tx_power_5g)
                 group = txpower._ch_group_5g(channel)

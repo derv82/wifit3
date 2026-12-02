@@ -30,7 +30,7 @@ def _mgmt_frame(ta: bytes = bytes.fromhex("020000000001")) -> bytes:
 
 def _driver() -> Rtl8821auDkmsDriver:
     d = Rtl8821auDkmsDriver(MagicMock())
-    d._channel = 1                        # connect() leaves the card tuned
+    d.current_channel = 1                 # connect() leaves the card tuned
     d._parsed = []
     d.register_rx_callback(d._parsed.append)
     return d
@@ -93,7 +93,7 @@ async def test_inject_builds_descriptor_with_hw_retry_limit():
 
 async def test_inject_uses_6m_ofdm_on_5ghz():
     d = _driver()
-    d._channel = 149
+    d.current_channel = 149
     sent: list[bytes] = []
     d.transport.bulk_out = lambda pkt: sent.append(pkt)
     await d.inject_frame(_mgmt_frame())
