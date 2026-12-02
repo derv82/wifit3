@@ -77,3 +77,31 @@ def test_pwdb_unshifted_on_test_chip():
     assert rssi == 0x28 - 110
     assert rx.decode_rssi(drvinfo, 4, False) == 0x50 - 110
     assert rx.decode_rssi(drvinfo, 4, True) == 0x28 - 110
+
+
+def test_c2h_dispatched(mocker, caplog):
+    c2h = bytes([rx.C2H_FW_SCAN_COMPLETE, 7, 0xAA])
+    mpdu = bytes(range(30))
+    c2h_pkt = _desc(len(c2h), rpt_sel=1) + c2h + b"\0" * 5     # pkt_len not FCS-trimmed; _RND8 pad
+    pre_hdl = mocker.spy(rx, "rtw_hal_c2h_pkt_pre_hdl")
+    caplog.set_level("DEBUG", logger=rx.__name__)
+    assert list(rx.iter_frames(c2h_pkt + _pkt(mpdu + bytes(rx.FCS_LEN)), True)) == [(mpdu, rx._RSSI_UNKNOWN)]
+    pre_hdl.assert_called_once_with(c2h)
+    assert "FW Scan Complete" in caplog.text
+
+    def dispatch(buf: bytes) -> str:
+        caplog.clear()
+        rx.rtw_hal_c2h_pkt_pre_hdl(buf)
+        return caplog.text
+
+    assert "ack_tx not set" in dispatch(bytes([rx.C2H_CCX_TX_RPT, 0, 0]))
+    assert "C2H_TXBF" in dispatch(bytes([rx.C2H_TXBF, 0, 0]))
+    assert "IQK offload finish" in dispatch(bytes([rx.C2H_IQK_FINISH, 0, 0]))
+    assert "c2h_defeature_dbg_hdl: 0x5A" in dispatch(bytes([rx.C2H_DEFEATURE_DBG, 0, 0x5A]))
+    assert "phydm C2H id=0x0c" in dispatch(bytes([rx.PHYDM_C2H_RA_RPT, 0, 1, 2, 3]))
+    assert "unknown" not in dispatch(bytes([rx.C2H_BT_INFO, 0, 0]))
+    assert "unknown" not in dispatch(bytes([rx.C2H_EXTEND, 0, 9]))
+    assert "unknown C2H(0x16)" in dispatch(bytes([0x16, 0, 0]))
+    assert "unknown C2H(0xff, 0x09)" in dispatch(bytes([rx.C2H_EXTEND, 0, 9] + [0] * 12))   # plen > 12
+    assert "parse fail" in dispatch(bytes([rx.C2H_FW_SCAN_COMPLETE, 0]))
+    assert "parse fail" in dispatch(bytes(257))
