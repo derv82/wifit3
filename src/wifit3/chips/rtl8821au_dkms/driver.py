@@ -93,6 +93,8 @@ class Rtl8821auDkmsDriver(Driver):
         self.false_alm_cnt = dig.phydm_fa_struct()
         self.dm_dig_table = dig.phydm_dig_struct()
         self.dm_cckpd_table = dig.phydm_cckpd_struct()
+        self.dm_ccx_info = dig.ccx_info()
+        self.traffic_stat = dig.rtw_traffic_statistics()
         self.dm_ra_table = dig.ra_table()
         self.rf_table = dig._hal_rf_()
         self.rf_calibrate_info = dig.dm_rf_calibration_struct()
@@ -199,8 +201,9 @@ class Rtl8821auDkmsDriver(Driver):
             txpower.set_tx_power(t, _DEFAULT_CHANNEL, self._tx_power,
                                  self.is_mp_chip, self.rf_calibrate_info)     # M-TXPWR: per-rate txagc
             mac.hal_init_misc_pre(t)                  # M5 §1a: security + MISC11
-            dig.init_hal_dm(t, self.adaptivity, self.dm_dig_table, self.dm_cckpd_table, self.dm_ra_table, self.rf_table,
-                            self.rf_calibrate_info, self._bb_swing_2g, search_edcca=True)   # M5 §2: phydm DIG/AGC/EDCCA seed
+            dig.init_hal_dm(t, self.adaptivity, self.dm_dig_table, self.dm_cckpd_table, self.dm_ccx_info,
+                            self.dm_ra_table, self.rf_table, self.rf_calibrate_info, self._bb_swing_2g,
+                            search_edcca=True)   # M5 §2: phydm DIG/AGC/EDCCA seed
             mac.hal_init_misc_post(t)                 # M5 §1b: turn-on tail
             # rtw_mi_set_mac_addr after hal_init, hal_intf.c:609
             monitor._write_mac_addr(t, bytes.fromhex(self.mac_address.replace(":", "")))
@@ -249,9 +252,10 @@ class Rtl8821auDkmsDriver(Driver):
                     tx_power = self._tx_power if self.current_channel <= 14 else self._tx_power_5g
                     tick = await loop.run_in_executor(None, dig.rtw_dynamic_chk_wk_hdl, self.transport,
                                                       self.false_alm_cnt, self.dm_dig_table,
-                                                      self.dm_cckpd_table, self.adaptivity, self.dm_ra_table,
-                                                      self.rf_table, self.rf_calibrate_info, self.current_channel,
-                                                      tx_power, self.is_mp_chip)
+                                                      self.dm_cckpd_table, self.adaptivity, self.dm_ccx_info,
+                                                      self.traffic_stat, self.dm_ra_table, self.rf_table,
+                                                      self.rf_calibrate_info, self.current_channel, tx_power,
+                                                      self.is_mp_chip)
                 logger.debug("RTL8821AU DIG: IGI=0x%02x fa=%d (ofdm=%d cck=%d)",
                              tick.igi, tick.fa_cnt, tick.ofdm_fa, tick.cck_fa)
         except asyncio.CancelledError:
@@ -355,6 +359,8 @@ class Rtl8821auDkmsDriver(Driver):
                                     bmc=bmc) + frame_bytes
         async with self._io_lock:           # don't TX mid-retune (set_channel/DIG)
             await loop.run_in_executor(None, self.transport.bulk_out, payload)
+        # rtw_xmit.c:5167-5168; the C's skb->len also counts the radiotap header, which inject_frame doesn't get.
+        self.traffic_stat.tx_bytes += len(frame_bytes)
         self._start_tx_led_blink()
 
     def _start_tx_led_blink(self) -> None:

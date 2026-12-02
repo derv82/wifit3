@@ -139,10 +139,6 @@ AIRMON_STOP = Waiver(
     "step; the port has no STA mode, its session runs on to close() at rmmod",
     lambda ops, i: _run_length(ops, i, AIRMON_STOP_REGS))
 WAIVERS = (LED, STA_OPMODE, AIRMON_STOP)
-TICK_WAIVER = ("vendor tick ops the port's tick skips",
-               "each vendor tick (R 0x210 to the end of its tick-register run) must contain the "
-               "port's dig.rtw_dynamic_chk_wk_hdl ops in order; the rest are phydm_watchdog parts "
-               "the port does not run yet; LED ops and TX URBs inside a tick go to their waivers")
 TX_URB_WAIVER = ("aireplay-ng TX URBs",
                  "bulk-OUT consumed and counted, not byte-compared: aireplay-ng picks the "
                  "descriptor; TX is verified by the lab scripts")
@@ -205,46 +201,51 @@ class ReplayCursor:
         self.port_led_ops = 0
         self.passed_airmon_stop = False
         self.tick: Optional[tuple[int, int]] = None
-        self.tick_waived: Counter = Counter()
 
     def drive_tick(self, driver: Rtl8821auDkmsDriver) -> None:
-        """Runs the port's tick against the vendor tick opened by the R 0x210 at the cursor."""
+        """Runs the port's tick op for op against the vendor tick opened by the R 0x210 at the cursor;
+        TX URBs and LED ops inside the tick go to their waivers."""
         start = self.i
         end = _tick_end(self.ops, start)
         self.tick = (start, end)
         tx_power = driver._tx_power if driver.current_channel <= 14 else driver._tx_power_5g
         dig.rtw_dynamic_chk_wk_hdl(driver.transport, driver.false_alm_cnt, driver.dm_dig_table,
-                                   driver.dm_cckpd_table, driver.adaptivity, driver.dm_ra_table,
-                                   driver.rf_table, driver.rf_calibrate_info, driver.current_channel,
-                                   tx_power, driver.is_mp_chip)
-        for op in self.ops[self.i:end]:
-            self.skip_tick_op(op)
+                                   driver.dm_cckpd_table, driver.adaptivity, driver.dm_ccx_info,
+                                   driver.traffic_stat, driver.dm_ra_table, driver.rf_table,
+                                   driver.rf_calibrate_info, driver.current_channel, tx_power, driver.is_mp_chip)
+        while self.i < end:
+            if not self.skip_tick_op(self.ops[self.i]):
+                raise rp.Divergence(f"op#{self.i}: port tick ended, vendor tick has "
+                                    f"{rp.ReplayDevice._fmt(self.ops[self.i])}")
+            self.i += 1
         self.tick = None
-        self.i = end
 
-    def skip_tick_op(self, op: dict) -> None:
+    def skip_tick_op(self, op: dict) -> bool:
+        """Waives a TX URB or LED op inside a tick; False for any other op."""
         if op["dir"] == "BULK":
             self.tx_urbs += 1
-        elif op["wval"] in LED_REGS:
+            return True
+        if op["wval"] in LED_REGS:
             self.waived[LED].append(op["frame"])
-        else:
-            self.tick_waived[op["wval"]] += 1
+            return True
+        return False
 
     def tick_op(self, is_in: bool, bRequest: int, wValue: int, wIndex: int, data_or_wLength):
-        """Matches a port tick op against the next vendor tick op equal to it; skipped vendor ops
-        are counted by register."""
+        """Matches a port tick op against the vendor tick's next op that is not a TX URB or LED op."""
         payload = b"" if is_in else bytes(data_or_wLength)
         start, end = self.tick
-        while self.i < end:
-            op = self.ops[self.i]
+        while self.i < end and self.skip_tick_op(self.ops[self.i]):
             self.i += 1
-            if op["dir"] == ("IN" if is_in else "OUT") and op["breq"] == bRequest and op["wval"] == wValue \
-                    and op["widx"] == wIndex and (op["width"] == data_or_wLength if is_in else op["data"] == payload):
-                self.matched += 1
-                return op["data"] if is_in else len(payload)
-            self.skip_tick_op(op)
         want = f"{'IN' if is_in else 'OUT'} 0x{wValue:04x}" + ("" if is_in else f"={payload.hex()}")
-        raise rp.Divergence(f"op#{start}-{end}: port tick issued {want}, not in the rest of the vendor tick")
+        if self.i >= end:
+            raise rp.Divergence(f"op#{start}-{end}: port tick issued {want} past the end of the vendor tick")
+        op = self.ops[self.i]
+        if op["dir"] != ("IN" if is_in else "OUT") or op["breq"] != bRequest or op["wval"] != wValue \
+                or op["widx"] != wIndex or (op["width"] != data_or_wLength if is_in else op["data"] != payload):
+            raise rp.Divergence(f"op#{self.i}: port tick issued {want}, capture has {rp.ReplayDevice._fmt(op)}")
+        self.i += 1
+        self.matched += 1
+        return op["data"] if is_in else len(payload)
 
     def absorb(self, direction: Optional[str], addr: Optional[int]) -> None:
         """Waive async ops at the cursor that the port's next op (direction, addr) does not match;
@@ -453,9 +454,6 @@ def run(cap: Optional[str] = None, verbose: bool = False) -> int:
     for waiver, frames in cursor.waived.items():
         if frames:
             print(f"  waived {len(frames)} ops: {waiver.name} [f{frames[0]}-f{frames[-1]}] -- {waiver.reason}")
-    print(f"  waived {sum(cursor.tick_waived.values())} ops: {TICK_WAIVER[0]} -- {TICK_WAIVER[1]}")
-    for reg, n in sorted(cursor.tick_waived.items()):
-        print(f"    0x{reg:04x} x{n}")
     print(f"  waived {cursor.tx_urbs} ops: {TX_URB_WAIVER[0]} -- {TX_URB_WAIVER[1]}")
     print(f"  passed {cursor.port_led_ops}: {PORT_LED_WAIVER[0]} -- {PORT_LED_WAIVER[1]}")
     print(validate_rx(rp.extract_bulk_in_ops(pcap, dev)))

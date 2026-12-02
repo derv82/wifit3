@@ -5,11 +5,11 @@ from __future__ import annotations
 import logging
 import time
 from dataclasses import dataclass, field
-from typing import NamedTuple
+from typing import NamedTuple, Optional
 
 from . import txpower
 from .efuse import PathTxPwr
-from .mac import REG_RCR, REG_RXDMA_STATUS
+from .mac import REG_RCR, REG_RXDMA_AGG_PG_TH, REG_RXDMA_STATUS
 from .rf import RF_PATH_A, RFREG_WRITE_MASK, query_bb, query_rf_reg, set_bb, set_rf_reg
 from .txpowertrack_usb_tbl import tx_scaling_table_jaguar
 
@@ -17,7 +17,6 @@ logger = logging.getLogger(__name__)
 
 _REG_IGI = 0x0C50          # ODM_REG(IGI_A) — initial-gain, field mask 0x7F
 _IGI_MASK = 0x7F
-_CCA_CAP = 14              # phydm_ccx.h NHM threshold base
 REG_TXDMA_STATUS = 0x0210  # hal_com_reg.h:175
 REG_RA_TRY_RATE_AGG_LMT = 0x04CF   # hal_com_reg.h:305
 REG_PWED_TH_JAGUAR = 0x0830        # Hal8812PhyReg.h:31
@@ -130,22 +129,278 @@ def phydm_cck_pd_init(t, cckpd_t: phydm_cckpd_struct) -> None:
     phydm_set_cckpd_lv_type1(t, cckpd_t, CCK_PD_LV_1)
 
 
-def _env_monitor_init(t) -> None:
-    """[SRC] phydm_env_monitor_init — CCX hw-restart + NHM thresholds (IGI-derived).
+# phydm_types.h:388-394
+MASKBYTE0 = 0x000000FF
+MASKHWORD = 0xFFFF0000
+MASKLWORD = 0x0000FFFF
+MASKDWORD = 0xFFFFFFFF
+# phydm_regtable.h:709-713, 1005-1009
+R_0x990 = 0x0990
+R_0x994 = 0x0994
+R_0x998 = 0x0998
+R_0x99c = 0x099C
+R_0x9a0 = 0x09A0
+R_0xfa4 = 0x0FA4
+R_0xfa8 = 0x0FA8
+R_0xfac = 0x0FAC
+R_0xfb0 = 0x0FB0
+R_0xfb4 = 0x0FB4
+# phydm_ccx.h:40-46
+MS_TO_4US_RATIO = 250
+CCA_CAP = 14
+CLM_PERIOD_MAX = 65535
+NHM_PERIOD_MAX = 65534
+NHM_TH_NUM = 11
+# phydm_ccx.h:68-124
+CLM_RELEASE = 0
+CLM_LV_1 = 1
+NHM_RELEASE = 0
+NHM_LV_1 = 1
+NHM_CNT_ALL = 0
+NHM_CNT_INIT = 2
+NHM_EXCLUDE_CCA = 0
+NHM_CCA_INIT = 2
+NHM_EXCLUDE_TXON = 0
+NHM_TXON_INIT = 2
 
-    Identical in shape to rtl8814au_dkms/dig.py:_env_monitor_init; the NHM thresholds
-    th[i] = ((IGI - 14) << 1) + 4*i are computed from the live 0xC50 IGI, not hardcoded.
-    """
-    set_bb(t, 0x0994, 0x7, 0)              # ccx hw-restart: clear bits[2:0]
-    set_bb(t, 0x0994, 1 << 8, 0)           # toggle BIT8 off
-    set_bb(t, 0x0994, 1 << 8, 1)           # toggle BIT8 on
-    igi = t.read32(_REG_IGI) & _IGI_MASK
-    th = [(((igi - _CCA_CAP) << 1) + 4 * i) & 0xFF for i in range(11)]
-    t.write32(0x0998, th[0] | th[1] << 8 | th[2] << 16 | th[3] << 24)
-    t.write32(0x099C, th[4] | th[5] << 8 | th[6] << 16 | th[7] << 24)
-    set_bb(t, 0x09A0, 0xFF, th[8])
-    set_bb(t, 0x0994, 0xFFFF0000, th[9] | th[10] << 8)
-    set_bb(t, 0x0990, 0xFFFF, 0xFFFF)      # CLM setting
+
+def IGI_2_NHM_TH(igi: int) -> int:
+    return igi << 1
+
+
+def BYTE_2_DWORD(B3: int, B2: int, B1: int, B0: int) -> int:
+    return (B3 << 24) | (B2 << 16) | (B1 << 8) | B0
+
+
+def BIT_2_BYTE(B3: int, B2: int, B1: int, B0: int) -> int:
+    return (B3 << 3) | (B2 << 2) | (B1 << 1) | B0
+
+
+@dataclass
+class ccx_info:
+    """The ccx_info (dm->dm_ccx_info) fields the background NHM/CLM monitor uses, phydm_ccx.h."""
+    nhm_th: list[int] = field(default_factory=lambda: [0] * NHM_TH_NUM)
+    nhm_period: int = 0
+    nhm_include_cca: int = 0
+    nhm_include_txon: int = 0
+    nhm_divider_opt: int = 0
+    nhm_igi: int = 0
+    nhm_set_lv: int = NHM_RELEASE
+    nhm_ongoing: bool = False
+    clm_period: int = 0
+    clm_set_lv: int = CLM_RELEASE
+    clm_ongoing: bool = False
+
+
+def phydm_get_igi(t) -> int:
+    """phydm_dig.c:578-626, BB_PATH_A."""
+    return query_bb(t, _REG_IGI, _IGI_MASK)
+
+
+def phydm_ccx_hw_restart(t) -> None:
+    set_bb(t, R_0x994, 0x7, 0x0)
+    set_bb(t, R_0x994, 1 << 8, 0x0)
+    set_bb(t, R_0x994, 1 << 8, 0x1)
+
+
+def phydm_nhm_racing_release(ccx: ccx_info) -> None:
+    """phydm_ccx.c:775-793; nhm_app is always NHM_BACKGROUND here, so DIG is never resumed."""
+    ccx.nhm_ongoing = False
+    ccx.nhm_set_lv = NHM_RELEASE
+
+
+def phydm_nhm_racing_ctrl(t, ccx: ccx_info, nhm_lv: int) -> bool:
+    if ccx.nhm_ongoing:
+        if nhm_lv <= ccx.nhm_set_lv:
+            return False
+        phydm_ccx_hw_restart(t)
+        ccx.nhm_ongoing = False
+    ccx.nhm_set_lv = nhm_lv
+    return True
+
+
+def phydm_nhm_trigger(t, ccx: ccx_info) -> None:
+    set_bb(t, R_0x994, 1 << 1, 0)
+    set_bb(t, R_0x994, 1 << 1, 1)
+    ccx.nhm_ongoing = True
+
+
+def phydm_nhm_check_rdy(t) -> bool:
+    return bool(query_bb(t, R_0xfb4, 1 << 16))
+
+
+def phydm_nhm_get_result(t, ccx: ccx_info) -> None:
+    """phydm_ccx.c:993-1099, 11AC arm. The report feeds only phydm_nhm_get_utility, whose ratios go to ACS and
+    11k reports (hal_dm_acs.c, rtw_rm.c), so it is read and dropped."""
+    set_bb(t, R_0x994, 1 << 1, 0)
+    if not phydm_nhm_check_rdy(t):
+        phydm_nhm_racing_release(ccx)
+        return
+    t.read32(R_0xfa8)
+    t.read32(R_0xfac)
+    t.read32(R_0xfb0)
+    t.read32(R_0xfb4)
+    phydm_nhm_racing_release(ccx)
+
+
+def phydm_nhm_set_th_reg(t, ccx: ccx_info) -> None:
+    nhm_th = ccx.nhm_th
+    set_bb(t, R_0x998, MASKDWORD, BYTE_2_DWORD(nhm_th[3], nhm_th[2], nhm_th[1], nhm_th[0]))
+    set_bb(t, R_0x99c, MASKDWORD, BYTE_2_DWORD(nhm_th[7], nhm_th[6], nhm_th[5], nhm_th[4]))
+    set_bb(t, R_0x9a0, MASKBYTE0, nhm_th[8])
+    set_bb(t, R_0x994, 0xFFFF0000, BYTE_2_DWORD(0, 0, nhm_th[10], nhm_th[9]))
+
+
+def phydm_nhm_th_update_chk(t, ccx: ccx_info, nhm_th: list[int]) -> Optional[int]:
+    """phydm_ccx.c:1152-1264, NHM_BACKGROUND arm (the only nhm_app set here). Fills nhm_th and returns igi_new,
+    or None when there is nothing to update."""
+    igi_curr = phydm_get_igi(t)
+    th_tmp = (igi_curr - CCA_CAP) & 0xFF
+    th_step = 2
+    if igi_curr < 0x10:
+        return None
+    if ccx.nhm_igi == igi_curr:
+        return None
+    nhm_th[0] = IGI_2_NHM_TH(th_tmp) & 0xFF
+    for i in range(1, 11):
+        nhm_th[i] = (nhm_th[0] + IGI_2_NHM_TH(th_step * i)) & 0xFF
+    return igi_curr
+
+
+def phydm_nhm_set(t, ccx: ccx_info, include_tx: int, include_cca: int, divi_opt: int, period: int) -> None:
+    """phydm_ccx.c:1266-1349, nhm_app NHM_BACKGROUND (DIG free run, no pause)."""
+    if include_tx != ccx.nhm_include_txon or include_cca != ccx.nhm_include_cca \
+            or divi_opt != ccx.nhm_divider_opt:
+        set_bb(t, R_0x994, 0xF00, BIT_2_BYTE(divi_opt, include_tx, include_cca, 1))
+        ccx.nhm_include_txon = include_tx
+        ccx.nhm_include_cca = include_cca
+        ccx.nhm_divider_opt = divi_opt
+    if period != ccx.nhm_period:
+        set_bb(t, R_0x990, MASKHWORD, period)
+        ccx.nhm_period = period
+    nhm_th = [0] * NHM_TH_NUM
+    igi = phydm_nhm_th_update_chk(t, ccx, nhm_th)
+    if igi is not None:
+        ccx.nhm_igi = igi
+        ccx.nhm_th = nhm_th
+        phydm_nhm_set_th_reg(t, ccx)
+
+
+def phydm_nhm_mntr_set(t, ccx: ccx_info, mntr_time: int) -> bool:
+    """phydm_ccx.c:1352-1380 with the nhm_para of phydm_nhm_mntr_chk (phydm_ccx.c:1549-1555)."""
+    if not phydm_nhm_racing_ctrl(t, ccx, NHM_LV_1):
+        return False
+    if mntr_time >= 262:
+        nhm_time = NHM_PERIOD_MAX
+    else:
+        nhm_time = mntr_time * MS_TO_4US_RATIO
+    phydm_nhm_set(t, ccx, NHM_EXCLUDE_TXON, NHM_EXCLUDE_CCA, NHM_CNT_ALL, nhm_time)
+    return True
+
+
+def phydm_nhm_mntr_chk(t, ccx: ccx_info, monitor_time: int) -> bool:
+    """phydm_ccx.c:1505-1567. nhm_manual_ctrl is set only from the debug shell, and nhm_app is always
+    NHM_BACKGROUND, so neither early return fires."""
+    phydm_nhm_get_result(t, ccx)
+    return phydm_nhm_mntr_set(t, ccx, monitor_time)
+
+
+def phydm_nhm_init(t, ccx: ccx_info) -> None:
+    ccx.nhm_igi = 0xFF
+    ccx.nhm_ongoing = False
+    ccx.nhm_set_lv = NHM_RELEASE
+    igi = phydm_nhm_th_update_chk(t, ccx, ccx.nhm_th)
+    if igi is not None:
+        ccx.nhm_igi = igi
+        phydm_nhm_set_th_reg(t, ccx)
+    ccx.nhm_period = 0
+    ccx.nhm_include_cca = NHM_CCA_INIT
+    ccx.nhm_include_txon = NHM_TXON_INIT
+    ccx.nhm_divider_opt = NHM_CNT_INIT
+
+
+def phydm_clm_racing_release(ccx: ccx_info) -> None:
+    ccx.clm_ongoing = False
+    ccx.clm_set_lv = CLM_RELEASE
+
+
+def phydm_clm_racing_ctrl(t, ccx: ccx_info, clm_lv: int) -> bool:
+    if ccx.clm_ongoing:
+        if clm_lv <= ccx.clm_set_lv:
+            return False
+        phydm_ccx_hw_restart(t)
+        ccx.clm_ongoing = False
+    ccx.clm_set_lv = clm_lv
+    return True
+
+
+def phydm_clm_setting(t, ccx: ccx_info, clm_period: int) -> None:
+    if ccx.clm_period != clm_period:
+        set_bb(t, R_0x990, MASKLWORD, clm_period)
+        ccx.clm_period = clm_period
+
+
+def phydm_clm_trigger(t, ccx: ccx_info) -> None:
+    set_bb(t, R_0x994, 1 << 0, 0x0)
+    set_bb(t, R_0x994, 1 << 0, 0x1)
+    ccx.clm_ongoing = True
+
+
+def phydm_clm_check_rdy(t) -> bool:
+    return bool(query_bb(t, R_0xfa4, 1 << 16))
+
+
+def phydm_clm_get_result(t, ccx: ccx_info) -> None:
+    """phydm_ccx.c:1960-2001, 11AC arm. clm_result feeds only phydm_clm_get_utility (ACS and 11k reports), so it
+    is read and dropped."""
+    set_bb(t, R_0x994, 1 << 0, 0x0)
+    if not phydm_clm_check_rdy(t):
+        phydm_clm_racing_release(ccx)
+        return
+    query_bb(t, R_0xfa4, MASKLWORD)
+    phydm_clm_racing_release(ccx)
+
+
+def phydm_clm_mntr_set(t, ccx: ccx_info, mntr_time: int) -> bool:
+    """phydm_ccx.c:2034-2063 with the clm_para of phydm_clm_mntr_chk (phydm_ccx.c:2089-2091)."""
+    if not phydm_clm_racing_ctrl(t, ccx, CLM_LV_1):
+        return False
+    if mntr_time >= 262:
+        clm_period = CLM_PERIOD_MAX
+    else:
+        clm_period = mntr_time * MS_TO_4US_RATIO
+    phydm_clm_setting(t, ccx, clm_period)
+    return True
+
+
+def phydm_clm_mntr_chk(t, ccx: ccx_info, monitor_time: int) -> bool:
+    """phydm_ccx.c:2065-2111, CLM_DRIVER_MNTR (phydm_clm_init; only the debug shell changes it). clm_manual_ctrl
+    is debug-only and clm_app is always CLM_BACKGROUND, so neither early return fires."""
+    phydm_clm_get_result(t, ccx)
+    return phydm_clm_mntr_set(t, ccx, monitor_time)
+
+
+def phydm_clm_init(t, ccx: ccx_info) -> None:
+    ccx.clm_ongoing = False
+    ccx.clm_period = 0
+    phydm_clm_setting(t, ccx, 65535)
+
+
+def phydm_env_mntr_watchdog(t, ccx: ccx_info) -> None:
+    """phydm_ccx.c:2338-2370; ODM_BB_ENV_MONITOR is set for the 8821 (phydm.c:818-831), FAHM_SUPPORT is not
+    (phydm_features_ce.h:42-44)."""
+    nhm_chk_ok = phydm_nhm_mntr_chk(t, ccx, 262)
+    clm_chk_ok = phydm_clm_mntr_chk(t, ccx, 262)
+    if nhm_chk_ok:
+        phydm_nhm_trigger(t, ccx)
+    if clm_chk_ok:
+        phydm_clm_trigger(t, ccx)
+
+
+def phydm_env_monitor_init(t, ccx: ccx_info) -> None:
+    phydm_ccx_hw_restart(t)
+    phydm_nhm_init(t, ccx)
+    phydm_clm_init(t, ccx)
 
 
 def _lna_setting(t, *, enable: bool) -> None:
@@ -507,8 +762,8 @@ def phydm_rf_init(rf: _hal_rf_, cali_info: dm_rf_calibration_struct, bb_swing_2g
 
 
 def init_hal_dm(t, adaptivity: phydm_adaptivity_struct, dig_t: phydm_dig_struct,
-                cckpd_t: phydm_cckpd_struct, ra_tab: ra_table, rf: _hal_rf_, cali_info: dm_rf_calibration_struct,
-                bb_swing_2g: tuple[int, int], search_edcca: bool = True) -> None:
+                cckpd_t: phydm_cckpd_struct, ccx: ccx_info, ra_tab: ra_table, rf: _hal_rf_,
+                cali_info: dm_rf_calibration_struct, bb_swing_2g: tuple[int, int], search_edcca: bool = True) -> None:
     """rtl8812_InitHalDm. ``search_edcca=False`` skips the live EDCCA search (verify_pcap)."""
     _init_gpio(t)
     # halrf_init (halrf.c:2290-2317, phydm.c:1795): only the supportability applies to the 8821A.
@@ -516,7 +771,7 @@ def init_hal_dm(t, adaptivity: phydm_adaptivity_struct, dig_t: phydm_dig_struct,
     _common_info_self_init(t)
     _dig_init(t, dig_t)
     phydm_cck_pd_init(t, cckpd_t)
-    _env_monitor_init(t)
+    phydm_env_monitor_init(t, ccx)
     if search_edcca:
         _adaptivity_init(t, adaptivity)
     phydm_ra_info_init(t, ra_tab)
@@ -967,7 +1222,7 @@ def halrf_watchdog(t, rf: _hal_rf_, cali_info: dm_rf_calibration_struct, channel
 
 
 def phydm_watchdog(t, fa_t: phydm_fa_struct, dig_t: phydm_dig_struct,
-                   cckpd_t: phydm_cckpd_struct, adaptivity: phydm_adaptivity_struct,
+                   cckpd_t: phydm_cckpd_struct, adaptivity: phydm_adaptivity_struct, ccx: ccx_info,
                    ra_tab: ra_table, rf: _hal_rf_, cali_info: dm_rf_calibration_struct, channel: int,
                    tx_power: PathTxPwr, is_mp_chip: bool) -> DigTick:
     """phydm.c:2382-2477 (no link, not in LPS)."""
@@ -980,7 +1235,7 @@ def phydm_watchdog(t, fa_t: phydm_fa_struct, dig_t: phydm_dig_struct,
     # (phydm.c:1115-1128), only phydm_rrsr_mask does I/O.
     phydm_rrsr_mask(t, ra_tab)
     halrf_watchdog(t, rf, cali_info, channel, tx_power, is_mp_chip)
-    # TODO: phydm_env_mntr_watchdog (phydm.c:2461) is unported.
+    phydm_env_mntr_watchdog(t, ccx)
     return DigTick(igi, fa_t.cnt_all, fa_t.cnt_ofdm_fail, fa_t.cnt_cck_fail)
 
 
@@ -1007,7 +1262,7 @@ def _rtw_phydm_pwr_tracking_rate_check(current_channel: int) -> int:
 
 
 def rtl8812_HalDmWatchDog(t, fa_t: phydm_fa_struct, dig_t: phydm_dig_struct,
-                          cckpd_t: phydm_cckpd_struct, adaptivity: phydm_adaptivity_struct,
+                          cckpd_t: phydm_cckpd_struct, adaptivity: phydm_adaptivity_struct, ccx: ccx_info,
                           ra_tab: ra_table, rf: _hal_rf_, cali_info: dm_rf_calibration_struct,
                           channel: int, tx_power: PathTxPwr, is_mp_chip: bool) -> DigTick:
     """rtl8812a_dm.c:230-285 -> rtw_phydm_watchdog (hal_dm.c:1859-1935)."""
@@ -1016,17 +1271,48 @@ def rtl8812_HalDmWatchDog(t, fa_t: phydm_fa_struct, dig_t: phydm_dig_struct,
     t.read32(REG_RCR)
     # HALRF_CMNINFO_RATE_INDEX, hal_dm.c:1909-1912 (unlinked).
     rf.p_rate_index = _rtw_phydm_pwr_tracking_rate_check(channel)
-    return phydm_watchdog(t, fa_t, dig_t, cckpd_t, adaptivity, ra_tab, rf, cali_info, channel, tx_power, is_mp_chip)
+    return phydm_watchdog(t, fa_t, dig_t, cckpd_t, adaptivity, ccx, ra_tab, rf, cali_info, channel, tx_power,
+                          is_mp_chip)
+
+
+@dataclass
+class rtw_traffic_statistics:
+    """The dvobj traffic_stat TX fields dm_DynamicUsbTxAgg reads; with one iface, tx_bytes is xmitpriv.tx_bytes
+    (rtw_mi.c:983)."""
+    tx_bytes: int = 0
+    last_tx_bytes: int = 0
+    cur_tx_tp: int = 0
+
+
+def collect_traffic_statistics(traffic_stat: rtw_traffic_statistics) -> None:
+    """rtw_mlme.c:4041-4066, TX side; monitor RX never reaches count_rx_stats (rtw_recv.c:4244-4252)."""
+    cur_tx_bytes = traffic_stat.tx_bytes - traffic_stat.last_tx_bytes
+    traffic_stat.last_tx_bytes = traffic_stat.tx_bytes
+    traffic_stat.cur_tx_tp = cur_tx_bytes * 8 // 2 // 1024 // 1024
+
+
+def dm_DynamicUsbTxAgg(t, traffic_stat: rtw_traffic_statistics) -> None:
+    """hal_com.c:14899-14927, IS_HARDWARE_TYPE_8821U arm (usb_ops_linux.c:241): rxagg_mode is RX_AGG_USB
+    (usb_halinit.c:157) and monitor entry sets WIFI_ASOC_STATE (ioctl_cfg80211.c:2777-2780, drv_conf.h:210-212)."""
+    # cur_rx_tp stays 0 in monitor mode (collect_traffic_statistics), so both "cur_rx_tp < 30" tests hold.
+    if traffic_stat.cur_tx_tp > 2:
+        t.write16(REG_RXDMA_AGG_PG_TH, 0x1010)
+    elif traffic_stat.last_tx_bytes > 220000:
+        t.write16(REG_RXDMA_AGG_PG_TH, 0x1006)
+    else:
+        t.write16(REG_RXDMA_AGG_PG_TH, 0x2005)
 
 
 def rtw_dynamic_chk_wk_hdl(t, fa_t: phydm_fa_struct, dig_t: phydm_dig_struct,
-                           cckpd_t: phydm_cckpd_struct, adaptivity: phydm_adaptivity_struct,
-                           ra_tab: ra_table, rf: _hal_rf_, cali_info: dm_rf_calibration_struct,
-                           channel: int, tx_power: PathTxPwr, is_mp_chip: bool) -> DigTick:
+                           cckpd_t: phydm_cckpd_struct, adaptivity: phydm_adaptivity_struct, ccx: ccx_info,
+                           traffic_stat: rtw_traffic_statistics, ra_tab: ra_table, rf: _hal_rf_,
+                           cali_info: dm_rf_calibration_struct, channel: int, tx_power: PathTxPwr,
+                           is_mp_chip: bool) -> DigTick:
     """rtw_cmd.c:2992-3040 with DBG_CONFIG_ERROR_DETECT (autoconf.h:301)."""
+    # rtw_dynamic_check_timer_handlder collects the traffic statistics before queueing this work (rtw_mlme.c:4109).
+    collect_traffic_statistics(traffic_stat)
     rtl8812_sreset_xmit_status_check(t)
     rtl8812_sreset_linked_status_check(t)
-    # TODO: dm_DynamicUsbTxAgg (hal_com.c:14899-14927): the 8821U arm writes REG_RXDMA_AGG_PG_TH only under
-    # WIFI_ASOC_STATE (hal_com.c:14920), yet the captures write 0x280 every tick; unported until settled.
-    return rtl8812_HalDmWatchDog(t, fa_t, dig_t, cckpd_t, adaptivity, ra_tab, rf, cali_info, channel, tx_power,
-                                 is_mp_chip)
+    dm_DynamicUsbTxAgg(t, traffic_stat)
+    return rtl8812_HalDmWatchDog(t, fa_t, dig_t, cckpd_t, adaptivity, ccx, ra_tab, rf, cali_info, channel,
+                                 tx_power, is_mp_chip)

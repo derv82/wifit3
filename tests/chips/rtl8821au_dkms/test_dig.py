@@ -108,6 +108,10 @@ class _TickRegs(_FakeRegs):
         self.ops.append(("W", addr))
         super().write8(addr, value)
 
+    def write16(self, addr: int, value: int) -> None:
+        self.ops.append(("W", addr))
+        self.writes.append((addr, value & 0xFFFF))
+
 
 _FA_STATISTICS_REGS = (0x0FCC, 0x0FD0, 0x0FBC, 0x0FC0, 0x0FC4, 0x0FC8, 0x0F48, 0x0A5C,
                        0x0F08, 0x0F04, 0x0F14, 0x0F1C, 0x0F10, 0x0F18, 0x0F0C, 0x0F54, 0x0808)
@@ -120,7 +124,7 @@ def test_tick_order_shell(caplog):
     with caplog.at_level(logging.INFO, logger=dig.__name__):
         tick = dig.rtw_dynamic_chk_wk_hdl(regs, dig.phydm_fa_struct(), dig.phydm_dig_struct(cur_ig_value=0x20),
                                           dig.phydm_cckpd_struct(cck_pd_lv=dig.CCK_PD_LV_1),
-                                          dig.phydm_adaptivity_struct(),
+                                          dig.phydm_adaptivity_struct(), dig.ccx_info(), dig.rtw_traffic_statistics(),
                                           dig.ra_table(rrsr_val_init=0x15F, dynamic_rrsr_en=True),
                                           dig._hal_rf_(rf_supportability=dig.HAL_RF_TX_PWR_TRACK),
                                           dig.dm_rf_calibration_struct(), 1, _PP, True)
@@ -128,6 +132,7 @@ def test_tick_order_shell(caplog):
     fa_reset = [(op, reg) for reg in (0x09A4, 0x09A4, 0x0A2C, 0x0A2C, 0x0B58, 0x0B58) for op in ("R", "W")]
     assert regs.ops == [
         ("R", 0x0210), ("R", 0x0288),                   # sreset xmit / linked status checks
+        ("W", 0x0280),                                  # dm_DynamicUsbTxAgg
         ("R", 0x0608),                                  # HW_VAR_FWLPS_RF_ON
         ("W", 0x04CF), ("R", 0x0830), ("W", 0x0830), ("R", 0x0834), ("W", 0x0834),   # phydm_hw_setting
         *[("R", reg) for reg in _FA_STATISTICS_REGS],
@@ -139,11 +144,66 @@ def test_tick_order_shell(caplog):
         *[("R", 0x08A4), ("W", 0x08A4)] * 2,           # adaptivity: L2H, H2L from the new IGI
         ("R", 0x0440), ("W", 0x0440),                   # phydm_rrsr_mask: rrsr_val_curr 0 != rrsr_val_init
         ("R", 0x0C00), ("R", 0x08B0), ("W", 0x08B0), ("R", 0x0D08), ("W", 0x0C90),   # halrf_watchdog: thermal trigger
+        ("R", 0x0994), ("W", 0x0994), ("R", 0x0FB4),   # NHM report not ready
+        ("R", 0x0990), ("W", 0x0990), ("R", 0x0C50),   # NHM period; IGI 0x21 != nhm_igi 0
+        ("W", 0x0998), ("W", 0x099C), ("R", 0x09A0), ("W", 0x09A0), ("R", 0x0994), ("W", 0x0994),
+        ("R", 0x0994), ("W", 0x0994), ("R", 0x0FA4),   # CLM report not ready
+        ("R", 0x0990), ("W", 0x0990),                   # CLM period
+        *[("R", 0x0994), ("W", 0x0994)] * 4,           # NHM, CLM trigger
     ]
     assert tick.igi == 0x21
     assert regs.values[0x08A4] == 0x1D25
     assert "REG_TXDMA_STATUS:0x00000001" in caplog.text
     assert "REG_RXDMA_STATUS:0x00000002" in caplog.text
+
+
+_ENV_MNTR_TRIGGER_OPS = [("R", 0x0994), ("W", 0x0994)] * 4
+
+
+def test_env_monitor_tick():
+    regs = _TickRegs({0x0C50: 0x20, 0x0994: 0x00000103, 0x0990: 0x27100000})
+    ccx = dig.ccx_info()
+
+    dig.phydm_env_monitor_init(regs, ccx)
+    assert regs.ops == [*[("R", 0x0994), ("W", 0x0994)] * 3, ("R", 0x0C50), ("W", 0x0998), ("W", 0x099C),
+                        ("R", 0x09A0), ("W", 0x09A0), ("R", 0x0994), ("W", 0x0994), ("R", 0x0990), ("W", 0x0990)]
+    assert (regs.values[0x0998], regs.values[0x099C], regs.values[0x09A0]) == (0x302C2824, 0x403C3834, 0x44)
+    assert (regs.values[0x0994] >> 16, regs.values[0x0990]) == (0x4C48, 0x2710FFFF)
+
+    regs.ops.clear()                                # reports not ready, IGI unchanged
+    dig.phydm_env_mntr_watchdog(regs, ccx)
+    assert regs.ops == [("R", 0x0994), ("W", 0x0994), ("R", 0x0FB4),
+                        ("R", 0x0994), ("W", 0x0994),   # include txon / cca, divider option
+                        ("R", 0x0990), ("W", 0x0990), ("R", 0x0C50),
+                        ("R", 0x0994), ("W", 0x0994), ("R", 0x0FA4), *_ENV_MNTR_TRIGGER_OPS]
+    assert regs.values[0x0990] == 0xFFFEFFFF
+    assert regs.values[0x0994] & 0xF03 == 0x103
+
+    regs.ops.clear()                                # reports ready, IGI moved
+    regs.values.update({0x0FB4: 1 << 16, 0x0FA4: 1 << 16, 0x0C50: 0x21})
+    dig.phydm_env_mntr_watchdog(regs, ccx)
+    assert regs.ops == [("R", 0x0994), ("W", 0x0994), ("R", 0x0FB4),
+                        ("R", 0x0FA8), ("R", 0x0FAC), ("R", 0x0FB0), ("R", 0x0FB4), ("R", 0x0C50),
+                        ("W", 0x0998), ("W", 0x099C), ("R", 0x09A0), ("W", 0x09A0), ("R", 0x0994), ("W", 0x0994),
+                        ("R", 0x0994), ("W", 0x0994), ("R", 0x0FA4), ("R", 0x0FA4), *_ENV_MNTR_TRIGGER_OPS]
+    assert regs.values[0x0998] == 0x322E2A26
+
+    regs.ops.clear()                                # IGI below 0x10: thresholds kept
+    regs.values[0x0C50] = 0x0F
+    dig.phydm_env_mntr_watchdog(regs, ccx)
+    assert ("W", 0x0998) not in regs.ops
+    assert ccx.nhm_igi == 0x21
+
+
+@pytest.mark.parametrize("tx_bytes, value", [(786432, 0x1010), (220001, 0x1006), (220000, 0x2005)])
+def test_dynamic_usb_tx_agg(tx_bytes, value):
+    regs = _TickRegs({})
+    traffic_stat = dig.rtw_traffic_statistics(tx_bytes=tx_bytes)
+
+    dig.collect_traffic_statistics(traffic_stat)
+    dig.dm_DynamicUsbTxAgg(regs, traffic_stat)
+
+    assert regs.writes == [(0x0280, value)]
 
 
 class _ByteRegs(_TickRegs):
