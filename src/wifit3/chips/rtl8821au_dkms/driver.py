@@ -27,7 +27,7 @@ import usb.core
 import usb.util
 
 from wifit3.chips.driver import DeviceID, Driver, FakeMacSupport, ProgressCallback
-from wifit3.errors import BringUpError, SetChannelError
+from wifit3.errors import SetChannelError
 from wifit3.dot11.parser import WlanFrameParser
 
 from ..rx_reader import RxReaderThread
@@ -71,6 +71,7 @@ class Rtl8821auDkmsDriver(Driver):
         self._jaguar_params = phy_cond.JaguarParams()  # phy_cond walker inputs (board_type)
         self._channel: Optional[int] = None
         self.is_warm: bool = False
+        self.bFWReady: bool = False
         # Runtime DIG/AGC watchdog. Toggleable so a fixed-channel A/B can isolate the
         # watchdog's effect on RX breadth (scan_hw.py --no-dig).
         self.enable_dig: bool = True
@@ -144,9 +145,12 @@ class Rtl8821auDkmsDriver(Driver):
         if progress_cb:
             progress_cb(0.2, "Uploading firmware")
         fw = _load_firmware()
-        ready = await loop.run_in_executor(None, firmware.bring_up, self.transport, fw)
-        if not ready:
-            raise BringUpError("firmware", "MCU never signalled ready (WINTINI_RDY timeout)")
+        # usb_halinit.c:1483-1494: a failed download is logged and hal_init continues.
+        self.bFWReady = await loop.run_in_executor(None, firmware.bring_up, self.transport, fw)
+        if self.bFWReady:
+            logger.info("rtl8812au_hal_init: Download Firmware Success!!")
+        else:
+            logger.error("rtl8812au_hal_init: Download Firmware failed!!")
 
         if progress_cb:
             progress_cb(0.6, "Configuring MAC / BB / RF + channel tune + TX power + phydm seed")
