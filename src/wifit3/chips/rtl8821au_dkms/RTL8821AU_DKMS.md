@@ -10,7 +10,7 @@ tree cross-checked against the cold-boot pcap.
 - Cold init, FW boot, MAC/BB/RF init, 2.4 + 5 GHz RX + tune: working on hardware.
 - TX (deauth, fake-auth, WEP replay, ChopChop, WPS PIN/PBC, PMKID): user-confirmed live.
 - Warm reattach and a 30-min dual-band 38-channel soak: clean (no degradation).
-- `verify_pcap` / `verify_channels`: clean against the cold-boot pcap (all 36 hops byte-exact).
+- `verify_pcap`: replays all three cold-boot captures through `_bringup`, every tune and every injection; see `scripts/chips/rtl8821au_dkms/verify_pcap.py` for the current result.
 - 5 GHz deauth/TX (ch149): user-confirmed live.
 - Runs on **any RTL8821AU/RTL8811AU EFUSE burn**, not just this ALFA's — the two fuse-derived
   branches (ext-LNA RFE pinmux, phy_cond board_type) are runtime-detected (see
@@ -125,8 +125,6 @@ Names match the vendor C, so grep the bundle's `driver-source/` to cross-referen
 ## Scripts
 
 - `verify_pcap.py` — the cold-boot byte gate.
-- `verify_channels.py` — byte-diffs every `iw set channel` window (all 36 hops) against the runtime tune.
-- `verify_efuse_pcap.py` — replay-diffs the EFUSE read block.
 ## Debug log
 
 ### 2026-06-04 — A/B vs mainline; the DIG-health canary

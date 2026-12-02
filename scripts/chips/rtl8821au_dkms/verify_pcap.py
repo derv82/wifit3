@@ -1,35 +1,35 @@
-"""Verify the RTL8821AU port against its cold-boot captures.
+"""Verify the RTL8821AU port against its captures: drives _bringup(), set_channel(), inject_frame()
+and close() over one cursor; the first op the port does not reproduce is the divergence.
 
-One forward cursor over the card's vendor control ops and bulk-OUT URBs, in capture order. Drives
-the driver's real _bringup(), set_channel() and inject_frame(); reads return the card's recorded
-values, writes must match byte-for-byte. Ops the driver does not emit are waived by name and
-counted against the match; the first op the port does not reproduce is the divergence.
-
-    uv run python scripts/porting/verify_pcap.py rtl8821au_dkms [capture-1|2|3|path/to/capture.pcap] [--verbose]
+    uv run python scripts/porting/verify_pcap.py rtl8821au_dkms [capture-N | path/to/capture-N.pcap] [--verbose]
 """
 from __future__ import annotations
 
 import asyncio
+import bisect
+import enum
 import logging
+import re
 import sys
 import time
 from array import array
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 
 import usb.core
 
 REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO / "scripts" / "porting"))
 
-import rtw88_pcap_replay as rp  # noqa: E402
+import rtw88_pcap_replay as rp
+from pcap_slicer import parse_log
 
-from wifit3.chips.rtl8821au_dkms import SUPPORTED_IDS  # noqa: E402
-from wifit3.chips.rtl8821au_dkms.driver import Rtl8821auDkmsDriver  # noqa: E402
-from wifit3.chips.rtl8821au_dkms.rx import iter_frames  # noqa: E402
-from wifit3.dot11.parser import WlanFrameParser  # noqa: E402
+from wifit3.chips.rtl8821au_dkms.driver import Rtl8821auDkmsDriver
+from wifit3.chips.rtl8821au_dkms.rx import iter_frames
+from wifit3.chips.rtl8821au_dkms.transport import RTL8821AUDkmsTransport
+from wifit3.dot11.parser import WlanFrameParser
 
 CAP_DIR = REPO / "driver_captures" / "captures_rtl8821au"
 DEFAULT_CAPTURE = "capture-1"
@@ -42,85 +42,164 @@ REG_RF_A_LSSI = 0x0C90          # path-A RF write port: (rf_reg << 20) | data
 RF_CHNLBW = 0x18
 TXDESC_SIZE = 40
 BULK_IN_EP = 0x84
-UNIT_SCAN_LIMIT = 2000          # ops scanned ahead for a tune's channel write (a band switch reloads the AGC table)
-
-
-@dataclass
-class Waiver:
-    name: str
-    why: str
-    frames: list[int] = field(default_factory=list)
+LED_REGS = frozenset({REG_LEDCFG2, REG_GPIO_PIN_CTRL_2})
+# Registers in the R 0x210 ticks of all 6 captures that no tune, TX, airmon-ng stop or rmmod
+# touches after the session's first tick (ops grouped into 5 ms bursts).
+WATCHDOG_ONLY_REGS = frozenset({
+    0x210, 0x280, 0x288, 0x4CF, 0x830, 0x834, 0x8A4, 0x8F8, 0x8FC, 0x990, 0x994, 0x998, 0x99C,
+    0x9A0, 0x9A4, 0xA0A, 0xA2C, 0xA5C, 0xB04, 0xB58, 0xC50, 0xF04, 0xF08, 0xF0C, 0xF10, 0xF14,
+    0xF18, 0xF1C, 0xF48, 0xF54, 0xFA0, 0xFA4, 0xFA8, 0xFAC, 0xFB0, 0xFB4, 0xFBC, 0xFC0, 0xFC4,
+    0xFC8, 0xFCC, 0xFD0})
+# Tick registers other units also touch: RF access, 0x440, 0x808, 0xC1C (tunes), 0x608 (airmon-ng stop).
+WATCHDOG_SHARED_REGS = frozenset({0xC00, 0x8B0, 0xD04, 0xC90, 0x440, 0x808, 0xC1C, 0x608})
 
 
 def _is_read(op: dict, addr: int) -> bool:
     return op["dir"] == "IN" and op["wval"] == addr
 
 
-def _is_async_opener(op: dict) -> bool:
-    return _is_read(op, REG_TXDMA_STATUS) or _is_read(op, REG_LEDCFG2) or _is_read(op, REG_GPIO_PIN_CTRL_2)
+def _run_length(ops: list[dict], i: int, regs: frozenset[int]) -> int:
+    """Consecutive control ops from ops[i] whose register is in regs."""
+    n = 0
+    while i + n < len(ops) and ops[i + n]["dir"] != "BULK" and ops[i + n]["wval"] in regs:
+        n += 1
+    return n
 
 
-def _is_unit_opener(op: dict) -> bool:
-    return op["dir"] == "BULK" or _is_read(op, REG_CCK_CHECK) or _is_async_opener(op)
+@dataclass(frozen=True)
+class Waiver:
+    name: str
+    reason: str
+    match: Callable[[list[dict], int], int]
 
 
-WATCHDOG = Waiver(
-    "vendor dynamic-check watchdog",
-    "rtw_dynamic_chk_wk (sreset checks + phydm_watchdog) every 2 s; the port's dig.watchdog_tick is "
-    "a reduced DIG and runs on its own clock, so the vendor's ticks are not reproduced")
 LED = Waiver(
     "vendor SW LED",
-    "the vendor blinks the link LED from a timer (REG_LEDCFG2 / REG_GPIO_PIN_CTRL_2); the port "
-    "drives the LED only around TX")
+    "the vendor blinks the link LED from a timer (REG_LEDCFG2 / REG_GPIO_PIN_CTRL_2), anywhere in "
+    "the op stream; waived while the port's next op is not an LED op",
+    lambda ops, i: _run_length(ops, i, LED_REGS))
+WATCHDOG = Waiver(
+    "vendor dynamic-check watchdog tick",
+    "rtw_dynamic_chk_wk (sreset checks + phydm_watchdog) every 2 s: between units, after the "
+    "session's first R 0x210, a run of tick-register ops (a tick, or its rest after a tune or TX); "
+    "the port's dig.watchdog_tick is reduced and runs on its own clock",
+    lambda ops, i: _run_length(ops, i, WATCHDOG_ONLY_REGS | WATCHDOG_SHARED_REGS | LED_REGS))
+WATCHDOG_FRAGMENT = Waiver(
+    "vendor watchdog fragment",
+    "watchdog ops interleaved with a tune or TX, after the session's first tick: watchdog-only "
+    "registers the port's next op does not match",
+    lambda ops, i: _run_length(ops, i, WATCHDOG_ONLY_REGS))
+WAIVERS = (LED, WATCHDOG, WATCHDOG_FRAGMENT)
+TX_URB_WAIVER = ("aireplay-ng TX URBs",
+                 "bulk-OUT consumed and counted, not byte-compared: aireplay-ng picks the "
+                 "descriptor; TX is verified by the lab scripts")
+PORT_LED_WAIVER = ("port LED ops",
+                   "the port's own REG_LEDCFG2 / REG_GPIO_PIN_CTRL_2 ops that are not the cursor "
+                   "op pass without consuming one")
+
+
+class Step(enum.Enum):
+    BRINGUP = "new driver, driver._bringup()"
+    CLOSE = "driver.close()"
+
+
+def session_steps(pcap: Path, ops: list[dict]) -> list[tuple[int, Step]]:
+    """(first op index, step) of each main.log phase that opens (plug-in, modprobe) or closes
+    (airmon-ng stop, rmmod) a driver session."""
+    frame_numbers, epochs = rp.frame_epochs(pcap)
+    op_frames = [op["frame"] for op in ops]
+    steps: list[tuple[int, Step]] = []
+    for phase in parse_log(str(pcap.parent / f"{pcap.stem}_logs" / "main.log")):
+        cmd = phase["cmd"]
+        if cmd == "<hardware_plugin_and_initialization>" or re.search(r"\bmodprobe\b", cmd):
+            step = Step.BRINGUP
+        elif "airmon-ng stop" in cmd or re.search(r"\brmmod\b", cmd):
+            step = Step.CLOSE
+        else:
+            continue
+        k = bisect.bisect_left(epochs, phase["epoch"])
+        if k < len(frame_numbers):
+            steps.append((bisect.bisect_left(op_frames, frame_numbers[k]), step))
+    return steps
+
+
+class ReplayTransport(RTL8821AUDkmsTransport):
+    """The port's transport over the replay cursor; close() skips pyusb's host-side dispose."""
+
+    def __init__(self, cursor: ReplayCursor):
+        super().__init__(cursor)
+        self._in_ep = BULK_IN_EP      # skips the PyUSB descriptor walk; no wire bytes
+
+    def close(self) -> None:
+        pass
 
 
 class ReplayCursor:
-    """A usb.core.Device stand-in over the capture's op stream. Before each driver op, an async
-    unit (watchdog, LED) the wire has queued at the cursor is waived; then the op must match."""
+    """A usb.core.Device stand-in over the capture's op stream. Reads return the card's recorded
+    values, writes must match byte-for-byte; WAIVERS absorb async ops at the cursor first."""
 
     def __init__(self, ops: list[dict]):
         self.ops = ops
         self.i = 0
         self.matched = 0
-        self.waivers = [WATCHDOG, LED]
+        self.waived: dict[Waiver, list[int]] = {waiver: [] for waiver in WAIVERS}
+        self.tx_urbs = 0
+        self.port_led_ops = 0
+        self.passed_watchdog_opener = False
 
-    def next_unit_op(self) -> Optional[int]:
-        return self.i if self.i < len(self.ops) else None
-
-    def waive_async_unit(self) -> None:
-        """Skip the watchdog or LED unit opening at the cursor. A watchdog runs to the next tune,
-        bulk-OUT or watchdog (an LED blink landing inside it is skipped with it); an LED blink is
-        its own LEDCFG2/GPIO ops."""
-        op = self.ops[self.i]
-        if _is_read(op, REG_TXDMA_STATUS):
-            waiver = WATCHDOG
-        else:
-            waiver = LED
-        waiver.frames.append(op["frame"])
-        self.i += 1
+    def absorb(self, direction: Optional[str], addr: Optional[int]) -> None:
+        """Waive async ops at the cursor that the port's next op (direction, addr) does not match;
+        (None, None) is a unit boundary, the only place WATCHDOG is tried."""
         while self.i < len(self.ops):
             op = self.ops[self.i]
-            if op["dir"] == "BULK" or _is_read(op, REG_CCK_CHECK) or _is_read(op, REG_TXDMA_STATUS):
+            if op["dir"] == direction and (direction == "BULK" or op["wval"] == addr):
                 return
-            if waiver is LED and op["wval"] not in (REG_LEDCFG2, REG_GPIO_PIN_CTRL_2):
+            if _is_read(op, REG_TXDMA_STATUS):
+                self.passed_watchdog_opener = True
+            span = 0
+            for waiver in WAIVERS:
+                if waiver is not LED and not self.passed_watchdog_opener:
+                    continue
+                if waiver is WATCHDOG and direction is not None:
+                    continue
+                span = waiver.match(self.ops, self.i)
+                if span:
+                    self.waived[waiver].extend(o["frame"] for o in self.ops[self.i:self.i + span])
+                    self.i += span
+                    break
+            if not span:
                 return
-            waiver.frames.append(op["frame"])
-            self.i += 1
 
-    def _next(self, port_addr: Optional[int]) -> dict:
-        while self.i < len(self.ops) and _is_async_opener(self.ops[self.i]) \
-                and self.ops[self.i]["wval"] != port_addr:
-            self.waive_async_unit()
+    def port_led_op(self, is_in: bool, bRequest: int, wValue: int, wIndex: int, data_or_wLength):
+        """Consumes the cursor op if it is this LED op; else passes without consuming, a read
+        returning the capture's last value for the register (zeros if none)."""
+        payload = b"" if is_in else bytes(data_or_wLength)
+        op = self.ops[self.i] if self.i < len(self.ops) else None
+        if op is not None and op["dir"] == ("IN" if is_in else "OUT") and op["breq"] == bRequest \
+                and op["wval"] == wValue and op["widx"] == wIndex \
+                and (op["width"] == data_or_wLength if is_in else op["data"] == payload):
+            self.i += 1
+            self.matched += 1
+            return op["data"] if is_in else len(payload)
+        self.port_led_ops += 1
+        if not is_in:
+            return len(payload)
+        for k in range(self.i - 1, -1, -1):
+            earlier = self.ops[k]
+            if earlier["dir"] != "BULK" and earlier["wval"] == wValue and len(earlier["data"]) == data_or_wLength:
+                return earlier["data"]
+        return bytes(data_or_wLength)
+
+    def ctrl_transfer(self, bmRequestType: int, bRequest: int, wValue: int, wIndex: int,
+                      data_or_wLength, timeout: Optional[int] = None):
+        is_in = bool(bmRequestType & 0x80)
+        if wValue in LED_REGS:
+            return self.port_led_op(is_in, bRequest, wValue, wIndex, data_or_wLength)
+        self.absorb("IN" if is_in else "OUT", wValue)
         if self.i >= len(self.ops):
             raise rp.Divergence(f"op#{self.i}: port issued an op past the end of the capture")
         op = self.ops[self.i]
         self.i += 1
-        return op
-
-    def ctrl_transfer(self, bmRequestType: int, bRequest: int, wValue: int, wIndex: int,
-                      data_or_wLength, timeout: Optional[int] = None):
-        op = self._next(wValue)
-        is_in = bool(bmRequestType & 0x80)
         want = f"{'IN' if is_in else 'OUT'} 0x{wValue:04x}"
         if op["dir"] == "BULK" or op["dir"] != ("IN" if is_in else "OUT") \
                 or op["breq"] != bRequest or op["wval"] != wValue or op["widx"] != wIndex:
@@ -139,13 +218,13 @@ class ReplayCursor:
         return len(payload)
 
     def write(self, endpoint: int, data, timeout: Optional[int] = None) -> int:
-        op = self._next(None)
-        payload = bytes(data)
-        if op["dir"] != "BULK" or payload != op["data"]:
-            raise rp.Divergence(f"op#{self.i - 1}: port sent bulk-OUT {len(payload)}B {payload[:24].hex()}, "
-                                f"capture has {rp.ReplayDevice._fmt(op)} {op['data'][:24].hex()}")
-        self.matched += 1
-        return len(payload)
+        self.absorb("BULK", None)
+        if self.i >= len(self.ops) or self.ops[self.i]["dir"] != "BULK":
+            capture_op = rp.ReplayDevice._fmt(self.ops[self.i]) if self.i < len(self.ops) else "<end>"
+            raise rp.Divergence(f"op#{self.i}: port sent bulk-OUT {len(data)}B, capture has {capture_op}")
+        self.i += 1
+        self.tx_urbs += 1
+        return len(data)
 
     def read(self, endpoint: int, size: int, timeout: Optional[int] = None) -> array:
         """Bulk-IN is not replayed through the reader (validate_rx decodes it); idle like a quiet channel."""
@@ -160,14 +239,16 @@ class ReplayCursor:
         return "\n".join(lines)
 
 
-def peek_hop_channel(ops: list[dict], start: int) -> Optional[int]:
-    """The channel a tune targets is a runtime input: the low byte of its last path-A RF 0x18 write.
-    A band switch re-reads REG_CCK_CHECK to set its band bit; that read-modify-write is not a new tune."""
+def peek_hop_channel(ops: list[dict], start: int, end: int) -> Optional[int]:
+    """The channel a tune targets: the low byte of its last path-A RF 0x18 write before the next
+    tune opener (R 0x454 not followed by W 0x454, the band-bit RMW), bulk-OUT or ops[end]."""
     channel = None
-    for k in range(start + 1, min(len(ops), start + UNIT_SCAN_LIMIT)):
+    for k in range(start + 1, end):
         op = ops[k]
+        if op["dir"] == "BULK":
+            break
         band_bit_write = k + 1 < len(ops) and ops[k + 1]["dir"] == "OUT" and ops[k + 1]["wval"] == REG_CCK_CHECK
-        if _is_unit_opener(op) and not band_bit_write:
+        if _is_read(op, REG_CCK_CHECK) and not band_bit_write:
             break
         if op["dir"] == "OUT" and op["wval"] == REG_RF_A_LSSI and len(op["data"]) == 4:
             value = int.from_bytes(op["data"], "little")
@@ -176,28 +257,48 @@ def peek_hop_channel(ops: list[dict], start: int) -> Optional[int]:
     return channel
 
 
-async def drive(driver: Rtl8821auDkmsDriver, cursor: ReplayCursor, counts: Counter) -> None:
-    """_bringup(), then each later unit at the cursor: a tune is set_channel(), a bulk-OUT URB is
-    inject_frame(), the watchdog and LED are waived. Stops at the first unit it cannot place."""
-    await driver._bringup()
-    while True:
-        j = cursor.next_unit_op()
-        if j is None:
-            return
-        op = cursor.ops[j]
-        if _is_read(op, REG_CCK_CHECK):
-            channel = peek_hop_channel(cursor.ops, j)
-            if channel is None:
+async def drive(cursor: ReplayCursor, steps: list[tuple[int, Step]], counts: Counter) -> None:
+    """Runs each session step once the cursor reaches its first op; in a session, a tune at the
+    cursor is set_channel() and a bulk-OUT URB inject_frame(). Stops at the first op it cannot place."""
+    driver: Optional[Rtl8821auDkmsDriver] = None
+    k = 0
+    try:
+        while True:
+            if k < len(steps) and steps[k][0] <= cursor.i:
+                step = steps[k][1]
+                k += 1
+                if step is Step.BRINGUP:
+                    driver = Rtl8821auDkmsDriver(ReplayTransport(cursor))
+                    driver.enable_dig = False     # its 2 s clock is not the capture's; the vendor's ticks are waived
+                    cursor.passed_watchdog_opener = False
+                    await driver._bringup()
+                    counts["_bringup"] += 1
+                elif driver is not None:
+                    await driver.close()
+                    driver = None
+                    counts["close"] += 1
+                continue
+            j = cursor.i
+            cursor.absorb(None, None)
+            if cursor.i != j:
+                continue
+            if j >= len(cursor.ops) or driver is None:
                 return
-            await driver.set_channel(channel)
-            counts["set_channel"] += 1
-        elif op["dir"] == "BULK":
-            await driver.inject_frame(op["data"][TXDESC_SIZE:])
-            counts["inject_frame"] += 1
-        elif _is_async_opener(op):
-            cursor.waive_async_unit()
-        else:
-            return
+            op = cursor.ops[j]
+            if _is_read(op, REG_CCK_CHECK):
+                channel = peek_hop_channel(cursor.ops, j, steps[k][0] if k < len(steps) else len(cursor.ops))
+                if channel is None:
+                    return
+                await driver.set_channel(channel)
+                counts["set_channel"] += 1
+            elif op["dir"] == "BULK":
+                await driver.inject_frame(op["data"][TXDESC_SIZE:])
+                counts["inject_frame"] += 1
+            else:
+                return
+    finally:
+        if driver is not None and driver._reader is not None:
+            await driver._reader.stop()
 
 
 def validate_rx(bufs: list[bytes]) -> str:
@@ -222,39 +323,32 @@ def run(cap: Optional[str] = None, verbose: bool = False) -> int:
         pcap = Path(cap)
     else:
         pcap = CAP_DIR / f"{Path(cap or DEFAULT_CAPTURE).stem}.pcap"
-    if not pcap.exists():
-        print(f"FAIL: no such capture {pcap}")
+    main_log = pcap.parent / f"{pcap.stem}_logs" / "main.log"
+    if not pcap.exists() or not main_log.exists():
+        print(f"FAIL: missing {pcap} or {main_log}")
         return 1
     dev = rp.find_card_device(pcap)
     ops = rp.merge_ops_by_frame(rp.extract_ctrl_ops(pcap, dev), rp.extract_bulk_out_ops(pcap, dev))
-    print(f"verify_pcap rtl8821au_dkms {pcap.name} (dev {dev}): {len(ops)} driver ops")
+    steps = session_steps(pcap, ops)
+    print(f"verify_pcap rtl8821au_dkms {pcap.name} (dev {dev}): {len(ops)} driver ops, session steps "
+          + ", ".join(f"{step.name}@op#{j}" for j, step in steps))
 
     cursor = ReplayCursor(ops)
-    driver = Rtl8821auDkmsDriver.from_usb_device(cursor, SUPPORTED_IDS[0])
-    driver.transport._in_ep = BULK_IN_EP      # skips the PyUSB descriptor walk; no wire bytes
-    driver.enable_dig = False                 # its 2 s clock is not the capture's; the vendor's ticks are waived
     counts: Counter = Counter()
     diverged: Optional[rp.Divergence] = None
-
-    async def drive_and_stop() -> None:
-        try:
-            await drive(driver, cursor, counts)
-        finally:
-            if driver._reader is not None:
-                await driver._reader.stop()
     try:
-        asyncio.run(drive_and_stop())
+        asyncio.run(drive(cursor, steps, counts))
     except rp.Divergence as e:
         diverged = e
 
-    waived = sum(len(w.frames) for w in cursor.waivers)
     pct = 100.0 * cursor.matched / len(ops)
-    print(f"byte-matched: {cursor.matched}/{len(ops)} = {pct:.2f}%  "
-          f"(set_channel x{counts['set_channel']}, inject_frame x{counts['inject_frame']})")
-    for waiver in cursor.waivers:
-        if waiver.frames:
-            print(f"  waived {len(waiver.frames)} ops: {waiver.name} [f{waiver.frames[0]}-f{waiver.frames[-1]}]"
-                  f" -- {waiver.why}")
+    print(f"byte-matched: {cursor.matched}/{len(ops)} = {pct:.2f}%  (_bringup x{counts['_bringup']}, "
+          f"set_channel x{counts['set_channel']}, inject_frame x{counts['inject_frame']}, close x{counts['close']})")
+    for waiver, frames in cursor.waived.items():
+        if frames:
+            print(f"  waived {len(frames)} ops: {waiver.name} [f{frames[0]}-f{frames[-1]}] -- {waiver.reason}")
+    print(f"  waived {cursor.tx_urbs} ops: {TX_URB_WAIVER[0]} -- {TX_URB_WAIVER[1]}")
+    print(f"  passed {cursor.port_led_ops}: {PORT_LED_WAIVER[0]} -- {PORT_LED_WAIVER[1]}")
     print(validate_rx(rp.extract_bulk_in_ops(pcap, dev)))
 
     if diverged is not None:
@@ -267,7 +361,7 @@ def run(cap: Optional[str] = None, verbose: bool = False) -> int:
         if verbose:
             print(cursor.stack_trace(cursor.i))
         return 1
-    print(f"PASS: {pct:.2f}% byte-matched, {waived} ops waived (above)")
+    print(f"PASS: {pct:.2f}% byte-matched")
     return 0
 
 

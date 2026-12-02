@@ -7,7 +7,7 @@ ch1 gives CCK 0x31 / OFDM 0x2d / HT-VHT 0x2b and the 0xc54 training word 0x13192
 from wifit3.chips.rtl8821au_dkms import txpower
 from wifit3.chips.rtl8821au_dkms.efuse import PathTxPwr
 
-# Decoded path-A PG block from the cold-boot efuse (verify_efuse_pcap). Plain power
+# Decoded path-A PG block from the cold-boot efuse (verify_pcap). Plain power
 # indices / signed diffs — no card identity.
 _PP = PathTxPwr(
     cck_base=(0x31, 0x31, 0x31, 0x30, 0x30, 0x30),
