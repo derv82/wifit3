@@ -1006,8 +1006,8 @@ class FocusViewV2(Screen):
         ))
         try:
             async with array.claim(iface):
-                self._log_wps_implementation(await probe_wps_implementation(iface, ap))
-                result = await probe_ap(iface, ap)
+                self._log_wps_implementation(await probe_wps_implementation(array, iface, ap))
+                result = await probe_ap(array, iface, ap)
                 if result.ok:
                     self._log(treelog.leaf_ok(f"probe matched: [bold]{escape(ap.identity.summary)}[/bold]"))
                     self._log_identity_details(ap)

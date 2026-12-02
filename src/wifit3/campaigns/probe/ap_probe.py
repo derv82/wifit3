@@ -7,6 +7,7 @@ from wifit3.campaigns.probe.wps_m1 import WpsM1Probe
 
 if TYPE_CHECKING:
     from wifit3.models import AccessPoint
+    from wifit3.wlan.array import WlanArray
     from wifit3.wlan.interface import WlanInterface
 
 DEFAULT_PROBES: tuple[BaseApProbe, ...] = (
@@ -15,6 +16,7 @@ DEFAULT_PROBES: tuple[BaseApProbe, ...] = (
 
 
 async def probe_ap(
+    array: WlanArray,
     iface: WlanInterface,
     ap: AccessPoint,
     probes: tuple[BaseApProbe, ...] = DEFAULT_PROBES,
@@ -26,7 +28,7 @@ async def probe_ap(
 
     failures: list[str] = []
     for probe in applicable:
-        result = await probe.probe(iface, ap)
+        result = await probe.probe(array, iface, ap)
         if result.ok:
             return result
         failures.append(f"{probe.name}: {result.detail}")

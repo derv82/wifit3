@@ -200,9 +200,9 @@ async def probe_card(iface, aps: list[TestAp], runs: int, sniffer_iface, sniffer
             log.info("--- %s / %s run %d", card, test_ap.label, n)
             async with array.claim(iface):
                 start = time.monotonic()
-                implementation = await probe_wps_implementation(iface, ap)
+                implementation = await probe_wps_implementation(array, iface, ap)
                 implementation_s = time.monotonic() - start
-                result = await probe_ap(iface, ap)
+                result = await probe_ap(array, iface, ap)
                 probe_s = time.monotonic() - start - implementation_s
             outcome = "matched" if result.ok else "failed"
             detail = ap.identity.summary if result.ok else (result.detail or "")

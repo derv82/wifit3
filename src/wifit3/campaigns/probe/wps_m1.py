@@ -11,9 +11,11 @@ from wifit3.dot11.wsc import messages as M
 from wifit3.dot11.wsc.assoc_ie import WPS_REQ_REGISTRAR, wps_assoc_ie
 from wifit3.dot11.wsc.identity import apply_wsc_identity
 from wifit3.models import IdSource
+from wifit3.wlan.lease import SPOOFABLE
 
 if TYPE_CHECKING:
     from wifit3.models import AccessPoint
+    from wifit3.wlan.array import WlanArray
     from wifit3.wlan.interface import WlanInterface
 
 NACK_REPLY_TIMEOUT = 0.5
@@ -88,11 +90,13 @@ class WpsM1Probe(BaseApProbe):
     def can_probe(self, ap: AccessPoint) -> bool:
         return bool(ap.wps)
 
-    async def probe(self, iface: WlanInterface, ap: AccessPoint) -> ProbeResult:
+    async def probe(self, array: WlanArray, iface: WlanInterface, ap: AccessPoint) -> ProbeResult:
         bssid_bytes = str_to_mac(ap.bssid.lower())
         await iface.set_channel(ap.channel)
         await asyncio.sleep(0.1)
-        fake_mac = await iface.set_fake_mac(None, bssid_bytes)
+        lease = array.lease(fake_mac=SPOOFABLE, bssid=bssid_bytes, iface=iface)
+        await lease.acquire()
+        fake_mac = lease.active_monitor_mac
         our_mac_str = fake_mac or (iface.mac_address if isinstance(iface.mac_address, str) else None)
         our_mac = str_to_mac(our_mac_str) if our_mac_str else random_client_mac()
 
@@ -117,7 +121,7 @@ class WpsM1Probe(BaseApProbe):
                 await iface.send_no_wait(build_client_leaving(bssid_bytes, our_mac))
             except Exception:
                 pass
-            await iface.clear_fake_mac()
+            await lease.release()
 
         if not attrs or not apply_wsc_identity(ap.identity, IdSource.WSC_M1, attrs):
             return ProbeResult(False, detail="no WPS M1 response")

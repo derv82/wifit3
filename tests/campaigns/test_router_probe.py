@@ -15,13 +15,13 @@ async def test_probe_ap_runs_applicable_probes():
         def can_probe(self, ap: AccessPoint) -> bool:
             return True
 
-        async def probe(self, iface, ap: AccessPoint) -> ProbeResult:
+        async def probe(self, array, iface, ap: AccessPoint) -> ProbeResult:
             ap.identity.set(IdSource.WSC_M1, IdKey.MANUFACTURER, "Dummy")
             return ProbeResult(True, source="dummy", vendor="Dummy")
 
     ap = AccessPoint(bssid="aa:bb:cc:dd:ee:ff", channel=6)
     iface = MagicMock()
-    result = await probe_ap(iface, ap, probes=(DummyProbe(),))
+    result = await probe_ap(MagicMock(), iface, ap, probes=(DummyProbe(),))
 
     assert result.ok is True
     assert result.source == "dummy"
@@ -32,7 +32,7 @@ async def test_probe_ap_runs_applicable_probes():
 async def test_probe_ap_rejects_when_no_suitable_probes():
     ap = AccessPoint(bssid="aa:bb:cc:dd:ee:ff", channel=6, encryption="WPA2", wps=False)
     iface = MagicMock()
-    result = await probe_ap(iface, ap)
+    result = await probe_ap(MagicMock(), iface, ap)
 
     assert result.ok is False
     assert "no suitable probes" in result.detail
