@@ -33,8 +33,8 @@ class RfkWait:
     """Cross-thread wait for a firmware RFK-report C2H, the userland analog of
     rtw89_phy_rfk_report_wait (phy.c:4055). The tuner arms it (`prep`) before an RFK offload H2C
     and blocks on `wait`; the RX reader thread parses the pkt_type=10 report and calls `signal`.
-    Signalled off the reader thread (not the asyncio loop) so a wait works whether the tuner runs
-    on the loop (connect) or an executor (set_channel). `armed` lets the reader skip the C2H scan
+    Signalled off the reader thread (not the asyncio loop) so the tuner can block on `wait` from
+    the executor that connect and set_channel run it on. `armed` lets the reader skip the C2H scan
     when no RFK is pending. [SRC] core.c:6491 rtw89_wait_for_cond, phy.c:4045 report_prep."""
 
     def __init__(self) -> None:
