@@ -55,9 +55,10 @@ def test_ext_flags_full_decode():
 class _EfuseWire:
     """Records ops; EFUSE_CTRL serves `hidden` (default 0xFF) at the address in EFUSE_CTRL+1/+2."""
 
-    def __init__(self, hidden=None, multi_func_ctrl=0x80001804, ready=True):
+    def __init__(self, hidden=None, multi_func_ctrl=0x80001804, ready=True, sys_cfg=0):
         self.hidden = hidden or {}
         self.multi_func_ctrl = multi_func_ctrl
+        self.sys_cfg = sys_cfg
         self.ready = ready
         self.regs = {efuse.C.REG_EFUSE_CTRL + 2: 0x60}
         self.ops = []
@@ -76,13 +77,18 @@ class _EfuseWire:
         return v
 
     def read16(self, a):
-        self.ops.append(("R", a, 0))
-        return 0
-
-    def read32(self, a):
-        v = self.multi_func_ctrl if a == efuse.C.REG_MULTI_FUNC_CTRL else 0
+        v = self.regs.get(a, 0)
         self.ops.append(("R", a, v))
         return v
+
+    def read32(self, a):
+        v = {efuse.C.REG_MULTI_FUNC_CTRL: self.multi_func_ctrl, efuse.C.REG_SYS_CFG: self.sys_cfg}.get(a, 0)
+        self.ops.append(("R", a, v))
+        return v
+
+    def write16(self, a, v):
+        self.regs[a] = v
+        self.ops.append(("W16", a, v))
 
     def write8(self, a, v):
         self.regs[a] = v
@@ -161,6 +167,9 @@ def test_invalid_mac_gets_random_00e04c(monkeypatch):
     assert efuse._parse_mac_address(bytes(m), autoload_fail=True) == "00:e0:4c:cc:bb:aa"
 
 
+_TSMC = efuse.HAL_VERSION(efuse.C.NORMAL_CHIP, efuse.C.CHIP_VENDOR_TSMC, 0)
+
+
 def _efuse_addrs_read(ops):
     return [v | ((ops[i + 2][2] & 0x3) << 8) for i, (rw, a, v) in enumerate(ops)
             if rw == "W" and a == efuse.C.REG_EFUSE_CTRL + 1]
@@ -169,14 +178,14 @@ def _efuse_addrs_read(ops):
 def test_hal_ReadUsbType_8812AU_stops_at_first_nonzero_field():
     t = _EfuseWire(hidden={1019: 0x04, 1021: 0x08})
 
-    assert efuse.hal_ReadUsbType_8812AU(t) == (2, 2, True)
+    assert efuse.hal_ReadUsbType_8812AU(t, _TSMC) == (2, 2, True)
     assert _efuse_addrs_read(t.ops) == [1019, 1021]
 
 
 def test_efuse_OneByteRead_ops():
     t = _EfuseWire(hidden={1019: 0x5A})
 
-    assert efuse.efuse_OneByteRead(t, 1019) == 0x5A
+    assert efuse.efuse_OneByteRead(t, 1019, _TSMC) == 0x5A
     ctrl = efuse.C.REG_EFUSE_CTRL
     assert t.ops == [("W", ctrl + 1, 0xFB), ("R", ctrl + 2, 0x60), ("W", ctrl + 2, 0x63),
                      ("R", ctrl + 3, 0x90), ("W", ctrl + 3, 0x10), ("R", ctrl + 3, 0x90),
@@ -187,8 +196,31 @@ def test_efuse_OneByteRead_returns_ff_after_100_polls():
     t = _EfuseWire(hidden={1019: 0x5A}, ready=False)
     sleeps = []
 
-    assert efuse.efuse_OneByteRead(t, 1019, delay=sleeps.append) == 0xFF
+    assert efuse.efuse_OneByteRead(t, 1019, _TSMC, delay=sleeps.append) == 0xFF
     assert len(sleeps) == 1000
+
+
+def test_smic_clears_0x34_bit11():
+    t = _EfuseWire(hidden={1019: 0x5A})
+    t.regs[0x34] = 0x0F00
+    smic = efuse.HAL_VERSION(efuse.C.NORMAL_CHIP, efuse.C.CHIP_VENDOR_SMIC, 0)
+
+    assert efuse.efuse_OneByteRead(t, 1019, smic) == 0x5A
+    assert t.ops[:2] == [("R", 0x34, 0x0F00), ("W16", 0x34, 0x0700)]
+
+
+def test_chip_version_decode():
+    cases = [
+        (0x00000000, (efuse.C.NORMAL_CHIP, efuse.C.CHIP_VENDOR_TSMC, 0)),
+        (0x00841000, (efuse.C.TEST_CHIP, efuse.C.CHIP_VENDOR_SMIC, 1)),
+        (0x00083000, (efuse.C.NORMAL_CHIP, efuse.C.CHIP_VENDOR_UMC, 3)),
+        (0x000CF000, (efuse.C.NORMAL_CHIP, 3, 15)),
+    ]
+    for sys_cfg, expected in cases:
+        t = _EfuseWire(sys_cfg=sys_cfg)
+        assert efuse.read_chip_version(t) == expected
+        assert t.ops == [("R", efuse.C.REG_SYS_CFG, sys_cfg),
+                         ("R", efuse.C.REG_MULTI_FUNC_CTRL, 0x80001804)]
 
 
 def test_read_chip_params_hidden_reads_after_access_off(monkeypatch):
@@ -235,9 +267,10 @@ def test_logical_map_invalid_extended_offset_skips_enabled_words(monkeypatch):
 
 
 def test_build_jaguar_params_threads_board_type():
-    jp = efuse.build_jaguar_params(SimpleNamespace(board_type=0x98))
+    jp = efuse.build_jaguar_params(SimpleNamespace(
+        board_type=0x98, version_id=efuse.HAL_VERSION(efuse.C.NORMAL_CHIP, efuse.C.CHIP_VENDOR_TSMC, 2)))
     assert jp.board_type == 0x98
-    assert jp.cut_version == 0          # 8821 tables carry no cut-gated rows
+    assert jp.cut_version == 2
     assert (jp.support_interface, jp.support_platform) == (0x02, 0x04)   # USB / CE defaults
     assert (jp.type_glna, jp.type_gpa, jp.type_alna, jp.type_apa) == (0, 0, 0, 0)
 

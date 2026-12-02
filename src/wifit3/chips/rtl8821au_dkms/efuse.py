@@ -51,10 +51,17 @@ class PathTxPwr(NamedTuple):
     bw20_diff: tuple
 
 
+class HAL_VERSION(NamedTuple):
+    """HalVerDef.h:87-94, the fields read_chip_version_8812a decodes for the 8821."""
+    ChipType: int
+    VendorType: int
+    CUTVersion: int
+
+
 class ChipParams(NamedTuple):
     crystal_cap: int
     mac_address: str
-    chip_version: int
+    version_id: HAL_VERSION
     autoload_fail: bool
     eeprom_id_valid: bool
     eeprom_version: int
@@ -112,9 +119,11 @@ def ReadEFuseByte(t, addr: int) -> int:
     return value32 & 0xFF
 
 
-def efuse_OneByteRead(t, addr: int, delay=time.sleep) -> int:
+def efuse_OneByteRead(t, addr: int, version_id: HAL_VERSION, delay=time.sleep) -> int:
     """rtw_efuse.c:2314-2377; 0xFF when the ready poll reaches 100."""
-    # TODO: rtw_efuse.c:2341-2349 SMIC 0x34 BIT11 clear is unported (needs the read_chip_version vendor decode).
+    if version_id.VendorType == C.CHIP_VENDOR_SMIC:
+        # TODO: verify, untested here, needs an SMIC-fab 8821A
+        t.write16(0x34, t.read16(0x34) & ~C.BIT(11))
     t.write8(C.REG_EFUSE_CTRL + 1, addr & 0xFF)
     t.write8(C.REG_EFUSE_CTRL + 2, ((addr >> 8) & 0x03) | (t.read8(C.REG_EFUSE_CTRL + 2) & 0xFC))
     readbyte = t.read8(C.REG_EFUSE_CTRL + 3)
@@ -443,12 +452,12 @@ def _parse_usb_mode_switch(m: bytes, autoload_fail: bool) -> bool:
     return False if autoload_fail else bool((m[C.EEPROM_USB_MODE_8812] & C.BIT1) >> 1)
 
 
-def hal_ReadUsbType_8812AU(t) -> tuple[int, int, bool]:
+def hal_ReadUsbType_8812AU(t, version_id: HAL_VERSION) -> tuple[int, int, bool]:
     """rtl8812a_hal_init.c:1437-1517; returns (antenna, wmode, PROTO_CAP_11AC cleared)."""
     antenna = 0
     wmode = 0
     for i in range(2):
-        reg_tmp = efuse_OneByteRead(t, 1019 - i)
+        reg_tmp = efuse_OneByteRead(t, 1019 - i, version_id)
         if ((reg_tmp >> 5) & 0x7) != 0:
             antenna = (reg_tmp >> 5) & 0x7
             break
@@ -456,7 +465,7 @@ def hal_ReadUsbType_8812AU(t) -> tuple[int, int, bool]:
             antenna = (reg_tmp >> 1) & 0x07
             break
     for i in range(2):
-        reg_tmp = efuse_OneByteRead(t, 1021 - i)
+        reg_tmp = efuse_OneByteRead(t, 1021 - i, version_id)
         if ((reg_tmp >> 2) & 0x3) != 0:
             wmode = (reg_tmp >> 2) & 0x3
             break
@@ -474,11 +483,26 @@ def _parse_mac_address(m: bytes, autoload_fail: bool) -> str:
     return mac.hex(":")
 
 
+def read_chip_version(t) -> HAL_VERSION:
+    """read_chip_version_8812a (rtl8812a_hal_init.c:3343-3392), 8821 arms."""
+    value32 = t.read32(C.REG_SYS_CFG)
+    ChipType = C.TEST_CHIP if value32 & C.RTL_ID else C.NORMAL_CHIP
+    vendor = (value32 & C.EXT_VENDOR_ID) >> C.EXT_VENDOR_ID_SHIFT
+    if vendor == 0:
+        vendor = C.CHIP_VENDOR_TSMC
+    elif vendor == 1:
+        vendor = C.CHIP_VENDOR_SMIC
+    elif vendor == 2:
+        vendor = C.CHIP_VENDOR_UMC
+    CUTVersion = (value32 & C.CHIP_VER_RTL_MASK) >> C.CHIP_VER_RTL_SHIFT
+    t.read32(C.REG_MULTI_FUNC_CTRL)                # MultiFunc / PolarityCtl, unused
+    return HAL_VERSION(ChipType, vendor, CUTVersion)
+
+
 def read_chip_params(t) -> ChipParams:
     """read_chip_version_8812a, Efuse_ReadAllMap, then the parsers in
     InitAdapterVariablesByPROM_8812AU order (usb_halinit.c:2241-2288)."""
-    chip_version = t.read32(C.REG_SYS_CFG)         # ReadChipVersion (0xF0)
-    t.read32(C.REG_MULTI_FUNC_CTRL)                # rtl8812a_hal_init.c:3392 MultiFunc
+    version_id = read_chip_version(t)
     ee = t.read8(C.REG_9346CR)
     autoload_fail = not (ee & (1 << 5))            # bit5 = EEPROM present
 
@@ -496,11 +520,11 @@ def read_chip_params(t) -> ChipParams:
     bt_coexist, bt_ant_num = _parse_bt_coexist(t, m, autoload_fail)
     thermal_meter, thermal_meter_ignore = _parse_thermal_meter(m, autoload_fail)
     ext = _ext_amplifier_flags(m, autoload_fail)   # Hal_ReadPAType_8821A
-    usb_type_antenna, usb_type_wmode, usb_type_disable_11ac = hal_ReadUsbType_8812AU(t)
+    usb_type_antenna, usb_type_wmode, usb_type_disable_11ac = hal_ReadUsbType_8812AU(t, version_id)
     return ChipParams(
         crystal_cap=_parse_crystal_cap(m, autoload_fail),
         mac_address=_parse_mac_address(m, autoload_fail),
-        chip_version=chip_version,
+        version_id=version_id,
         autoload_fail=autoload_fail,
         eeprom_id_valid=eeprom_id_valid,
         eeprom_version=_parse_eeprom_version(m, autoload_fail),
@@ -540,14 +564,5 @@ def read_chip_params(t) -> ChipParams:
 
 
 def build_jaguar_params(params: ChipParams) -> JaguarParams:
-    """Thread the EFUSE-decoded board params into the phy_cond walker inputs.
-
-    The 8821a JaguarSeries BB/AGC/RADIO tables branch on board_type (ext-LNA/PA) and the
-    USB/CE interface (kept at the JaguarParams defaults). They carry NO cut-version- or
-    package-gated rows (every condition header's cut[27:24] and QFN[15:12] fields read 0),
-    so cut_version is left at its default 0 — it has no effect on any taken row. type_* stay
-    0 (the 8821 hal never populates TypeGLNA/GPA/ALNA/APA). For the reference AWUS036ACS
-    (board_type 0) this reproduces the hardcoded default exactly; an ext-PA/LNA card walks
-    its own (ported-but-untested) board rows.
-    """
-    return JaguarParams(board_type=params.board_type)
+    """phy_cond inputs: board_type (hal_dm.c:382-405), cut_version (rtl8812a_dm.c:210)."""
+    return JaguarParams(cut_version=params.version_id.CUTVersion, board_type=params.board_type)

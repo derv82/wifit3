@@ -89,8 +89,9 @@ amplifier bytes 0xBC/0xBD/0xBF).
   (ported-but-untested) rows instead of the reference's.
 
 **Deliberately NOT threaded (not a real-world variant on this build), with the vendor reason:**
-- **cut_version / package** — every 8821a table condition header has cut[27:24] = QFN[15:12] = 0,
-  so no row is silicon-cut- or package-gated. `cut_version` stays 0 (no effect on any taken row).
+- **package** — this hal never sets `ODM_CMNINFO_PACKAGE_TYPE`, so `package_type` stays 0.
+  `cut_version` is threaded from `read_chip_version` (`rtl8812a_dm.c:210`); every 8821a table
+  condition header has cut[27:24] = 0, so it gates no row today.
 - **phy_FixSpur_8812A** — a no-op on 8821 (it is `IS_VENDOR_8812A_C_CUT || IS_HARDWARE_TYPE_8812`
   only), so `chan` correctly omits it for all cards; the RF-read CCA-on-secondary toggle is likewise
   always skipped on 8821 (`IS_HARDWARE_TYPE_8821`), so `rf._rf_serial_read` omits it.
