@@ -49,10 +49,11 @@ class VaultDrawer(ModalScreen):
         Binding("/", "focus_filter", "Filter", show=False),
         Binding("n", "set_nickname", "Nickname", show=True),
         Binding("a", "add_credential", "Add Key", show=True),
-        Binding("o", "show_directory", "Open Dir", show=True),
         Binding("i", "import_captures", "Import", show=True),
         Binding("z", "export_zip", "Export .zip", show=True),
+        Binding("o", "show_directory", "Open Dir", show=True),
         Binding("d", "delete_ap", "Delete AP", show=True),
+        Binding("q", "app.quit", "Quit", show=True),
     ]
 
     CSS = """
