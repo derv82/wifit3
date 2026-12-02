@@ -336,6 +336,8 @@ HAL_RF_TX_PWR_TRACK = 1 << 0
 HAL_RF_IQK = 1 << 1
 HAL_RF_LCK = 1 << 2
 RF_T_METER_NEW = 0x42              # phydm_reg.h:46
+OFDM_TABLE_SIZE = 43               # halrf_powertracking_ce.h:31
+CCK_TABLE_SIZE = 33                # halrf_powertracking_ce.h:32
 TXSCALE_TABLE_SIZE = 37            # halrf_powertracking_ce.h:34
 TXPWR_TRACK_TABLE_SIZE = 30        # halrf_powertracking_ce.h:40
 DELTA_SWINGIDX_SIZE = 30           # halrf_powertracking_ce.h:41
@@ -347,6 +349,8 @@ AVG_THERMAL_NUM_8812A = 4          # halrf_8812a_ce.h:23
 RF_T_METER_8812A = 0x42            # halrf_8812a_ce.h:24
 MAX_PATH_NUM_8821A = 1             # phydm_pre_define.h:65
 REG_A_TX_SCALE_JAGUAR = 0x0C1C     # rA_TxScale_Jaguar, Hal8812PhyReg.h:117
+# phy_get_tx_bb_swing_8812a out -> the bb_swing_diff (dB) each of its arms sets with it, rtl8812a_phycfg.c:893-1001
+BB_SWING_DIFF = {0x200: 0, 0x16A: -3, 0x101: -6, 0x0B6: -9}
 # ieee80211.h:849-903, enum MGN_RATE
 MGN_1M = 0x02
 MGN_2M = 0x04
@@ -411,6 +415,9 @@ class dm_rf_calibration_struct:
     delta_power_index: list[int] = field(default_factory=lambda: [0] * MAX_RF_PATH)
     delta_power_index_last: list[int] = field(default_factory=lambda: [0] * MAX_RF_PATH)
     absolute_ofdm_swing_idx: list[int] = field(default_factory=lambda: [0] * MAX_RF_PATH)
+    bb_swing_diff_2g: int = 0
+    bb_swing_diff_5g: int = 0
+    default_bb_swing_index_flag: bool = False
     default_ofdm_index: int = 0
     default_cck_index: int = 0
     remnant_ofdm_swing_idx: list[int] = field(default_factory=lambda: [0] * MAX_RF_PATH)
@@ -440,14 +447,72 @@ def halrf_supportability_init(rf: _hal_rf_) -> None:
     rf.rf_supportability = HAL_RF_TX_PWR_TRACK | HAL_RF_IQK | HAL_RF_LCK
 
 
+def get_swing_index(cali_info: dm_rf_calibration_struct, bb_swing_2g: tuple[int, int]) -> int:
+    """halrf_powertracking_ce.c:595-638, the 8812A/8821A arm; phy_get_tx_bb_swing_8812a(current_band_type
+    BAND_ON_2_4G, RF_PATH_A) also sets bb_swing_diff_2g."""
+    bb_swing = bb_swing_2g[RF_PATH_A]
+    cali_info.bb_swing_diff_2g = BB_SWING_DIFF[bb_swing]
+    i = 0
+    while i < TXSCALE_TABLE_SIZE:
+        if bb_swing == tx_scaling_table_jaguar[i]:
+            break
+        i += 1
+    return i
+
+
+def odm_txpowertracking_thermal_meter_init(rf: _hal_rf_, cali_info: dm_rf_calibration_struct,
+                                           bb_swing_2g: tuple[int, int]) -> None:
+    """halrf_powertracking_ce.c:684-789, ODM_RTL8821 arms, mp_mode 0."""
+    swing_idx = get_swing_index(cali_info, bb_swing_2g)
+    cckswing_idx = 0   # get_cck_swing_index (halrf_powertracking_ce.c:640-666) has no ODM_RTL8821 arm
+    cali_info.tx_powercount = 0
+    cali_info.is_txpowertracking_init = False
+    cali_info.txpowertrack_control = 1
+    cali_info.thermal_value = rf.eeprom_thermal
+    cali_info.thermal_value_lck = rf.eeprom_thermal
+    if not cali_info.default_bb_swing_index_flag:
+        if swing_idx >= OFDM_TABLE_SIZE:
+            cali_info.default_ofdm_index = 30
+        else:
+            cali_info.default_ofdm_index = swing_idx
+        if cckswing_idx >= CCK_TABLE_SIZE:
+            cali_info.default_cck_index = 20
+        else:
+            cali_info.default_cck_index = cckswing_idx
+        cali_info.default_bb_swing_index_flag = True
+    for p in range(RF_PATH_A, MAX_RF_PATH):
+        cali_info.delta_power_index[p] = 0
+        cali_info.delta_power_index_last[p] = 0
+        cali_info.power_index_offset[p] = 0
+    cali_info.tm_trigger = 0
+
+
+def odm_clear_txpowertracking_state(rf: _hal_rf_, cali_info: dm_rf_calibration_struct) -> None:
+    """halphyrf_ce.c:134-169."""
+    for p in range(RF_PATH_A, MAX_RF_PATH):
+        cali_info.power_index_offset[p] = 0
+        cali_info.delta_power_index[p] = 0
+        cali_info.delta_power_index_last[p] = 0
+        cali_info.absolute_ofdm_swing_idx[p] = 0
+        cali_info.remnant_ofdm_swing_idx[p] = 0
+    cali_info.modify_tx_agc_flag_path_a = False
+    cali_info.remnant_cck_swing_idx = 0
+    cali_info.thermal_value = rf.eeprom_thermal
+
+
+def phydm_rf_init(rf: _hal_rf_, cali_info: dm_rf_calibration_struct, bb_swing_2g: tuple[int, int]) -> None:
+    """halphyrf_ce.c:1152-1160."""
+    odm_txpowertracking_thermal_meter_init(rf, cali_info, bb_swing_2g)
+    odm_clear_txpowertracking_state(rf, cali_info)
+
+
 def init_hal_dm(t, adaptivity: phydm_adaptivity_struct, dig_t: phydm_dig_struct,
-                cckpd_t: phydm_cckpd_struct, ra_tab: ra_table, rf: _hal_rf_, search_edcca: bool = True) -> None:
+                cckpd_t: phydm_cckpd_struct, ra_tab: ra_table, rf: _hal_rf_, cali_info: dm_rf_calibration_struct,
+                bb_swing_2g: tuple[int, int], search_edcca: bool = True) -> None:
     """rtl8812_InitHalDm. ``search_edcca=False`` skips the live EDCCA search (verify_pcap)."""
     _init_gpio(t)
     # halrf_init (halrf.c:2290-2317, phydm.c:1795): only the supportability applies to the 8821A.
     halrf_supportability_init(rf)
-    # TODO: phydm_rf_init (phydm.c:1817, halphyrf_ce.c:1152-1160) is unported: without
-    # odm_txpowertracking_thermal_meter_init (halrf_powertracking_ce.c:684-789) txpowertrack_control stays 0.
     _common_info_self_init(t)
     _dig_init(t, dig_t)
     phydm_cck_pd_init(t, cckpd_t)
@@ -455,7 +520,8 @@ def init_hal_dm(t, adaptivity: phydm_adaptivity_struct, dig_t: phydm_dig_struct,
     if search_edcca:
         _adaptivity_init(t, adaptivity)
     phydm_ra_info_init(t, ra_tab)
-    # phydm_rssi_monitor_init, phydm_cfo_tracking_init, phydm_rf_init (phydm.c:1815-1817): no I/O on the 8821A.
+    # phydm_rssi_monitor_init, phydm_cfo_tracking_init (phydm.c:1815-1816): no I/O on the 8821A.
+    phydm_rf_init(rf, cali_info, bb_swing_2g)
     phydm_psd_init(t)
 
 
@@ -808,19 +874,19 @@ def odm_tx_pwr_track_set_pwr8821a(t, rf: _hal_rf_, cali_info: dm_rf_calibration_
         cali_info.remnant_ofdm_swing_idx[rf_path] = _s8(final_ofdm_swing_index - pwr_tracking_limit)
         set_bb(t, REG_A_TX_SCALE_JAGUAR, 0xFFE00000, tx_scaling_table_jaguar[pwr_tracking_limit])
         cali_info.modify_tx_agc_flag_path_a = True
-        txpower.phy_set_tx_power_level_by_path(t, channel, tx_power, is_mp_chip)
+        txpower.phy_set_tx_power_level_by_path(t, channel, tx_power, is_mp_chip, cali_info)
     elif final_ofdm_swing_index <= 0:
         cali_info.remnant_cck_swing_idx = _s8(final_cck_swing_index)
         cali_info.remnant_ofdm_swing_idx[rf_path] = final_ofdm_swing_index
         set_bb(t, REG_A_TX_SCALE_JAGUAR, 0xFFE00000, tx_scaling_table_jaguar[0])
         cali_info.modify_tx_agc_flag_path_a = True
-        txpower.phy_set_tx_power_level_by_path(t, channel, tx_power, is_mp_chip)
+        txpower.phy_set_tx_power_level_by_path(t, channel, tx_power, is_mp_chip, cali_info)
     else:
         set_bb(t, REG_A_TX_SCALE_JAGUAR, 0xFFE00000, tx_scaling_table_jaguar[final_ofdm_swing_index])
         if cali_info.modify_tx_agc_flag_path_a:
             cali_info.remnant_cck_swing_idx = 0
             cali_info.remnant_ofdm_swing_idx[rf_path] = 0
-            txpower.phy_set_tx_power_level_by_path(t, channel, tx_power, is_mp_chip)
+            txpower.phy_set_tx_power_level_by_path(t, channel, tx_power, is_mp_chip, cali_info)
             cali_info.modify_tx_agc_flag_path_a = False
 
 

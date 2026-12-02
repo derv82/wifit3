@@ -194,12 +194,13 @@ class Rtl8821auDkmsDriver(Driver):
             rf.odm_config_rf_with_tx_pwr_track_header_file(self.rf_calibrate_info)   # rtl8812a_rf6052.c:120-127
             chan.set_chnl_bw(t, _DEFAULT_CHANNEL, self._bb_swing_2g,
                              self._ext_lna_2g, self.is_mp_chip,
-                             self.drv_ant_band_switch, self.dm_ra_table)   # M4: 2.4 GHz tune
+                             self.drv_ant_band_switch, self.dm_ra_table, self.rf_table,
+                             self.rf_calibrate_info)   # M4: 2.4 GHz tune
             txpower.set_tx_power(t, _DEFAULT_CHANNEL, self._tx_power,
-                                 self.is_mp_chip)     # M-TXPWR: per-rate txagc
+                                 self.is_mp_chip, self.rf_calibrate_info)     # M-TXPWR: per-rate txagc
             mac.hal_init_misc_pre(t)                  # M5 §1a: security + MISC11
             dig.init_hal_dm(t, self.adaptivity, self.dm_dig_table, self.dm_cckpd_table, self.dm_ra_table, self.rf_table,
-                            search_edcca=True)   # M5 §2: phydm DIG/AGC/EDCCA seed
+                            self.rf_calibrate_info, self._bb_swing_2g, search_edcca=True)   # M5 §2: phydm DIG/AGC/EDCCA seed
             mac.hal_init_misc_post(t)                 # M5 §1b: turn-on tail
             # rtw_mi_set_mac_addr after hal_init, hal_intf.c:609
             monitor._write_mac_addr(t, bytes.fromhex(self.mac_address.replace(":", "")))
@@ -299,13 +300,13 @@ class Rtl8821auDkmsDriver(Driver):
         def _tune(t):
             chan.set_channel_bw(t, channel, self.bSwChnl, self.bSetChnlBW, self._bb_swing_2g,
                                 self._bb_swing_5g, self._ext_lna_2g, self.is_mp_chip,
-                                self.drv_ant_band_switch, self.dm_ra_table)
+                                self.drv_ant_band_switch, self.dm_ra_table, self.rf_table, self.rf_calibrate_info)
             self.bSwChnl = False
             self.bSetChnlBW = False
             if channel <= 14:
-                txpower.set_tx_power(t, channel, self._tx_power, self.is_mp_chip)
+                txpower.set_tx_power(t, channel, self._tx_power, self.is_mp_chip, self.rf_calibrate_info)
             else:
-                txpower.set_tx_power_5g(t, channel, self._tx_power_5g, self.is_mp_chip)
+                txpower.set_tx_power_5g(t, channel, self._tx_power_5g, self.is_mp_chip, self.rf_calibrate_info)
 
         async with self._io_lock:   # don't race the DIG watchdog's control I/O
             if self.current_channel != channel:

@@ -282,23 +282,26 @@ def main() -> int:
             is_mp_chip = params.version_id.ChipType == C.NORMAL_CHIP
             drv_ant_band_switch = not (params.bt_coexist and params.bt_ant_num == C.Ant_x1)
             ra_tab = dig.ra_table()
+            rf_table = dig._hal_rf_(eeprom_thermal=params.thermal_meter)
+            cali_info = dig.dm_rf_calibration_struct()
             if channel <= 14:
                 chan.set_chnl_bw(t, channel, params.bb_swing_2g, params.ext_lna_2g, is_mp_chip, drv_ant_band_switch,
-                                 ra_tab)
-                txpower.set_tx_power(t, channel, params.tx_power, is_mp_chip)
+                                 ra_tab, rf_table, cali_info)
+                txpower.set_tx_power(t, channel, params.tx_power, is_mp_chip, cali_info)
                 group, cck_group = txpower._ch_group_2g(channel)
-                cck = txpower._pg_idx(params.tx_power, "cck", group, cck_group, is_mp_chip)
-                ofdm = txpower._pg_idx(params.tx_power, "ofdm", group, cck_group, is_mp_chip)
-                bw20 = txpower._pg_idx(params.tx_power, "bw20", group, cck_group, is_mp_chip)
+                cck = txpower._pg_idx(params.tx_power, "cck", group, cck_group, is_mp_chip, cali_info)
+                ofdm = txpower._pg_idx(params.tx_power, "ofdm", group, cck_group, is_mp_chip, cali_info)
+                bw20 = txpower._pg_idx(params.tx_power, "bw20", group, cck_group, is_mp_chip, cali_info)
                 checks = ((0x0C20, cck), (0x0C24, ofdm), (0x0C2C, bw20))
             else:
-                chan.set_chnl_bw(t, 1, params.bb_swing_2g, params.ext_lna_2g, is_mp_chip, drv_ant_band_switch, ra_tab)
+                chan.set_chnl_bw(t, 1, params.bb_swing_2g, params.ext_lna_2g, is_mp_chip, drv_ant_band_switch, ra_tab,
+                                 rf_table, cali_info)
                 chan.set_channel_bw(t, channel, True, True, params.bb_swing_2g, params.bb_swing_5g,
-                                    params.ext_lna_2g, is_mp_chip, drv_ant_band_switch, ra_tab)
-                txpower.set_tx_power_5g(t, channel, params.tx_power_5g, is_mp_chip)
+                                    params.ext_lna_2g, is_mp_chip, drv_ant_band_switch, ra_tab, rf_table, cali_info)
+                txpower.set_tx_power_5g(t, channel, params.tx_power_5g, is_mp_chip, cali_info)
                 group = txpower._ch_group_5g(channel)
-                ofdm = txpower._pg_idx(params.tx_power_5g, "ofdm", group, 0, is_mp_chip)
-                bw20 = txpower._pg_idx(params.tx_power_5g, "bw20", group, 0, is_mp_chip)
+                ofdm = txpower._pg_idx(params.tx_power_5g, "ofdm", group, 0, is_mp_chip, cali_info)
+                bw20 = txpower._pg_idx(params.tx_power_5g, "bw20", group, 0, is_mp_chip, cali_info)
                 checks = ((0x0C24, ofdm), (0x0C2C, bw20))
             rf18 = rf._rf_serial_read(t, rf.RF_PATH_A, rf.RF_CHNLBW)
             print(f"  RF[0x18] = 0x{rf18:05x}  (channel/BW reg — ch{channel} @ 20 MHz)")

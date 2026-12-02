@@ -480,3 +480,16 @@ def test_crc32_rate_select(rate_idx, b04):
 
     assert regs.values[0x0B04] == (b04 or 0)
     assert bool(regs.writes) == (b04 is not None)
+
+
+def test_rf_init_arms_tracking():
+    # halrf_powertracking_ce.c:684-789: tracking on (mp_mode 0), default_ofdm_index from the 2.4 GHz path-A swing.
+    rf = dig._hal_rf_(eeprom_thermal=0x23)
+    cali_info = dig.dm_rf_calibration_struct(tm_trigger=1)
+    cali_info.delta_power_index[0] = 3
+    dig.phydm_rf_init(rf, cali_info, (0x16A, 0x200))
+    assert (cali_info.txpowertrack_control, cali_info.thermal_value, cali_info.thermal_value_lck) == (1, 0x23, 0x23)
+    assert (cali_info.default_ofdm_index, cali_info.default_cck_index, cali_info.bb_swing_diff_2g) == (18, 0, -3)
+    assert (cali_info.delta_power_index[0], cali_info.tm_trigger, cali_info.default_bb_swing_index_flag) == (0, 0, True)
+    dig.phydm_rf_init(rf, cali_info, (0x200, 0x200))   # default_bb_swing_index_flag keeps the first index
+    assert cali_info.default_ofdm_index == 18
