@@ -126,6 +126,10 @@ TX_SELE_LQ = BIT(1)
 TX_SELE_NQ = BIT(2)
 TX_SELE_EQ = BIT(3)
 
+MGT_QUEUE_INX = 5  # rtw_xmit.h:121
+HW_QUEUE_ENTRY = 8  # rtw_xmit.h:127
+USB_ENDPOINT_NUMBER_MASK = 0x0F  # RT_usb_endpoint_num, usb_intf.c:400-403
+
 # TX descriptor [SRC] include/rtw_xmit.h:215 (default IC branch) — 40 bytes for the
 # 8812a/8821a (the 8822b/8821c use 48). TXDESC_OFFSET == TXDESC_SIZE here.
 TXDESC_SIZE = 40

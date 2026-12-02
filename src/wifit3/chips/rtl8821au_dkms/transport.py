@@ -23,7 +23,9 @@ from wifit3.errors import is_device_gone
 
 from .rx import RXDESC_SIZE
 from .constants import (
+    HW_QUEUE_ENTRY,
     MAX_VENDOR_REQ_CMD_SIZE,
+    MGT_QUEUE_INX,
     REALTEK_USB_VENQT_CMD_IDX,
     REALTEK_USB_VENQT_CMD_REQ,
     REALTEK_USB_VENQT_READ,
@@ -32,6 +34,7 @@ from .constants import (
     TX_SELE_HQ,
     TX_SELE_LQ,
     TX_SELE_NQ,
+    USB_ENDPOINT_NUMBER_MASK,
     USB_INTERFACE_CLASS_VENDOR,
 )
 
@@ -55,6 +58,8 @@ class RTL8821AUDkmsTransport:
         self._in_ep = None  # bulk-IN (RX) endpoint address, probed lazily
         self.OutEpQueueSel: Optional[int] = None  # set by _ConfigChipOutEP_8812 on first out_ep_config()
         self.OutEpNumber: Optional[int] = None
+        self.RtOutPipe: list[int] = []
+        self.Queue2Pipe: list[int] = [0] * HW_QUEUE_ENTRY
         self.continual_io_error = 0
         self.surprise_removed = False
 
@@ -132,13 +137,14 @@ class RTL8821AUDkmsTransport:
     def write32(self, addr: int, val: int) -> bool:
         return self.writeN(addr, (val & 0xFFFFFFFF).to_bytes(4, "little"))
 
-    # --- bulk OUT (firmware uses control writes; bulk-OUT is TX, ep 0x09) ---
+    # --- bulk OUT (firmware uses control writes; bulk-OUT is TX) ---
     def bulk_out(self, data: bytes) -> None:
-        """usb_write_port: a failed write drops the frame. [SRC] os_dep/linux/usb_ops_linux.c:567-700."""
+        """usb_write_port on the MGT queue's pipe (QSLT_MGNT, rtw_xmit.c:4811-4813); a failed write drops the frame.
+        [SRC] os_dep/linux/usb_ops_linux.c:567-700, ffaddr2pipehdl :303-306."""
         if self.surprise_removed:  # RTW_CANNOT_TX, :581-589
             raise usb.core.USBError("surprise removed", errno=errno.ENODEV)
         try:
-            self.dev.write(0x09, data, _BULK_TIMEOUT_MS)
+            self.dev.write(self.Queue2Pipe[MGT_QUEUE_INX], data, _BULK_TIMEOUT_MS)
         except usb.core.USBError as e:
             logger.info("usb_write_port, status=%d", -(e.errno or errno.EIO))  # :673
             if is_device_gone(e):
@@ -184,15 +190,38 @@ class RTL8821AUDkmsTransport:
         logger.info("_ConfigChipOutEP_8812 OutEpQueueSel(0x%02x), OutEpNumber(%d)",
                     self.OutEpQueueSel, self.OutEpNumber)
 
+    def HalUsbSetQueuePipeMapping8812AUsb(self, NumInPipe: int, NumOutPipe: int) -> None:
+        """usb_halinit.c:101-130, Hal_MappingOutPipe hal_com.c:1026-1060; wifi_spec=0 (os_intfs.c:351): typical maps."""
+        self._ConfigChipOutEP_8812(NumOutPipe)
+        if self.OutEpNumber == 1 and NumInPipe != 1:
+            return
+        RtOutPipe = self.RtOutPipe
+        if NumOutPipe == 4:  # _FourOutPipeMapping88212AU, usb_halinit.c:88-96
+            self.Queue2Pipe = [RtOutPipe[1], RtOutPipe[1], RtOutPipe[2], RtOutPipe[2],
+                               RtOutPipe[0], RtOutPipe[3], RtOutPipe[0], RtOutPipe[3]]
+        elif NumOutPipe == 2:  # _TwoOutPipeMapping, hal_com.c:925-933
+            self.Queue2Pipe = [RtOutPipe[0], RtOutPipe[0], RtOutPipe[1], RtOutPipe[1],
+                               RtOutPipe[0], RtOutPipe[0], RtOutPipe[0], RtOutPipe[0]]
+        elif NumOutPipe in (3, 5, 6):  # _ThreeOutPipeMapping, hal_com.c:969-977
+            self.Queue2Pipe = [RtOutPipe[0], RtOutPipe[1], RtOutPipe[2], RtOutPipe[2],
+                               RtOutPipe[0], RtOutPipe[0], RtOutPipe[0], RtOutPipe[0]]
+        elif NumOutPipe == 1:  # _OneOutPipeMapping, hal_com.c:883-891
+            self.Queue2Pipe = [RtOutPipe[0]] * HW_QUEUE_ENTRY
+
     def out_ep_config(self) -> tuple[int, int]:
-        """(OutEpQueueSel, OutEpNumber) from the WLAN interface's bulk-OUT count, cached. usb_intf.c:617-620."""
+        """(OutEpQueueSel, OutEpNumber) from the WLAN interface's endpoints, cached. usb_intf.c:590-625."""
         if self.OutEpQueueSel is None or self.OutEpNumber is None:
-            RtNumOutPipes = 0
+            RtNumInPipes = 0
+            self.RtOutPipe = []
             for ep in self.wlan_interface():
-                if (usb.util.endpoint_direction(ep.bEndpointAddress) == usb.util.ENDPOINT_OUT
-                        and usb.util.endpoint_type(ep.bmAttributes) == usb.util.ENDPOINT_TYPE_BULK):
-                    RtNumOutPipes += 1
-            self._ConfigChipOutEP_8812(RtNumOutPipes)
+                direction = usb.util.endpoint_direction(ep.bEndpointAddress)
+                ep_type = usb.util.endpoint_type(ep.bmAttributes)
+                if direction == usb.util.ENDPOINT_IN and ep_type in (usb.util.ENDPOINT_TYPE_BULK,
+                                                                      usb.util.ENDPOINT_TYPE_INTR):
+                    RtNumInPipes += 1
+                elif direction == usb.util.ENDPOINT_OUT and ep_type == usb.util.ENDPOINT_TYPE_BULK:
+                    self.RtOutPipe.append(ep.bEndpointAddress & USB_ENDPOINT_NUMBER_MASK)
+            self.HalUsbSetQueuePipeMapping8812AUsb(RtNumInPipes, len(self.RtOutPipe))
         return self.OutEpQueueSel, self.OutEpNumber
 
     def bulk_in(self, size: int = RX_BUF_SIZE, timeout: int = RX_TIMEOUT_MS):

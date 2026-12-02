@@ -239,3 +239,33 @@ def test_config_chip_out_ep(NumOutPipe, expected):
     transport = RTL8821AUDkmsTransport(None)
     transport._ConfigChipOutEP_8812(NumOutPipe)
     assert (transport.OutEpQueueSel, transport.OutEpNumber) == expected
+
+
+def test_mgmt_queue_pipe(mocker):
+    # usb_halinit.c:88-96: with 4 bulk-OUT, MGT_QUEUE_INX maps to RtOutPipe[3] in descriptor order.
+    dev = mocker.Mock()
+    dev.get_active_configuration.return_value = FakeConfiguration([
+        FakeInterface(0, 0xFF, [FakeEndpoint(0x84, BULK), FakeEndpoint(0x01, BULK), FakeEndpoint(0x02, BULK),
+                                FakeEndpoint(0x87, INTERRUPT), FakeEndpoint(0x03, BULK), FakeEndpoint(0x04, BULK)]),
+    ])
+    transport = RTL8821AUDkmsTransport(dev)
+    transport.out_ep_config()
+    transport.bulk_out(b"\x00" * 24)
+    assert dev.write.call_args.args[0] == 0x04
+
+
+@pytest.mark.parametrize(("NumInPipe", "RtOutPipe", "expected"), [
+    (2, [5, 6, 8, 9], [6, 6, 8, 8, 5, 9, 5, 9]),
+    (2, [5, 6, 8], [5, 6, 8, 8, 5, 5, 5, 5]),
+    (2, [5, 6, 8, 9, 10], [5, 6, 8, 8, 5, 5, 5, 5]),
+    (2, [5, 6], [5, 5, 6, 6, 5, 5, 5, 5]),
+    (1, [5], [5] * 8),
+    (2, [5], [0] * 8),
+    (2, [], [0] * 8),
+])
+def test_queue_pipe_mapping(NumInPipe, RtOutPipe, expected):
+    # usb_halinit.c:101-130 and Hal_MappingOutPipe hal_com.c:1026-1060, wifi_spec=0.
+    transport = RTL8821AUDkmsTransport(None)
+    transport.RtOutPipe = RtOutPipe
+    transport.HalUsbSetQueuePipeMapping8812AUsb(NumInPipe, len(RtOutPipe))
+    assert transport.Queue2Pipe == expected
