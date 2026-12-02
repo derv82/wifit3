@@ -20,14 +20,23 @@ class _FakeRegs:
         self.values[addr] = value & 0xFFFFFFFF
 
 
-def test_masked_rf_write_clamps_shifted_field_to_mask():
+def test_masked_rf_write_does_not_mask_shifted_data():
     regs = _FakeRegs()
 
     rf.set_rf_reg(regs, rf.RF_PATH_A, 0x18, 0x000000F0, 0x123)
 
     assert regs.reads == [0x0C00, rf.REG_HSSI_READ, 0x0D08]
     assert regs.writes[0] == (rf.REG_HSSI_READ, 0x00000018)
-    assert regs.writes[1] == (0x0C90, 0x018ABC3E)
+    assert regs.writes[1] == (0x0C90, 0x018ABE3E)
+
+
+def test_set_rf_reg_zero_mask_writes_nothing():
+    regs = _FakeRegs()
+
+    rf.set_rf_reg(regs, rf.RF_PATH_A, 0x18, 0, 0x12345)
+
+    assert regs.reads == []
+    assert regs.writes == []
 
 
 def test_radioa_ffe_rows_sleep_50ms():

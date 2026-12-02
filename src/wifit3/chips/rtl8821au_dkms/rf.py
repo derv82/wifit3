@@ -52,10 +52,12 @@ def _rf_serial_read(t, path: int, offset: int) -> int:
 
 
 def set_rf_reg(t, path: int, addr: int, mask: int, val: int) -> None:
-    """PHY_SetRFReg8812: masked write reads-modifies via SIPI; full mask writes direct."""
+    """PHY_SetRFReg8812."""
+    if mask == 0:
+        return
     if mask != RFREG_WRITE_MASK:
         orig = _rf_serial_read(t, path, addr)
-        val = (orig & ~mask) | ((val << _shift(mask)) & mask)
+        val = (orig & ~mask) | (val << _shift(mask))
     t.write32(_RF3WIRE[path], (((addr & 0xFF) << 20) | (val & 0xFFFFF)) & 0x0FFFFFFF)
 
 
