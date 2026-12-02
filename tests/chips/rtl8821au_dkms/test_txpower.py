@@ -90,3 +90,15 @@ def test_test_chip_even_index():
     assert t.regs[0x0C20] == 0x30303030
     assert t.regs[0x0C2C] == 0x2A2A2A2A
     assert t.regs[0x0C54] == txpower._training_word(0x2A)
+
+
+def test_training_word_wraps_like_u32():
+    # rtl8812a_phycfg.c:464-472: u32 PowerLevel; a wrapped step ORs 0xFF into every byte above it.
+    assert txpower._training_word(0x2B) == 0x00131921
+    assert txpower._training_word(23) == 0xFFFF050D        # byte2 wraps (dec1 0xC54 = 0x00FF050D)
+    assert txpower._training_word(18) == 0xFFFA0208        # byte1 floors at 2, byte2 wraps
+    assert txpower._training_word(17) == 0xFFFFFF07        # byte1 wraps over byte2
+    assert txpower._training_word(5) == 0xFFFFFFFB         # byte0 wraps over all
+    t = FakeT()
+    txpower.set_tx_power_5g(t, 36, PathTxPwr((), (23,) * 14, (), (0, 0, 0), (0, 0, 0)), True)
+    assert t.regs[0x0C54] == 0x00FF050D

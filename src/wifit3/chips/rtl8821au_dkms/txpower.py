@@ -90,13 +90,13 @@ def _ch_group_5g(channel: int) -> int:
 
 
 def _training_word(bw20_idx: int) -> int:
-    """[SRC] PHY_TxPowerTrainingByPath_8812: MCS7 (bw20) idx -10/-8/-6 cumulative, floored at 2."""
-    pl = bw20_idx
-    wd = 0
+    """PHY_TxPowerTrainingByPath_8812 (rtl8812a_phycfg.c:464-472): u32 PowerLevel, so a negative step wraps."""
+    PowerLevel = bw20_idx
+    writeData = 0
     for i, step in enumerate((10, 8, 6)):
-        pl -= step
-        wd |= (max(pl, 2) & 0xFF) << (i * 8)
-    return wd
+        PowerLevel = (PowerLevel - step) & 0xFFFFFFFF
+        writeData |= (max(PowerLevel, 2) << (i * 8)) & 0xFFFFFFFF
+    return writeData
 
 
 def set_tx_power(t, channel: int, pp: PathTxPwr, is_mp_chip: bool) -> None:
