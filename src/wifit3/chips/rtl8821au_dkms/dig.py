@@ -4,7 +4,7 @@ Ports `rtl8812_InitHalDm` (rtl8812a_dm.c:213) -> `odm_dm_init` (phydm.c:1786) fo
 8821a, always-monitor case. Seeds the dynamic-mechanism state the runtime DIG/AGC
 watchdog then adapts: GPIO, the CCK/rx-path self-info reads, the DIG initial-gain
 read, CCK-PD, the NHM env-monitor thresholds, the AGC RX-gain (LNA) page, the 8821a
-EDCCA lower-bound search, and the RX init-gain commit.
+EDCCA lower-bound search, the RA-info RRSR read, and the PSD init.
 
 The EDCCA search (`phydm_adaptivity_init` -> `phydm_search_pwdb_lower_bound`,
 adaptivity.c:237) is **8821a/8812a-only** (ODM_IC_PWDB_EDCCA) and reads the live PSD
@@ -93,15 +93,24 @@ def _lna_setting(t, *, enable: bool) -> None:
     set_rf_reg(t, RF_PATH_A, 0xEF, 0x80000, 0x0)                 # close gain page
 
 
-def _rx_gain_commit(t) -> None:
-    """[SRC] phydm RX init-gain commit — rOFDMRxIGI (0x910[15:10]) ×5, path A.
+def phydm_ra_info_init(t) -> int:
+    """phydm_rainfo.c:2033-2066; returns rrsr_val_init. The other fields and the ARFR/RA-mask
+    inits do no I/O on the 8821A."""
+    return t.read32(0x0440)
 
-    Same tail shape as 8814au_dkms/dig.py:_rf_gain_table (single path on the 1T1R
-    8821au). The cached RRSR read (0x440) precedes it on the wire.
-    """
-    t.read32(0x0440)
-    for val in (0xFC00, 0xEC00, 0x2C00, 0x2C00, 0x2C00):
-        set_bb(t, 0x0910, 0xFC00, (val >> 10) & 0x3F)
+
+def phydm_psd_init(t) -> None:
+    """phydm_psd.c:431-479: phydm_psd_para_setting(dm, 1, 2, 3, 128, 0, 0, 7, 0), 11AC branch (:409-414)."""
+    i_q_setting = 3
+    hw_avg_time = 2
+    fft_smp_point_idx = 0      # fft_smp_point 128, phydm_psd.c:375-376
+    ant_sel = 0
+    psd_input = 0
+    set_bb(t, 0x0910, (1 << 11) | (1 << 10), i_q_setting)
+    set_bb(t, 0x0910, (1 << 13) | (1 << 12), hw_avg_time)
+    set_bb(t, 0x0910, (1 << 15) | (1 << 14), fft_smp_point_idx)
+    set_bb(t, 0x0910, (1 << 17) | (1 << 16), ant_sel)
+    set_bb(t, 0x0910, 1 << 23, psd_input)
 
 
 # ---------------------------------------------------------------------------
@@ -207,7 +216,9 @@ def init_hal_dm(t, search_edcca: bool = True) -> None:
     _env_monitor_init(t)
     if search_edcca:
         _adaptivity_init(t)
-    _rx_gain_commit(t)
+    phydm_ra_info_init(t)
+    # phydm_rssi_monitor_init, phydm_cfo_tracking_init, phydm_rf_init (phydm.c:1815-1817): no I/O on the 8821A.
+    phydm_psd_init(t)
 
 
 # ---------------------------------------------------------------------------
