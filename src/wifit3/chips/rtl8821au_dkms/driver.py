@@ -90,6 +90,7 @@ class Rtl8821auDkmsDriver(Driver):
         # watchdog's effect on RX breadth (scan_hw.py --no-dig).
         self.enable_dig: bool = True
         self.adaptivity = dig.phydm_adaptivity_struct()
+        self.false_alm_cnt = dig.phydm_fa_struct()
         self._rx_cb: Optional[Callable[[dict], None]] = None
         self._on_lost: Optional[Callable[[Exception], None]] = None
         self._reader: Optional[RxReaderThread] = None
@@ -235,7 +236,8 @@ class Rtl8821auDkmsDriver(Driver):
             while True:
                 await asyncio.sleep(dig.WATCHDOG_PERIOD_S)
                 async with self._io_lock:
-                    tick = await loop.run_in_executor(None, dig.rtw_dynamic_chk_wk_hdl, self.transport)
+                    tick = await loop.run_in_executor(None, dig.rtw_dynamic_chk_wk_hdl, self.transport,
+                                                      self.false_alm_cnt)
                 logger.debug("RTL8821AU DIG: IGI=0x%02x fa=%d (ofdm=%d cck=%d)",
                              tick.igi, tick.fa_cnt, tick.ofdm_fa, tick.cck_fa)
         except asyncio.CancelledError:

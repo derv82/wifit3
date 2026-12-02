@@ -241,6 +241,20 @@ ODM_REG_OFDM_FA_TYPE3_11AC = 0x0FBC
 ODM_REG_OFDM_FA_TYPE4_11AC = 0x0FC0
 ODM_REG_OFDM_FA_TYPE5_11AC = 0x0FC4
 ODM_REG_OFDM_FA_TYPE6_11AC = 0x0FC8
+R_0xb04 = 0x0B04                   # phydm_regtable.h:764
+
+# phydm_pre_define.h:227-312
+ODM_RATE6M = 0x04
+ODM_RATE54M = 0x0B
+ODM_RATEMCS0 = 0x0C
+ODM_RATEMCS31 = 0x2B
+ODM_RATEVHTSS1MCS0 = 0x2C
+ODM_RATEVHTSS1MCS9 = 0x35
+ODM_RATEVHTSS2MCS9 = 0x3F
+ODM_RATEVHTSS3MCS9 = 0x49
+ODM_RATEVHTSS4MCS9 = 0x53
+# phydm_pre_define.h:315-324 enum phydm_legacy_spec_rate, 6M..54M
+legacy_spec_rate_t = (0xB, 0xF, 0xA, 0xE, 0x9, 0xD, 0x8, 0xC)
 
 # No-link (always-monitor) DIG parameters [SRC] phydm_dig.c:
 #   fa_th  = {2000, 4000, 5000}  phydm_fa_threshold_check (!linked, !dfs)
@@ -262,17 +276,19 @@ class DigTick(NamedTuple):
 
 @dataclass
 class phydm_fa_struct:
-    """The phydm_fa_struct fields the watchdog reads back."""
+    """The phydm_fa_struct (dm->false_alm_cnt) fields the watchdog uses; kept across ticks."""
     cnt_ofdm_fail: int = 0
     cnt_cck_fail: int = 0
     cnt_ofdm_cca: int = 0
     cnt_cck_cca: int = 0
     cnt_all: int = 0
     cnt_cca_all: int = 0
+    ofdm2_rate_idx: int = 0
+    ht2_rate_idx: int = 0
+    vht2_rate_idx: int = 0
 
 
-def phydm_fa_cnt_statistics_ac(t) -> phydm_fa_struct:
-    fa_t = phydm_fa_struct()
+def phydm_fa_cnt_statistics_ac(t, fa_t: phydm_fa_struct) -> None:
     # The FA-type and CRC32 counts feed only PHYDM debug output and phydm_cmn_info_query.
     t.read32(ODM_REG_OFDM_FA_TYPE1_11AC)
     t.read32(ODM_REG_OFDM_FA_TYPE2_11AC)
@@ -299,7 +315,6 @@ def phydm_fa_cnt_statistics_ac(t) -> phydm_fa_struct:
     else:
         fa_t.cnt_all = fa_t.cnt_ofdm_fail
         fa_t.cnt_cca_all = fa_t.cnt_ofdm_cca
-    return fa_t
 
 
 def _reset_fa_cnt(t) -> None:
@@ -347,11 +362,106 @@ def phydm_hw_setting(t) -> None:
     odm_dynamic_packet_detection_th_8821a(t, rssi_min)
 
 
-def phydm_false_alarm_counter_statistics(t) -> phydm_fa_struct:
-    fa_t = phydm_fa_cnt_statistics_ac(t)
-    # TODO: phydm_get_dbg_port_info (phydm_dig.c:1966) is unported.
+def phydm_get_edcca_report(t) -> int:
+    """phydm_dig.c:1833-1853, 11AC arm."""
+    phydm_set_bb_dbg_port(t, _ADAPTIVITY_DBG_PORT)
+    val = (phydm_get_bb_dbg_port_val(t) & (1 << 29)) >> 29
+    phydm_release_bb_dbg_port(t)
+    return val
+
+
+def phydm_get_dbg_port_info(t) -> None:
+    """phydm_dig.c:1855-1874. dbg_port0 and edcca_flag feed only PHYDM debug output and
+    phydm_cmn_info_query (phydm.c:3053, 3062)."""
+    phydm_set_bb_dbg_port(t, 0x0)
+    phydm_get_bb_dbg_port_val(t)
+    phydm_release_bb_dbg_port(t)
+    phydm_get_edcca_report(t)
+
+
+def phydm_is_vht_rate(rate: int) -> bool:
+    return (rate & 0x7F) >= ODM_RATEVHTSS1MCS0
+
+
+def phydm_is_ht_rate(rate: int) -> bool:
+    return ODM_RATEMCS0 <= (rate & 0x7F) <= ODM_RATEMCS31
+
+
+def phydm_is_ofdm_rate(rate: int) -> bool:
+    return ODM_RATE6M <= (rate & 0x7F) <= ODM_RATE54M
+
+
+def phydm_legacy_rate_2_spec_rate(rate: int) -> int:
+    rate_idx = 0
+    if ODM_RATE6M <= rate <= ODM_RATE54M:
+        rate_idx = rate - ODM_RATE6M
+    return legacy_spec_rate_t[rate_idx]
+
+
+def phydm_rate_2_rate_digit(rate: int) -> int:
+    legacy_table = (1, 2, 5, 11, 6, 9, 12, 18, 24, 36, 48, 54)
+    rate_idx = rate & 0x7F
+    rate_digit = 0
+    if rate_idx >= ODM_RATEVHTSS1MCS0:
+        rate_digit = (rate_idx - ODM_RATEVHTSS1MCS0) % 10
+    elif rate_idx >= ODM_RATEMCS0:
+        rate_digit = rate_idx - ODM_RATEMCS0
+    elif rate_idx <= ODM_RATE54M:
+        rate_digit = legacy_table[rate_idx]
+    return rate_digit
+
+
+def phydm_rate_to_num_ss(data_rate: int) -> int:
+    num_ss = 1
+    if data_rate <= ODM_RATE54M:
+        num_ss = 1
+    elif data_rate <= ODM_RATEMCS31:
+        num_ss = ((data_rate - ODM_RATEMCS0) >> 3) + 1
+    elif data_rate <= ODM_RATEVHTSS1MCS9:
+        num_ss = 1
+    elif data_rate <= ODM_RATEVHTSS2MCS9:
+        num_ss = 2
+    elif data_rate <= ODM_RATEVHTSS3MCS9:
+        num_ss = 3
+    elif data_rate <= ODM_RATEVHTSS4MCS9:
+        num_ss = 4
+    return num_ss
+
+
+def phydm_set_crc32_cnt2_rate(t, fa_t: phydm_fa_struct, rate_idx: int) -> None:
+    """phydm_dig.c:1876-1938, PHYDM_IC_AC arm."""
+    reg_addr = R_0xb04
+    ofdm_rate_bitmask = 0x0000F000
+    ht_mcs_bitmask = 0x007F0000
+    vht_mcs_bitmask = 0x0F000000
+    vht_ss_bitmask = 0x30000000
+    if phydm_is_ofdm_rate(rate_idx):
+        rate = phydm_legacy_rate_2_spec_rate(rate_idx)
+        set_bb(t, reg_addr, ofdm_rate_bitmask, rate)
+        fa_t.ofdm2_rate_idx = rate_idx
+    elif phydm_is_ht_rate(rate_idx):
+        rate = phydm_rate_2_rate_digit(rate_idx)
+        set_bb(t, reg_addr, ht_mcs_bitmask, rate)
+        fa_t.ht2_rate_idx = rate_idx
+    elif phydm_is_vht_rate(rate_idx):
+        rate = phydm_rate_2_rate_digit(rate_idx)
+        ss = phydm_rate_to_num_ss(rate_idx)
+        set_bb(t, reg_addr, vht_mcs_bitmask, rate)
+        set_bb(t, reg_addr, vht_ss_bitmask, ss - 1)
+        fa_t.vht2_rate_idx = rate_idx
+
+
+def phydm_false_alarm_counter_statistics(t, fa_t: phydm_fa_struct) -> None:
+    """phydm_dig.c:1940-2066; the CRC32 rate selects run while their rate_idx is unset."""
+    phydm_fa_cnt_statistics_ac(t, fa_t)
+    phydm_get_dbg_port_info(t)
     _reset_fa_cnt(t)
-    return fa_t
+    if not fa_t.ofdm2_rate_idx:
+        phydm_set_crc32_cnt2_rate(t, fa_t, ODM_RATE6M)
+    if not fa_t.ht2_rate_idx:
+        phydm_set_crc32_cnt2_rate(t, fa_t, ODM_RATEMCS0)
+    if not fa_t.vht2_rate_idx:
+        phydm_set_crc32_cnt2_rate(t, fa_t, ODM_RATEVHTSS1MCS0)
 
 
 def phydm_dig(t, fa_cnt: int) -> int:
@@ -364,10 +474,10 @@ def phydm_dig(t, fa_cnt: int) -> int:
     return new_igi
 
 
-def phydm_watchdog(t) -> DigTick:
+def phydm_watchdog(t, fa_t: phydm_fa_struct) -> DigTick:
     """phydm.c:2382-2477 (no link, not in LPS)."""
     phydm_hw_setting(t)
-    fa_t = phydm_false_alarm_counter_statistics(t)
+    phydm_false_alarm_counter_statistics(t, fa_t)
     igi = phydm_dig(t, fa_t.cnt_all)
     # TODO: phydm_cck_pd_th, phydm_adaptivity, phydm_ra_info_watchdog, halrf_watchdog and
     # phydm_env_mntr_watchdog (phydm.c:2416-2464) are unported.
@@ -388,18 +498,18 @@ def rtl8812_sreset_linked_status_check(t) -> None:
         logger.info("rtl8812_sreset_linked_status_check REG_RXDMA_STATUS:0x%08x", rx_dma_status)
 
 
-def rtl8812_HalDmWatchDog(t) -> DigTick:
+def rtl8812_HalDmWatchDog(t, fa_t: phydm_fa_struct) -> DigTick:
     """rtl8812a_dm.c:230-285 -> rtw_phydm_watchdog (hal_dm.c:1859-1935)."""
     # HW_VAR_FWLPS_RF_ON (hal_com.c:13605-13625): bFwPSAwake only gates rtw_hal_check_rxfifo_full,
     # which does no I/O at check_hw_status=0 (os_intfs.c:348).
     t.read32(REG_RCR)
-    return phydm_watchdog(t)
+    return phydm_watchdog(t, fa_t)
 
 
-def rtw_dynamic_chk_wk_hdl(t) -> DigTick:
+def rtw_dynamic_chk_wk_hdl(t, fa_t: phydm_fa_struct) -> DigTick:
     """rtw_cmd.c:2992-3040 with DBG_CONFIG_ERROR_DETECT (autoconf.h:301)."""
     rtl8812_sreset_xmit_status_check(t)
     rtl8812_sreset_linked_status_check(t)
     # TODO: dm_DynamicUsbTxAgg (hal_com.c:14899-14927): the 8821U arm writes REG_RXDMA_AGG_PG_TH only under
     # WIFI_ASOC_STATE (hal_com.c:14920), yet the captures write 0x280 every tick; unported until settled.
-    return rtl8812_HalDmWatchDog(t)
+    return rtl8812_HalDmWatchDog(t, fa_t)

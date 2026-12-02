@@ -105,13 +105,14 @@ class _TickRegs(_FakeRegs):
 
 _FA_STATISTICS_REGS = (0x0FCC, 0x0FD0, 0x0FBC, 0x0FC0, 0x0FC4, 0x0FC8, 0x0F48, 0x0A5C,
                        0x0F08, 0x0F04, 0x0F14, 0x0F1C, 0x0F10, 0x0F18, 0x0F0C, 0x0F54, 0x0808)
+_DBG_PORT_INFO_OPS = [("W", 0x08FC), ("R", 0x0FA0), ("R", 0x08F8), ("W", 0x08F8)] * 2
 
 
 def test_tick_order_shell(caplog):
     regs = _TickRegs({0x0210: 0x1, 0x0288: 0x2, 0x0F48: 4500, 0x0C50: 0x20})
 
     with caplog.at_level(logging.INFO, logger=dig.__name__):
-        tick = dig.rtw_dynamic_chk_wk_hdl(regs)
+        tick = dig.rtw_dynamic_chk_wk_hdl(regs, dig.phydm_fa_struct())
 
     fa_reset = [(op, reg) for reg in (0x09A4, 0x09A4, 0x0A2C, 0x0A2C, 0x0B58, 0x0B58) for op in ("R", "W")]
     assert regs.ops == [
@@ -119,7 +120,9 @@ def test_tick_order_shell(caplog):
         ("R", 0x0608),                                  # HW_VAR_FWLPS_RF_ON
         ("W", 0x04CF), ("R", 0x0830), ("W", 0x0830), ("R", 0x0834), ("W", 0x0834),   # phydm_hw_setting
         *[("R", reg) for reg in _FA_STATISTICS_REGS],
+        *_DBG_PORT_INFO_OPS,
         *fa_reset,
+        *[("R", 0x0B04), ("W", 0x0B04)] * 4,           # phydm_set_crc32_cnt2_rate: 6M, MCS0, VHT MCS + SS
         ("R", 0x0C50), ("R", 0x0C50), ("W", 0x0C50),    # DIG: 4500 FA steps IGI +1
     ]
     assert tick.igi == 0x21
@@ -156,10 +159,53 @@ def test_hw_setting_rssi_min_branches(rssi_min, writes):
 ])
 def test_fa_statistics_reads(rx_path, cnt_all, cnt_cca_all):
     regs = _TickRegs({0x0F48: 0xFFFF1234, 0x0A5C: 0xFFFF0056, 0x0F08: 0x0ABC0789, 0x0808: rx_path})
+    fa_t = dig.phydm_fa_struct()
 
-    fa_t = dig.phydm_fa_cnt_statistics_ac(regs)
+    dig.phydm_fa_cnt_statistics_ac(regs, fa_t)
 
     assert regs.ops == [("R", reg) for reg in _FA_STATISTICS_REGS]
     assert (fa_t.cnt_ofdm_fail, fa_t.cnt_cck_fail) == (0x1234, 0x0056)
     assert (fa_t.cnt_ofdm_cca, fa_t.cnt_cck_cca) == (0x0ABC, 0x0789)
     assert (fa_t.cnt_all, fa_t.cnt_cca_all) == (cnt_all, cnt_cca_all)
+
+
+@pytest.mark.parametrize(("edcca_samples", "edcca_flag"), [(1, 1), (0, 0)])
+def test_dbg_port_info(edcca_samples, edcca_flag):
+    regs = _DbgPortRegs(cca_status=0x7C808000, edcca_samples=edcca_samples)
+
+    dig.phydm_get_dbg_port_info(regs)
+
+    assert regs.ops == _DBG_PORT_INFO_OPS
+    assert [w for w in regs.writes if w[0] == 0x08FC] == [(0x08FC, 0x0), (0x08FC, 0x209)]
+    assert dig.phydm_get_edcca_report(_DbgPortRegs(cca_status=0, edcca_samples=edcca_samples)) == edcca_flag
+
+
+def test_crc32_rate_first_tick_only():
+    regs = _TickRegs({0x0B04: 0x0})
+    fa_t = dig.phydm_fa_struct()
+
+    dig.phydm_false_alarm_counter_statistics(regs, fa_t)
+    first_tick = [op for op in regs.ops if op[1] == 0x0B04]
+    regs.ops.clear()
+    dig.phydm_false_alarm_counter_statistics(regs, fa_t)
+
+    assert first_tick == [("R", 0x0B04), ("W", 0x0B04)] * 4
+    assert regs.values[0x0B04] == 0x0000B000
+    assert (fa_t.ofdm2_rate_idx, fa_t.ht2_rate_idx, fa_t.vht2_rate_idx) == (0x04, 0x0C, 0x2C)
+    assert ("W", 0x0B04) not in regs.ops
+
+
+@pytest.mark.parametrize(("rate_idx", "b04"), [
+    (0x00, None),           # ODM_RATE1M: CCK, no select
+    (0x0B, 0x0000C000),     # ODM_RATE54M -> PHYDM_SPEC_RATE_54M
+    (0x1B, 0x000F0000),     # ODM_RATEMCS15
+    (0x3F, 0x19000000),     # ODM_RATEVHTSS2MCS9: MCS 9, 2 SS
+    (0x51, 0x37000000),     # ODM_RATEVHTSS4MCS7: MCS 7, 4 SS
+])
+def test_crc32_rate_select(rate_idx, b04):
+    regs = _FakeRegs({0x0B04: 0x0})
+
+    dig.phydm_set_crc32_cnt2_rate(regs, dig.phydm_fa_struct(), rate_idx)
+
+    assert regs.values[0x0B04] == (b04 or 0)
+    assert bool(regs.writes) == (b04 is not None)
