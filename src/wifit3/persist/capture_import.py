@@ -2,14 +2,18 @@
 from __future__ import annotations
 
 import json
+import re
 import zipfile
+from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import Any, Optional
 
 from wifit3.crack.handshake import hc22000_line
-from wifit3.crack.hc22000_format import parse_hc22000, pmkid_hashline
+from wifit3.crack.hc22000_format import Hc22000Line, parse_hc22000, pmkid_hashline
+from wifit3.crack.wpa_psk import hashcat_plain, pmk_matches
+from wifit3.dot11.ie import ssid_text
 from wifit3.models import CaptureType
 from wifit3.persist.ap_state import HASHLINES_KEY, LIVE_VERIFICATIONS_KEY, MANUAL_CAPTURES_KEY
 from wifit3.persist.capture_history import body_ssid, read_wep_key, read_wps_psk
@@ -23,9 +27,11 @@ from wifit3.persist.save import fresh_path
 from wifit3.persist.vault import Vault
 
 PCAP_EXTENSIONS = (".cap", ".pcap", ".pcapng")
-IMPORT_EXTENSIONS = (".hc22000", *PCAP_EXTENSIONS, ".txt", ".meta")
+IMPORT_EXTENSIONS = (".hc22000", *PCAP_EXTENSIONS, ".txt", ".meta", ".potfile")
 MERGED_META_KEYS = ("bssid", "ssid", "ssid_hex", HASHLINES_KEY, LIVE_VERIFICATIONS_KEY, MANUAL_CAPTURES_KEY,
                     EXHAUSTED_KEY, WORDLISTS_KEY)
+HASHCAT_POTFILE_LINE_RE = re.compile(rb"([0-9a-f]{64})\*((?:[0-9a-f]{2}){1,32}):(.+)")   # PMK*ESSID hex:PSK
+WPA_SEC_POTFILE_LINE_RE = re.compile(rb"([0-9a-f]{12}):[0-9a-f]{12}:(.+)")               # AP MAC:client MAC:ESSID:PSK
 
 
 @dataclass
@@ -35,6 +41,8 @@ class CaptureImport(Hc22000Import):
     files: int = 0
     four_ways: dict[tuple[str, str, bytes], FourWayHandshake] = field(default_factory=dict)  # (BSSID, client, ANonce)
     psks: list[tuple[str, str, str, str]] = field(default_factory=list)    # (name, SSID, BSSID, PSK)
+    hashcat_psks: list[tuple[str, bytes, bytes, str]] = field(default_factory=list)    # (name, PMK, ESSID, PSK)
+    wpa_sec_psks: list[tuple[str, str, bytes, str]] = field(default_factory=list)      # (name, BSSID, ESSID, PSK)
     keys: int = 0
     nicknames: int = 0
 
@@ -100,6 +108,8 @@ class CaptureImport(Hc22000Import):
             self._add_pcap(name, data)
         elif extension == ".txt":
             self._add_key_file(name, data)
+        elif extension == ".potfile":
+            self._add_potfile(name, data)
         else:
             self._add_meta(name, data)
 
@@ -167,20 +177,68 @@ class CaptureImport(Hc22000Import):
             self.keys += 1
             self.bssids.add(bssid)
 
+    def _add_potfile(self, name: str, data: bytes) -> None:
+        """Keep each hashcat 22000 or wpa-sec founds PSK for save_psks."""
+        unrecognized = 0
+        colons = 0
+        for line in data.splitlines():
+            if not line.strip():
+                continue
+            hashcat_match = HASHCAT_POTFILE_LINE_RE.fullmatch(line)
+            wpa_sec_match = WPA_SEC_POTFILE_LINE_RE.fullmatch(line)
+            if hashcat_match is not None:
+                pmk, essid, plain = hashcat_match.groups()
+                psk = hashcat_plain(plain.decode("utf-8", errors="replace"))
+                self.hashcat_psks.append((name, bytes.fromhex(pmk.decode()), bytes.fromhex(essid.decode()), psk))
+            elif wpa_sec_match is not None and wpa_sec_match.group(2).count(b":") == 1:
+                mac_ap = wpa_sec_match.group(1).decode("ascii")
+                bssid = ":".join(mac_ap[i:i + 2] for i in range(0, 12, 2))
+                ssid_bytes, psk = wpa_sec_match.group(2).split(b":")
+                self.wpa_sec_psks.append((name, bssid, ssid_bytes, psk.decode("utf-8", errors="replace")))
+            elif wpa_sec_match is not None:
+                colons += 1
+            else:
+                unrecognized += 1
+        if colons:
+            self.problems.append((name, f"{colons} wpa-sec lines skipped: ESSID or PSK contains ':'"))
+        if unrecognized:
+            self.problems.append((name, f"{unrecognized} lines not hashcat 22000 or wpa-sec"))
+
     def save_psks(self, vault: Vault) -> None:
-        """Save each PSK as typed in, for an AP the Vault has a handshake or PMKID of; then for its related APs."""
+        """Save each PSK: a key file's for an AP the Vault has a handshake or PMKID of, a hashcat potfile's
+        for each AP with a hashline its PMK matches, a wpa-sec potfile's for its AP; then for related APs."""
         for name, ssid, bssid, psk in self.psks:
             captures = [c for c in vault.persisted(bssid) if c.type in (CaptureType.HS, CaptureType.PMKID)]
             if not captures:
                 self.problems.append((name, "no handshake or PMKID of this AP, PSK skipped"))
                 continue
-            result = vault.save_wpa_psk(ssid, bssid, psk, manual=True)
-            if result is None or not result.was_new:
-                self.duplicates += 1
-                continue
-            self.keys += 1
-            self.bssids.add(bssid)
-            vault.propagate_verified_psk(bssid, ssid, psk)
+            self._save_psk(vault, ssid, bssid, psk, None, manual=True)
+        for name, bssid, ssid_bytes, psk in self.wpa_sec_psks:
+            self._save_psk(vault, ssid_text(ssid_bytes), bssid, psk, ssid_bytes, manual=True)
+        hashlines_by_ssid: dict[bytes, list[tuple[str, Hc22000Line]]] = {}
+        if self.hashcat_psks:
+            for bssid in {capture.bssid for capture in vault.all_captures()}:
+                for hashline in vault.ap_state(bssid).hashlines:
+                    hashlines_by_ssid.setdefault(bytes.fromhex(hashline.line.essid), []).append((bssid, hashline.line))
+        unmatched: Counter[str] = Counter()
+        for name, pmk, ssid_bytes, psk in self.hashcat_psks:
+            bssids = {bssid for bssid, line in hashlines_by_ssid.get(ssid_bytes, []) if pmk_matches(pmk, line)}
+            if not bssids:
+                unmatched[name] += 1
+            for bssid in sorted(bssids):
+                self._save_psk(vault, ssid_text(ssid_bytes), bssid, psk, ssid_bytes, manual=False)
+        for name, count in unmatched.items():
+            self.problems.append((name, f"{count} hashcat lines match no hashline in the Vault"))
+
+    def _save_psk(self, vault: Vault, ssid: str, bssid: str, psk: str, ssid_bytes: Optional[bytes],
+                  manual: bool) -> None:
+        result = vault.save_wpa_psk(ssid, bssid, psk, manual=manual, ssid_bytes=ssid_bytes)
+        if result is None or not result.was_new:
+            self.duplicates += 1
+            return
+        self.keys += 1
+        self.bssids.add(bssid)
+        vault.propagate_verified_psk(bssid, ssid, psk)
 
     def _add_pcap(self, name: str, data: bytes) -> None:
         """Each 4-way's and PMKID's hashline, dated by its frame; the 4-ways are kept for _write_pcaps."""

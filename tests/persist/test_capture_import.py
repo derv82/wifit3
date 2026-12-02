@@ -6,6 +6,8 @@ from pathlib import Path
 
 import pytest
 
+from wifit3.crack.wpa_psk import pmkid
+from wifit3.dot11.wpa import derive_pmk
 from wifit3.persist.capture_import import CaptureImport
 from wifit3.persist.config import Config
 from wifit3.persist.meta import meta_path, read_meta
@@ -147,6 +149,46 @@ def test_a_psk_is_saved_only_for_an_ap_with_a_handshake_or_pmkid(selected_dir: P
     assert [key.value for key in vault.ap_state("aa:bb:cc:dd:ee:ff").keys] == ["rightpass"]
     assert result.problems == [("old/Other_11-22-33-44-55-66_1700000000_wpa_psk.txt",
                                 "no handshake or PMKID of this AP, PSK skipped")]
+
+
+def test_a_wpa_sec_potfile_saves_each_psk_for_its_ap_and_skips_lines_with_extra_colons(selected_dir: Path):
+    (selected_dir / "wpa-sec.founds.potfile").write_bytes(
+        b"aabbccddeeff:112233445566:WPA2-WPA3-PMKID:password\n"
+        b"aabbccddee01:112233445566:wifit3-gbk-\xc4\xe3:password\n"
+        b"aabbccddee02:112233445566:wifit3:col:on:password\n"
+        b"aabbccddee02:112233445566:wifit3:col:on:pass:word\n")
+    result = _imported([selected_dir])
+    vault = Vault()
+    result.save_psks(vault)
+    assert result.keys == 2
+    assert [key.value for key in vault.ap_state("aa:bb:cc:dd:ee:ff").keys] == ["password"]
+    assert vault.ap_state("aa:bb:cc:dd:ee:01").ssid_bytes == b"wifit3-gbk-\xc4\xe3"
+    assert vault.ap_state("aa:bb:cc:dd:ee:02").keys == ()
+    assert result.problems == [("old/wpa-sec.founds.potfile", "2 wpa-sec lines skipped: ESSID or PSK contains ':'")]
+
+
+def _pmkid_hashline(psk: str, ssid: bytes, mac_ap: str) -> str:
+    pmk = derive_pmk(psk, ssid)
+    mac_sta = "112233445566"
+    return f"WPA*01*{pmkid(pmk, bytes.fromhex(mac_ap), bytes.fromhex(mac_sta)).hex()}*{mac_ap}*{mac_sta}*{ssid.hex()}***"
+
+
+def test_a_hashcat_potfile_saves_each_psk_for_the_aps_whose_hashline_its_pmk_matches(selected_dir: Path):
+    (selected_dir / "a.hc22000").write_text(_pmkid_hashline("rightpass", b"Test1", "aabbccddeeff") + "\n"
+                                            + _pmkid_hashline("pass:word", b"Test2", "aabbccddee01") + "\n")
+    (selected_dir / "hashcat.potfile").write_text(
+        f"{derive_pmk('rightpass', b'Test1').hex()}*{b'Test1'.hex()}:rightpass\n"
+        f"{derive_pmk('pass:word', b'Test2').hex()}*{b'Test2'.hex()}:$HEX[{b'pass:word'.hex()}]\n"
+        f"{derive_pmk('wrongpass', b'Test1').hex()}*{b'Test1'.hex()}:wrongpass\n"
+        "not a potfile line\n")
+    result = _imported([selected_dir])
+    vault = Vault()
+    result.save_psks(vault)
+    assert result.keys == 2
+    assert [key.value for key in vault.ap_state("aa:bb:cc:dd:ee:ff").keys] == ["rightpass"]
+    assert [key.value for key in vault.ap_state("aa:bb:cc:dd:ee:01").keys] == ["pass:word"]
+    assert result.problems == [("old/hashcat.potfile", "1 lines not hashcat 22000 or wpa-sec"),
+                               ("old/hashcat.potfile", "1 hashcat lines match no hashline in the Vault")]
 
 
 META_FILE = "Test1_aa-bb-cc-dd-ee-ff.meta"
