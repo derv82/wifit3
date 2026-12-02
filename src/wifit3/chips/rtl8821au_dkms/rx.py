@@ -20,6 +20,8 @@ import struct
 from typing import Iterator, NamedTuple, Tuple
 
 RXDESC_SIZE = 24            # [SRC] rtw_recv.h RXDESC_SIZE/OFFSET (6 dwords)
+MAX_RECVBUF_SZ = 32768      # rtl8812a_recv.h:25
+NR_RECVFRAME = 256          # rtw_recv.h:51
 FCS_LEN = 4                 # IEEE80211_FCS_LEN
 _RSSI_UNKNOWN = 0
 

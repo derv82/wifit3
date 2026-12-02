@@ -21,7 +21,7 @@ import usb.util
 
 from wifit3.errors import is_device_gone
 
-from .rx import RXDESC_SIZE
+from .rx import MAX_RECVBUF_SZ
 from .constants import (
     HW_QUEUE_ENTRY,
     MAX_VENDOR_REQ_CMD_SIZE,
@@ -44,10 +44,6 @@ CTRL_TIMEOUT_MS = 500  # [SRC] include/usb_ops_linux.h:22
 MAX_USBCTRL_VENDORREQ_TIMES = 10  # [SRC] include/usb_ops_linux.h:29-31, autoconf.h:228-229
 MAX_CONTINUAL_IO_ERR = 4          # [SRC] include/rtw_io.h:265-266
 FW_START_ADDRESS = 0x1000         # [SRC] include/usb_ops_linux.h:19
-# RX bulk-IN read: the buffer must hold a whole USB-aggregated transfer; read
-# generously, with a short timeout so the reader thread stays responsive to stop()
-# and returns None between bursts of traffic on a quiet channel.
-RX_BUF_SIZE = 0x8000        # 32 KB >= the RX-DMA aggregation ceiling
 RX_TIMEOUT_MS = 200
 _BULK_TIMEOUT_MS = 1000
 
@@ -62,6 +58,7 @@ class RTL8821AUDkmsTransport:
         self.Queue2Pipe: list[int] = [0] * HW_QUEUE_ENTRY
         self.continual_io_error = 0
         self.surprise_removed = False
+        self.drv_stopped = False
 
     def usbctrl_vendorreq(self, reqtype: int, addr: int, pdata: bytearray) -> int:
         """[SRC] os_dep/linux/usb_ops_linux.c:26-215: up to 10 tries (one from 0x1000 up), each failure
@@ -141,8 +138,8 @@ class RTL8821AUDkmsTransport:
     def bulk_out(self, data: bytes) -> None:
         """usb_write_port on the MGT queue's pipe (QSLT_MGNT, rtw_xmit.c:4811-4813); a failed write drops the frame.
         [SRC] os_dep/linux/usb_ops_linux.c:567-700, ffaddr2pipehdl :303-306."""
-        if self.surprise_removed:  # RTW_CANNOT_TX, :581-589
-            raise usb.core.USBError("surprise removed", errno=errno.ENODEV)
+        if self.surprise_removed or self.drv_stopped:  # RTW_CANNOT_TX, :581-589
+            raise usb.core.USBError("surprise removed or driver stopped", errno=errno.ENODEV)
         try:
             self.dev.write(self.Queue2Pipe[MGT_QUEUE_INX], data, _BULK_TIMEOUT_MS)
         except usb.core.USBError as e:
@@ -224,30 +221,20 @@ class RTL8821AUDkmsTransport:
             self.HalUsbSetQueuePipeMapping8812AUsb(RtNumInPipes, len(self.RtOutPipe))
         return self.OutEpQueueSel, self.OutEpNumber
 
-    def bulk_in(self, size: int = RX_BUF_SIZE, timeout: int = RX_TIMEOUT_MS):
-        """One blocking bulk-IN read. Returns the raw buffer, or None on a benign
-        timeout (no traffic this interval). Raises usb.core.USBError on a real fault.
-
-        A read timeout is benign and common (every quiet channel yields one). pyusb
-        raises USBTimeoutError for it; catch that type rather than sniffing the message,
-        because the Windows/WinUSB backend reports errno 10060 "Operation timed out"
-        (no "timeout" substring), so a message check silently misses it and the reader
-        counts benign timeouts as fatal.
-        """
-        if self.surprise_removed:  # RTW_CANNOT_RX. usb_ops_linux.c:1012
-            raise usb.core.USBError("surprise removed", errno=errno.ENODEV)
+    def bulk_in(self, size: int = MAX_RECVBUF_SZ, timeout: int = RX_TIMEOUT_MS) -> Optional[bytes]:
+        """One blocking bulk-IN read on RtInPipe[0]; None on a read timeout. usb_ops_linux.c:995-1061."""
+        if self.surprise_removed or self.drv_stopped:  # RTW_CANNOT_RX, :1012
+            raise usb.core.USBError("surprise removed or driver stopped", errno=errno.ENODEV)
         try:
-            data = bytes(self.dev.read(self._bulk_in_ep(), size, timeout))
+            return bytes(self.dev.read(self._bulk_in_ep(), size, timeout))
         except usb.core.USBTimeoutError:
             return None
         except usb.core.USBError as e:
-            if (getattr(e, "errno", None) in (110, 10060)
+            # WinUSB reports a timeout as errno 10060 with no "timeout" in the message
+            if (e.errno in (110, 10060)
                     or "timed out" in str(e).lower() or "timeout" in str(e).lower()):
                 return None
             raise
-        if len(data) >= RXDESC_SIZE:  # usb_read_port_complete. usb_ops_linux.c:939-945
-            self.continual_io_error = 0
-        return data
 
     def close(self) -> None:
         usb.util.dispose_resources(self.dev)

@@ -133,16 +133,6 @@ def test_bulk_in_raises_enodev_without_reading_once_the_device_is_removed(mocker
     dev.read.assert_not_called()
 
 
-def test_a_good_rx_transfer_resets_the_continual_io_error_count(mocker):
-    dev = mocker.Mock()
-    dev.read.return_value = array("B", bytes(24))
-    t = RTL8821AUDkmsTransport(dev)
-    t._in_ep = 0x81
-    t.continual_io_error = 4
-    t.bulk_in()
-    assert t.continual_io_error == 0
-
-
 def test_a_tx_enodev_logs_usb_write_port_status_before_raising(mocker, caplog):
     dev = mocker.Mock()
     dev.write.side_effect = usb.core.USBError("No such device", errno=errno.ENODEV)

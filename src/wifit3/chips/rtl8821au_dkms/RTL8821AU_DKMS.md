@@ -38,7 +38,7 @@ normal chip like the AWUS036ACS.
 
 **Start the RX reader before RX-enable.** The vendor posts the bulk-IN URBs at netdev open, after
 `rtw_hal_init` (`os_intfs.c:4000`) via `rtw_intf_start` (`:4026`), and before monitor opmode writes
-RCR; all 3 cold-boot pcaps show 8 bulk-IN submits ahead of `RCR=0x9000382F`. `RxReaderThread`
+RCR; all 3 cold-boot pcaps show 8 bulk-IN submits ahead of `RCR=0x9000382F`. The reader thread (`usb_read_port`)
 starts before `enter_monitor` to match.
 
 **Claim the WLAN interface before the first EP0 transfer (Windows).** It is the vendor-class (0xFF)

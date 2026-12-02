@@ -29,11 +29,17 @@ def _mgmt_frame(ta: bytes = bytes.fromhex("020000000001")) -> bytes:
 
 
 def _driver() -> Rtl8821auDkmsDriver:
-    d = Rtl8821auDkmsDriver(MagicMock())
+    d = Rtl8821auDkmsDriver(MagicMock(surprise_removed=False, drv_stopped=False))
     d.current_channel = 1                 # connect() leaves the card tuned
     d._parsed = []
     d.register_rx_callback(d._parsed.append)
     return d
+
+
+def _receive(d: Rtl8821auDkmsDriver, buf: bytes) -> None:
+    loop = MagicMock()
+    loop.call_soon_threadsafe.side_effect = lambda f, *args: f(*args)
+    d.usb_read_port_complete(loop, 0, buf)
 
 
 async def test_tap_counts_ack_to_our_mac():
@@ -41,7 +47,7 @@ async def test_tap_counts_ack_to_our_mac():
     ra = bytes.fromhex("020000000001")
     await d.enable_rx_acks()                    # arms the base tally (clears _our_tx_macs)
     d._our_tx_macs.add(ra)
-    d._dispatch(_ack_buf(ra))
+    _receive(d, _ack_buf(ra))
     assert d.acks_seen(ra) == 1
     assert d._parsed == []                      # an ACK is never handed to the frame parser
 
@@ -50,7 +56,7 @@ async def test_tap_ignores_ack_to_foreign_mac():
     d = _driver()
     ra = bytes.fromhex("aabbccddeeff")
     await d.enable_rx_acks()
-    d._dispatch(_ack_buf(ra))                   # armed, but ra is not one of ours
+    _receive(d, _ack_buf(ra))                   # armed, but ra is not one of ours
     assert d.acks_seen(ra) == 0
 
 
@@ -58,7 +64,7 @@ def test_tap_off_by_default():
     d = _driver()
     ra = bytes.fromhex("020000000001")
     d._our_tx_macs.add(ra)
-    d._dispatch(_ack_buf(ra))                   # never enabled -> _ack_detect_on stays False
+    _receive(d, _ack_buf(ra))                   # never enabled -> _ack_detect_on stays False
     assert d.acks_seen(ra) == 0
 
 
@@ -68,7 +74,7 @@ async def test_disable_rx_acks_stops_the_tally():
     await d.enable_rx_acks()
     d._our_tx_macs.add(ra)
     await d.disable_rx_acks()
-    d._dispatch(_ack_buf(ra))
+    _receive(d, _ack_buf(ra))
     assert d.acks_seen(ra) == 0
 
 

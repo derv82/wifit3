@@ -19,7 +19,9 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import errno
 import logging
+import threading
 from importlib import resources
 from typing import Callable, ClassVar, List, Optional
 
@@ -30,14 +32,15 @@ from wifit3.chips.driver import DeviceID, Driver, FakeMacSupport, ProgressCallba
 from wifit3.errors import SetChannelError
 from wifit3.dot11.parser import WlanFrameParser
 
-from ..rx_reader import RxReaderThread
 from . import bb, chan, dig, efuse, firmware, led, mac, monitor, phy_cond, rf, txpower
 from .constants import BIT, Ant_x1, CHANNEL_WIDTH_20, CHANNEL_WIDTH_MAX, HAL_PRIME_CHNL_OFFSET_DONT_CARE, NORMAL_CHIP
-from .rx import iter_frames
-from .transport import RTL8821AUDkmsTransport
+from .rx import MAX_RECVBUF_SZ, NR_RECVFRAME, RXDESC_SIZE, iter_frames
+from .transport import MAX_CONTINUAL_IO_ERR, RTL8821AUDkmsTransport
 from .tx import DESC_RATE1M, DESC_RATE6M, RATEID_IDX_B, RATEID_IDX_G, build_mgmt_txdesc
 
 logger = logging.getLogger(__name__)
+
+ECOMM = 70  # Linux asm-generic/errno.h; Python's errno lacks ECOMM on Windows
 
 _FW_ASSET = "rtl8821au_fw.bin"
 _DEFAULT_CHANNEL = 1          # connect-time tune target (matches the cold-boot capture)
@@ -100,7 +103,8 @@ class Rtl8821auDkmsDriver(Driver):
         self.rf_calibrate_info = dig.dm_rf_calibration_struct()
         self._rx_cb: Optional[Callable[[dict], None]] = None
         self._on_lost: Optional[Callable[[Exception], None]] = None
-        self._reader: Optional[RxReaderThread] = None
+        self._rx_thread: Optional[threading.Thread] = None
+        self.free_recv_queue = threading.Semaphore(NR_RECVFRAME)
         self._dig_task: Optional[asyncio.Task] = None
         self._tx_led_task: Optional[asyncio.Task] = None
         # Serializes control-transfer batches (DIG watchdog vs set_channel) so two
@@ -115,8 +119,7 @@ class Rtl8821auDkmsDriver(Driver):
         self._rx_cb = cb
 
     def register_disconnect_callback(self, cb: Callable[[Exception], None]) -> None:
-        """Sink for a terminal RX-reader failure (unplug). Forwarded to the RxReaderThread's
-        on_fatal; resolved at call time so registration order vs connect() can't strand it."""
+        """Sink for the RX reader stopping on its own (unplug, driver stopped); read when it stops."""
         self._on_lost = cb
 
     async def connect(self, progress_cb: Optional[ProgressCallback] = None) -> bool:
@@ -217,15 +220,10 @@ class Rtl8821auDkmsDriver(Driver):
         await self.set_channel(_DEFAULT_CHANNEL)
         self.dm_ra_table.dynamic_rrsr_en = True   # rtw_phydm_dyn_rrsr_en, hal_intf.c:642; rtw_en_dyn_rrsr=1 (os_intfs.c:1017)
 
-        # M5 §5: start the bulk-IN RX reader BEFORE the monitor RCR opens the RX gate
-        # (the vendor posts URBs before the gate, os_intfs.c:4026).
-        # The reader keeps a blocking bulk read posted on a dedicated thread (off the
-        # event loop, so the TUI can't starve RX); each aggregated buffer is split into
-        # 802.11 frames (FCS-stripped, per-frame RSSI) and fanned to the rx callback.
-        self._reader = RxReaderThread(
-            loop, self._read_once, self._dispatch, name="8821au-dkms-rx",
-            on_fatal=lambda e: self._on_lost and self._on_lost(e))
-        self._reader.start()
+        # rtw_intf_start posts the bulk-IN read before monitor entry sets RCR (os_intfs.c:4026)
+        self._rx_thread = threading.Thread(target=self.usb_read_port, args=(loop,), name="8821au-dkms-rx",
+                                           daemon=True)
+        self._rx_thread.start()
 
         # M5 §3: monitor opmode entry (Set_MSR NOLINK + RCR accept-all + RXFLTMAP).
         await loop.run_in_executor(None, monitor.enter_monitor, self.transport)
@@ -264,26 +262,75 @@ class Rtl8821auDkmsDriver(Driver):
             logger.exception("RTL8821AU DIG watchdog stopped on error")
 
     # --- RX path -----------------------------------------------------------
-    def _read_once(self) -> Optional[bytes]:
-        """Reader-thread side: one blocking bulk-IN read (None on no traffic)."""
-        return self.transport.bulk_in()
-
-    def _dispatch(self, buf: bytes) -> None:
-        """Loop side: split the aggregated bulk-IN buffer into (frame, rssi) pairs and
-        fan each parsed dict to the rx callback. FCS already stripped."""
-        cb = self._rx_cb
-        if cb is None and not self._ack_detect_on:
-            return
-        for frame, rssi in iter_frames(buf, self.is_mp_chip):
-            # A 10-byte 0xD4 frame is an ACK (the parser drops control frames); the base tallies it
-            # iff the ACK tap is armed and RA=frame[4:10] is a MAC we inject as.
-            if len(frame) == 10 and frame[0] == 0xD4:
-                self.record_ack(frame)
+    def usb_read_port(self, loop: asyncio.AbstractEventLoop) -> None:
+        """Reader thread: one bulk-IN read posted, resubmitted where usb_read_port_complete does.
+        usb_ops_linux.c (os):995-1061."""
+        t = self.transport
+        exc: Exception = usb.core.USBError("surprise removed or driver stopped", errno=errno.ENODEV)
+        resubmit = True
+        while resubmit and not (t.surprise_removed or t.drv_stopped):  # RTW_CANNOT_RX
+            try:
+                buf = t.bulk_in()
+            except usb.core.USBError as e:
+                exc = e
+                resubmit = self.usb_read_port_complete(loop, -(e.errno or errno.EIO), b"")
                 continue
-            if cb is not None:
-                parsed = WlanFrameParser.parse_80211_frame(frame, rssi)
-                if parsed is not None:
-                    cb(parsed)
+            if buf is not None:
+                resubmit = self.usb_read_port_complete(loop, 0, buf)
+        logger.debug("RTL8821AU RX reader stopped")
+        if self._rx_thread is not None and self._on_lost is not None:  # close() clears _rx_thread first
+            loop.call_soon_threadsafe(self._on_lost, exc)
+
+    def usb_read_port_complete(self, loop: asyncio.AbstractEventLoop, status: int, buf: bytes) -> bool:
+        """usb_ops_linux.c (os):922-993; True where the C resubmits the read."""
+        t = self.transport
+        if t.surprise_removed or t.drv_stopped:  # RTW_CANNOT_RX
+            logger.info("usb_read_port_complete() RX Warning! bDriverStopped(%s) OR bSurpriseRemoved(%s)",
+                        t.drv_stopped, t.surprise_removed)
+            return False
+        if status == 0:
+            if len(buf) > MAX_RECVBUF_SZ or len(buf) < RXDESC_SIZE:
+                logger.info("usb_read_port_complete(): urb->actual_length:%u, MAX_RECVBUF_SZ:%u, RXDESC_SIZE:%u",
+                            len(buf), MAX_RECVBUF_SZ, RXDESC_SIZE)
+                return True
+            t.continual_io_error = 0
+            # recvbuf2recvframe runs here, not in rtl8812au_recv_tasklet: free_recv_queue bounds the loop's backlog
+            recvframes = []
+            for frame, rssi in iter_frames(buf, self.is_mp_chip):
+                if not self.free_recv_queue.acquire(blocking=False):  # rtw_alloc_recvframe, usb_ops_linux.c (hal):134-137
+                    logger.info("recvbuf2recvframe(): rtw_alloc_recvframe() failed! RX Drop!")
+                    break
+                recvframes.append((frame, rssi))
+            if recvframes:
+                loop.call_soon_threadsafe(self._dispatch, recvframes)
+            return True
+        logger.info("###=> usb_read_port_complete => urb.status(%d)", status)
+        t.continual_io_error += 1
+        if t.continual_io_error > MAX_CONTINUAL_IO_ERR:  # rtw_inc_and_chk_continual_io_error, rtw_io.c:463-476
+            logger.info("[ERROR] continual_io_error:%d > %d", t.continual_io_error, MAX_CONTINUAL_IO_ERR)
+            t.surprise_removed = True
+        if -status in (errno.EINVAL, errno.EPIPE, errno.ENODEV, errno.ESHUTDOWN, errno.ENOENT):
+            t.drv_stopped = True
+            return False
+        # libusb-1.0 reports EPROTO/EILSEQ/ETIME/ECOMM as LIBUSB_ERROR_IO (EIO)
+        return -status in (errno.EPROTO, errno.EILSEQ, errno.ETIME, ECOMM, errno.EOVERFLOW, errno.EIO)
+
+    def _dispatch(self, recvframes: list[tuple[bytes, int]]) -> None:
+        """Loop side: indicates each recvframe (an ACK goes to the base's tally), then frees them."""
+        cb = self._rx_cb
+        try:
+            if cb is None and not self._ack_detect_on:
+                return
+            for frame, rssi in recvframes:
+                if len(frame) == 10 and frame[0] == 0xD4:
+                    self.record_ack(frame)
+                    continue
+                if cb is not None:
+                    parsed = WlanFrameParser.parse_80211_frame(frame, rssi)
+                    if parsed is not None:
+                        cb(parsed)
+        finally:
+            self.free_recv_queue.release(len(recvframes))  # rtw_free_recvframe
 
     async def _enable_rx_acks(self) -> None:
         """No-op: the monitor entry accept-alls RXFLTMAP1 (monitor._hw_var_set_monitor), so the
@@ -421,10 +468,11 @@ class Rtl8821auDkmsDriver(Driver):
             with contextlib.suppress(asyncio.CancelledError):
                 await self._tx_led_task
             self._tx_led_task = None
-        if self._reader is not None:
-            await self._reader.stop()
-            self._reader = None
         loop = asyncio.get_running_loop()
+        if self._rx_thread is not None:
+            rx_thread, self._rx_thread = self._rx_thread, None
+            self.transport.drv_stopped = True  # rtw_dev_unload, os_intfs.c:4814
+            await loop.run_in_executor(None, rx_thread.join)  # rtw_intf_stop -> usb_read_port_cancel
         async with self._io_lock:
             if self.bup and not self.transport.surprise_removed:
                 try:

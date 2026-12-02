@@ -403,8 +403,9 @@ async def drive(cursor: ReplayCursor, steps: list[tuple[int, Step]], counts: Cou
             else:
                 return
     finally:
-        if driver is not None and driver._reader is not None:
-            await driver._reader.stop()
+        if driver is not None and driver._rx_thread is not None:
+            driver.transport.drv_stopped = True
+            driver._rx_thread.join()
 
 
 def validate_rx(bufs: list[bytes]) -> str:

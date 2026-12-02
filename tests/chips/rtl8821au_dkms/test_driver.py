@@ -1,10 +1,15 @@
+import errno
 import logging
+import struct
 from unittest.mock import MagicMock, call
 
 import pytest
+import usb.core
 
 from wifit3.chips.rtl8821au_dkms import driver as driver_module
-from wifit3.chips.rtl8821au_dkms.driver import Rtl8821auDkmsDriver
+from wifit3.chips.rtl8821au_dkms.driver import ECOMM, Rtl8821auDkmsDriver
+from wifit3.chips.rtl8821au_dkms.rx import MAX_RECVBUF_SZ, NR_RECVFRAME
+from wifit3.chips.rtl8821au_dkms.transport import RTL8821AUDkmsTransport
 from wifit3.errors import SetChannelError
 
 
@@ -29,7 +34,7 @@ async def test_scan_hop_applies_tx_power(monkeypatch):
 
 
 async def test_bringup_continues_after_fwdl_failure(monkeypatch, caplog):
-    for name in ("efuse", "mac", "bb", "rf", "chan", "txpower", "dig", "monitor", "RxReaderThread"):
+    for name in ("efuse", "mac", "bb", "rf", "chan", "txpower", "dig", "monitor", "threading"):
         monkeypatch.setattr(driver_module, name, MagicMock())
     monkeypatch.setattr(driver_module, "_load_firmware", lambda: b"")
     firmware = MagicMock()
@@ -47,7 +52,7 @@ async def test_bringup_continues_after_fwdl_failure(monkeypatch, caplog):
 
 
 async def test_bringup_writes_efuse_mac_after_hal_init(monkeypatch):
-    for name in ("efuse", "mac", "bb", "rf", "chan", "txpower", "dig", "monitor", "firmware", "RxReaderThread"):
+    for name in ("efuse", "mac", "bb", "rf", "chan", "txpower", "dig", "monitor", "firmware", "threading"):
         monkeypatch.setattr(driver_module, name, MagicMock())
     monkeypatch.setattr(driver_module, "_load_firmware", lambda: b"")
     driver_module.efuse.read_chip_params.return_value.mac_address = "00:11:22:33:44:55"
@@ -64,7 +69,7 @@ async def test_bringup_writes_efuse_mac_after_hal_init(monkeypatch):
 
 async def test_bringup_runs_init_hw_mlme_ext_after_the_mac_write(monkeypatch):
     order = MagicMock()
-    for name in ("efuse", "mac", "bb", "rf", "chan", "txpower", "dig", "firmware", "RxReaderThread"):
+    for name in ("efuse", "mac", "bb", "rf", "chan", "txpower", "dig", "firmware", "threading"):
         monkeypatch.setattr(driver_module, name, getattr(order, name))
     monkeypatch.setattr(driver_module.monitor, "_write_mac_addr", order._write_mac_addr)
     monkeypatch.setattr(driver_module.monitor, "enter_monitor", order.enter_monitor)
@@ -76,7 +81,7 @@ async def test_bringup_runs_init_hw_mlme_ext_after_the_mac_write(monkeypatch):
     await drv._bringup()
     names = [c[0] for c in order.mock_calls]
     after_mac_write = [c for c in order.mock_calls[names.index("_write_mac_addr") + 1:]
-                       if not c[0].startswith("RxReaderThread")]
+                       if not c[0].startswith("threading")]
     assert after_mac_write == [
         call.transport.read16(0x06A2),
         call.transport.write16(0x06A2, 0x0500),
@@ -126,3 +131,95 @@ async def test_close_releases_usb_when_hal_deinit_fails():
     transport.read16.side_effect = OSError("No such device")
     await _closing_driver(transport).close()
     assert transport.method_calls[-1] == call.close()
+
+
+def _rx_buf(nframes: int) -> bytes:
+    """nframes NORMAL_RX packets: 24-B desc (pkt_len=28), 24-B MPDU + 4-B FCS, padded to 8."""
+    packet = struct.pack("<I", 28) + bytes(20) + b"" + bytes(27) + bytes(4)
+    return packet * nframes
+
+
+def _rx_driver(mocker) -> Rtl8821auDkmsDriver:
+    transport = RTL8821AUDkmsTransport(mocker.Mock())
+    transport._in_ep = 0x84
+    return Rtl8821auDkmsDriver(transport)
+
+
+@pytest.mark.parametrize("length", [0, 23, MAX_RECVBUF_SZ + 1])
+def test_short_transfer_dropped(mocker, length):
+    drv = _rx_driver(mocker)
+    drv.transport.continual_io_error = 3
+    loop = MagicMock()
+    assert drv.usb_read_port_complete(loop, 0, bytes(length)) is True
+    loop.call_soon_threadsafe.assert_not_called()
+    assert drv.transport.continual_io_error == 3
+
+
+def test_a_good_rx_transfer_resets_the_continual_io_error_count(mocker):
+    drv = _rx_driver(mocker)
+    drv.transport.continual_io_error = 4
+    assert drv.usb_read_port_complete(MagicMock(), 0, bytes(24)) is True
+    assert drv.transport.continual_io_error == 0
+
+
+@pytest.mark.parametrize("err, resubmit, drv_stopped", [
+    (errno.EPROTO, True, False), (errno.EILSEQ, True, False), (errno.ETIME, True, False),
+    (ECOMM, True, False), (errno.EOVERFLOW, True, False), (errno.EIO, True, False),
+    (errno.EINVAL, False, True), (errno.EPIPE, False, True), (errno.ENODEV, False, True),
+    (errno.ESHUTDOWN, False, True), (errno.ENOENT, False, True),
+    (errno.EINTR, False, False),
+])
+def test_rx_error_classes(mocker, err, resubmit, drv_stopped):
+    drv = _rx_driver(mocker)
+    assert drv.usb_read_port_complete(MagicMock(), -err, b"") is resubmit
+    assert drv.transport.drv_stopped is drv_stopped
+    assert drv.transport.continual_io_error == 1
+    assert drv.transport.surprise_removed is False
+
+
+def test_rx_fifth_error_in_a_row_marks_the_device_removed(mocker):
+    drv = _rx_driver(mocker)
+    for _ in range(4):
+        assert drv.usb_read_port_complete(MagicMock(), -errno.EPROTO, b"") is True
+    assert drv.transport.surprise_removed is False
+    drv.usb_read_port_complete(MagicMock(), -errno.EPROTO, b"")
+    assert drv.transport.surprise_removed is True
+    assert drv.usb_read_port_complete(MagicMock(), 0, _rx_buf(1)) is False
+
+
+def test_rx_backpressure_counts_frames(mocker):
+    drv = _rx_driver(mocker)
+    loop = MagicMock()
+    for _ in range(3):
+        drv.usb_read_port_complete(loop, 0, _rx_buf(100))
+    queued = [c.args[1] for c in loop.call_soon_threadsafe.call_args_list]
+    assert [len(q) for q in queued] == [100, 100, NR_RECVFRAME - 200]
+    drv.usb_read_port_complete(loop, 0, _rx_buf(1))
+    assert loop.call_soon_threadsafe.call_count == 3
+    drv._dispatch(queued[0])
+    drv.usb_read_port_complete(loop, 0, _rx_buf(100))
+    assert len(loop.call_soon_threadsafe.call_args_list[-1].args[1]) == 100
+
+
+def test_reader_resubmits_then_reports_the_device_lost(mocker):
+    drv = _rx_driver(mocker)
+    drv._rx_thread = MagicMock()
+    lost = MagicMock()
+    drv.register_disconnect_callback(lost)
+    io_error = usb.core.USBError("io", errno=errno.EIO)
+    drv.transport.dev.read.side_effect = [io_error] * 4 + [_rx_buf(1)] + [io_error] * 5
+    loop = MagicMock()
+    drv.usb_read_port(loop)
+    assert drv.transport.dev.read.call_count == 10
+    assert drv.transport.surprise_removed is True
+    assert loop.call_soon_threadsafe.call_args_list[-1] == call(lost, io_error)
+
+
+async def test_close_stops_and_joins_the_reader(mocker):
+    drv = _rx_driver(mocker)
+    rx_thread = MagicMock()
+    drv._rx_thread = rx_thread
+    await drv.close()
+    assert drv.transport.drv_stopped is True
+    rx_thread.join.assert_called_once_with()
+    assert drv._rx_thread is None
