@@ -75,8 +75,6 @@ def test_pwdb_unshifted_on_test_chip():
     assert rssi == 0x50 - 110
     (_, rssi), = rx.iter_frames(pkt, True)
     assert rssi == 0x28 - 110
-    assert rx.decode_rssi(drvinfo, 4, False) == 0x50 - 110
-    assert rx.decode_rssi(drvinfo, 4, True) == 0x28 - 110
 
 
 def test_c2h_dispatched(mocker, caplog):

@@ -11,7 +11,7 @@ rounded up to an 8-byte boundary. The MPDU's trailing 4-byte FCS is HW-appended
 wifit3 driver delivers FCS-stripped frames so the parser can trust frame_end==MPDU_end.
 
 The RX-status-desc layout is identical to the 8814au sibling; the PHY-status RSSI
-formulas are 8821a-specific (see decode_rssi). The 8821a monitor RCR clears
+formulas are 8821a-specific (see iter_frames). The 8821a monitor RCR clears
 RCR_ACRC32|RCR_AICV, so the HW drops CRC/ICV-error frames before the FIFO.
 """
 from __future__ import annotations
@@ -87,20 +87,6 @@ def _cck_rssi_8821a(lna_idx: int, vga_idx: int) -> int:
     """[SRC] phydm_cck_rssi_8821a (phydm_rtl8821a.c:26) — CCK signal power (dBm)."""
     base = {5: -38, 4: -30, 2: -17, 1: -1, 0: 15}.get(lna_idx)
     return 0 if base is None else base - 2 * vga_idx
-
-
-def decode_rssi(phy_status: bytes, data_rate: int, is_mp_chip: bool) -> int:
-    """Per-frame RSSI in dBm: CCK phydm_cck_rssi_8821a, OFDM pwdb_all (phydm_phystatus.c:1171-1177)."""
-    if len(phy_status) < 6:
-        return _RSSI_UNKNOWN
-    if data_rate <= 3:                              # CCK (1/2/5.5/11 Mbps)
-        cck_agc_rpt = phy_status[5]
-        return _cck_rssi_8821a((cck_agc_rpt & 0xE0) >> 5, cck_agc_rpt & 0x1F)
-    if is_mp_chip:
-        val = phy_status[4] >> 1
-    else:
-        val = phy_status[4]
-    return (val & 0x7F) - 110
 
 
 def phydm_c2H_content_parsing(c2h_cmd_id: int, c2h_cmd_len: int, tmp_buf: bytes) -> bool:
