@@ -159,15 +159,14 @@ class ScannerView(Screen):
     """
 
     BINDINGS = [
-        Binding("v", "open_vault", "Vault", show=True),
-        Binding("n", "set_nickname", "Nickname", show=True),
-        Binding("e", "focus_encryption", "Encryption", show=True),
         Binding("c", "change_channel", "Channels", show=True),
-        Binding("p", "focus_power", "Power", show=True),
+        Binding("e", "focus_encryption", "Encryption", show=True),
         Binding("f", "focus_filter", "Filter", show=True),
         Binding("/", "focus_filter", "Filter", show=False),
+        Binding("p", "focus_power", "Power", show=True),
         Binding("s", "cycle_sort", "Sort Col", show=True),
         Binding("o", "toggle_sort_dir", "Sort Order", show=True),
+        Binding("n", "set_nickname", "Nickname", show=True),
         Binding("l", "toggle_log", "Toggle Log", show=False),
         Binding("w", "wps_pbc_mode", "WPS PBC", show=False),
         Binding("home", "scroll_home", "Top", show=False, priority=True),
@@ -574,9 +573,6 @@ class ScannerView(Screen):
         if ap is None:
             return
         self.app.push_screen(NicknameModal(ap.ssid, ap.bssid))
-
-    def action_open_vault(self) -> None:
-        self.app.action_toggle_vault()
 
     def action_focus_filter(self) -> None:
         self.query_one(FilterBar).focus_text()
