@@ -3,6 +3,7 @@ import logging
 import pytest
 
 from wifit3.chips.rtl8821au_dkms import chan, dig
+from wifit3.chips.rtl8821au_dkms import rf as rf_mod
 
 
 class _FakeRegs:
@@ -117,7 +118,7 @@ def test_tick_order_shell(caplog):
                                           dig.phydm_adaptivity_struct(),
                                           dig.ra_table(rrsr_val_init=0x15F, dynamic_rrsr_en=True),
                                           dig._hal_rf_(rf_supportability=dig.HAL_RF_TX_PWR_TRACK),
-                                          dig.dm_rf_calibration_struct())
+                                          dig.dm_rf_calibration_struct(), 1)
 
     fa_reset = [(op, reg) for reg in (0x09A4, 0x09A4, 0x0A2C, 0x0A2C, 0x0B58, 0x0B58) for op in ("R", "W")]
     assert regs.ops == [
@@ -184,21 +185,66 @@ def test_thermal_trigger_alternate_ticks():
     dig.halrf_supportability_init(rf)
     cali_info = dig.dm_rf_calibration_struct()
 
-    dig.halrf_watchdog(regs, rf, cali_info)          # RF 0x42[17:16] = 3
+    dig.halrf_watchdog(regs, rf, cali_info, 1)       # RF 0x42[17:16] = 3
     assert regs.writes[-1] == (0x0C90, 0x0423ABCD)
     assert cali_info.tm_trigger == 1
     regs.ops.clear()
 
-    dig.halrf_watchdog(regs, rf, cali_info)          # callback tick
-    assert (regs.ops, cali_info.tm_trigger) == ([], 0)
+    dig.halrf_watchdog(regs, rf, cali_info, 1)       # callback tick: RF 0x42 read, then txpowertrack_control 0
+    assert (regs.ops, cali_info.tm_trigger) == ([("R", 0x0C00), ("R", 0x08B0), ("W", 0x08B0), ("R", 0x0D08)], 0)
+    assert cali_info.txpowertracking_callback_cnt == 1
 
-    dig.halrf_watchdog(regs, rf, cali_info)
+    dig.halrf_watchdog(regs, rf, cali_info, 1)
     assert regs.ops[-1] == ("W", 0x0C90)
 
     no_tracking = _TickRegs({})
     dig.halrf_watchdog(no_tracking, dig._hal_rf_(rf_supportability=dig.HAL_RF_IQK | dig.HAL_RF_LCK),
-                       dig.dm_rf_calibration_struct())
+                       dig.dm_rf_calibration_struct(), 1)
     assert no_tracking.ops == []
+
+
+def _tracking_tick(thermal: int, rf: dig._hal_rf_, cali_info: dig.dm_rf_calibration_struct, channel: int) -> None:
+    regs = _TickRegs({0x0D08: thermal << 10})
+    dig.odm_txpowertracking_callback_thermal_meter(regs, rf, cali_info, channel)
+
+
+def test_tracking_delta_from_thermal():
+    rf = dig._hal_rf_(eeprom_thermal=0x23)
+    cali_info = dig.dm_rf_calibration_struct(txpowertrack_control=1, thermal_value=0x23, thermal_value_lck=0x23)
+    rf_mod.odm_config_rf_with_tx_pwr_track_header_file(cali_info)
+
+    _tracking_tick(0x28, rf, cali_info, 1)           # +5 over EFUSE: 2ga_p[5]
+    assert (cali_info.thermal_value, cali_info.thermal_value_delta) == (0x28, 5)
+    assert (cali_info.delta_power_index[0], cali_info.power_index_offset[0]) == (2, 2)
+
+    _tracking_tick(0x2C, rf, cali_info, 1)           # average (0x28 + 0x2C) / 2 = 0x2A: 2ga_p[7]
+    assert (cali_info.thermal_value, cali_info.delta_power_index[0], cali_info.power_index_offset[0]) == (0x2A, 3, 1)
+
+    _tracking_tick(0x2A, rf, cali_info, 1)           # average unchanged: offset 0
+    assert (cali_info.delta_power_index[0], cali_info.power_index_offset[0]) == (3, 0)
+    assert cali_info.thermal_value_lck == 0x23       # delta_lck 7 < IQK_THRESHOLD
+
+    _tracking_tick(0x1C, rf, cali_info, 1)           # 4 samples: (0x28+0x2C+0x2A+0x1C)/4 = 0x26, index wraps
+    assert (cali_info.thermal_value, cali_info.thermal_value_avg_index) == (0x26, 0)
+
+    _tracking_tick(0x01, rf, cali_info, 100)         # (0x01+0x2C+0x2A+0x1C)/4 = 0x1C: -7 below EFUSE, 5ga_n[1][7]
+    assert (cali_info.thermal_value, cali_info.delta_power_index[0], cali_info.absolute_ofdm_swing_idx[0])         == (0x1C, -5, -5)
+
+    cold = dig.dm_rf_calibration_struct(txpowertrack_control=1, thermal_value=0x23, thermal_value_lck=0x23)
+    _tracking_tick(0x3F, rf, cold, 149)              # delta 28 >= IQK_THRESHOLD: thermal_value_lck follows
+    assert cold.thermal_value_lck == 0x3F
+
+    no_pg = dig.dm_rf_calibration_struct(txpowertrack_control=1)
+    _tracking_tick(0x28, dig._hal_rf_(eeprom_thermal=0xFF), no_pg, 1)
+    assert (no_pg.thermal_value, no_pg.thermal_value_avg[0]) == (0, 0)
+
+
+def test_delta_swing_table_by_rate_and_band():
+    cali_info = dig.dm_rf_calibration_struct()
+    assert dig.get_delta_swing_table_8821a(dig._hal_rf_(p_rate_index=dig.MGN_1M), cali_info, 14)[0]         is cali_info.delta_swing_table_idx_2g_cck_a_p
+    assert dig.get_delta_swing_table_8821a(dig._hal_rf_(), cali_info, 1)[1] is cali_info.delta_swing_table_idx_2ga_n
+    for channel, band in ((36, 0), (64, 0), (100, 1), (144, 1), (149, 2), (165, 2)):
+        assert dig.get_delta_swing_table_8821a(dig._hal_rf_(), cali_info, channel)[3]             is cali_info.delta_swing_table_idx_5gb_n[band]
 
 
 @pytest.mark.parametrize(("cur_ig_value", "fa_cnt", "new_igi"), [

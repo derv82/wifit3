@@ -148,6 +148,7 @@ class Rtl8821auDkmsDriver(Driver):
         self._interface_sel = params.interface_sel
         self._jaguar_params = efuse.build_jaguar_params(params)
         self.is_mp_chip = params.version_id.ChipType == NORMAL_CHIP
+        self.rf_table.eeprom_thermal = params.thermal_meter   # HALRF_CMNINFO_EEPROM_THERMAL_VALUE, hal_dm.c:446
         logger.info("RTL8821AU efuse: valid_id=%d autoload_fail=%d ver=0x%02x crystal=0x%02x "
                     "thermal=0x%02x mac=%s cck_base[0]=0x%02x bb_swing 2g=0x%03x/0x%03x 5g=0x%03x/0x%03x",
                     params.eeprom_id_valid, params.autoload_fail, params.eeprom_version,
@@ -247,7 +248,7 @@ class Rtl8821auDkmsDriver(Driver):
                     tick = await loop.run_in_executor(None, dig.rtw_dynamic_chk_wk_hdl, self.transport,
                                                       self.false_alm_cnt, self.dm_dig_table,
                                                       self.dm_cckpd_table, self.adaptivity, self.dm_ra_table,
-                                                      self.rf_table, self.rf_calibrate_info)
+                                                      self.rf_table, self.rf_calibrate_info, self.current_channel)
                 logger.debug("RTL8821AU DIG: IGI=0x%02x fa=%d (ofdm=%d cck=%d)",
                              tick.igi, tick.fa_cnt, tick.ofdm_fa, tick.cck_fa)
         except asyncio.CancelledError:
