@@ -41,7 +41,7 @@ PWR_CUT_ALL_MSK = 0xFF
 PWRSEQ_DELAY_US = 0
 PWRSEQ_DELAY_MS = 1
 
-# Max polling iterations (USB) [SRC] HalPwrSeqCmd.c
+# maxPollingCnt [SRC] HalPwrSeqCmd.c:58
 POLL_MAX = 5000
 
 # Bit shorthands matching the header's BIT0.. literals.
@@ -126,8 +126,8 @@ CARD_DISABLE_FLOW = RTL8821A_TRANS_ACT_TO_CARDEMU + RTL8821A_TRANS_CARDEMU_TO_CA
 
 
 def hal_pwr_seq_cmd_parsing(t, cut, fab, intf, flow, delay=time.sleep):
-    """Run a power-seq flow against transport *t*. Mirrors HalPwrSeqCmdParsing:
-    filter by cut/fab/intf, then WRITE (read-modify-write), POLLING, or DELAY."""
+    """HalPwrSeqCmdParsing: pollingCount spans the whole flow; the poll's udelay(10) is not ported."""
+    polling_count = 0
     for offset, cut_msk, fab_msk, intf_msk, _base, cmd, msk, value in flow:
         if not (cut_msk & cut and fab_msk & fab and intf_msk & intf):
             continue
@@ -135,13 +135,12 @@ def hal_pwr_seq_cmd_parsing(t, cut, fab, intf, flow, delay=time.sleep):
             cur = t.read8(offset)
             t.write8(offset, (cur & ~msk) | (value & msk))
         elif cmd == PWR_CMD_POLLING:
-            for _ in range(POLL_MAX):
-                if (t.read8(offset) & msk) == (value & msk):
+            while True:
+                polling_bit = (t.read8(offset) & msk) == (value & msk)
+                if polling_count > POLL_MAX:
+                    raise IOError(f"pwr-seq polling timeout @0x{offset:04x}")
+                polling_count += 1
+                if polling_bit:
                     break
-                delay(10e-6)
-            else:
-                raise IOError(f"pwr-seq polling timeout @0x{offset:04x}")
         elif cmd == PWR_CMD_DELAY:
             delay(offset * (1e-3 if value == PWRSEQ_DELAY_MS else 1e-6))
-        elif cmd == PWR_CMD_READ:
-            t.read8(offset)
