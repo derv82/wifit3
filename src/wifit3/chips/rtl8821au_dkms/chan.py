@@ -54,9 +54,11 @@ def _set_rfe_2g(t, ext_lna_2g: bool) -> None:
         set_bb(t, 0x0CB0, 0x00000700, 0x7)   # 0xCB0[10:8]=b'111
 
 
-def _switch_band_2g(t, bb_swing: tuple[int, int], ext_lna_2g: bool, is_mp_chip: bool) -> None:
+def _switch_band_2g(t, bb_swing: tuple[int, int], ext_lna_2g: bool, is_mp_chip: bool,
+                    drv_ant_band_switch: bool) -> None:
     """[SRC] PHY_SwitchWirelessBand8812(BAND_ON_2_4G), 8821a path."""
-    _ext_band_switch(t, band_5g=False)
+    if drv_ant_band_switch:                  # rtl8812a_phycfg.c:1236-1241 (AntDivCfg is always 0)
+        _ext_band_switch(t, band_5g=False)
     set_bb(t, 0x808, 0x30000000, 0x3)        # rOFDMCCKEN: OFDM + CCK on
     _set_rfe_2g(t, ext_lna_2g)               # phy_SetRFEReg8821 (ExternalLNA_2G-gated)
     if is_mp_chip:                           # AGC table select, IS_VENDOR_8821A_MP_CHIP
@@ -71,10 +73,11 @@ def _switch_band_2g(t, bb_swing: tuple[int, int], ext_lna_2g: bool, is_mp_chip: 
     set_bb(t, 0x0E1C, 0xFFE00000, bb_swing[RF_PATH_B])
 
 
-def _switch_band_5g(t, bb_swing: tuple[int, int], is_mp_chip: bool) -> None:
+def _switch_band_5g(t, bb_swing: tuple[int, int], is_mp_chip: bool, drv_ant_band_switch: bool) -> None:
     """[SRC] PHY_SwitchWirelessBand8812(BAND_ON_5G), 8821a path. The phy_SwBand band
     marker (REG_CCK_CHECK BIT7) is read by the caller; this sets it for 5 GHz."""
-    _ext_band_switch(t, band_5g=True)
+    if drv_ant_band_switch:                  # rtl8812a_phycfg.c:1293-1298 (AntDivCfg is always 0)
+        _ext_band_switch(t, band_5g=True)
     # phy_SetRFEReg8821 (5 GHz): turn ON RF PA + LNA
     set_bb(t, 0x0CB0, 0x0000F000, 0x5)
     set_bb(t, 0x0CB0, 0x000000F0, 0x4)
@@ -135,14 +138,15 @@ def _rf_mod_ag(t, ch: int) -> None:
     set_rf_reg(t, RF_PATH_A, RF_CHNLBW, _RF_MOD_AG, v)
 
 
-def _sw_chnl(t, ch: int, bb_swing_2g: tuple[int, int], bb_swing_5g: tuple[int, int], ext_lna_2g: bool, is_mp_chip: bool) -> None:
+def _sw_chnl(t, ch: int, bb_swing_2g: tuple[int, int], bb_swing_5g: tuple[int, int], ext_lna_2g: bool, is_mp_chip: bool,
+             drv_ant_band_switch: bool) -> None:
     """[SRC] phy_SwChnl8812: phy_SwBand (conditional band switch) + fc_area + channel."""
     cur_5g = bool(t.read8(REG_CCK_CHECK) & 0x80)   # phy_SwBand8812 band marker
     want_5g = ch > 14
     if want_5g and not cur_5g:
-        _switch_band_5g(t, bb_swing_5g, is_mp_chip)
+        _switch_band_5g(t, bb_swing_5g, is_mp_chip, drv_ant_band_switch)
     elif cur_5g and not want_5g:
-        _switch_band_2g(t, bb_swing_2g, ext_lna_2g, is_mp_chip)
+        _switch_band_2g(t, bb_swing_2g, ext_lna_2g, is_mp_chip, drv_ant_band_switch)
     _fc_area(t, ch)
     _rf_mod_ag(t, ch)
     set_rf_reg(t, RF_PATH_A, RF_CHNLBW, 0xFF, ch)   # channel byte0
@@ -169,17 +173,19 @@ def _post_set_bw_20(t) -> None:
     set_rf_reg(t, RF_PATH_B, RF_CHNLBW, (1 << 11) | (1 << 10), 3)
 
 
-def set_chnl_bw(t, ch: int, bb_swing_2g: tuple[int, int], ext_lna_2g: bool, is_mp_chip: bool) -> None:
+def set_chnl_bw(t, ch: int, bb_swing_2g: tuple[int, int], ext_lna_2g: bool, is_mp_chip: bool,
+                drv_ant_band_switch: bool) -> None:
     """Connect-time tune (M4): unconditional 2.4 GHz band switch + channel + 20 MHz BW."""
-    _switch_band_2g(t, bb_swing_2g, ext_lna_2g, is_mp_chip)
-    _sw_chnl(t, ch, bb_swing_2g, BB_SWING_DEFAULT, ext_lna_2g, is_mp_chip)
+    _switch_band_2g(t, bb_swing_2g, ext_lna_2g, is_mp_chip, drv_ant_band_switch)
+    _sw_chnl(t, ch, bb_swing_2g, BB_SWING_DEFAULT, ext_lna_2g, is_mp_chip, drv_ant_band_switch)
     _post_set_bw_20(t)
 
 
 def set_channel_bw(t, ch: int, bSwChnl: bool, bSetChnlBW: bool, bb_swing_2g: tuple[int, int],
-                   bb_swing_5g: tuple[int, int], ext_lna_2g: bool, is_mp_chip: bool) -> None:
+                   bb_swing_5g: tuple[int, int], ext_lna_2g: bool, is_mp_chip: bool,
+                   drv_ant_band_switch: bool) -> None:
     """phy_SwChnlAndSetBwMode8812's tune, rtl8812a_phycfg.c:1791-1799."""
     if bSwChnl:
-        _sw_chnl(t, ch, bb_swing_2g, bb_swing_5g, ext_lna_2g, is_mp_chip)
+        _sw_chnl(t, ch, bb_swing_2g, bb_swing_5g, ext_lna_2g, is_mp_chip, drv_ant_band_switch)
     if bSetChnlBW:
         _post_set_bw_20(t)

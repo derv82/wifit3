@@ -208,6 +208,7 @@ EEPROM_DEFAULT_BOARD_OPTION = 0x00
 
 BIT_BT_FUNC_EN = BIT(18)
 Ant_x2 = 0                      # hal_pg.h:964
+Ant_x1 = 1                      # hal_pg.h:965
 
 # hal_com_reg.h:1181, 1216-1224
 FEN_ELDR = BIT(12)              # REG_SYS_FUNC_EN

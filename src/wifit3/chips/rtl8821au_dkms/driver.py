@@ -32,7 +32,7 @@ from wifit3.dot11.parser import WlanFrameParser
 
 from ..rx_reader import RxReaderThread
 from . import bb, chan, dig, efuse, firmware, led, mac, monitor, phy_cond, rf, txpower
-from .constants import BIT, CHANNEL_WIDTH_20, CHANNEL_WIDTH_MAX, HAL_PRIME_CHNL_OFFSET_DONT_CARE, NORMAL_CHIP
+from .constants import BIT, Ant_x1, CHANNEL_WIDTH_20, CHANNEL_WIDTH_MAX, HAL_PRIME_CHNL_OFFSET_DONT_CARE, NORMAL_CHIP
 from .rx import iter_frames
 from .transport import RTL8821AUDkmsTransport
 from .tx import DESC_RATE1M, DESC_RATE6M, RATEID_IDX_B, RATEID_IDX_G, build_mgmt_txdesc
@@ -70,6 +70,7 @@ class Rtl8821auDkmsDriver(Driver):
         # so a value-less construction reproduces the recorded card byte-for-byte).
         self._ext_lna_2g: bool = False           # efuse LNAType_2G[3] — RFE pinmux branch
         self._bt_coexist: bool = False           # EEPROMBluetoothCoexist, hal_btcoex_IsBtExist
+        self.drv_ant_band_switch: bool = True    # rtw_drv_ant_band_switch, os_intfs.c:426
         self._interface_sel: int = 0             # InterfaceSel, Hal_ReadBoardType8812A
         self._jaguar_params = phy_cond.JaguarParams()  # phy_cond walker inputs (board_type)
         self.is_mp_chip: bool = True             # dm->is_mp_chip, IS_NORMAL_CHIP (hal_dm.c:370)
@@ -136,6 +137,8 @@ class Rtl8821auDkmsDriver(Driver):
         self._bb_swing_5g = params.bb_swing_5g
         self._ext_lna_2g = params.ext_lna_2g
         self._bt_coexist = params.bt_coexist
+        if params.bt_coexist and params.bt_ant_num == Ant_x1:   # rtl8812a_hal_init.c:893-894
+            self.drv_ant_band_switch = False
         self._interface_sel = params.interface_sel
         self._jaguar_params = efuse.build_jaguar_params(params)
         self.is_mp_chip = params.version_id.ChipType == NORMAL_CHIP
@@ -182,7 +185,8 @@ class Rtl8821auDkmsDriver(Driver):
                              params=self._jaguar_params)        # M3: BB PHY_REG + AGC + xtal
             rf.phy_rf_config(t, self._jaguar_params)  # M3: RadioA
             chan.set_chnl_bw(t, _DEFAULT_CHANNEL, self._bb_swing_2g,
-                             self._ext_lna_2g, self.is_mp_chip)   # M4: 2.4 GHz tune
+                             self._ext_lna_2g, self.is_mp_chip,
+                             self.drv_ant_band_switch)      # M4: 2.4 GHz tune
             txpower.set_tx_power(t, _DEFAULT_CHANNEL, self._tx_power,
                                  self.is_mp_chip)     # M-TXPWR: per-rate txagc
             mac.hal_init_misc_pre(t)                  # M5 §1a: security + MISC11
@@ -279,7 +283,8 @@ class Rtl8821auDkmsDriver(Driver):
 
         def _tune(t):
             chan.set_channel_bw(t, channel, self.bSwChnl, self.bSetChnlBW, self._bb_swing_2g,
-                                self._bb_swing_5g, self._ext_lna_2g, self.is_mp_chip)
+                                self._bb_swing_5g, self._ext_lna_2g, self.is_mp_chip,
+                                self.drv_ant_band_switch)
             self.bSwChnl = False
             self.bSetChnlBW = False
             if channel <= 14:

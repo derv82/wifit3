@@ -101,8 +101,8 @@ amplifier bytes 0xBC/0xBD/0xBF).
   `0x82C[1:0]` arm (not a shipped card).
 - **antenna-diversity DPDT gate** — `phydm_set_ext_band_switch_8821A` is vendor-gated on
   `drv_ant_band_switch && AntDivCfg==0`, but `CONFIG_ANTENNA_DIVERSITY` is compiled out
-  (autoconf.h:97), so `AntDivCfg` is always 0 and the DPDT always fires; `chan._ext_band_switch`
-  runs it unconditionally to match. (This card's `rf_board_opt` BIT3=1, so an antdiv-enabled build
+  (autoconf.h:97), so `AntDivCfg` is always 0; `chan` gates `_ext_band_switch` on `drv_ant_band_switch`
+  alone, cleared for a 1-antenna BT combo (rtl8812a_hal_init.c:893-894). (This card's `rf_board_opt` BIT3=1, so an antdiv-enabled build
   WOULD gate it — a latent build-time dependency, not a runtime fuse gap.)
 
 **BT policy acknowledged, runtime coexist out of scope:** `efuse.read_chip_params` now follows the
