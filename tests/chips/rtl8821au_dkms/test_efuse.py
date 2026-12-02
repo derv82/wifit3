@@ -52,14 +52,54 @@ def test_ext_flags_full_decode():
     assert flags == (0x11, 0x08, 0x11, 0x08, True, True, True, True)
 
 
-def test_bt_coexist_policy_uses_multi_func_ctrl_for_8821():
+class _EfuseWire:
+    """Records ops; EFUSE_CTRL serves `hidden` (default 0xFF) at the address in EFUSE_CTRL+1/+2."""
+
+    def __init__(self, hidden=None, multi_func_ctrl=0x80001804, ready=True):
+        self.hidden = hidden or {}
+        self.multi_func_ctrl = multi_func_ctrl
+        self.ready = ready
+        self.regs = {efuse.C.REG_EFUSE_CTRL + 2: 0x60}
+        self.ops = []
+
+    def _addr(self):
+        return self.regs.get(efuse.C.REG_EFUSE_CTRL + 1, 0) | ((self.regs[efuse.C.REG_EFUSE_CTRL + 2] & 0x3) << 8)
+
+    def read8(self, a):
+        if a == efuse.C.REG_EFUSE_CTRL:
+            v = self.hidden.get(self._addr(), 0xFF)
+        elif a == efuse.C.REG_EFUSE_CTRL + 3:
+            v = 0x90 if self.ready else 0x10
+        else:
+            v = self.regs.get(a, 0)
+        self.ops.append(("R", a, v))
+        return v
+
+    def read16(self, a):
+        self.ops.append(("R", a, 0))
+        return 0
+
+    def read32(self, a):
+        v = self.multi_func_ctrl if a == efuse.C.REG_MULTI_FUNC_CTRL else 0
+        self.ops.append(("R", a, v))
+        return v
+
+    def write8(self, a, v):
+        self.regs[a] = v
+        self.ops.append(("W", a, v))
+
+
+def test_bt_coexist_policy_rereads_multi_func_ctrl_for_8821():
     m = bytearray(_map())
     m[efuse.C.EEPROM_RF_BOARD_OPTION_8821AU] = 0x00
     m[efuse.C.EEPROM_RF_BT_SETTING_8821] = 0x01
 
-    assert efuse._parse_bt_coexist(bytes(m), efuse.C.BIT_BT_FUNC_EN, autoload_fail=False) == (True, 1)
-    assert efuse._parse_bt_coexist(bytes(m), 0, autoload_fail=False) == (False, 1)
-    assert efuse._parse_bt_coexist(bytes(m), efuse.C.BIT_BT_FUNC_EN, autoload_fail=True) == (False, 1)
+    assert efuse._parse_bt_coexist(_EfuseWire(multi_func_ctrl=efuse.C.BIT_BT_FUNC_EN), bytes(m),
+                                   autoload_fail=False) == (True, 1)
+    assert efuse._parse_bt_coexist(_EfuseWire(multi_func_ctrl=0), bytes(m), autoload_fail=False) == (False, 1)
+    t = _EfuseWire(multi_func_ctrl=efuse.C.BIT_BT_FUNC_EN)
+    assert efuse._parse_bt_coexist(t, bytes(m), autoload_fail=True) == (False, 1)
+    assert t.ops == []
 
 
 def test_idcode_controls_autoload_defaults():
@@ -110,11 +150,47 @@ def test_board_option_country_usb_and_mac_parsers():
     assert efuse._parse_mac_address(bytes(m), autoload_fail=True) is None
 
 
-def test_hidden_usb_type_decode():
-    hidden = {efuse.C.EFUSE_HIDDEN_USB_TYPE_ANTENNA_0: 0x04,
-              efuse.C.EFUSE_HIDDEN_USB_TYPE_WMODE_0: 0x08}
+def _efuse_addrs_read(ops):
+    return [v | ((ops[i + 2][2] & 0x3) << 8) for i, (rw, a, v) in enumerate(ops)
+            if rw == "W" and a == efuse.C.REG_EFUSE_CTRL + 1]
 
-    assert efuse._parse_usb_type_hidden(hidden, _map()) == (2, 2, True)
+
+def test_hal_ReadUsbType_8812AU_stops_at_first_nonzero_field():
+    t = _EfuseWire(hidden={1019: 0x04, 1021: 0x08})
+
+    assert efuse.hal_ReadUsbType_8812AU(t) == (2, 2, True)
+    assert _efuse_addrs_read(t.ops) == [1019, 1021]
+
+
+def test_efuse_OneByteRead_ops():
+    t = _EfuseWire(hidden={1019: 0x5A})
+
+    assert efuse.efuse_OneByteRead(t, 1019) == 0x5A
+    ctrl = efuse.C.REG_EFUSE_CTRL
+    assert t.ops == [("W", ctrl + 1, 0xFB), ("R", ctrl + 2, 0x60), ("W", ctrl + 2, 0x63),
+                     ("R", ctrl + 3, 0x90), ("W", ctrl + 3, 0x10), ("R", ctrl + 3, 0x90),
+                     ("R", ctrl, 0x5A)]
+
+
+def test_efuse_OneByteRead_returns_ff_after_100_polls():
+    t = _EfuseWire(hidden={1019: 0x5A}, ready=False)
+    sleeps = []
+
+    assert efuse.efuse_OneByteRead(t, 1019, delay=sleeps.append) == 0xFF
+    assert len(sleeps) == 1000
+
+
+def test_read_chip_params_hidden_reads_after_access_off(monkeypatch):
+    monkeypatch.setattr(efuse, "_read_logical_map", lambda t: _map())
+    t = _EfuseWire()
+
+    efuse.read_chip_params(t)
+
+    off = t.ops.index(("W", efuse.C.REG_EFUSE_ACCESS, efuse.C.EFUSE_ACCESS_OFF))
+    after = t.ops[off + 1:]
+    assert after[0] == ("R", efuse.C.REG_MULTI_FUNC_CTRL, 0x80001804)
+    assert _efuse_addrs_read(after) == [1019, 1021]
+    assert _efuse_addrs_read(t.ops[:off]) == []
 
 
 
@@ -131,7 +207,7 @@ class _UnusedTransport:
 
 def _read_logical_map_from(raw, monkeypatch):
     data = dict(enumerate(raw))
-    monkeypatch.setattr(efuse, "_efuse_one_byte_read", lambda t, addr: data.get(addr, 0xFF))
+    monkeypatch.setattr(efuse, "ReadEFuseByte", lambda t, addr: data.get(addr, 0xFF))
     return efuse._read_logical_map(_UnusedTransport())
 
 

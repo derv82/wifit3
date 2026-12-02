@@ -23,10 +23,14 @@ PG TX-power block (starting at pg_txpwr_saddr=0x10) is decoded.
 """
 from __future__ import annotations
 
+import logging
+import time
 from typing import NamedTuple, Optional
 
 from . import constants as C
 from .phy_cond import JaguarParams
+
+logger = logging.getLogger(__name__)
 
 # ODM board_type bitfield [SRC] hal_dm.c:382-405 — the GLNA/GPA/ALNA/APA/BT bits the
 # JaguarSeries phy_cond walker matches against.
@@ -87,7 +91,7 @@ class ChipParams(NamedTuple):
     board_type: int          # ODM ext-LNA/PA/BT bitfield — the phy_cond walker's board input
 
 
-def _efuse_one_byte_read(t, addr: int) -> int:
+def ReadEFuseByte(t, addr: int) -> int:
     """[SRC] ReadEFuseByte (rtw_efuse.c:2209) — one physical efuse byte.
 
     Write the 10-bit address (EFUSE_CTRL+1 low, +2 high preserving the top 6 bits),
@@ -107,6 +111,24 @@ def _efuse_one_byte_read(t, addr: int) -> int:
     return value32 & 0xFF
 
 
+def efuse_OneByteRead(t, addr: int, delay=time.sleep) -> int:
+    """rtw_efuse.c:2314-2377; 0xFF when the ready poll reaches 100."""
+    # TODO: rtw_efuse.c:2341-2349 SMIC 0x34 BIT11 clear is unported (needs the read_chip_version vendor decode).
+    t.write8(C.REG_EFUSE_CTRL + 1, addr & 0xFF)
+    t.write8(C.REG_EFUSE_CTRL + 2, ((addr >> 8) & 0x03) | (t.read8(C.REG_EFUSE_CTRL + 2) & 0xFC))
+    readbyte = t.read8(C.REG_EFUSE_CTRL + 3)
+    t.write8(C.REG_EFUSE_CTRL + 3, readbyte & 0x7F)
+    tmpidx = 0
+    while not (0x80 & t.read8(C.REG_EFUSE_CTRL + 3)) and tmpidx < 1000:
+        delay(0.001)
+        tmpidx += 1
+    if tmpidx < 100:
+        return t.read8(C.REG_EFUSE_CTRL)
+    logger.info("efuse_OneByteRead: addr=0x%x time out, EFUSE_CTRL=0x%08x",
+                addr, t.read32(C.REG_EFUSE_CTRL))
+    return 0xFF
+
+
 def _read_logical_map(t) -> bytes:
     """[SRC] efuse_ReadEFuse — physical efuse PG stream -> 512 B logical map.
 
@@ -118,7 +140,7 @@ def _read_logical_map(t) -> bytes:
     word = [[0xFFFF] * C.EFUSE_MAX_WORD_UNIT for _ in range(C.EFUSE_MAX_SECTION_JAGUAR)]
     addr = 0
 
-    header = _efuse_one_byte_read(t, addr)
+    header = ReadEFuseByte(t, addr)
     addr += 1
     if header == 0xFF:
         return b"\xFF" * C.EFUSE_MAP_LEN_JAGUAR          # empty efuse
@@ -126,12 +148,12 @@ def _read_logical_map(t) -> bytes:
     while header != 0xFF and addr < C.EFUSE_REAL_CONTENT_LEN_JAGUAR:
         if (header & 0x1F) == 0x0F:               # EXT_HEADER
             offset_2_0 = (header & 0xE0) >> 5
-            ext = _efuse_one_byte_read(t, addr)
+            ext = ReadEFuseByte(t, addr)
             addr += 1
             if ext == 0xFF:
                 break
             if (ext & 0x0F) == 0x0F:              # ALL_WORDS_DISABLED
-                header = _efuse_one_byte_read(t, addr)
+                header = ReadEFuseByte(t, addr)
                 addr += 1
                 continue
             offset = ((ext & 0xF0) >> 1) | offset_2_0
@@ -144,12 +166,12 @@ def _read_logical_map(t) -> bytes:
             for i in range(C.EFUSE_MAX_WORD_UNIT):
                 if wden & (1 << i):               # word disabled
                     continue
-                data = _efuse_one_byte_read(t, addr)
+                data = ReadEFuseByte(t, addr)
                 addr += 1
                 word[offset][i] = data & 0xFF
                 if addr >= C.EFUSE_REAL_CONTENT_LEN_JAGUAR:
                     break
-                data = _efuse_one_byte_read(t, addr)
+                data = ReadEFuseByte(t, addr)
                 addr += 1
                 word[offset][i] |= (data << 8) & 0xFF00
                 if addr >= C.EFUSE_REAL_CONTENT_LEN_JAGUAR:
@@ -165,7 +187,7 @@ def _read_logical_map(t) -> bytes:
                 if addr >= C.EFUSE_REAL_CONTENT_LEN_JAGUAR:
                     break
 
-        header = _efuse_one_byte_read(t, addr)
+        header = ReadEFuseByte(t, addr)
         if header != 0xFF:
             addr += 1
 
@@ -387,11 +409,12 @@ def _ext_amplifier_flags(m: bytes, autoload_fail: bool) -> tuple[int, int, int, 
     return pa, lna_2g, pa, lna_5g, ext_pa_2g, ext_lna_2g, ext_pa_5g, ext_lna_5g
 
 
-def _parse_bt_coexist(m: bytes, multi_func_ctrl: int, autoload_fail: bool) -> tuple[bool, int]:
-    """[SRC] Hal_EfuseParseBTCoexistInfo8812A — 8821U uses REG_MULTI_FUNC_CTRL only."""
+def _parse_bt_coexist(t, m: bytes, autoload_fail: bool) -> tuple[bool, int]:
+    """Hal_EfuseParseBTCoexistInfo8812A, 8821 arm (rtl8812a_hal_init.c:831-846)."""
     if autoload_fail:
         return False, 1
-    return bool(multi_func_ctrl & C.BIT_BT_FUNC_EN), m[C.EEPROM_RF_BT_SETTING_8821] & 0x1
+    tmp_u32 = t.read32(C.REG_MULTI_FUNC_CTRL)
+    return bool(tmp_u32 & C.BIT_BT_FUNC_EN), m[C.EEPROM_RF_BT_SETTING_8821] & 0x1
 
 
 def _parse_board_type(ext: tuple, bt_coexist: bool = False) -> int:
@@ -419,27 +442,24 @@ def _parse_usb_mode_switch(m: bytes, autoload_fail: bool) -> bool:
     return False if autoload_fail else bool((m[C.EEPROM_USB_MODE_8812] & C.BIT1) >> 1)
 
 
-def _parse_usb_type_hidden(phy: dict[int, int], m: bytes) -> tuple[int, int, bool]:
-    """[SRC] hal_ReadUsbType_8812AU — hidden physical EFUSE antenna/wmode selector."""
+def hal_ReadUsbType_8812AU(t) -> tuple[int, int, bool]:
+    """rtl8812a_hal_init.c:1437-1517; returns (antenna, wmode, PROTO_CAP_11AC cleared)."""
     antenna = 0
-    for addr in (C.EFUSE_HIDDEN_USB_TYPE_ANTENNA_0, C.EFUSE_HIDDEN_USB_TYPE_ANTENNA_1):
-        v = phy.get(addr, 0xFF)
-        if ((v >> 5) & 0x7) != 0:
-            antenna = (v >> 5) & 0x7
-            break
-        if ((v >> 1) & 0x7) != 0:
-            antenna = (v >> 1) & 0x7
-            break
     wmode = 0
-    for addr in (C.EFUSE_HIDDEN_USB_TYPE_WMODE_0, C.EFUSE_HIDDEN_USB_TYPE_WMODE_1):
-        v = phy.get(addr, 0xFF)
-        if ((v >> 2) & 0x3) != 0:
-            wmode = (v >> 2) & 0x3
+    for i in range(2):
+        reg_tmp = efuse_OneByteRead(t, 1019 - i)
+        if ((reg_tmp >> 5) & 0x7) != 0:
+            antenna = (reg_tmp >> 5) & 0x7
             break
-    disable_11ac = antenna == 2 and wmode == 2
-    if antenna == 2 and wmode == 3 and m[C.EEPROM_USB_MODE_8812] == 0x2:
-        disable_11ac = False
-    return antenna, wmode, disable_11ac
+        elif ((reg_tmp >> 1) & 0x07) != 0:
+            antenna = (reg_tmp >> 1) & 0x07
+            break
+    for i in range(2):
+        reg_tmp = efuse_OneByteRead(t, 1021 - i)
+        if ((reg_tmp >> 2) & 0x3) != 0:
+            wmode = (reg_tmp >> 2) & 0x3
+            break
+    return antenna, wmode, antenna == 2 and wmode == 2
 
 
 def _parse_mac_address(m: bytes, autoload_fail: bool) -> Optional[str]:
@@ -453,13 +473,10 @@ def _parse_mac_address(m: bytes, autoload_fail: bool) -> Optional[str]:
 
 
 def read_chip_params(t) -> ChipParams:
-    """Probe-phase chip-info + efuse read. [WIRE] cap1 frames 65..2475.
-
-    Reproduces the capture's pre-power-on sequence: chip-version read, autoload check,
-    EFUSE access-on + power-switch reads, the byte loop, access-off.
-    """
+    """read_chip_version_8812a, Efuse_ReadAllMap, then the parsers in
+    InitAdapterVariablesByPROM_8812AU order (usb_halinit.c:2241-2288)."""
     chip_version = t.read32(C.REG_SYS_CFG)         # ReadChipVersion (0xF0)
-    multi_func_ctrl = t.read32(C.REG_MULTI_FUNC_CTRL)  # Hal_EfuseParseBTCoexistInfo input
+    t.read32(C.REG_MULTI_FUNC_CTRL)                # rtl8812a_hal_init.c:3392 MultiFunc
     ee = t.read8(C.REG_9346CR)
     autoload_fail = not (ee & (1 << 5))            # bit5 = EEPROM present
 
@@ -468,21 +485,16 @@ def read_chip_params(t) -> ChipParams:
     t.read16(0x0002)
     t.read16(0x0008)
     m = _read_logical_map(t)
-    hidden_phy = {
-        addr: _efuse_one_byte_read(t, addr)
-        for addr in (C.EFUSE_HIDDEN_USB_TYPE_ANTENNA_0, C.EFUSE_HIDDEN_USB_TYPE_ANTENNA_1,
-                     C.EFUSE_HIDDEN_USB_TYPE_WMODE_0, C.EFUSE_HIDDEN_USB_TYPE_WMODE_1)
-    }
     t.write8(C.REG_EFUSE_ACCESS, C.EFUSE_ACCESS_OFF)
 
     eeprom_id_valid = _eeprom_id_valid(m)           # Hal_EfuseParseIDCode8812A
     autoload_fail = not eeprom_id_valid
-    ext = _ext_amplifier_flags(m, autoload_fail)   # Hal_ReadPAType_8821A
-    bt_coexist, bt_ant_num = _parse_bt_coexist(m, multi_func_ctrl, autoload_fail)
     eeprom_vid, eeprom_pid, eeprom_customer_id, eeprom_subcustomer_id, customer_id = _parse_ids(
         m, autoload_fail)
+    bt_coexist, bt_ant_num = _parse_bt_coexist(t, m, autoload_fail)
     thermal_meter, thermal_meter_ignore = _parse_thermal_meter(m, autoload_fail)
-    usb_type_antenna, usb_type_wmode, usb_type_disable_11ac = _parse_usb_type_hidden(hidden_phy, m)
+    ext = _ext_amplifier_flags(m, autoload_fail)   # Hal_ReadPAType_8821A
+    usb_type_antenna, usb_type_wmode, usb_type_disable_11ac = hal_ReadUsbType_8812AU(t)
     return ChipParams(
         crystal_cap=_parse_crystal_cap(m, autoload_fail),
         mac_address=_parse_mac_address(m, autoload_fail),
