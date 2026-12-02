@@ -39,6 +39,20 @@ REG_GPIO_PIN_CTRL_2 = 0x0060    # hal_com_reg.h:81
 REG_TXDMA_STATUS = 0x0210       # hal_com_reg.h:175; the dynamic-check watchdog's first read
 REG_CCK_CHECK = 0x0454          # hal_com_reg.h:271; phy_SwBand8812's band-marker read opens every tune
 REG_RF_A_LSSI = 0x0C90          # path-A RF write port: (rf_reg << 20) | data
+REG_CR = 0x0100                 # hal_com_reg.h:117
+MSR = REG_CR + 2                # hal_com_reg.h:588
+REG_FWHW_TXQ_CTRL = 0x0420      # hal_com_reg.h:256
+REG_TBTT_PROHIBIT = 0x0540      # hal_com_reg.h:369
+REG_BCN_CTRL = 0x0550           # hal_com_reg.h:372
+REG_MACID = 0x0610              # hal_com_reg.h:419
+# hw_var_set_opmode(_HW_STATE_STATION_) on port0, rtl8812a_hal_init.c:3746, 3853-3889
+STA_OPMODE_OPS = (
+    *(("OUT", REG_MACID + k) for k in range(6)),                       # HW_VAR_MAC_ADDR
+    ("IN", REG_BCN_CTRL),                                              # rtw_iface_disable_tsf_update
+    ("IN", MSR), ("OUT", MSR),                                         # Set_MSR
+    ("IN", REG_FWHW_TXQ_CTRL + 2), ("OUT", REG_FWHW_TXQ_CTRL + 2),     # StopTxBeacon, hal_com.c:15968
+    ("OUT", REG_TBTT_PROHIBIT + 1), ("IN", REG_TBTT_PROHIBIT + 2), ("OUT", REG_TBTT_PROHIBIT + 2),
+    ("OUT", REG_BCN_CTRL))
 RF_CHNLBW = 0x18
 TXDESC_SIZE = 40
 BULK_IN_EP = 0x84
@@ -66,6 +80,11 @@ def _run_length(ops: list[dict], i: int, regs: frozenset[int]) -> int:
     return n
 
 
+def _sta_opmode_length(ops: list[dict], i: int) -> int:
+    window = [(op["dir"], op.get("wval")) for op in ops[i:i + len(STA_OPMODE_OPS)]]
+    return len(STA_OPMODE_OPS) if window == list(STA_OPMODE_OPS) else 0
+
+
 @dataclass(frozen=True)
 class Waiver:
     name: str
@@ -89,7 +108,12 @@ WATCHDOG_FRAGMENT = Waiver(
     "watchdog ops interleaved with a tune or TX, after the session's first tick: watchdog-only "
     "registers the port's next op does not match",
     lambda ops, i: _run_length(ops, i, WATCHDOG_ONLY_REGS))
-WAIVERS = (LED, WATCHDOG, WATCHDOG_FRAGMENT)
+STA_OPMODE = Waiver(
+    "STA opmode",
+    "rtw_hal_init_opmode on a STA-type iface (the STA->monitor dance), hal_intf.c:494-518; a "
+    "monitor-type iface returns at hal_intf.c:514",
+    _sta_opmode_length)
+WAIVERS = (LED, STA_OPMODE, WATCHDOG, WATCHDOG_FRAGMENT)
 TX_URB_WAIVER = ("aireplay-ng TX URBs",
                  "bulk-OUT consumed and counted, not byte-compared: aireplay-ng picks the "
                  "descriptor; TX is verified by the lab scripts")
@@ -158,7 +182,7 @@ class ReplayCursor:
                 self.passed_watchdog_opener = True
             span = 0
             for waiver in WAIVERS:
-                if waiver is not LED and not self.passed_watchdog_opener:
+                if waiver in (WATCHDOG, WATCHDOG_FRAGMENT) and not self.passed_watchdog_opener:
                     continue
                 if waiver is WATCHDOG and direction is not None:
                     continue

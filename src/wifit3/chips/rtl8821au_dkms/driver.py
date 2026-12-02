@@ -32,6 +32,7 @@ from wifit3.dot11.parser import WlanFrameParser
 
 from ..rx_reader import RxReaderThread
 from . import bb, chan, dig, efuse, firmware, led, mac, monitor, phy_cond, rf, txpower
+from .constants import BIT
 from .rx import iter_frames
 from .transport import RTL8821AUDkmsTransport
 from .tx import DESC_RATE1M, DESC_RATE6M, RATEID_IDX_B, RATEID_IDX_G, build_mgmt_txdesc
@@ -172,9 +173,13 @@ class Rtl8821auDkmsDriver(Driver):
             mac.hal_init_misc_post(t)                 # M5 §1b: turn-on tail
             # rtw_mi_set_mac_addr after hal_init, hal_intf.c:609
             monitor._write_mac_addr(t, bytes.fromhex(self.mac_address.replace(":", "")))
+            # init_hw_mlme_ext, hal_intf.c:619: current_channel = 0, HW_VAR_ENABLE_RX_BAR
+            # (hal_com.c:13477-13483), then set_channel_bwmode as the set_channel below
+            self._channel = 0
+            t.write16(monitor.REG_RXFLTMAP1, t.read16(monitor.REG_RXFLTMAP1) | BIT(8))
 
         await loop.run_in_executor(None, _init, self.transport)
-        self._channel = _DEFAULT_CHANNEL
+        await self.set_channel(_DEFAULT_CHANNEL)
 
         # M5 §5: start the bulk-IN RX reader BEFORE the monitor RCR opens the RX gate
         # (the vendor posts URBs before the gate, os_intfs.c:4026).

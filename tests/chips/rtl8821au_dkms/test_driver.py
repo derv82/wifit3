@@ -1,5 +1,5 @@
 import logging
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, call
 
 import pytest
 
@@ -48,3 +48,27 @@ async def test_bringup_writes_efuse_mac_after_hal_init(monkeypatch):
     await drv._bringup()
     assert [c[0] for c in order.mock_calls] == ["hal_init_misc_post", "_write_mac_addr", "enter_monitor"]
     driver_module.monitor._write_mac_addr.assert_called_once_with(drv.transport, bytes.fromhex("001122334455"))
+
+
+async def test_bringup_runs_init_hw_mlme_ext_after_the_mac_write(monkeypatch):
+    order = MagicMock()
+    for name in ("efuse", "mac", "bb", "rf", "chan", "txpower", "dig", "firmware", "RxReaderThread"):
+        monkeypatch.setattr(driver_module, name, getattr(order, name))
+    monkeypatch.setattr(driver_module.monitor, "_write_mac_addr", order._write_mac_addr)
+    monkeypatch.setattr(driver_module.monitor, "enter_monitor", order.enter_monitor)
+    monkeypatch.setattr(driver_module, "_load_firmware", lambda: b"")
+    order.efuse.read_chip_params.return_value.mac_address = "00:11:22:33:44:55"
+    order.transport.read16.return_value = 0x0400
+    drv = Rtl8821auDkmsDriver(order.transport)
+    drv.enable_dig = False
+    await drv._bringup()
+    names = [c[0] for c in order.mock_calls]
+    after_mac_write = [c for c in order.mock_calls[names.index("_write_mac_addr") + 1:]
+                       if not c[0].startswith("RxReaderThread")]
+    assert after_mac_write == [
+        call.transport.read16(0x06A2),
+        call.transport.write16(0x06A2, 0x0500),
+        call.chan.set_channel_bw(order.transport, 1, drv._bb_swing_2g, drv._bb_swing_5g, drv._ext_lna_2g),
+        call.txpower.set_tx_power(order.transport, 1, drv._tx_power),
+        call.enter_monitor(order.transport),
+    ]
