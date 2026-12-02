@@ -246,6 +246,7 @@ class FocusViewV2(Screen):
     }
     #ap-identity.identity-known { text-style: underline; color: $secondary; }
     #ap-identity:focus { text-style: bold reverse; }
+    TxDevicePicker:focus #card-chipset { background: $secondary; }
     #ap-probe {
         width: 4; height: 1; min-width: 0; border: none; margin: 0; padding: 0;
         background: transparent;
