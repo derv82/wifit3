@@ -441,29 +441,36 @@ class WifiteApp(App):
         if any(isinstance(s, SplashView) for s in self.screen_stack):
             self.splash_view.render_devices(current)
             return
+        if isinstance(self.screen, NewDeviceDialog):
+            if self.screen.device in departed:
+                self.screen.dismiss(False)
+            return
         # Ignore already-attached devices
         fresh = [d for d in arrived if not (self.array and self.array.contains(d))]
         if fresh:
             if isinstance(self.screen, RecoverableErrorModal):
                 self.screen.dismiss()
-            self.device_watch.pause()     # pause synchronously so the next tick can't stack a prompt
             self._prompt_hotplug(fresh)
 
     @work(exclusive=True)
     async def _prompt_hotplug(self, arrived) -> None:
         """Mid-session: ask per new card, and bring up the ones the user confirms (only that card,
         and on Windows never a disruptive mid-session install)."""
-        try:
-            for dev in arrived:
-                if await self.push_screen_wait(NewDeviceDialog(dev.description)):
-                    res = await self.device_manager.bringup(
-                        dev, bail_at_permissions=(sys.platform == "win32"))
-                    if res.status is Status.FAILED:
-                        self.notify(res.message, severity="error")
-                    elif res.status is Status.READY:
-                        self.notify(f"{dev.description} plugged in", title="New Device", severity="information")
-        finally:
-            self.device_watch.resume()
+        for dev in arrived:
+            if not await self.push_screen_wait(NewDeviceDialog(dev)):
+                continue
+            self.device_watch.pause()     # bring-up re-enumerates on USB 2; don't prompt for it
+            try:
+                res = await self.device_manager.bringup(
+                    dev, bail_at_permissions=(sys.platform == "win32"))
+            finally:
+                self.device_watch.resume()
+            if res.status is Status.FAILED:
+                self.notify(res.message, severity="error")
+            elif res.status is Status.READY:
+                self.notify(f"{dev.description} plugged in", title="New Device", severity="information")
+        if self.array is None or not self.array.members:
+            self.push_screen(RecoverableErrorModal(WifiteDeviceLostError("the wireless adapter")))
 
     def _on_usb_fatal(self, err: WifiteFatalError) -> None:
         """The bus scan hit an unrecoverable backend error: stop watching + show the Quit-only modal."""

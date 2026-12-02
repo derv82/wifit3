@@ -3,6 +3,7 @@ import pytest
 from textual.app import App
 from textual.widgets import Button
 
+from wifit3.models import DeviceID
 from wifit3.ui.screens.new_device import NewDeviceDialog
 
 
@@ -12,7 +13,8 @@ class _Host(App):
 
 async def _prompt(pilot, app):
     result = {}
-    app.push_screen(NewDeviceDialog("RTL8812AU (Alfa AWUS036ACH)"),
+    device = DeviceID(vid=0x0BDA, pid=0x8812, chipset="RTL8812AU", vendor="Alfa", product_name="AWUS036ACH")
+    app.push_screen(NewDeviceDialog(device),
                     lambda value: result.__setitem__("value", value))
     await pilot.pause(0)
     return result
