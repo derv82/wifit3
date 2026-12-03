@@ -12,8 +12,8 @@ from wifit3.models.device_id import DeviceID
 from .constants import RT2500USB_DEVICE_TABLE
 
 SUPPORTED_IDS = [
-    DeviceID(vid, pid, chipset, vendor, product)
-    for (vid, pid, chipset, vendor, product) in RT2500USB_DEVICE_TABLE
+    DeviceID(vid, pid, chipset, products)
+    for (vid, pid, chipset, products) in RT2500USB_DEVICE_TABLE
 ]
 
 

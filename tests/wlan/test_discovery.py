@@ -55,7 +55,7 @@ def test_rtl8822_t4u_v3_plus_uses_dkms_label():
     entry, _key, _import_driver = manager.supported_ids()[(0x2357, 0x0115)]
 
     assert cls.__name__ == "Rtl8822buDkmsDriver"
-    assert entry.product_name == TPLink.ARCHER_T4U_V3_PLUS
+    assert entry.products == (TPLink.ARCHER_T4U_V3,)
 
 
 def test_23570137_catalog_default_is_mt76x2u():

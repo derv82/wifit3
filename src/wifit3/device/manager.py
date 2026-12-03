@@ -340,8 +340,7 @@ def wlan_iface(device_id: DeviceID, name: str = "wlan0") -> Optional[WlanInterfa
         return None
     return WlanInterface(driver, name, device_id.description,
                          vid=device_id.vid, pid=device_id.pid, dev=dev,
-                         chipset=device_id.chipset, vendor=device_id.vendor,
-                         product_name=device_id.product_name,
+                         chipset=device_id.chipset, products=device_id.products,
                          bus=dev.bus, address=dev.address)
 
 

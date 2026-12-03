@@ -9,6 +9,7 @@ from typing import List, Optional, Callable, Any
 import usb.core
 
 from wifit3.chips.driver import Driver, FakeMacSupport
+from wifit3.chips.products import ProductName
 from wifit3.errors import (
     BringUpError, BringUpPermissionsError, is_device_gone, is_permission_error,
 )
@@ -44,14 +45,13 @@ class WlanInterface:
     def __init__(self, driver_instance: Driver, name: str, description: str,
                  vid: Optional[int] = None, pid: Optional[int] = None,
                  dev: Optional[usb.core.Device] = None, chipset: Optional[str] = None,
-                 vendor: Optional[str] = None, product_name: Optional[str] = None,
+                 products: tuple[ProductName, ...] = (),
                  bus: Optional[int] = None, address: Optional[int] = None):
         self.driver = driver_instance
         self.name = name
         self.description = description
         self.chipset = chipset
-        self.vendor = vendor
-        self.product_name = product_name
+        self.products = products
         self.vid = vid
         self.pid = pid
         self.dev = dev
@@ -162,7 +162,7 @@ class WlanInterface:
     @property
     def mac_address(self) -> Optional[str]:
         """The card's own MAC (the driver reads it during bring-up), or None before connect()."""
-        return getattr(self.driver, "mac_address", None)
+        return self.driver.mac_address
 
     def active_monitor_warning(self) -> Optional[str]:
         """Treelog warning (rich markup) if this card can't HW-ACK a spoofed MAC, else None."""

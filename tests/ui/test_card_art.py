@@ -1,46 +1,16 @@
-"""Card-art selection: which .ans a pooled card shows, the label under it, the
-OUI -> product_name refinement that disambiguates same-VID:PID variants, and the
-BreathingArt runtime art swap. Pure logic, no mounting (BreathingArt is driven by
-hand, as in test_focus_v2_layout)."""
-from wifit3.chips.ar9271_v2.driver import AR9271V2Driver
-from wifit3.chips.mt7921au.driver import MT7921AUDriver
-from wifit3.chips.products import AMBIGUOUS_AR9271, AMBIGUOUS_MT7921AU, ALFA, Panda, TPLink
+"""Card-art selection: which .ans a pooled card shows and the BreathingArt runtime art swap. Pure
+logic, no mounting (BreathingArt is driven by hand, as in test_focus_v2_layout)."""
+from wifit3.chips.products import ALFA, Panda, Realtek, TPLink
 from wifit3.ui.screens.focus_v2 import art
 from tests.wlan_interface import wlan_interface
 
-
-# --- OUI -> product_name (driver-side) --------------------------------------
-
-def test_derive_product_name_by_oui():
-    # ALFA 00:c0:ca, Panda 9c:ef:d5 (the two makes that share the MT7921AU VID:PID).
-    assert MT7921AUDriver.derive_product_name("00:c0:ca:ba:4e:91") == ALFA.AWUS036AXML
-    assert MT7921AUDriver.derive_product_name("9c:ef:d5:f6:44:a4") == Panda.PAU0F
-
-
-def test_derive_product_name_case_insensitive():
-    assert MT7921AUDriver.derive_product_name("00:C0:CA:BA:4E:91") == ALFA.AWUS036AXML
-
-
-def test_derive_product_name_unknown_or_missing():
-    assert MT7921AUDriver.derive_product_name("de:ad:be:ef:00:01") is None
-    assert MT7921AUDriver.derive_product_name(None) is None
-    assert MT7921AUDriver.derive_product_name("") is None
-
-
-def test_derive_product_name_ar9271_by_oui():
-    # 0cf3:9271 is shared: a TP-Link OUI is the WN722N v1, any other real MAC defaults to the ALFA.
-    assert AR9271V2Driver.derive_product_name("f4:ec:38:aa:bb:cc") == TPLink.TL_WN722N_V1
-    assert AR9271V2Driver.derive_product_name("F4:EC:38:AA:BB:CC") == TPLink.TL_WN722N_V1
-    assert AR9271V2Driver.derive_product_name("00:c0:ca:aa:bb:cc") == ALFA.AWUS036NHA   # ALFA OUI
-    assert AR9271V2Driver.derive_product_name("de:ad:be:ef:00:01") == ALFA.AWUS036NHA   # unknown -> ALFA
-    assert AR9271V2Driver.derive_product_name(None) is None                               # MAC-less -> combined
-    assert AR9271V2Driver.derive_product_name("") is None
+_AR9271_SHARED = (TPLink.TL_WN722N_V1, ALFA.AWUS036NHA)
 
 
 # --- art_path_for: product -> chipset -> generic ----------------------------
 
 def test_art_path_for_product_hit():
-    assert art.art_path_for(wlan_interface("NOPE", product_name="Panda PAU05/06")) == "cards/card-pau06.ans"
+    assert art.art_path_for(wlan_interface("NOPE", products=(Panda.PAU05_06,))) == "cards/card-pau06.ans"
 
 
 def test_every_mapped_art_file_exists():
@@ -50,22 +20,17 @@ def test_every_mapped_art_file_exists():
 
 
 def test_art_path_for_wn722n_v1_shares_v23_art():
-    assert art.art_path_for(wlan_interface("NOPE", product_name="TL-WN722N v1")) == "cards/card-tpwn722nv23.ans"
+    assert art.art_path_for(wlan_interface("NOPE", products=(TPLink.TL_WN722N_V1,))) == "cards/card-tpwn722nv23.ans"
 
 
-def test_art_path_for_t4u_v3_plus_uses_plus_art():
-    assert art.art_path_for(wlan_interface("NOPE", product_name=TPLink.ARCHER_T4U_V3_PLUS)) == "cards/card-archert4uplus.ans"
+def test_art_path_for_shared_vidpid_follows_the_oui():
+    assert art.art_path_for(wlan_interface("AR9271", products=_AR9271_SHARED, mac_address="00:c0:ca:00:00:01"))         == "cards/card-awus036nha.ans"
+    assert art.art_path_for(wlan_interface("AR9271", products=_AR9271_SHARED, mac_address="f4:ec:38:00:00:01"))         == "cards/card-tpwn722nv23.ans"
 
 
-def test_art_path_for_ar9271_combined_label_defaults_to_alfa():
-    # Pre-connect / MAC-less: the unsplit label resolves to the ALFA art, not the generic fallback.
-    assert art.art_path_for(wlan_interface("NOPE", product_name=AMBIGUOUS_AR9271)) == "cards/card-awus036nha.ans"
-
-
-def test_art_path_for_driver_refined_name_wins():
-    # Static name is the ambiguous shared label; the driver's OUI-refined name takes precedence.
-    iface = wlan_interface("MT7921AU", product_name=AMBIGUOUS_MT7921AU, driver_product_name=Panda.PAU0F)
-    assert art.art_path_for(iface) == "cards/card-pau0f.ans"
+def test_art_path_for_shared_vidpid_without_a_matching_oui_is_generic():
+    assert art.art_path_for(wlan_interface("AR9271", products=_AR9271_SHARED)) == art._GENERIC
+    assert art.art_path_for(wlan_interface("AR9271", products=_AR9271_SHARED, mac_address="02:00:00:00:00:01"))         == art._GENERIC
 
 
 def test_art_path_for_chipset_fallback():
@@ -74,14 +39,14 @@ def test_art_path_for_chipset_fallback():
 
 
 def test_art_path_for_generic_fallback():
-    assert art.art_path_for(wlan_interface("NOPE", product_name="Nonesuch")) == art._GENERIC
+    assert art.art_path_for(wlan_interface("NOPE", products=(Realtek.RTL8188CU,))) == art._GENERIC
 
 
 def test_card_art_skips_missing_file(monkeypatch):
     # A map entry pointing at a not-yet-drawn .ans is skipped, not crashed on.
-    monkeypatch.setitem(art._ART_BY_PRODUCT, "Ghost Card", "cards/card-does-not-exist.ans")
+    monkeypatch.setitem(art._ART_BY_PRODUCT, Realtek.RTL8188CU, "cards/card-does-not-exist.ans")
     art._exists.cache_clear()
-    iface = wlan_interface("NOPE", product_name="Ghost Card")   # no chipset art -> generic
+    iface = wlan_interface("NOPE", products=(Realtek.RTL8188CU,))   # no chipset art -> generic
     assert art._card_art(iface) is None
     assert art.art_path_for(iface) == art._GENERIC
 
@@ -89,8 +54,8 @@ def test_card_art_skips_missing_file(monkeypatch):
 # --- pool pick + label ------------------------------------------------------
 
 def test_pick_primary_prefers_a_card_with_art():
-    no_art = wlan_interface("NOPE", product_name="Nonesuch")
-    has_art = wlan_interface("NOPE", product_name=ALFA.AWUS036H)
+    no_art = wlan_interface("NOPE", products=(Realtek.RTL8188CU,))
+    has_art = wlan_interface("NOPE", products=(ALFA.AWUS036H,))
     assert art.pick_primary([no_art, has_art]) is has_art
     assert art.pick_primary([no_art]) is no_art          # none have art -> first member
     assert art.pick_primary([]) is None
@@ -98,7 +63,7 @@ def test_pick_primary_prefers_a_card_with_art():
 
 def test_pool_art_empty_is_generic():
     assert art.pool_art([]) == art._GENERIC
-    assert art.pool_art([wlan_interface("NOPE", product_name=ALFA.AWUS036H)]) == "cards/card-awus036h.ans"
+    assert art.pool_art([wlan_interface("NOPE", products=(ALFA.AWUS036H,))]) == "cards/card-awus036h.ans"
 
 
 # --- BreathingArt.set_art (runtime swap) ------------------------------------
@@ -129,8 +94,8 @@ def test_every_supported_device_renders_art():
     assert ids, "no supported devices were discovered"
 
     for (vid, pid), (entry, _key, _import) in sorted(ids.items()):
-        who = f"{vid:#06x}:{pid:#06x} ({entry.product_name or entry.chipset})"
-        path = art.art_path_for(wlan_interface(entry.chipset, product_name=entry.product_name))
+        who = f"{vid:#06x}:{pid:#06x} ({entry.description})"
+        path = art.art_path_for(wlan_interface(entry.chipset, products=entry.products))
         assert isinstance(path, str) and path, f"{who}: no art path"
         assert art._exists(path), f"{who}: art {path!r} is missing on disk"
         assert art.art_size(path)[0] > 0, f"{who}: art {path!r} rendered empty"

@@ -11,7 +11,7 @@ from textual.widgets import Button, Checkbox, Input, Label, Select
 from wifit3.chips.driver import FakeMacSupport
 from wifit3.wlan.array import fake_mac_rank
 from wifit3.wlan.interface import WlanInterface
-from wifit3.ui.screens.focus_v2.art import display_name
+from wifit3.id.product import display_name
 from wifit3.campaigns.eviltwin import (
     EvilTwinInput, PuntMode, default_punt_modes, csa_target_channel,
 )

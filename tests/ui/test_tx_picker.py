@@ -3,6 +3,7 @@ open + select + pin flow. No hardware: real WlanInterfaces around mocked drivers
 from textual.app import App
 
 from wifit3.chips.driver import FakeMacSupport
+from wifit3.chips.products import ALFA, Netgear
 from wifit3.ui.screens.focus_v2.tx_picker import TxDevicePicker, build_rows
 from tests.wlan_interface import wlan_interface
 
@@ -14,8 +15,8 @@ def _row_for(rows, iface):
 # --- build_rows: disabled / warn / current ----------------------------------
 
 def test_build_rows_disables_cards_that_cant_reach_the_band():
-    two4 = wlan_interface("AR9271", product_name="ALFA AWUS036NHA", supported_channels=[1, 6, 11], fake_mac=FakeMacSupport.SPOOFABLE)
-    five = wlan_interface("MT7925AU", product_name="Netgear A9000", supported_channels=[36, 44], fake_mac=FakeMacSupport.SPOOFABLE)
+    two4 = wlan_interface("AR9271", products=(ALFA.AWUS036NHA,), supported_channels=[1, 6, 11], fake_mac=FakeMacSupport.SPOOFABLE)
+    five = wlan_interface("MT7925AU", products=(Netgear.A9000,), supported_channels=[36, 44], fake_mac=FakeMacSupport.SPOOFABLE)
     rows = build_rows([two4, five], 44, five)          # target on ch44 (5 GHz)
     assert _row_for(rows, two4).disabled and not _row_for(rows, five).disabled
     assert "2.4 GHz" in _row_for(rows, two4).prompt.plain    # band tag says why it's out
@@ -23,7 +24,7 @@ def test_build_rows_disables_cards_that_cant_reach_the_band():
 
 
 def test_build_rows_warns_a_less_capable_peer():
-    strong = wlan_interface("MT7612U", product_name="ALFA AWUS036ACM", supported_channels=[1, 6, 11], fake_mac=FakeMacSupport.SPOOFABLE)
+    strong = wlan_interface("MT7612U", products=(ALFA.AWUS036ACM,), supported_channels=[1, 6, 11], fake_mac=FakeMacSupport.SPOOFABLE)
     weak = wlan_interface("AR9271", supported_channels=[1, 6, 11], fake_mac=FakeMacSupport.NONE)
     rows = build_rows([strong, weak], 6, strong)
     assert _row_for(rows, strong).current and not _row_for(rows, strong).disabled
@@ -33,7 +34,7 @@ def test_build_rows_warns_a_less_capable_peer():
 
 def test_build_rows_a_disabled_card_is_never_warned():
     # weak AND out-of-band: disabled wins, no ⚠ (the band mismatch is the salient reason).
-    strong = wlan_interface("MT7612U", product_name="ALFA AWUS036ACM", supported_channels=[36, 44], fake_mac=FakeMacSupport.SPOOFABLE)
+    strong = wlan_interface("MT7612U", products=(ALFA.AWUS036ACM,), supported_channels=[36, 44], fake_mac=FakeMacSupport.SPOOFABLE)
     weak2g = wlan_interface("AR9271", supported_channels=[1, 6, 11], fake_mac=FakeMacSupport.NONE)
     rows = build_rows([strong, weak2g], 44, strong)
     weak_row = next(r for r in rows if r.iface is weak2g)
@@ -41,8 +42,8 @@ def test_build_rows_a_disabled_card_is_never_warned():
 
 
 def test_build_rows_no_target_disables_nothing():
-    a = wlan_interface("MT7612U", product_name="ALFA AWUS036ACM", supported_channels=[1, 6, 11], fake_mac=FakeMacSupport.SPOOFABLE)
-    b = wlan_interface("MT7925AU", product_name="Netgear A9000", supported_channels=[36, 44], fake_mac=FakeMacSupport.SPOOFABLE)
+    a = wlan_interface("MT7612U", products=(ALFA.AWUS036ACM,), supported_channels=[1, 6, 11], fake_mac=FakeMacSupport.SPOOFABLE)
+    b = wlan_interface("MT7925AU", products=(Netgear.A9000,), supported_channels=[36, 44], fake_mac=FakeMacSupport.SPOOFABLE)
     rows = build_rows([a, b], None, a)
     assert not any(r.disabled for r in rows)
 
@@ -50,7 +51,7 @@ def test_build_rows_no_target_disables_nothing():
 # --- mounted widget: single vs multi, open + select -------------------------
 
 async def test_picker_single_card_is_a_plain_label():
-    solo = wlan_interface("MT7612U", product_name="ALFA AWUS036ACM", supported_channels=[1, 6, 11], fake_mac=FakeMacSupport.SPOOFABLE)
+    solo = wlan_interface("MT7612U", products=(ALFA.AWUS036ACM,), supported_channels=[1, 6, 11], fake_mac=FakeMacSupport.SPOOFABLE)
 
     class _Host(App):
         def compose(self):
@@ -65,7 +66,7 @@ async def test_picker_single_card_is_a_plain_label():
 
 
 async def test_picker_locked_during_campaign_wont_open():
-    a = wlan_interface("MT7612U", product_name="ALFA AWUS036ACM", supported_channels=[1, 6, 11], fake_mac=FakeMacSupport.SPOOFABLE)
+    a = wlan_interface("MT7612U", products=(ALFA.AWUS036ACM,), supported_channels=[1, 6, 11], fake_mac=FakeMacSupport.SPOOFABLE)
     b = wlan_interface("AR9271", supported_channels=[1, 6, 11], fake_mac=FakeMacSupport.SPOOFABLE)
 
     class _Host(App):

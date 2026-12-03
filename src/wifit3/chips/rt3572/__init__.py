@@ -7,7 +7,7 @@ from wifit3.chips.products import ALFA
 
 SUPPORTED_IDS = [
     DeviceID(USB_VID_RALINK, USB_PID_RT3572, "RT3572",
-             product_name=ALFA.AWUS051NH_V2),
+             products=(ALFA.AWUS051NH_V2,)),
     # 148f:5572 (RT5572 / PAU09) is now the standalone chips/rt5572 driver.
 ]
 

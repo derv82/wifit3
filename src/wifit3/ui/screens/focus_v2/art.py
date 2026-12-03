@@ -17,7 +17,8 @@ from rich.style import Style
 from rich.text import Span, Text
 from textual.widgets import Static
 
-from wifit3.chips.products import AMBIGUOUS_AR9271, AMBIGUOUS_MT7921AU, ALFA, ASUS, DLink, Mercusys, Netgear, Panda, TPLink
+from wifit3.chips.products import ALFA, ASUS, DLink, Mercusys, Netgear, Panda, ProductName, TPLink
+from wifit3.id.product import resolve_product
 from wifit3.wlan.interface import WlanInterface
 from ...ansi_art import make_black_transparent
 
@@ -172,7 +173,7 @@ class BreathingArt(Static):
 
 
 # --- Card art selection -----------------------------------------------------
-_ART_BY_PRODUCT: dict[str, str] = {
+_ART_BY_PRODUCT: dict[ProductName, str] = {
     ALFA.AWUS036ACH: "cards/card-awus036ach.ans",
     ALFA.AWUS036ACS: "cards/card-awus036acs.ans",
     ALFA.AWUS036AXML: "cards/card-awus036axml.ans",
@@ -180,8 +181,6 @@ _ART_BY_PRODUCT: dict[str, str] = {
     ALFA.AWUS036NH: "cards/card-awus036nh.ans",
     ALFA.AWUS036NHA: "cards/card-awus036nha.ans",
     ALFA.AWUS1900: "cards/card-awus1900.ans",
-    AMBIGUOUS_AR9271: "cards/card-awus036nha.ans",   # OUI unresolved -> default ALFA
-    AMBIGUOUS_MT7921AU: "cards/card-pau0f.ans",   # OUI unresolved -> default PAU0F
     ASUS.USB_AC68: "cards/card-asusac68.ans",
     ASUS.USB_BE93: "cards/card-asusbe93.ans",
     DLink.AC13U_REV_A1: "cards/card-dlink-ac13u.ans",
@@ -204,7 +203,6 @@ _ART_BY_PRODUCT: dict[str, str] = {
     TPLink.ARCHER_T3U_PLUS: "cards/card-archert3uplus.ans",
     TPLink.ARCHER_T4U_PLUS: "cards/card-archert4uplus.ans",
     TPLink.ARCHER_T4U_V3: "cards/card-archert4u.ans",
-    TPLink.ARCHER_T4U_V3_PLUS: "cards/card-archert4uplus.ans",
     TPLink.ARCHER_TX20U_PLUS: "cards/card-archertx20uplus.ans",
     TPLink.TL_7DN9200: "cards/card-tp7dn9200.ans",
     TPLink.TL_WN722N_V1: "cards/card-tpwn722nv23.ans",       # AR9271 sibling; same physical card, same art
@@ -229,15 +227,16 @@ def _exists(name: str) -> bool:
 
 def _card_art(iface: WlanInterface) -> str | None:
     """The per-card .ans for one interface (product then chipset), or None if it has no art file."""
-    name = iface.driver.product_name or iface.product_name
-    for cand in (_ART_BY_PRODUCT.get(name or ""), _ART_BY_CHIPSET.get(iface.chipset or "")):
+    product = resolve_product(iface.products, iface.mac_address)
+    by_product = _ART_BY_PRODUCT.get(product) if product is not None else None
+    for cand in (by_product, _ART_BY_CHIPSET.get(iface.chipset or "")):
         if cand and _exists(cand):
             return cand
     return None
 
 
 def art_path_for(iface: WlanInterface) -> str:
-    """The .ans filename to show for a card: product_name -> chipset -> generic."""
+    """The .ans filename to show for a card: product -> chipset -> generic."""
     return _card_art(iface) or _GENERIC
 
 
@@ -255,8 +254,3 @@ def pool_art(members: list[WlanInterface]) -> str:
     primary = pick_primary(members)
     return art_path_for(primary) if primary is not None else _GENERIC
 
-
-def display_name(iface: WlanInterface) -> str:
-    """One card's human name: its driver-refined product_name (mt7921au OUI split), else the static
-    product_name, else the bare chipset. ``"card"`` when nothing is set."""
-    return iface.driver.product_name or iface.product_name or iface.chipset or "card"

@@ -4,22 +4,22 @@ The 2357:0137 adapter reports chip id 0x13 and a 2T2R radio. It is not an
 MT7612U and must not use the MT76 firmware or register tables.
 """
 
-from wifit3.chips.products import DLink
+from wifit3.chips.products import CCandC, DLink, Realtek
 
 USB_IDS_RTL8822CU = (
     # Realtek demoboard defaults, with the vendor's own descriptions
     # [SRC os_dep/linux/usb_intf.c:296-300].
-    (0x0BDA, 0xC82C, "RTL8822CU", None, None),   # Default ID for USB multi-function
-    (0x0BDA, 0xC82E, "RTL8822CU", None, None),   # Default ID for USB multi-function
-    (0x0BDA, 0xC812, "RTL8822CU", None, None),   # Default ID for USB Single-function, WiFi only
-    (0x0BDA, 0xD820, "RTL8822CU", None, None),   # 21D USB multi-fuction
-    (0x0BDA, 0xD82B, "RTL8822CU", None, None),   # 21D USB Single-fuction, WiFi only
-    # (0x13B1, 0x0043, "RTL8822CU", None, None), # Alpha [SRC usb_intf.c:302]: 88x2bu claims it too
+    (0x0BDA, 0xC82C, "RTL8822CU", (CCandC.CM_8822CU,)),   # Default ID for USB multi-function
+    (0x0BDA, 0xC82E, "RTL8822CU", (Realtek.RTL8822CU,)),   # Default ID for USB multi-function
+    (0x0BDA, 0xC812, "RTL8822CU", (Realtek.RTL8822CU,)),   # Default ID for USB Single-function, WiFi only
+    (0x0BDA, 0xD820, "RTL8822CU", (Realtek.RTL8822CU,)),   # 21D USB multi-fuction
+    (0x0BDA, 0xD82B, "RTL8822CU", (Realtek.RTL8822CU,)),   # 21D USB Single-fuction, WiFi only
+    # (0x13B1, 0x0043, "RTL8822CU", ()), # Alpha [SRC usb_intf.c:302]: 88x2bu claims it too
     #   (rtl8822bu_dkms already declares it as the Linksys WUSB6400M).
     # Stays active: device/manager.py resolve_driver() routes this shared id by USB descriptor
     # (bulk-IN 0x85 means Mediatek), searching THIS package's SUPPORTED_IDS for the RTL answer.
-    (0x2357, 0x0137, "RTL8822CU", "FAST / TP-Link", "USB 802.11ac Adapter"),
-    (0x2001, 0x3329, "RTL8822CU", "D-Link", DLink.AC13U_REV_A1),
+    (0x2357, 0x0137, "RTL8822CU", ()),
+    (0x2001, 0x3329, "RTL8822CU", (DLink.AC13U_REV_A1,)),
 )
 
 # When None, rfe_type is read from the chip's EFUSE (normal, recommended).

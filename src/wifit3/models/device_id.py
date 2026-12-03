@@ -2,18 +2,20 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Optional
+from typing import TYPE_CHECKING, Optional
+
+if TYPE_CHECKING:
+    from wifit3.chips.products import ProductName
+
 
 @dataclass(frozen=True)
 class DeviceID:
     """One VID:PID a driver claims. ``chipset`` is the bare silicon (e.g. ``"RTL8812AU"``);
-    ``vendor`` is the retail brand when the VID:PID names one unambiguously (else None, pending an
-    OUI read); ``product_name`` is the bare model, with the brand inlined when ``vendor`` is None."""
+    ``products`` is empty (chipset only), one product, or several told apart by the MAC's OUI."""
     vid: int
     pid: int
     chipset: str
-    vendor: Optional[str] = None
-    product_name: Optional[str] = None
+    products: tuple[ProductName, ...] = ()
     bus: Optional[int] = None       # None on the static SUPPORTED_IDS catalog entries;
     address: Optional[int] = None   # set on the live devices find_devices() returns
 
@@ -25,8 +27,20 @@ class DeviceID:
         return (self.vid, self.pid, self.bus, self.address)
 
     @property
+    def product_names(self) -> str:
+        """``"Brand Model / Brand Model"``, or ``""`` when chipset only. A product whose model is the
+        chipset shows its brand alone."""
+        names = []
+        for product in self.products:
+            if product.model == self.chipset:
+                names.append(product.brand)
+            else:
+                names.append(f"{product.brand} {product.model}")
+        return " / ".join(names)
+
+    @property
     def description(self) -> str:
-        """Human label ``"CHIPSET (brand model)"`` (or just ``"CHIPSET"``). Back-compat shim for
-        the call sites that render a device as one string."""
-        brand = " ".join(x for x in (self.vendor, self.product_name) if x)
-        return f"{self.chipset} ({brand})" if brand else self.chipset
+        """``"CHIPSET (product_names)"``, or ``"CHIPSET"``: the WinUSB package name and dialog label."""
+        if not self.products:
+            return self.chipset
+        return f"{self.chipset} ({self.product_names})"

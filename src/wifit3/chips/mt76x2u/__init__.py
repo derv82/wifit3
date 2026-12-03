@@ -4,8 +4,8 @@ from wifit3.models.device_id import DeviceID
 from .constants import USB_IDS_MT76X2U
 
 SUPPORTED_IDS = [
-    DeviceID(vid, pid, chipset, vendor, product)
-    for (vid, pid, chipset, vendor, product) in USB_IDS_MT76X2U
+    DeviceID(vid, pid, chipset, products)
+    for (vid, pid, chipset, products) in USB_IDS_MT76X2U
 ]
 
 

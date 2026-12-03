@@ -3,6 +3,7 @@ import pytest
 from textual.app import App
 from textual.widgets import Button
 
+from wifit3.chips.products import ALFA
 from wifit3.models import DeviceID
 from wifit3.ui.screens.new_device import NewDeviceDialog
 
@@ -13,7 +14,7 @@ class _Host(App):
 
 async def _prompt(pilot, app):
     result = {}
-    device = DeviceID(vid=0x0BDA, pid=0x8812, chipset="RTL8812AU", vendor="Alfa", product_name="AWUS036ACH")
+    device = DeviceID(vid=0x0BDA, pid=0x8812, chipset="RTL8812AU", products=(ALFA.AWUS036ACH,))
     app.push_screen(NewDeviceDialog(device),
                     lambda value: result.__setitem__("value", value))
     await pilot.pause(0)
@@ -27,7 +28,7 @@ async def test_shows_description_and_prompt():
         await _prompt(pilot, app)
         modal = app.screen
         assert isinstance(modal, NewDeviceDialog)
-        assert "RTL8812AU (Alfa AWUS036ACH)" in str(modal.query_one("#desc").render())
+        assert "RTL8812AU (ALFA AWUS036ACH)" in str(modal.query_one("#desc").render())
         assert "A new wireless device was detected" in str(modal.query_one("#title").render())
 
 

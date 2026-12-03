@@ -80,7 +80,7 @@ async def test_disconnect_during_bringup_becomes_failed_result(monkeypatch):
 
     dm = DeviceManager(SimpleNamespace(array=None, notify_device_lost=lambda *a: None),
                        setup=_NoSetup(), prompter=_Prompter())
-    res = await dm.bringup(DeviceID(0x0BDA, 0x8187, "RTL8187L", product_name="test"))
+    res = await dm.bringup(DeviceID(0x0BDA, 0x8187, "RTL8187L"))
 
     assert res.status is Status.FAILED
     assert "disconnected during bring-up" in res.message
@@ -95,7 +95,7 @@ async def test_io_error_during_bringup_becomes_failed_result(monkeypatch):
 
     dm = DeviceManager(SimpleNamespace(array=None, notify_device_lost=lambda *a: None),
                        setup=_NoSetup(), prompter=_Prompter())
-    res = await dm.bringup(DeviceID(0x0BDA, 0x8187, "RTL8187L", product_name="test"))
+    res = await dm.bringup(DeviceID(0x0BDA, 0x8187, "RTL8187L"))
 
     assert res.status is Status.FAILED
     assert "disconnected during bring-up" in res.message
@@ -119,7 +119,7 @@ async def test_splash_surfaces_driver_bringup_failure(monkeypatch):
         name="rtl8187", description="RTL8187L (test)", vid=0x0BDA, pid=0x8187,
         dev=None, connect=driver.connect, close=AsyncMock())
     monkeypatch.setattr(manager, "wlan_iface", lambda device_id, name="wlan0": iface)
-    dev = DeviceID(0x0BDA, 0x8187, "RTL8187L", product_name="test")
+    dev = DeviceID(0x0BDA, 0x8187, "RTL8187L")
 
     app = WifiteApp()
     async with app.run_test() as pilot:

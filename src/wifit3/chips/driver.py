@@ -64,13 +64,8 @@ class Driver(ABC):
     """Default wait window for ``inject_frame_slow_retry``. An 802.11 ACK returns within SIFS
     (~10 us); ACKs via RxReader arrive ~20 ms later (averaged ~15 ms on Windows)."""
 
-    mac_address: Optional[str]
+    mac_address: Optional[str] = None
     """The card's own MAC address, or None before it is read."""
-
-    product_name: Optional[str] = None
-    """The card's exact retail model. Defaults to None; a driver that can tell same-VID:PID variants
-    apart by OUI (mt7921au: AXML vs PAU0F) seeds it from its DeviceID and narrows it during bring-up.
-    The UI reads this in preference to the static SUPPORTED_IDS name; None means 'use that name'."""
 
     is_warm: bool
     """True if the chip was found already initialised (cold bring-up skipped)."""

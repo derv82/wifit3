@@ -99,9 +99,7 @@ class MT7601UDriver(Driver):
 
     @classmethod
     def from_usb_device(cls, dev: usb.core.Device, id_entry: DeviceID) -> "MT7601UDriver":
-        drv = cls(dev)
-        drv.product_name = id_entry.product_name
-        return drv
+        return cls(dev)
 
     def __init__(self, dev: usb.core.Device) -> None:
         super().__init__()

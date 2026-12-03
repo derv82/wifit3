@@ -18,14 +18,7 @@ from textual.widgets.option_list import Option
 from wifit3.wlan.array import fake_mac_rank
 from wifit3.wlan.channels import band_label
 from wifit3.wlan.interface import WlanInterface
-
-from .art import display_name
-
-_NAME_MAX = 16
-
-
-def _trim_name(name: str) -> str:
-    return name if len(name) <= _NAME_MAX else name[:_NAME_MAX].rstrip() + "…"
+from wifit3.id.product import display_name
 
 
 @dataclass
@@ -126,7 +119,7 @@ class TxDevicePicker(Widget):
         self._can_open = len(self._members) > 1 and not locked
         self.can_focus = self._can_open
         name = display_name(current) if current is not None else "no card"
-        text = f"{_trim_name(name)} ▼" if self._can_open else name
+        text = f"{name} ▼" if self._can_open else name
         if self.is_mounted:
             if text != self._text:
                 self.query_one("#card-chipset", Static).update(text)
