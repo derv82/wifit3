@@ -268,7 +268,6 @@ live in each chip's `<CHIP>.md` (linked under its table).
 → [RTL8821AU_DKMS.md](../src/wifit3/chips/rtl8821au_dkms/RTL8821AU_DKMS.md)
 
 ### RTL8821CU
-<img align="right" width="140" height="160" src="../assets/cardart/card-auscomer600.png" alt="Auscoumer 600">
 
 *Auscoumer 600 Mbps · 2.4 / 5 GHz*
 
@@ -502,7 +501,6 @@ Excellent 2.4 GHz front-end (external LNA): strong range, signal, and TX rate.
 → [RT3070.md](../src/wifit3/chips/rt3070/RT3070.md)
 
 ### RT5370
-<img align="right" width="138" height="165" src="../assets/cardart/card-lotekoo150.png" alt="LOTEKOO 150">
 
 *LOTEKOO 150 Mbps · 2.4 GHz · 1T1R*
 

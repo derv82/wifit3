@@ -7,16 +7,15 @@ from tests.wlan_interface import wlan_interface
 _AR9271_SHARED = (TPLink.TL_WN722N_V1, ALFA.AWUS036NHA)
 
 
-# --- art_path_for: product -> chipset -> generic ----------------------------
+# --- art_path_for: product -> generic ---------------------------------------
 
 def test_art_path_for_product_hit():
     assert art.art_path_for(wlan_interface("NOPE", products=(Panda.PAU05_06,))) == "cards/card-pau06.ans"
 
 
 def test_every_mapped_art_file_exists():
-    for tier, mapping in (("product", art._ART_BY_PRODUCT), ("chipset", art._ART_BY_CHIPSET)):
-        for key, path in mapping.items():
-            assert art._exists(path), f"{tier} {key!r} -> {path!r} is missing on disk"
+    for product, path in art._ART_BY_PRODUCT.items():
+        assert art._exists(path), f"{product!r} -> {path!r} is missing on disk"
 
 
 def test_art_path_for_wn722n_v1_shares_v23_art():
@@ -33,9 +32,8 @@ def test_art_path_for_shared_vidpid_without_a_matching_oui_is_generic():
     assert art.art_path_for(wlan_interface("AR9271", products=_AR9271_SHARED, mac_address="02:00:00:00:00:01"))         == art._GENERIC
 
 
-def test_art_path_for_chipset_fallback():
-    # A row with no product_name (e.g. RT5370 / LOTEKOO) resolves via the chipset tier.
-    assert art.art_path_for(wlan_interface("RT5370")) == "cards/card-lotekoo150.ans"
+def test_art_path_for_chipset_alone_is_generic():
+    assert art.art_path_for(wlan_interface("MT7610U")) == art._GENERIC
 
 
 def test_art_path_for_generic_fallback():
@@ -46,7 +44,7 @@ def test_card_art_skips_missing_file(monkeypatch):
     # A map entry pointing at a not-yet-drawn .ans is skipped, not crashed on.
     monkeypatch.setitem(art._ART_BY_PRODUCT, Realtek.RTL8188CU, "cards/card-does-not-exist.ans")
     art._exists.cache_clear()
-    iface = wlan_interface("NOPE", products=(Realtek.RTL8188CU,))   # no chipset art -> generic
+    iface = wlan_interface("NOPE", products=(Realtek.RTL8188CU,))
     assert art._card_art(iface) is None
     assert art.art_path_for(iface) == art._GENERIC
 

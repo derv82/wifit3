@@ -27,13 +27,13 @@ List every candidate product on the `SUPPORTED_IDS` row, and give each brand cla
 - `0E8D:7610`: Alfa AWUS036ACHM, Panda PAU0B or LB-LINK BL-WDN600
 - `0E8D:7612`: Alfa AWUS036ACM or EDUP EP-AC1605
 - `7392:B711`: Edimax EW-7722UAC or Elecom WDC-433SU2M
+- `0BDA:8912`: EDUP EP-BE1703S or Fenvi BE6500
 
-Until the MAC is read, or when no candidate's OUI matches, the card shows its chipset name and the chipset's art (`_ART_BY_CHIPSET`, below), else the generic art.
+A chip maker's VID (Realtek `0BDA`, MediaTek `0E8D`, Ralink `148F`, Atheros `0CF3`) is shared by many brands, so a product on one of those rows needs the OUI match even when it is the only candidate.
+
+Until the MAC is read, or when no candidate's OUI matches, the card shows its chipset name and the generic art.
 
 The other way is when a VID:PID is claimed by two *drivers*, not two cards. `_VIDPID_FAMILIES` in `wifit3.device.manager` picks the driver package before anything is imported, and the winning package's `SUPPORTED_IDS` row brings its own products (and therefore its own art) with it.
 - `2357:0137` is a MediaTek MT7612U or a Realtek RTL8822CU, told apart by whether the device has bulk-IN endpoint `0x85` - see `_resolve_2357_0137`
 - `148F:760A` is an MT7601U or an MT7610U, told apart by one vendor read of the silicon ID - see `_resolve_148f_760a`
-
-### When the model can't be pinned down at all
-Art can also be mapped by chipset alone, via the `_ART_BY_CHIPSET` dict in `wifit3.ui.screens.focus_v2.art`. This is the fallback for a chipset that only ships in one physical card we care about, and it's the last thing tried before the generic art.
 
