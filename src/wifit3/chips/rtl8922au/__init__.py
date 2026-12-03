@@ -1,5 +1,5 @@
 from wifit3.models.device_id import DeviceID
-from wifit3.chips.products import Acer, ASUS, AVM, Buffalo, DLink, Edimax, EDUP, Elecom, Mercusys, MSI, TPLink
+from wifit3.chips.products import Acer, ASUS, AVM, Buffalo, DLink, Edimax, EDUP, Elecom, Fenvi, Mercusys, MSI, TPLink
 
 SUPPORTED_IDS = [
     DeviceID(vid=0x0411, pid=0x03ef, chipset="RTL8922AU", products=(Buffalo._03EF,)),
@@ -10,7 +10,7 @@ SUPPORTED_IDS = [
     DeviceID(vid=0x0b05, pid=0x1bcf, chipset="RTL8922AU", products=(ASUS.USB_BE92,)),
     DeviceID(vid=0x0b05, pid=0x1bd2, chipset="RTL8922AU", products=(ASUS.USB_BE92_NANO,)),
     DeviceID(vid=0x0b05, pid=0x1d84, chipset="RTL8922AU", products=(ASUS.USB_BE93,)),
-    DeviceID(vid=0x0bda, pid=0x8912, chipset="RTL8922AU", products=(EDUP.EP_BE1703S,)),
+    DeviceID(vid=0x0bda, pid=0x8912, chipset="RTL8912AU", products=(EDUP.EP_BE1703S, Fenvi.BE6500)),
     DeviceID(vid=0x0db0, pid=0xda0e, chipset="RTL8922AU", products=(MSI.RTL8922AU,)),
     DeviceID(vid=0x2001, pid=0x332b, chipset="RTL8922AU", products=(DLink.AE65U,)),
     DeviceID(vid=0x2c4e, pid=0x0125, chipset="RTL8922AU", products=(Mercusys.RTL8922AU,)),

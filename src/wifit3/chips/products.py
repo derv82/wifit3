@@ -41,7 +41,7 @@ class AirTies(ProductName, brand="AirTies"):
 
 
 class ALFA(ProductName, brand="ALFA", oui_vendor=r"Alfa$"):
-    AWUS036ACH   = "AWUS036ACH"
+    AWUS036ACH   = "AWUS036AC/H"
     AWUS036ACHM  = "AWUS036ACHM"
     AWUS036ACM   = "AWUS036ACM"
     AWUS036ACS   = "AWUS036ACS"
@@ -239,6 +239,10 @@ class EnGenius(ProductName, brand="EnGenius"):
 
 class Feixun(ProductName, brand="Feixun"):
     RTL8188CU = "RTL8188CU"
+
+
+class Fenvi(ProductName, brand="Fenvi", oui_vendor=r"Century Xinyang\b"):
+    BE6500 = "BE6500"
 
 
 class Gemtek(ProductName, brand="Gemtek"):

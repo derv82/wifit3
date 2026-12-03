@@ -28,7 +28,7 @@ async def test_shows_description_and_prompt():
         await _prompt(pilot, app)
         modal = app.screen
         assert isinstance(modal, NewDeviceDialog)
-        assert "RTL8812AU (ALFA AWUS036ACH)" in str(modal.query_one("#desc").render())
+        assert "RTL8812AU (ALFA AWUS036AC/H)" in str(modal.query_one("#desc").render())
         assert "A new wireless device was detected" in str(modal.query_one("#title").render())
 
 

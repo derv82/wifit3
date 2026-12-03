@@ -1,7 +1,7 @@
 """Product resolution: one product per VID:PID, or several told apart by the MAC's OUI vendor."""
 import pytest
 
-from wifit3.chips.products import ALFA, EDUP, Edimax, Elecom, LBLINK, OnNetworks, Panda, ProductName, TPLink
+from wifit3.chips.products import ALFA, EDUP, Edimax, Elecom, Fenvi, LBLINK, OnNetworks, Panda, ProductName, TPLink
 from wifit3.device import manager
 from wifit3.id.common import VENDOR_BY_OUI
 from wifit3.id.product import NAME_MAX, display_name, resolve_product
@@ -12,6 +12,7 @@ _MT7610U = (ALFA.AWUS036ACHM, Panda.PAU0B, LBLINK.BL_WDN600)
 _MT7921AU = (ALFA.AWUS036AXML, Panda.PAU0F)
 _MT7612U = (ALFA.AWUS036ACM, EDUP.EP_AC1605)
 _7392_B711 = (Edimax.EW_7722UAC, Elecom.WDC_433SU2M)
+_RTL8912AU = (EDUP.EP_BE1703S, Fenvi.BE6500)
 
 
 def test_one_product_on_a_brand_vid_needs_no_mac():
@@ -46,6 +47,8 @@ def test_no_products_resolve_to_none():
     (_MT7921AU, 0x0e8d, "9c:ef:d5:00:00:01", Panda.PAU0F),
     (_7392_B711, 0x7392, "00:1f:1f:00:00:01", Edimax.EW_7722UAC),
     (_7392_B711, 0x7392, "38:97:a4:00:00:01", Elecom.WDC_433SU2M),
+    (_RTL8912AU, 0x0bda, "e8:4e:06:00:00:01", EDUP.EP_BE1703S),
+    (_RTL8912AU, 0x0bda, "90:de:80:00:00:01", Fenvi.BE6500),
 ])
 def test_several_products_split_by_oui_vendor(products, vid, mac, expected):
     assert resolve_product(products, vid, mac) is expected

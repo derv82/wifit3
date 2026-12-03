@@ -40,6 +40,6 @@ def test_alpha_prefix_left_padded_so_model_digits_and_separators_align():
     labels = device_list_labels([rtl, mt])
     # 1-space margin on both; RTL prefix is 3 wide so MT (2) takes an extra pad space, landing both
     # model digits in the same column and both middots in the same column.
-    assert labels == [" RTL8812AU · ALFA AWUS036ACH", "  MT7612U  · ALFA AWUS036ACM"]
+    assert labels == [" RTL8812AU · ALFA AWUS036AC/H", "  MT7612U  · ALFA AWUS036ACM"]
     assert labels[0].index("8") == labels[1].index("7")     # model digits aligned
     assert labels[0].index("·") == labels[1].index("·")     # separators aligned
