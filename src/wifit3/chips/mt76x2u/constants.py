@@ -7,7 +7,7 @@ All register addresses and vendor request codes were derived from
 ``driver_sources/mt76-source-v6.18/`` and confirmed against
 ``driver_captures/captures_mt76x2u/capture-1.pcap`` cold-boot traffic.
 """
-from wifit3.chips.products import ALFA, ASUS, AVM, Edimax, EDUP, Elecom, HighCloud, LiteOn, Mercury, Microsoft, Netgear, TPLink
+from wifit3.chips.products import ALFA, ASUS, AVM, Edimax, EDUP, Elecom, LiteOn, Mercury, Microsoft, Netgear, TPLink
 
 # ---------------------------------------------------------------------------
 # Known VID:PIDs claimed by mt76x2u in the kernel id_table.
@@ -20,7 +20,7 @@ USB_IDS_MT76X2U = [
     (0x0e8d, 0x7612, "MT7612U", (ALFA.AWUS036ACM, EDUP.EP_AC1605)),
     (0x057c, 0x8503, "MT7612U", (AVM.FRITZ_WLAN_AC860,)),
     (0x7392, 0xb711, "MT7612U", (Edimax.EW_7722UAC, Elecom.WDC_433SU2M)),
-    (0x0e8d, 0x7632, "MT7662U", (HighCloud.HC_M7662BU1,)),
+    (0x0e8d, 0x7632, "MT7662U", ()),
     (0x0471, 0x2126, "MT7612U", (LiteOn.WN4516R,)),
     (0x0471, 0x7600, "MT7612U", (LiteOn.WN4519R,)),
     (0x2c4e, 0x0103, "MT7612U", (Mercury.UD13,)),

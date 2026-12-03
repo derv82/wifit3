@@ -49,7 +49,7 @@ RT2500USB_DEVICE_TABLE: list[tuple[int, int, str, tuple[ProductName, ...]]] = [
     (0x0db0, 0x6861, "RT2570", (MSI.MS_6861,)),
     (0x0db0, 0x6865, "RT2570", (MSI.MS_6865,)),
     (0x0db0, 0x6869, "RT2570", (MSI.MS_6869,)),
-    (0x148f, 0x1706, "RT2570", (Ralink.RT2500USB,)),
+    (0x148f, 0x1706, "RT2500USB", ()),
     (0x148f, 0x2570, "RT2570", (Ralink.RT2570,)),
     (0x148f, 0x9020, "RT2570", (Ralink.RT2570,)),
     (0x079b, 0x004b, "RT2570", (Sagem.WIFI_11G,)),

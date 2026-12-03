@@ -2,7 +2,7 @@
 
 VID:PID set from rtlwifi rtl8192cu/sw.c rtl8192c_usb_ids[] (linux-stable v6.12.107), in table order.
 """
-from wifit3.chips.products import AboCom, ALFA, ASUS, AzureWave, Belkin, Chicony, Cirago, Corega, DLink, Edimax, Feixun, Gemtek, Hawking, Hercules, ISY, Netcore, Netgear, NetweeN, NovaTech, OnNetworks, Planex, Realtek, Sitecom, Thinkware, TPLink, TRENDnet, Zyxel
+from wifit3.chips.products import AboCom, ALFA, ASUS, AzureWave, Belkin, Chicony, Corega, DLink, Edimax, Feixun, Gemtek, Hawking, Hercules, ISY, Netcore, Netgear, NetweeN, NovaTech, OnNetworks, Planex, Realtek, Sitecom, Thinkware, TPLink, TRENDnet, Zyxel
 from wifit3.models.device_id import DeviceID
 
 _IDS = (
@@ -12,7 +12,7 @@ _IDS = (
     (0x0BDA, 0x8176, "RTL8188CU", (Realtek.RTL8188CU,)),
     (0x0BDA, 0x8177, "RTL8188CU", (Realtek.RTL8188CU,)),
     (0x0BDA, 0x817A, "RTL8188CU", (Realtek.RTL8188CU,)),
-    (0x0BDA, 0x817B, "RTL8188CU", (Cirago.BTA7300,)),
+    (0x0BDA, 0x817B, "RTL8188CU", ()),
     (0x0BDA, 0x817D, "RTL8188RU", (Realtek.RTL8188RU,)),
     (0x0BDA, 0x817E, "RTL8188CE-VAU", (Realtek.RTL8188CE_VAU,)),
     (0x0BDA, 0x817F, "RTL8188RU", (ALFA.AWUS036NHR,)),

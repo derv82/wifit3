@@ -10,11 +10,11 @@ cold-boot bring-up is verified **byte-for-byte** against morrownr's 8812au USB c
 truth and the byte-for-byte check.
 """
 from wifit3.models.device_id import DeviceID
-from wifit3.chips.products import AboCom, ALFA, AmpedWireless, ASUS, Belkin, Buffalo, DLink, Edimax, EnGenius, Hawking, IODATA, Linksys, Logitec, NEC, Netgear, Planex, Realtek, Sitecom, Tenda, TPLink, TRENDnet, WD, WistronNeWeb, Zyxel
+from wifit3.chips.products import AboCom, ALFA, AmpedWireless, ASUS, Belkin, Buffalo, DLink, Edimax, EnGenius, Hawking, IODATA, Linksys, Logitec, NEC, Netgear, Planex, Realtek, Sitecom, Tenda, TPLink, TRENDnet, WD, Zyxel
 
 _IDS = (
     (0x0BDA, 0x8812, "RTL8812AU", (ALFA.AWUS036ACH,)),
-    (0x0BDA, 0x881A, "RTL8812AU", (WistronNeWeb.DAUK_W8812,)),
+    (0x0BDA, 0x881A, "RTL8812AU", ()),
     (0x0BDA, 0x881B, "RTL8812AU", (Realtek.RTL8812AU,)),
     (0x0BDA, 0x881C, "RTL8812AU", (Realtek.RTL8812AU,)),
     (0x0409, 0x0408, "RTL8812AU", (NEC.ATERMWL900U,)),

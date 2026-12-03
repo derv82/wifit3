@@ -92,10 +92,6 @@ class ASUS(ProductName, brand="ASUS"):
     USB_N10_NANO   = "USB-N10 Nano"
 
 
-class Auscoumer(ProductName, brand="Auscoumer"):
-    _600 = "600"
-
-
 class AVM(ProductName, brand="AVM"):
     FRITZ_WLAN_AC430 = "FRITZ!WLAN AC430"
     FRITZ_WLAN_AC860 = "FRITZ!WLAN AC860"
@@ -134,15 +130,10 @@ class Buffalo(ProductName, brand="Buffalo"):
 
 class CCandC(ProductName, brand="CC&C", oui_vendor=r"CC&C Technologies\b"):
     _433MBPS  = "433Mbps"
-    CM_8822CU = "CM-8822CU"
 
 
 class Chicony(ProductName, brand="Chicony"):
     RTL8188CUS = "RTL8188CUS"
-
-
-class Cirago(ProductName, brand="Cirago"):
-    BTA7300 = "BTA7300"
 
 
 class CNet(ProductName, brand="CNet"):
@@ -259,10 +250,6 @@ class Gigabyte(ProductName, brand="Gigabyte"):
     GN_WBKG = "GN-WBKG"
 
 
-class Haoliyuan(ProductName, brand="Haoliyuan"):
-    LINCUKOO = "LINCUKOO"
-
-
 class Hawking(ProductName, brand="Hawking"):
     HD65U_22 = "HD65U-22"
     HD65U_23 = "HD65U-23"
@@ -274,10 +261,6 @@ class Hawking(ProductName, brand="Hawking"):
 class Hercules(ProductName, brand="Hercules"):
     HWGUSB2_54 = "HWGUSB2-54"
     HWNUP_150  = "HWNUp-150"
-
-
-class HighCloud(ProductName, brand="HighCloud"):
-    HC_M7662BU1 = "HC-M7662BU1"
 
 
 class IMC(ProductName, brand="IMC"):
@@ -324,10 +307,6 @@ class LiteOn(ProductName, brand="Lite-On"):
 class Logitec(ProductName, brand="Logitec"):
     AC866   = "AC866"
     RTL8187 = "RTL8187"
-
-
-class LOTEKOO(ProductName, brand="LOTEKOO"):
-    _150MBPS = "150Mbps"
 
 
 class MediaTek(ProductName, brand="MediaTek", oui_vendor=r"MediaTek\b"):
@@ -437,13 +416,12 @@ class Ralink(ProductName, brand="Ralink"):
     C54RUV2   = "C54RUv2"  # https://linux-hardware.org/?id=usb:14b2-3c02
     MT7601U   = "MT7601U"
     MT7610U   = "MT7610U"
-    RT2500USB = "RT2500USB"
     RT2570    = "RT2570"
     RT3072    = "RT3072"
 
 
 class Realtek(ProductName, brand="Realtek", oui_vendor=r"Realtek Semiconductor\b"):
-    _8818EUS      = "8818EUS"
+    _8188EU       = "8188EU"
     _8188FTV      = "8188FTV"
     RTL8187B      = "RTL8187B"
     RTL8188CTV    = "RTL8188CTV"
@@ -573,10 +551,6 @@ class VTech(ProductName, brand="VTech"):
 
 class WD(ProductName, brand="WD"):
     MYNET = "MyNet"
-
-
-class WistronNeWeb(ProductName, brand="Wistron NeWeb"):
-    DAUK_W8812 = "DAUK-W8812"
 
 
 class Xiaomi(ProductName, brand="Xiaomi"):

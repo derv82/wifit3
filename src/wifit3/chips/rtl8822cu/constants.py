@@ -4,12 +4,12 @@ The 2357:0137 adapter reports chip id 0x13 and a 2T2R radio. It is not an
 MT7612U and must not use the MT76 firmware or register tables.
 """
 
-from wifit3.chips.products import CCandC, DLink, Realtek
+from wifit3.chips.products import DLink, Realtek
 
 USB_IDS_RTL8822CU = (
     # Realtek demoboard defaults, with the vendor's own descriptions
     # [SRC os_dep/linux/usb_intf.c:296-300].
-    (0x0BDA, 0xC82C, "RTL8822CU", (CCandC.CM_8822CU,)),   # Default ID for USB multi-function
+    (0x0BDA, 0xC82C, "RTL8822CU", ()),   # Default ID for USB multi-function
     (0x0BDA, 0xC82E, "RTL8822CU", (Realtek.RTL8822CU,)),   # Default ID for USB multi-function
     (0x0BDA, 0xC812, "RTL8822CU", (Realtek.RTL8822CU,)),   # Default ID for USB Single-function, WiFi only
     (0x0BDA, 0xD820, "RTL8822CU", (Realtek.RTL8822CU,)),   # 21D USB multi-fuction

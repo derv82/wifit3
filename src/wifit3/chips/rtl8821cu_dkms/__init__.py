@@ -8,16 +8,16 @@ Full RTL8821CU/8811CU VID:PID set from the vendor rtl8821cu table (``.driver_inf
 plus 2c4e:0105 from morrownr/8821cu-20210916 PR #206.
 """
 from wifit3.models.device_id import DeviceID
-from wifit3.chips.products import Auscoumer, DLink, Edimax, Haoliyuan, Mercusys, Realtek, TOTOLINK
+from wifit3.chips.products import DLink, Edimax, Mercusys, Realtek, TOTOLINK
 
 _IDS = (
-    (0x0BDA, 0xC820, "RTL8821CU", (Auscoumer._600,)),
+    (0x0BDA, 0xC820, "RTL8821CU", ()),
     (0x0BDA, 0xB82B, "RTL8821CU", (Realtek.RTL8821CU,)),
     (0x0BDA, 0xB820, "RTL8821CU", (Realtek.RTL8821CU,)),
     (0x0BDA, 0xC821, "RTL8821CU", (Realtek.RTL8821CU,)),
     (0x0BDA, 0xC82A, "RTL8821CU", (Realtek.RTL8821CU,)),
     (0x0BDA, 0xC82B, "RTL8821CU", (Realtek.RTL8821CU,)),
-    (0x0BDA, 0xC811, "RTL8821CU", (Haoliyuan.LINCUKOO,)),
+    (0x0BDA, 0xC811, "RTL8821CU", ()),
     (0x0BDA, 0x8811, "RTL8821CU", (Realtek.RTL8821CU,)),
     (0x0BDA, 0x2006, "RTL8821CU", (TOTOLINK.A650UA_V3,)),
     (0x0BDA, 0x8731, "RTL8821CU", (Realtek.RTL8821CU,)),
