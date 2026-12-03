@@ -14,39 +14,52 @@ _MT7612U = (ALFA.AWUS036ACM, EDUP.EP_AC1605)
 _7392_B711 = (Edimax.EW_7722UAC, Elecom.WDC_433SU2M)
 
 
-def test_one_product_needs_no_mac():
-    assert resolve_product((ALFA.AWUS036ACH,), None) is ALFA.AWUS036ACH
+def test_one_product_on_a_brand_vid_needs_no_mac():
+    assert resolve_product((TPLink.ARCHER_T4U_V3,), 0x2357, None) is TPLink.ARCHER_T4U_V3
+
+
+def test_one_product_on_a_chip_maker_vid_needs_its_oui_vendor():
+    assert resolve_product((ALFA.AWUS036ACH,), 0x0bda, "00:c0:ca:00:00:01") is ALFA.AWUS036ACH
+
+
+@pytest.mark.parametrize("mac", [
+    None,
+    "00:e0:4c:00:00:01",                     # Realtek
+    "02:00:00:00:00:01",                     # locally administered: no OUI vendor
+])
+def test_one_product_on_a_chip_maker_vid_without_its_oui_vendor_resolves_to_none(mac):
+    assert resolve_product((ALFA.AWUS036ACH,), 0x0bda, mac) is None
 
 
 def test_no_products_resolve_to_none():
-    assert resolve_product((), "00:c0:ca:00:00:01") is None
+    assert resolve_product((), 0x0bda, "00:c0:ca:00:00:01") is None
 
 
-@pytest.mark.parametrize("products, mac, expected", [
-    (_AR9271, "f4:ec:38:00:00:01", TPLink.TL_WN722N_V1),
-    (_AR9271, "00:c0:ca:00:00:01", ALFA.AWUS036NHA),
-    (_MT7610U, "9c:ef:d5:00:00:01", Panda.PAU0B),
-    (_MT7610U, "08:ea:40:00:00:01", LBLINK.BL_WDN600),
-    (_MT7610U, "00:c0:ca:00:00:01", ALFA.AWUS036ACHM),
-    (_MT7612U, "e8:4e:06:00:00:01", EDUP.EP_AC1605),
-    (_MT7921AU, "00:c0:ca:00:00:01", ALFA.AWUS036AXML),
-    (_MT7921AU, "9c:ef:d5:00:00:01", Panda.PAU0F),
-    (_7392_B711, "00:1f:1f:00:00:01", Edimax.EW_7722UAC),
-    (_7392_B711, "38:97:a4:00:00:01", Elecom.WDC_433SU2M),
+@pytest.mark.parametrize("products, vid, mac, expected", [
+    (_AR9271, 0x0cf3, "f4:ec:38:00:00:01", TPLink.TL_WN722N_V1),
+    (_AR9271, 0x0cf3, "00:c0:ca:00:00:01", ALFA.AWUS036NHA),
+    (_MT7610U, 0x0e8d, "9c:ef:d5:00:00:01", Panda.PAU0B),
+    (_MT7610U, 0x0e8d, "08:ea:40:00:00:01", LBLINK.BL_WDN600),
+    (_MT7610U, 0x0e8d, "00:c0:ca:00:00:01", ALFA.AWUS036ACHM),
+    (_MT7612U, 0x0e8d, "e8:4e:06:00:00:01", EDUP.EP_AC1605),
+    (_MT7921AU, 0x0e8d, "00:c0:ca:00:00:01", ALFA.AWUS036AXML),
+    (_MT7921AU, 0x0e8d, "9c:ef:d5:00:00:01", Panda.PAU0F),
+    (_7392_B711, 0x7392, "00:1f:1f:00:00:01", Edimax.EW_7722UAC),
+    (_7392_B711, 0x7392, "38:97:a4:00:00:01", Elecom.WDC_433SU2M),
 ])
-def test_several_products_split_by_oui_vendor(products, mac, expected):
-    assert resolve_product(products, mac) is expected
+def test_several_products_split_by_oui_vendor(products, vid, mac, expected):
+    assert resolve_product(products, vid, mac) is expected
 
 
-@pytest.mark.parametrize("products, mac", [
-    (_AR9271, None),
-    (_AR9271, "02:00:00:00:00:01"),          # locally administered: no OUI vendor
-    (_AR9271, "00:80:94:00:00:01"),          # "Alfa Laval Automation Ab" is not ALFA
-    (_MT7610U, "00:1d:37:00:00:01"),         # "Thales-Panda Transportation System" is not Panda
-    (_7392_B711, "1c:ee:e8:00:00:01"),       # "Ilshin Elecom" is not Elecom
+@pytest.mark.parametrize("products, vid, mac", [
+    (_AR9271, 0x0cf3, None),
+    (_AR9271, 0x0cf3, "02:00:00:00:00:01"),  # locally administered: no OUI vendor
+    (_AR9271, 0x0cf3, "00:80:94:00:00:01"),  # "Alfa Laval Automation Ab" is not ALFA
+    (_MT7610U, 0x0e8d, "00:1d:37:00:00:01"), # "Thales-Panda Transportation System" is not Panda
+    (_7392_B711, 0x7392, "1c:ee:e8:00:00:01"), # "Ilshin Elecom" is not Elecom
 ])
-def test_several_products_without_a_matching_oui_resolve_to_none(products, mac):
-    assert resolve_product(products, mac) is None
+def test_several_products_without_a_matching_oui_resolve_to_none(products, vid, mac):
+    assert resolve_product(products, vid, mac) is None
 
 
 def test_display_name_is_brand_and_model_when_it_fits():

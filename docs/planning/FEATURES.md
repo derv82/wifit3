@@ -209,6 +209,8 @@ covers the same ground from the plugin-system angle.
 - Someone already built it: #55's author ran a modified wifit3 and offered the source; laxdog's
   `feat/eviltwin-improvements` was already headed at open-AP + portal-HTML cloning (D#34).
   *(#55 also has a MEGA link to a binary+source drop)*
+- Hidden admin section: view live status of captive portal, button to shut it down, potentially
+  other features.
 
 **Against:**
 - Wrong layer, wrong target. Captive Portal is a *client*-side phishing attack; wifite/2/3 has

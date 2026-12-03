@@ -227,7 +227,7 @@ def _exists(name: str) -> bool:
 
 def _card_art(iface: WlanInterface) -> str | None:
     """The per-card .ans for one interface (product then chipset), or None if it has no art file."""
-    product = resolve_product(iface.products, iface.mac_address)
+    product = resolve_product(iface.products, iface.vid, iface.mac_address)
     by_product = _ART_BY_PRODUCT.get(product) if product is not None else None
     for cand in (by_product, _ART_BY_CHIPSET.get(iface.chipset or "")):
         if cand and _exists(cand):

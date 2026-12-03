@@ -7,13 +7,15 @@ from wifit3.id.common import lookup_oui
 from wifit3.wlan.interface import WlanInterface
 
 NAME_MAX = 16
+CHIP_MAKER_VIDS = frozenset({0x0bda, 0x0e8d, 0x148f, 0x0cf3})
 
 
 @functools.cache
-def resolve_product(products: tuple[ProductName, ...], mac: Optional[str]) -> Optional[ProductName]:
-    """The one product a VID:PID names, or among several the one whose brand's ``oui_vendor`` matches
-    the MAC's OUI vendor. None when there is no product or the OUI picks none or several."""
-    if len(products) == 1:
+def resolve_product(products: tuple[ProductName, ...], vid: Optional[int],
+                    mac: Optional[str]) -> Optional[ProductName]:
+    """The product a VID:PID names; on a chip maker's VID or among several, the one whose brand's
+    ``oui_vendor`` matches the MAC's OUI vendor. None when the OUI picks none or several."""
+    if len(products) == 1 and vid not in CHIP_MAKER_VIDS:
         return products[0]
     if not products or not mac:
         return None
@@ -31,7 +33,7 @@ def resolve_product(products: tuple[ProductName, ...], mac: Optional[str]) -> Op
 
 def display_name(iface: WlanInterface) -> str:
     """``"Brand Model"`` if it fits ``NAME_MAX``, else the model; the chipset when no product resolves."""
-    product = resolve_product(iface.products, iface.mac_address)
+    product = resolve_product(iface.products, iface.vid, iface.mac_address)
     if product is None:
         return iface.chipset or "card"
     branded = f"{product.brand} {product.model}"
