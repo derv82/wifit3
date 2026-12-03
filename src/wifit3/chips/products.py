@@ -1,4 +1,21 @@
-"""Retail products a VID:PID can be. Each class is one brand; its members are bare model names."""
+"""Retail products a VID:PID can be. Each class is one brand; its members are bare model names.
+
+How a card gets its name (``resolve_product`` and ``display_name`` in ``wifit3.id.product``):
+
+1. The VID:PID picks the ``SUPPORTED_IDS`` row. Its ``products`` is empty (chipset only), one
+   product, or several.
+2. One product on a brand's own VID: that product, no MAC needed.
+3. Several products, or any product on a chip maker's VID (Realtek 0bda, MediaTek 0e8d, Ralink 148f,
+   Atheros 0cf3; many brands ship on those): the product whose brand's ``oui_vendor`` matches the
+   start of the MAC's OUI vendor name (``wifit3.id.vendors``), once the driver has read the MAC.
+4. No product, no MAC yet, or no single OUI match: the chipset name and the generic card art.
+
+The name is "Brand Model" when it fits 16 characters, else the model. Splash runs before the MAC is
+read and lists every candidate. Card art is keyed by product only (``_ART_BY_PRODUCT``).
+
+Adding a row on a chip maker's VID: leave out a no-name product (chipset only); a named one needs its
+brand's ``oui_vendor``. Anchor the regex: ``Alfa`` alone also matches "Alfa Laval", hence ``Alfa$``.
+"""
 import re
 from enum import Enum
 from typing import ClassVar
@@ -6,7 +23,7 @@ from typing import ClassVar
 
 class ProductName(Enum):
     """``brand``: shown before the model. ``oui_vendor``: matches the start of the MAC's OUI vendor
-    name (``id/vendors.py``), set only on brands that split a shared VID:PID by OUI."""
+    name (``wifit3.id.vendors``); needed by every brand on a shared or chip maker's VID:PID."""
     brand: ClassVar[str]
     oui_vendor: ClassVar[re.Pattern[str] | None]
 
