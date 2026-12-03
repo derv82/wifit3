@@ -490,9 +490,10 @@ def _ours(text: str, vid: int, pid: int, name: str | None, chipset: str | None) 
     device_name = _INF_DEVICE_NAME.search(text)
     if not device_name:
         return False
-    # The chipset prefix also catches packages left by older builds, whose product_name differed.
+    # The chipset alone or as a prefix also catches packages left by older builds, whose names differed.
     return bool((name and device_name.group(1) == name)
-                or (chipset and device_name.group(1).startswith(f"{chipset} (")))
+                or (chipset and (device_name.group(1) == chipset
+                                 or device_name.group(1).startswith(f"{chipset} ("))))
 
 
 def _our_packages(vid: int, pid: int, name: str | None, chipset: str | None) -> list[str]:

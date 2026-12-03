@@ -138,6 +138,12 @@ def test_ours_matches_chipset_prefix_from_an_older_build():
     assert _ours(text, 0x0E8D, 0x7961, "MT7921AU (AWUS036AXML / Panda PAU0F)", "MT7921AU")
 
 
+def test_ours_matches_a_chipset_only_name_from_an_older_build():
+    # An older wifit3 named a chipset-only row's package after the chipset alone.
+    text = _inf("libwdi", "VID_04F2&PID_AFF7", "RTL8188CUS")
+    assert _ours(text, 0x04F2, 0xAFF7, "RTL8188CUS (Chicony)", "RTL8188CUS")
+
+
 def test_ours_rejects_a_zadig_package_for_the_same_card():
     # Zadig names the package after the card's bus-reported descriptor, never after our chipset.
     text = _inf("libwdi", "VID_0CF3&PID_9271", "UB93")
