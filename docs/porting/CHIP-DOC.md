@@ -24,6 +24,9 @@ only what bites.
 
 **Known Problems**: bulleted. Each bullet: what breaks, when, and the current known state.
 
+**Deviations from the C**: bulleted. Each bullet: what the port does differently from the C, and
+why. Divergences every driver shares (docs/porting/METHODOLOGY.md) aren't repeated here.
+
 **Driver Entry Points**: feature → where to start reading, one bullet each. Names match the vendor
 C, so the name is the cross-reference.
 
@@ -50,6 +53,7 @@ the correct steady state.
 ## Linux Driver Source       repo, type, pinned commit, vendored path
 ## Python Port Details       VID:PID + selection, status, related ports, non-obvious traps
 ## Known Problems            what breaks, when, current state, bulleted
+## Deviations from the C     what the port does differently from the C, and why
 ## Driver Entry Points       feature -> module/function, one bullet each
 ## Scripts                   reusable diagnostics, grouped, one line each
 ## Final checklist           one line per FINAL-CHECKLIST.md item: result, sample size, date

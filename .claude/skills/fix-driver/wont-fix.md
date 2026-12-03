@@ -1,0 +1,34 @@
+# Won't fix: divergences from the C for every driver
+
+Code inside a skipped path is still ported when the path wifit3 runs uses it,
+or when it sets shared state.
+
+- LED lights on TX only, off otherwise. No timer-driven blink.
+- 20 MHz only. No 40/80/160 MHz tuning.
+- No station mode: bring-up goes straight to the C's monitor entry. STA opmode
+  and associated-station paths are not ported. If bring-up or RX fails without
+  them, port the part of the STA path it needs.
+- One RX reader. No extra RX consumer threads. No libusb async URBs (not every
+  libusb supports them on every platform). Don't propose either.
+- No regulatory domain: TX power takes the EEPROM/EFUSE cap only.
+- ACK frames stay out of RX until _enable_rx_acks.
+- No calibration tick while scan-hopping; a non-scan tune gets the C's full
+  calibration. Exception: if a 10-20 min soak shows degradation or the card
+  going deaf, port the tick.
+- close() runs only when the app quits; there's no in-app disconnect.
+- Bring-up: MediaTek cold-boots on every load. Realtek and Ralink reattach
+  warm where possible; follow how the existing drivers of that vendor do it.
+- connect() ends tuned to channel 1.
+- Sub-ms waits (udelay, usleep_range < 1 ms): no sleep, re-read. A real wait
+  uses time.sleep; asyncio.sleep rounds to the 15.6 ms Windows tick.
+- No hardware key table use. Init-time writes that clear it are ported.
+- No rate adaptation; injected frames use a fixed rate. RA init is ported.
+- No hardware AP or beacon slots.
+- No runtime BT-coex policy. Coex init writes are ported.
+- No power save, LPS, suspend/resume or WoWLAN.
+- USB only: mmio, PCIe and SDIO branches are not ported.
+- RX delivers the MPDU without FCS.
+- Never write EFUSE/EEPROM, even where the C has a write path.
+
+Not divergences (the C does these): firmware shipped unmodified and parsed as
+the C; RX fields decoded with no consumer; one bulk-OUT in flight at a time.
