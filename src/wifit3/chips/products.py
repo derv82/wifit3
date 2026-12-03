@@ -63,7 +63,7 @@ class AMax(ProductName, brand="A-Max"):
     _802_11G = "802.11g"
 
 
-class AmpedWireless(ProductName, brand="Amped"):
+class AmpedWireless(ProductName, brand="Amped", oui_vendor=r"Amped Wireless\b"):
     ACA1 = "ACA1"
 
 
@@ -132,7 +132,7 @@ class Buffalo(ProductName, brand="Buffalo"):
     _03EF          = "03EF"
 
 
-class CCandC(ProductName, brand="CC&C"):
+class CCandC(ProductName, brand="CC&C", oui_vendor=r"CC&C Technologies\b"):
     _433MBPS  = "433Mbps"
     CM_8822CU = "CM-8822CU"
 
@@ -153,7 +153,7 @@ class Comcast(ProductName, brand="Xfinity"):
     KXW02AAA = "KXW02AAA"
 
 
-class Comfast(ProductName, brand="COMFAST"):
+class Comfast(ProductName, brand="COMFAST", oui_vendor=r"Four Seas Global Link\b"):
     CF_826F  = "CF-826F"
     CF_953AX = "CF-953AX"
 
@@ -330,7 +330,7 @@ class LOTEKOO(ProductName, brand="LOTEKOO"):
     _150MBPS = "150Mbps"
 
 
-class MediaTek(ProductName, brand="MediaTek"):
+class MediaTek(ProductName, brand="MediaTek", oui_vendor=r"MediaTek\b"):
     MT7925U = "MT7925U"
     MT7601U = "MT7601U"
     M76USB  = "M76USB"
@@ -442,7 +442,7 @@ class Ralink(ProductName, brand="Ralink"):
     RT3072    = "RT3072"
 
 
-class Realtek(ProductName, brand="Realtek"):
+class Realtek(ProductName, brand="Realtek", oui_vendor=r"Realtek Semiconductor\b"):
     _8818EUS      = "8818EUS"
     _8188FTV      = "8188FTV"
     RTL8187B      = "RTL8187B"
@@ -501,7 +501,7 @@ class Thinkware(ProductName, brand="Thinkware"):
     RTL8188CU = "RTL8188CU"
 
 
-class TOTOLINK(ProductName, brand="TOTOLINK"):
+class TOTOLINK(ProductName, brand="TOTOLINK", oui_vendor=r"Totolink\b|Zioncom\b"):
     A650UA_V3 = "A650UA v3"
 
 
@@ -558,7 +558,7 @@ class Turbolink(ProductName, brand="Turbolink"):
     UB801RE = "UB801RE"
 
 
-class Ubiquiti(ProductName, brand="Ubiquiti"):
+class Ubiquiti(ProductName, brand="Ubiquiti", oui_vendor=r"Ubiquiti\b"):
     WIFISTATION     = "WiFiStation"
     WIFISTATION_EXT = "WiFiStation EXT"
 
