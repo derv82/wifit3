@@ -21,6 +21,10 @@ from __future__ import annotations
 
 import time
 
+from .chipid import (HALMAC_CHIP_VER_A_CUT, HALMAC_CHIP_VER_B_CUT, HALMAC_CHIP_VER_C_CUT,
+                     HALMAC_CHIP_VER_D_CUT, HALMAC_CHIP_VER_E_CUT, HALMAC_CHIP_VER_F_CUT,
+                     HALMAC_CHIP_VER_TEST)
+
 # command codes [SRC] halmac_pwr_seq_cmd.h:30-56
 _CMD_READ = 0x00
 _CMD_WRITE = 0x01
@@ -42,6 +46,13 @@ _P = 1 << 2          # PCI
 _A = (1 << 0) | (1 << 1) | (1 << 2) | (1 << 3)   # ALL
 
 # cut masks [SRC] :73-81 — every 8821c card_en/dis row is CUT_ALL.
+HALMAC_PWR_CUT_TESTCHIP_MSK = 1 << 0
+HALMAC_PWR_CUT_A_MSK = 1 << 1
+HALMAC_PWR_CUT_B_MSK = 1 << 2
+HALMAC_PWR_CUT_C_MSK = 1 << 3
+HALMAC_PWR_CUT_D_MSK = 1 << 4
+HALMAC_PWR_CUT_E_MSK = 1 << 5
+HALMAC_PWR_CUT_F_MSK = 1 << 6
 _CUT_ALL = 0xFF
 
 # delay unit [SRC] :83-86
@@ -184,18 +195,30 @@ def _run_table(t, table, cut, intf) -> None:
             raise ValueError(f"RTL8821CU: bad pwr-seq cmd {cmd}")
 
 
-def run_pwr_seq(t, flow, cut: int = _CUT_ALL, intf: int = _U) -> None:
-    """pwr_seq_parser_88xx [SRC] halmac_common_88xx.c:2980 — walk a flow's tables.
-
-    Every 8821c card_en/dis row is CUT_ALL, so the chip cut never filters here and
-    the default (match-all) cut is correct; the real cut is read at chip-id (a later
-    milestone) and only matters for the init tables that follow power-on.
-    """
+def run_pwr_seq(t, flow, chip_ver: int, intf: int = _U) -> None:
+    """pwr_seq_parser_88xx [SRC] halmac_common_88xx.c:2980 — map chip_ver to its cut mask
+    (:2989-3013), then walk a flow's tables."""
+    if chip_ver == HALMAC_CHIP_VER_A_CUT:
+        cut = HALMAC_PWR_CUT_A_MSK
+    elif chip_ver == HALMAC_CHIP_VER_B_CUT:
+        cut = HALMAC_PWR_CUT_B_MSK
+    elif chip_ver == HALMAC_CHIP_VER_C_CUT:
+        cut = HALMAC_PWR_CUT_C_MSK
+    elif chip_ver == HALMAC_CHIP_VER_D_CUT:
+        cut = HALMAC_PWR_CUT_D_MSK
+    elif chip_ver == HALMAC_CHIP_VER_E_CUT:
+        cut = HALMAC_PWR_CUT_E_MSK
+    elif chip_ver == HALMAC_CHIP_VER_F_CUT:
+        cut = HALMAC_PWR_CUT_F_MSK
+    elif chip_ver == HALMAC_CHIP_VER_TEST:
+        cut = HALMAC_PWR_CUT_TESTCHIP_MSK
+    else:
+        raise RuntimeError(f"RTL8821CU: pwr_seq_parser: chip info!! (chip_ver {chip_ver})")
     for table in flow:
         _run_table(t, table, cut, intf)
 
 
-def mac_pwr_switch(t, power_on: bool = True) -> None:
+def mac_pwr_switch(t, chip_ver: int, power_on: bool = True) -> None:
     """mac_pwr_switch_usb_8821c: sample the current MAC power state, then run the
     card-enable (or -disable) flow only if a switch is actually needed.
     [SRC] halmac_usb_8821c.c:31 (USB path).
@@ -216,9 +239,9 @@ def mac_pwr_switch(t, power_on: bool = True) -> None:
     if power_on and powered:
         return                                          # HALMAC_RET_PWR_UNCHANGE
     if not power_on:
-        run_pwr_seq(t, CARD_DIS_FLOW)
+        run_pwr_seq(t, CARD_DIS_FLOW, chip_ver)
         return
 
-    run_pwr_seq(t, CARD_EN_FLOW)
+    run_pwr_seq(t, CARD_EN_FLOW, chip_ver)
     t.write8(REG_SYS_STATUS1 + 1, t.read8(REG_SYS_STATUS1 + 1) & ~(1 << 0))
     t.read8(REG_SW_MDIO + 3)

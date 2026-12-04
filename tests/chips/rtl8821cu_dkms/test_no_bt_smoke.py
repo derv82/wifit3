@@ -56,7 +56,9 @@ class _FakeTransport:
     _EFUSE_CTRL = 0x0030
     # Poll-ready / branch values the cold path needs (everything else reads 0):
     _READS = {
-        0x0080: 0xC078,   # REG_MCUFW_CTRL: FW ready (also the checksum-OK gate + FSPI-clear branch)
+        0x000A: 0x20,     # SYS_EEPROM_CTRL: AUTOLOAD_SUS set -> autoload OK, the EFUSE is read
+        0x00FC: 0x09,     # SYS_CFG2: CHIP_ID_HW_DEF_8821C
+        0x0080: 0xC078,  # REG_MCUFW_CTRL: FW ready (also the checksum-OK gate + FSPI-clear branch)
         0x01A0: 0x19,     # C2HEVT_MSG_NORMAL: MAC-hidden report ready marker (C2H_MAC_HIDDEN_RPT)
         0x00F1: 0x40,     # SYS_CFG1+1 >> 4 = 4 -> chip_ver / cut 4 (the reference cut, not A-cut)
         0x00F5: 0x01,     # SYS_STATUS1+1 bit0 set -> chip reads as OFF, so the cold pwr-seq runs

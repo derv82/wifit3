@@ -36,7 +36,7 @@ def power_on(t, info, already_on: bool = False) -> bool:
     """
     if not already_on:
         init.pre_init_system_cfg(t)
-        pwrseq.mac_pwr_switch(t, power_on=True)
+        pwrseq.mac_pwr_switch(t, info.chip_ver, power_on=True)
         init.init_system_cfg(t)
     return True
 
@@ -84,7 +84,7 @@ def power_off(t, info, on: bool) -> None:
     if not on:
         return
     try:
-        pwrseq.mac_pwr_switch(t, power_on=False)
+        pwrseq.mac_pwr_switch(t, info.chip_ver, power_on=False)
     except RuntimeError:
         logger.error("rtl8821c_power_off: Power OFF Fail!!")
 
@@ -158,6 +158,7 @@ def set_monitor_mode(t, info) -> None:
 def phase_chip_info(t):
     """Chip detect + version + EFUSE decode. Returns the ``EfuseInfo`` the later phases extend."""
     _, chip_ver = chipid.mount_get_chip_info(t)
+    chipid.phy_cfg_usb_8821c(chip_ver)
     chipid.read_chip_version(t)
     info = efuse.read_efuse(t)
     info.chip_ver = chip_ver
