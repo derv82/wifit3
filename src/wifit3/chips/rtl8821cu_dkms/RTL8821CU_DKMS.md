@@ -149,7 +149,7 @@ gaps closed" bullets. Non-obvious findings pinned by replaying the reference EFU
 
 ### 2026-09-14 — no-BT WiFi-only coex front-end (issue #53, HW-unverified)
 
-A no-BT RTL8821CU (MercuSYS MU6H, `bt_coexist=FALSE`) crashed on the first channel tune:
+A no-BT RTL8821CU (Mercusys MU6H v1.0, `bt_coexist=FALSE`) crashed on the first channel tune:
 `btc.switchband_notify_2g` dereferences `t.btc`, which only `btc.hal_init` (combo path) creates, so
 the no-BT card AttributeError'd; even gated out, its WiFi front-end (GNT owner, coex tables, antenna
 switch) was never routed. The vendor handles no-BT combo silicon via a separate wifi-only coex

@@ -1,7 +1,7 @@
 """Product resolution: one product per VID:PID, or several told apart by the MAC's OUI vendor."""
 import pytest
 
-from wifit3.chips.products import ALFA, EDUP, Edimax, Elecom, Fenvi, LBLINK, OnNetworks, Panda, ProductName, TPLink
+from wifit3.chips.products import ALFA, EDUP, Edimax, Elecom, Fenvi, LBLINK, Mercusys, OnNetworks, Panda, ProductName, TPLink
 from wifit3.device import manager
 from wifit3.id.common import VENDOR_BY_OUI
 from wifit3.id.product import NAME_MAX, display_name, resolve_product
@@ -49,6 +49,7 @@ def test_no_products_resolve_to_none():
     (_7392_B711, 0x7392, "38:97:a4:00:00:01", Elecom.WDC_433SU2M),
     (_RTL8912AU, 0x0bda, "e8:4e:06:00:00:01", EDUP.EP_BE1703S),
     (_RTL8912AU, 0x0bda, "90:de:80:00:00:01", Fenvi.BE6500),
+    ((Mercusys.MU6H_V1_0,), 0x0bda, "00:eb:d8:00:00:01", Mercusys.MU6H_V1_0),
 ])
 def test_several_products_split_by_oui_vendor(products, vid, mac, expected):
     assert resolve_product(products, vid, mac) is expected

@@ -191,6 +191,8 @@ _ART_BY_PRODUCT: dict[ProductName, str] = {
     DLink.DWA_125_REV_A2: "cards/card-dlinkdwa125.ans",
     DLink.DWA_126: "cards/card-dlinkdwa126.ans",
     DLink.DWA_140_REV_B2: "cards/card-dlinkdwa140.ans",
+    Mercusys.MU6H_V1_0: "cards/card-archert2uplus.ans",
+    Mercusys.MU6H_V1_3: "cards/card-archert2uplus.ans",
     Mercusys.MW150US: "cards/card-mercusys-mw150us.ans",
     Netgear.A9000: "cards/card-netgeara9000.ans",
     Panda.PAU05_06: "cards/card-pau06.ans",

@@ -269,7 +269,9 @@ live in each chip's `<CHIP>.md` (linked under its table).
 
 ### RTL8821CU
 
-*Auscoumer 600 Mbps · 2.4 / 5 GHz*
+*Auscoumer 600 Mbps / Mercusys MU6H v1.0, v1.3 · 2.4 / 5 GHz*
+
+> Mercusys MU6H v1.3 (`2c4e:0105`) reported working (#210); grades are from the Auscoumer.
 
 | Capability | Status | Date | Notes |
 |---|:--:|---|---|

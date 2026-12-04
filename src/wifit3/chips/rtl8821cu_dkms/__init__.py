@@ -17,7 +17,7 @@ _IDS = (
     (0x0BDA, 0xC821, "RTL8821CU", (Realtek.RTL8821CU,)),
     (0x0BDA, 0xC82A, "RTL8821CU", (Realtek.RTL8821CU,)),
     (0x0BDA, 0xC82B, "RTL8821CU", (Realtek.RTL8821CU,)),
-    (0x0BDA, 0xC811, "RTL8821CU", ()),
+    (0x0BDA, 0xC811, "RTL8821CU", (Mercusys.MU6H_V1_0,)),
     (0x0BDA, 0x8811, "RTL8821CU", (Realtek.RTL8821CU,)),
     (0x0BDA, 0x2006, "RTL8821CU", (TOTOLINK.A650UA_V3,)),
     (0x0BDA, 0x8731, "RTL8821CU", (Realtek.RTL8821CU,)),
@@ -25,7 +25,7 @@ _IDS = (
     (0x7392, 0xC811, "RTL8821CU", (Edimax._8811CU,)),
     (0x7392, 0xD811, "RTL8821CU", (Edimax._8811CU,)),
     (0x2001, 0x331D, "RTL8821CU", (DLink.DWA_171C,)),
-    (0x2C4E, 0x0105, "RTL8821CU", (Mercusys.MU6H_V1_30,)),
+    (0x2C4E, 0x0105, "RTL8821CU", (Mercusys.MU6H_V1_3,)),
 )
 
 SUPPORTED_IDS = [

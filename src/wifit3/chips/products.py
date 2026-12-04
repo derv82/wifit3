@@ -340,12 +340,13 @@ class Mercury(ProductName, brand="Mercury"):
     UD13 = "UD13"
 
 
-class Mercusys(ProductName, brand="Mercusys"):
-    MA30H      = "MA30H"
-    MA30N      = "MA30N"
-    MW150US    = "MW150US"  # 2c4e:0102, rtl8xxxu core.c:7984
-    MU6H_V1_30 = "MU6H v1.30"  # 2c4e:0105, morrownr/8821cu-20210916 PR #206
-    RTL8922AU  = "RTL8922AU"
+class Mercusys(ProductName, brand="Mercusys", oui_vendor=r"Mercusys Technologies\b"):
+    MA30H     = "MA30H"
+    MA30N     = "MA30N"
+    MW150US   = "MW150US"  # 2c4e:0102, rtl8xxxu core.c:7984
+    MU6H_V1_0 = "MU6H v1.0"  # 0bda:c811, issue #53
+    MU6H_V1_3 = "MU6H v1.3"  # 2c4e:0105, morrownr/8821cu-20210916 PR #206
+    RTL8922AU = "RTL8922AU"
 
 
 class Microsoft(ProductName, brand="Microsoft"):

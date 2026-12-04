@@ -1,7 +1,7 @@
 """RTL8821CU WiFi-only coexistence — the front-end setup a no-BT (bt_coexist=FALSE) card takes.
 
 `rtl8821c_hal_init` runs `rtw_btcoex_wifionly_hw_config` instead of the BT-coex HAL init when the
-card reports no Bluetooth (a no-BT combo die, e.g. MercuSYS MU6H); the phydm band switch likewise
+card reports no Bluetooth (a no-BT combo die, e.g. Mercusys MU6H v1.0); the phydm band switch likewise
 routes through `rtw_btcoex_wifionly_switchband_notify` -> `switch_antenna`. This module ports that
 WiFi-only path: without it a no-BT card crashes on the first tune (btc `t.btc` is never created) and
 its WiFi front-end (GNT owner, coex tables, antenna switch) is never routed to WL.
