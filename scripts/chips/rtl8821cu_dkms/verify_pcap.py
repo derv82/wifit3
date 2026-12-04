@@ -27,7 +27,7 @@ sys.path.insert(0, str(REPO / "scripts" / "porting"))
 import rtw88_pcap_replay as rp
 from pcap_slicer import parse_log
 
-from wifit3.chips.rtl8821cu_dkms import dm, led, rf, tx, watchdog
+from wifit3.chips.rtl8821cu_dkms import led, rf, tx, watchdog
 from wifit3.chips.rtl8821cu_dkms.constants import REG_PAGE_SWITCH_CONFIRM
 from wifit3.chips.rtl8821cu_dkms.driver import Rtl8821cuDkmsDriver
 from wifit3.chips.rtl8821cu_dkms.firmware import REG_TXDMA_STATUS
@@ -62,16 +62,12 @@ LED_BLINK = Waiver(
     "SW LED blink", WaiverKind.SKIP,
     "BlinkTimerCallback -> SwLedBlink1 toggles REG_LEDCFG2 bit 3 (hal_usb_led.c:1846, 112-135); wifit3 runs "
     "no LED timer. Signature: read 0x4E, mirror, write read^BIT3, mirror")
-DC_CANCELLATION = Waiver(
-    "phydm DC cancellation", WaiverKind.SKIP,
-    "odm_dm_init calls phydm_dc_cancellation (phydm.c:1818); wifit3 skips it, its ck320 restart kills RX "
-    "(dm.py:440-448). Accepted only where dm._dc_cancellation reproduces the skipped ops, inside connect()")
 INJECT_RETRY_LIMIT = Waiver(
     "inject retry limit", WaiverKind.SUBSTITUTE,
     "rtw_monitor_xmit_entry sets retry_ctrl=_FALSE (rtw_xmit.c:4989) -> RTS_DATA_RTY_LMT 0 "
     "(rtl8821c_ops.c:3216-3220); wifit3 injects with RETRY_COUNT 6 (driver.py:282, tx.py:94). Accepted only "
     "when the capture's URB is the port's with RTS_DATA_RTY_LMT 0 and the checksum refilled")
-WAIVERS = (LED_BLINK, DC_CANCELLATION, INJECT_RETRY_LIMIT)
+WAIVERS = (LED_BLINK, INJECT_RETRY_LIMIT)
 
 
 def _is_read(op: dict, addr: int) -> bool:
@@ -125,7 +121,6 @@ class ReplayCursor:
         self.matched = 0
         self.waived: dict[Waiver, list[int]] = {waiver: [] for waiver in WAIVERS}
         self.divergence: Optional[rp.Divergence] = None
-        self.in_connect = False
         self.in_inject = False
         self.driver_transport: Optional[Rtl8821cuTransport] = None
         self.rx_idle = threading.Event()
@@ -149,18 +144,6 @@ class ReplayCursor:
                 return
             self.waive(LED_BLINK, span)
 
-    def skip_dc_cancellation(self) -> bool:
-        probe = rp.ReplayDevice(self.ops)
-        probe.i = self.i
-        # cur_ig_value only gates the IGI=0x7E write, which odm_dm_init's IGI does not equal
-        state = dm.DmState(cck_new_agc=self.driver_transport.cck_new_agc)
-        try:
-            dm._dc_cancellation(Rtl8821cuTransport(probe), None, state)
-        except rp.Divergence:
-            return False
-        self.waive(DC_CANCELLATION, probe.i - self.i)
-        return True
-
     def op_matches(self, is_in: bool, bRequest: int, wValue: int, wIndex: int, data_or_wLength) -> bool:
         if self.i >= len(self.ops):
             return False
@@ -179,8 +162,6 @@ class ReplayCursor:
         is_in = bool(bmRequestType & 0x80)
         self.absorb("IN" if is_in else "OUT", wValue)
         matched = self.op_matches(is_in, bRequest, wValue, wIndex, data_or_wLength)
-        if not matched and self.in_connect and self.skip_dc_cancellation():
-            matched = self.op_matches(is_in, bRequest, wValue, wIndex, data_or_wLength)
         if not matched:
             if is_in:
                 want = f"IN 0x{wValue:04x}/{data_or_wLength}"
@@ -271,9 +252,7 @@ async def drive(cursor: ReplayCursor, bringup_indices: list[int], counts: Counte
             if k < len(bringup_indices) and bringup_indices[k] <= cursor.i:
                 k += 1
                 driver = ReplayDriver(cursor)
-                cursor.in_connect = True
                 await driver.connect()
-                cursor.in_connect = False
                 counts["connect"] += 1
                 continue
             j = cursor.i

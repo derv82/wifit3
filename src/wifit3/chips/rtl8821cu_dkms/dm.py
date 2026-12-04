@@ -437,15 +437,7 @@ def phy_init_haldm(t, info) -> DmState:
     _ra_info_init(t, info, st)
     _cfo_tracking_init(t, info, st)
     _rf_init(t, info, st)
-    # _dc_cancellation is INTENTIONALLY NOT RUN — it is the RX coin-toss root cause on this card.
-    # Its ck320 (320 MHz BB clock) stop/restart ([SRC] phydm.c:3598-3603) intermittently fails to
-    # re-lock the demod, killing RX on BOTH bands ~half of cold boots; a settle delay does not
-    # rescue it, only skipping the toggle does (scripts/chips/rtl8821cu_dkms/dc_{ab,steps,ck320}.py). The
-    # cal's DC compensation is unneeded here (disabling it changes nothing, and skipping the cal
-    # *raises* the beacon rate on both bands). The byte-gate therefore now diverges at the first
-    # dc_cancellation op — a deliberate, hardware-driven deviation (see RTL8821CU_DKMS.md). The
-    # function + helpers below are kept as the verified vendor port.
-    # _dc_cancellation(t, info, st)
+    _dc_cancellation(t, info, st)                # [SRC] phydm.c:1818
     _la_init(t, info, st)
     _psd_init(t, info, st)
     return st
