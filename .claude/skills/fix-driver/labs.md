@@ -1,5 +1,8 @@
 # Labs
 
+Before any lab: check every device the lab needs is plugged in and on WinUSB. A
+log line like "need a '<card>' card" means the lab didn't run; it is not a result.
+
 Run from the repo root. Every lab runs under `timeout -s INT <seconds>` (run
 length + 3 min). Never kill a lab: a killed lab can wedge the card, and the
 wedge looks like a driver bug. Full log to $OUT/<lab>-ch<channel>.log; print
@@ -28,6 +31,9 @@ Keep: grep "^\[#\]". Compare landed/100, frames/s sent vs heard, flood
 500/500 and out-of-order, responder ACKed/answered.
 
 ## ACK lab (second device)
+The prober must stop retrying on the first ACK without active monitor (docs/ACKS.md,
+"stops on the target's ACK?"). A prober that keeps retrying makes the counts per copy
+(~1300/100), not per inject.
 uv run python scripts/ack/rx_autoack.py --test-card <device> --prober-card <prober> --channel <channel>
 Keep: grep "^\[#\]". Active monitor ON n/100 ACKed; the OFF and bogus-MAC
 controls stay 0/100.

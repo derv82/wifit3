@@ -24,7 +24,8 @@ or when it sets shared state.
 - No hardware key table use. Init-time writes that clear it are ported.
 - No rate adaptation; injected frames use a fixed rate. RA init is ported.
 - No hardware AP or beacon slots.
-- No runtime BT-coex policy. Coex init writes are ported.
+- No BT-coex: the port follows the C built with BT-coex off, so it runs the C's
+  WiFi-only coex path on every card.
 - No power save, LPS, suspend/resume or WoWLAN.
 - USB only: mmio, PCIe and SDIO branches are not ported.
 - RX delivers the MPDU without FCS.
