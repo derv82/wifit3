@@ -15,6 +15,8 @@ class Rec:
         self.rega24 = self.rega28 = self.regaac = 0
         self.current_band = -1
         self.current_channel = 0
+        self.bChnlBWInitialized = False
+        self.CurrentCenterFrequencyIndex1 = 0
         self.thermal_reset_pending = False
 
     def read8(self, a):

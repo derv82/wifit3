@@ -9,8 +9,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from wifit3.chips.rtl8821cu_dkms import chan
+from wifit3.chips.rtl8821cu_dkms import chan, dm
 
+_stop_ic_trx = dm.stop_ic_trx    # the real one; the autouse fixture stubs the module attribute
 _RF18_RD = 0x2860        # read_rf(0x18) = 0x2800 + (0x18<<2)
 _RFB8_RD = 0x2AE0        # read_rf(0xb8) = 0x2800 + (0xb8<<2)
 _LSSI = 0x0C90           # write_rf LSSI port
@@ -123,3 +124,108 @@ def test_set_bb_swing_5g_reads_per_card_swing():
     rec = Rec()
     chan._set_bb_swing_by_band_5g(rec, SimpleNamespace(tx_bbswing_5g=0x02))
     assert ("W32", _C1C, 0x101 << _SWING_SHIFT) in rec.ops
+
+
+# --- rtl8821c_handle_sw_chnl_and_set_bw gates [SRC] rtl8821c_phy.c:826-904 -------
+
+@pytest.fixture
+def steps(monkeypatch):
+    calls = []
+    for name in ("_switch_band", "_set_bb_swing_by_band_2g", "_switch_channel", "_config_kfree",
+                 "_mac_switch_bandwidth", "_switch_bandwidth_20"):
+        monkeypatch.setattr(chan, name, lambda *a, _n=name: calls.append(_n))
+    monkeypatch.setattr(chan.btcwifionly, "switch_antenna", lambda *a: calls.append("switch_antenna"))
+    monkeypatch.setattr(chan.txpower, "set_tx_power_level", lambda *a: calls.append("set_tx_power_level"))
+    return calls
+
+
+def _hal():
+    return SimpleNamespace(current_channel=None, current_band=None, thermal_reset_pending=False,
+                           bChnlBWInitialized=False, CurrentCenterFrequencyIndex1=0)
+
+
+def test_first_set_runs_band_channel_and_bw(steps):
+    chan.set_channel(_hal(), SimpleNamespace(chip_ver=4), 1)
+    assert steps == ["switch_antenna", "_switch_band", "_set_bb_swing_by_band_2g", "_switch_channel",
+                     "_config_kfree", "_mac_switch_bandwidth", "_switch_bandwidth_20",
+                     "set_tx_power_level"]
+
+
+def test_same_channel_set_is_a_no_op(steps):
+    t = _hal()
+    chan.set_channel(t, SimpleNamespace(chip_ver=4), 1)
+    steps.clear()
+    chan.set_channel(t, SimpleNamespace(chip_ver=4), 1)
+    assert steps == []
+
+
+def test_channel_change_reruns_bw_on_the_new_center_channel(steps):
+    t = _hal()
+    chan.set_channel(t, SimpleNamespace(chip_ver=4), 1)
+    steps.clear()
+    chan.set_channel(t, SimpleNamespace(chip_ver=4), 6)
+    assert steps == ["_switch_channel", "_config_kfree", "_mac_switch_bandwidth",
+                     "_switch_bandwidth_20", "set_tx_power_level"]
+    assert (t.current_channel, t.CurrentCenterFrequencyIndex1) == (6, 6)
+
+
+def test_bw_skipped_when_center_channel_unchanged(steps):
+    t = _hal()
+    t.current_channel, t.current_band = 1, chan._BAND_2_4G
+    t.bChnlBWInitialized, t.CurrentCenterFrequencyIndex1 = True, 6
+    chan.set_channel(t, SimpleNamespace(chip_ver=4), 6)
+    assert steps == ["_switch_channel", "_config_kfree", "set_tx_power_level"]
+
+
+# --- phydm_stop_ic_trx [SRC] phydm_api.c:606-718 (11AC arm) ----------------------
+
+_DBG_PORT_VAL = 0x0FA0
+_BB_BUSY = 1 << 17
+
+
+class DbgPortRec(Rec):
+    """Rec whose 0xfa0 dbg-port reads return ``busy`` reads with BIT17 set, then idle."""
+
+    def __init__(self, busy, reads=None):
+        super().__init__(reads)
+        self.busy = busy
+
+    def read32(self, a):
+        if a == _DBG_PORT_VAL:
+            self.ops.append(("R32", a))
+            if self.busy:
+                self.busy -= 1
+                return _BB_BUSY
+            return 0
+        return super().read32(a)
+
+
+def _writes_to(rec, addr):
+    return [o for o in rec.ops if o[0].startswith("W") and o[1] == addr]
+
+
+def test_stop_ic_trx_waits_1ms_between_busy_polls(monkeypatch):
+    sleeps = []
+    monkeypatch.setattr(dm.time, "sleep", sleeps.append)
+    rec = DbgPortRec(busy=3)
+    rec.api_table = dm.TrxStop()
+    assert _stop_ic_trx(rec, True) == dm.PHYDM_SET_SUCCESS
+    assert sleeps == [0.001] * 3
+    assert rec.ops.count(("R32", _DBG_PORT_VAL)) == 4
+    assert _writes_to(rec, 0x0520)                      # TX paused
+
+
+def test_stop_ic_trx_idle_poll_fail_pauses_nothing(monkeypatch):
+    monkeypatch.setattr(dm.time, "sleep", lambda s: None)
+    rec = DbgPortRec(busy=100, reads={0x0522: 0x5A, 0x0A04: 0x80000000})
+    rec.api_table = dm.TrxStop(tx_queue_bitmap=0x0F, ccktx_path=0x3)
+    assert _stop_ic_trx(rec, True) == dm.PHYDM_SET_FAIL
+    assert rec.ops.count(("R32", _DBG_PORT_VAL)) == 100
+    for addr in (0x0520, 0x0838, 0x0808, 0x0A04):
+        assert _writes_to(rec, addr) == []
+    assert ("R8", 0x0522) not in rec.ops
+    assert rec.api_table == dm.TrxStop(tx_queue_bitmap=0x0F, ccktx_path=0x3)
+    # REVERT after a failed SET restores the last saved api_table values.
+    _stop_ic_trx(rec, False)
+    assert _writes_to(rec, 0x0522) == [("W8", 0x0522, 0x0F)]
+    assert ("W32", 0x0A04, 0x3 << 28) in rec.ops

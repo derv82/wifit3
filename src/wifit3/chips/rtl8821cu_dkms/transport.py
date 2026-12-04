@@ -28,6 +28,7 @@ import usb.util
 
 from wifit3.errors import BringUpError, is_device_gone
 
+from .dm import TrxStop
 from .rx import RXDESC_SIZE
 from .constants import (
     HALMAC_DMA_MAPPING_EXTRA,
@@ -109,6 +110,12 @@ class Rtl8821cuTransport:
         # *dm->channel: the channel of the last tune (None until the first). The halrf thermal
         # callback reads it to pick the per-band delta-swing table.
         self.current_channel = None
+        # hal->bChnlBWInitialized / CurrentCenterFrequencyIndex1: rtl8821c_handle_sw_chnl_and_set_bw
+        # runs the BW set on the first set or a center-channel change.
+        self.bChnlBWInitialized = False
+        self.CurrentCenterFrequencyIndex1 = 0
+        # dm->api_table: what phydm_stop_ic_trx(SET) saves and REVERT restores.
+        self.api_table = TrxStop()
         # cali_info reset pending: a band switch ran phy_set_bb_swing -> odm_clear_txpowertracking_
         # state, which resets the thermal-tracking baseline; the next thermal callback applies it.
         self.thermal_reset_pending = False

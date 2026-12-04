@@ -65,10 +65,9 @@ def _switch_band(t, info, central_ch: int) -> None:
     _switch_rf_set(t, info.default_rf_set)
     write_rf_masked(t, 0xDF, 1 << 6, 0x1)                  # RF TXA_TANK LUT mode
     write_rf_masked(t, 0x64, 0xF, 0xF)                     # RF TXA_PA_TANK
-    ts = dm.TrxStop()
-    dm.stop_ic_trx(t, True, ts)
+    dm.stop_ic_trx(t, True)
     write_rf(t, 0x18, rf18)
-    dm.stop_ic_trx(t, False, ts)
+    dm.stop_ic_trx(t, False)
 
 
 def _switch_band_5g(t, central_ch: int) -> None:
@@ -85,10 +84,9 @@ def _switch_band_5g(t, central_ch: int) -> None:
     rf18 = (rf18 & ~0xFF) | central_ch
     _switch_rf_set(t, _SWITCH_TO_WLA)
     write_rf_masked(t, 0xDF, 1 << 6, 0x0)                  # RF TXA_TANK LUT mode off
-    ts = dm.TrxStop()
-    dm.stop_ic_trx(t, True, ts)
+    dm.stop_ic_trx(t, True)
     write_rf(t, 0x18, rf18)
-    dm.stop_ic_trx(t, False, ts)
+    dm.stop_ic_trx(t, False)
 
 
 # onePathSwing (swing & 0x3) -> 0xc1c[31:21] word [SRC] phy_get_tx_bbswing_8821c rtl8821c_phy.c:644.
@@ -145,10 +143,9 @@ def _switch_channel_5g(t, central_ch: int, cut: int) -> None:
         _csi_mask_setting_5760(t, central_ch)              # FUNC_ENABLE: notch the 5760 MHz spur
     else:
         _csi_mask_disable(t)                               # FUNC_DISABLE (every other 5G channel)
-    ts = dm.TrxStop()
-    dm.stop_ic_trx(t, True, ts)
+    dm.stop_ic_trx(t, True)
     write_rf(t, 0x18, rf18)
-    dm.stop_ic_trx(t, False, ts)
+    dm.stop_ic_trx(t, False)
     if cut == _ODM_CUT_A:                                   # [SRC] :949-950 write RF 0xb8
         write_rf(t, 0xB8, rf_b8)
 
@@ -232,10 +229,9 @@ def _switch_channel(t, central_ch: int, cut: int) -> None:
         set_bb_reg(t, 0x0A24, _MASKDWORD, t.rega24)            # cached CCK TX filter
         set_bb_reg(t, 0x0A28, 0x0000FFFF, t.rega28 & 0xFFFF)
         set_bb_reg(t, 0x0AAC, _MASKDWORD, t.regaac)
-    ts = dm.TrxStop()
-    dm.stop_ic_trx(t, True, ts)
+    dm.stop_ic_trx(t, True)
     write_rf(t, 0x18, rf18)
-    dm.stop_ic_trx(t, False, ts)
+    dm.stop_ic_trx(t, False)
     if cut == _ODM_CUT_A:                                   # [SRC] :949-950 write RF 0xb8
         write_rf(t, 0xB8, rf_b8)
     # phydm_ccapar_8821c is #if 0 (and cut != B) -> silent.
@@ -290,10 +286,9 @@ def _switch_bandwidth_20(t) -> None:
     t.write32(0x08AC, (t.read32(0x08AC) & 0xFFCFFC00) | 0x10010000)
     set_bb_reg(t, 0x08C4, 1 << 30, 0x1)
     rf18 |= (1 << 11) | (1 << 10)
-    ts = dm.TrxStop()
-    dm.stop_ic_trx(t, True, ts)
+    dm.stop_ic_trx(t, True)
     write_rf(t, 0x18, rf18)
-    dm.stop_ic_trx(t, False, ts)
+    dm.stop_ic_trx(t, False)
     set_bb_reg(t, 0x0948, (1 << 29) | (1 << 28), 0x2)      # RX DFIR
     set_bb_reg(t, 0x094C, (1 << 29) | (1 << 28), 0x2)
     set_bb_reg(t, 0x0C20, 1 << 31, 0x1)
@@ -318,12 +313,28 @@ def _mac_switch_bandwidth(t, channel: int, pri_ch_idx: int) -> None:
 
 
 def set_channel(t, info, channel: int) -> None:
-    """rtl8821c_switch_chnl_and_set_bw [SRC] :740 (2.4 GHz, 20 MHz): band switch (coex notify +
-    phydm band RF) only on a band change, channel RF, bandwidth, then tx-power. The first set
-    switches band (forced invalid by init_hw_mlme_ext); same-band airodump hops skip it. For
-    20 MHz center channel == channel."""
+    """rtl8821c_handle_sw_chnl_and_set_bw [SRC] rtl8821c_phy.c:826 -> rtl8821c_switch_chnl_and_set_bw
+    :740 (20 MHz: center channel == channel, 40/80 offsets DONT_CARE). A same-channel set is a no-op;
+    band switch only on a band change, channel RF only on a channel change, BW only on the first set
+    or a change, then kfree and tx-power."""
     central_ch = channel
-    t.current_channel = channel
+    bSwChnl = False
+    bSetChnlBW = False
+    if t.current_channel != channel:
+        bSwChnl = True
+    # Width and the 40/80 offsets never change at 20 MHz; only the center channel can.
+    if not t.bChnlBWInitialized:
+        t.bChnlBWInitialized = True
+        bSetChnlBW = True
+    elif t.CurrentCenterFrequencyIndex1 != central_ch:
+        bSetChnlBW = True
+    if not bSetChnlBW and not bSwChnl:      # bNeedIQK is never set on a monitor tune
+        return
+    if bSwChnl:
+        t.current_channel = channel
+        t.CurrentCenterFrequencyIndex1 = channel
+    if bSetChnlBW:
+        t.CurrentCenterFrequencyIndex1 = central_ch
     is_5g = channel > 14
     # phy_switch_wireless_band_8821c [SRC] rtl8821c_phy.c:700 — band-switch sub-step, gated.
     if _need_switch_band(t, channel):
@@ -337,12 +348,14 @@ def set_channel(t, info, channel: int) -> None:
         else:
             _switch_band(t, info, central_ch)
             _set_bb_swing_by_band_2g(t, info)
-    if is_5g:
-        _switch_channel_5g(t, central_ch, info.chip_ver)
-    else:
-        _switch_channel(t, central_ch, info.chip_ver)
+    if bSwChnl:
+        if is_5g:
+            _switch_channel_5g(t, central_ch, info.chip_ver)
+        else:
+            _switch_channel(t, central_ch, info.chip_ver)
     _config_kfree(t, info, channel)
-    # set bandwidth (20 MHz, primary-channel index 0)
-    _mac_switch_bandwidth(t, channel, 0)
-    _switch_bandwidth_20(t)
+    if bSetChnlBW:
+        # set bandwidth (20 MHz, primary-channel index 0)
+        _mac_switch_bandwidth(t, channel, 0)
+        _switch_bandwidth_20(t)
     txpower.set_tx_power_level(t, info, channel)

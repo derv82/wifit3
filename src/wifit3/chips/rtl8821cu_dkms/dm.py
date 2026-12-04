@@ -17,6 +17,7 @@ this window (triggered later, on channel-set / watchdog).
 """
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass
 
 from .bb import set_bb_reg
@@ -95,6 +96,8 @@ R_0x8b4 = 0x08B4                   # ck320 stop bit6
 R_0xc10 = 0x0C10                   # path-A DC-cancel I (offset)
 R_0xc14 = 0x0C14                   # path-A DC-cancel Q (offset)
 R_0xa0c = 0x0A0C                   # CCK IGI for new-CCK-AGC (cck_new_agc only)
+PHYDM_SET_FAIL = 0                 # [SRC] phydm_pre_define.h:39
+PHYDM_SET_SUCCESS = 1              # [SRC] phydm_pre_define.h:40
 
 # --- odm_dm_init tail: la_init / psd_init [SRC] phydm_adc_sampling.c, phydm_psd.c
 R_0x7cc = 0x07CC                   # LA-mode buffer select (bit30 = full/half)
@@ -332,35 +335,43 @@ def _rf_init(t, info, st: DmState) -> None:
 
 @dataclass
 class TrxStop:
-    """State `phydm_stop_ic_trx` saves between its SET and REVERT halves (the TX-queue pause
-    bitmap and the CCK Tx-path nibble)."""
+    """The dm->api_table fields `phydm_stop_ic_trx` saves on SET and restores on REVERT (the
+    TX-queue pause bitmap and the CCK Tx-path nibble). One per device, held as ``t.api_table``."""
     tx_queue_bitmap: int = 0
     ccktx_path: int = 0
 
 
-def stop_ic_trx(t, set_type: bool, ts: TrxStop) -> None:
+def stop_ic_trx(t, set_type: bool) -> int:
     """phydm_stop_ic_trx [SRC] phydm_api.c:606 (11AC arm). SET: poll the dbg port until the BB is
-    idle (`(BIT17|BIT3)==0`, up to 100 reads — one suffices when the chip is already quiet, more
-    while a channel hop still has TRX in flight), pause all TX (0x520), disable OFDM RX CCA
+    idle (`(BIT17|BIT3)==0`, up to 100 reads 1 ms apart); if it never goes idle, return
+    PHYDM_SET_FAIL with TX and CCA untouched. Otherwise pause all TX (0x520), disable OFDM RX CCA
     (0x838[1]) and the CCK TRX (`phydm_dis_cck_trx`: 0x808[28] / 0xa04[31:28]), saving the TX
-    bitmap + CCK Tx path. REVERT restores them. Reused by the DC-cancellation and channel tune."""
+    bitmap + CCK Tx path in ``t.api_table``. REVERT restores the last saved values."""
+    api = t.api_table
     if set_type:
+        trx_idle_success = False
         _set_bb_dbg_port(t, 0x0)
         for _ in range(100):
             if (_get_bb_dbg_port_val(t) & ((1 << 17) | (1 << 3))) == 0:
+                trx_idle_success = True
                 break
+            time.sleep(0.001)
         _release_bb_dbg_port(t)
-        ts.tx_queue_bitmap = t.read8(R_0x522)
+        if not trx_idle_success:
+            return PHYDM_SET_FAIL
+        api.tx_queue_bitmap = t.read8(R_0x522)
         set_bb_reg(t, R_0x520, 0xFF0000, 0xFF)
         set_bb_reg(t, R_0x838, 1 << 1, 1)
-        ts.ccktx_path = (t.read32(R_0xa04) & 0xF0000000) >> 28
+        api.ccktx_path = (t.read32(R_0xa04) & 0xF0000000) >> 28
         set_bb_reg(t, R_0x808, 1 << 28, 0)
         set_bb_reg(t, R_0xa04, 0xF0000000, 0)
+        return PHYDM_SET_SUCCESS
     else:
-        t.write8(R_0x522, ts.tx_queue_bitmap)
+        t.write8(R_0x522, api.tx_queue_bitmap)
         set_bb_reg(t, R_0x838, 1 << 1, 0)
         set_bb_reg(t, R_0x808, 1 << 28, 1)
-        set_bb_reg(t, R_0xa04, 0xF0000000, ts.ccktx_path)
+        set_bb_reg(t, R_0xa04, 0xF0000000, api.ccktx_path)
+        return PHYDM_SET_SUCCESS
 
 
 def _dc_cancellation(t, info, st: DmState) -> None:
@@ -374,8 +385,8 @@ def _dc_cancellation(t, info, st: DmState) -> None:
 
     Phases: stop-TRX -> stop-3-wire/LNA-off -> measure -> restore -> DC compensation.
     """
-    ts = TrxStop()
-    stop_ic_trx(t, True, ts)
+    if stop_ic_trx(t, True) == PHYDM_SET_FAIL:      # [SRC] phydm.c:3525-3528
+        return
 
     _write_dig(t, st, 0x7E)                  # raise IGI for the measurement
     _lna_setting(t, enable=False)
@@ -394,7 +405,7 @@ def _dc_cancellation(t, info, st: DmState) -> None:
     _stop_3_wire(t, revert=True)
     _lna_setting(t, enable=True)
     _write_dig(t, st, 0x20)
-    stop_ic_trx(t, False, ts)
+    stop_ic_trx(t, False)
 
     # DC compensation to the CCK data path (8821C/8822B field layout, path A)
     set_bb_reg(t, R_0xa9c, 1 << 20, 0x1)
