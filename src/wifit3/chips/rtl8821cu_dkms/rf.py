@@ -10,13 +10,14 @@ that follows ([SRC] rtl8821c_phy.c:263) only fills software tables — no regist
 """
 from __future__ import annotations
 
+import time
+
 from . import phy_cond
 from .rf_radioa_tbl import RADIOA_TBL
 
 REG_LSSI_WRITE_A = 0x0C90          # rA_LSSIWrite_Jaguar — path-A RF 3-wire write port
 _SI_READ_A_BASE = 0x2800           # config_phydm_read_rf_reg_8821c: BB read at base + (addr<<2)
 _RFREGOFFSETMASK = 0xFFFFF
-_RF_DELAY = (0xFE, 0xFFE)          # delay opcodes (us / ms); no register write
 
 
 def write_rf(t, addr: int, data: int) -> None:
@@ -44,8 +45,12 @@ def write_rf_masked(t, addr: int, mask: int, data: int) -> None:
 
 def config_radioa(t, cfg: phy_cond.PhyCondConfig) -> None:
     """init_rf_reg [SRC] rtl8821c_phy.c:207 — apply the RF radio-A table via the conditional
-    walker; addresses 0xFE/0xFFE are delays (no I/O during replay)."""
+    walker; odm_config_rf_reg_8821c [SRC] phydm_regconfig8821c.c:57-74 (non-offload path)."""
     def apply(addr, data):
-        if addr not in _RF_DELAY:
-            write_rf(t, addr, data)
+        if addr == 0xFFE:
+            time.sleep(0.050)          # ODM_sleep_ms(50)
+        elif addr == 0xFE:
+            pass                       # ODM_sleep_us(100)
+        else:
+            write_rf(t, addr, data)    # then ODM_delay_us(1)
     phy_cond.walk(RADIOA_TBL, cfg, apply)
