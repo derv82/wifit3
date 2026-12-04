@@ -12,8 +12,13 @@ entry) extend ``cold_bringup`` past the report readback.
 """
 from __future__ import annotations
 
+import logging
+import time
+
 from . import (bb, btcwifionly, chan, chipid, dm, efuse, firmware, init, led, mac, phy, phy_cond,
                pwrseq, rf)
+
+logger = logging.getLogger(__name__)
 
 REG_C2HEVT_MSG_NORMAL = 0x01A0      # [SRC] include/hal_com_reg.h:149
 _C2H_DEFEATURE_RSVD = 0xFD          # [SRC] hal/hal_com_c2h.h:79 — "FW: report MAC-hidden via reg"
@@ -43,29 +48,45 @@ def read_mac_hidden_rpt(t, info) -> None:
     (C2HEVT = DEFEATURE), download firmware (which powers on again — idempotent), then poll the
     report and acknowledge. The cold-boot firmware download is reached from here.
     """
+    mac_hidden_rpt = bytes(_MAC_HIDDEN_RPT_LEN)
+    timeout_ms = 800
+    min_cnt = 10
     on = power_on(t, info, already_on=False)
     t.write8(REG_C2HEVT_MSG_NORMAL, _C2H_DEFEATURE_RSVD)
     firmware.fw_dl(t, info, on, power_on)
-    for _ in range(800):
-        if t.read8(REG_C2HEVT_MSG_NORMAL) == _C2H_MAC_HIDDEN_RPT:
+    start = time.monotonic()
+    cnt = 0
+    while True:
+        cnt += 1
+        id = t.read8(REG_C2HEVT_MSG_NORMAL)
+        if id == _C2H_MAC_HIDDEN_RPT:
             break
-    else:
-        raise RuntimeError("RTL8821CU: MAC-hidden report not ready")
-    rpt = bytes(t.read8(REG_C2HEVT_MSG_NORMAL + 2 + i) for i in range(_MAC_HIDDEN_RPT_LEN))
+        time.sleep(0.010)
+        if not ((time.monotonic() - start) * 1000 < timeout_ms or cnt < min_cnt):
+            break
+    if id == _C2H_MAC_HIDDEN_RPT:
+        mac_hidden_rpt = bytes(t.read8(REG_C2HEVT_MSG_NORMAL + 2 + i)
+                               for i in range(_MAC_HIDDEN_RPT_LEN))
+    t.write8(REG_C2HEVT_MSG_NORMAL, _C2H_DBG)
     # c2h_mac_hidden_rpt_hdl [SRC] hal_com.c:1426 — PackageType = report[4] bits 4..6. It feeds
     # the phydm general-info H2C, but only on the *next* init: this report is read after the cold
     # _send_general_info already ran (inside fw_dl above), so cold sends package_type=0.
-    info.package_type = (rpt[4] >> 4) & 0x07
-    t.write8(REG_C2HEVT_MSG_NORMAL, _C2H_DBG)
-    power_off(t, info)
+    info.package_type = (mac_hidden_rpt[4] >> 4) & 0x07
+    power_off(t, info, on)
+    if id != _C2H_MAC_HIDDEN_RPT:
+        raise RuntimeError(f"RTL8821CU: hal_read_mac_hidden_rpt Fail! ({cnt}, "
+                           f"{int((time.monotonic() - start) * 1000)}ms), id:0x{id:02x}")
 
 
-def power_off(t, info) -> None:
-    """[SRC] rtw_hal_power_off hal_intf.c:475 — the card-disable power switch. The probe powered
-    the chip on only to read FW caps; with HW init not yet complete it powers back off (the real
-    hal_init powers on again).
-    """
-    pwrseq.mac_pwr_switch(t, power_on=False)
+def power_off(t, info, on: bool) -> None:
+    """[SRC] rtw_hal_power_off hal_intf.c:475 -> rtl8821c_power_off rtl8821c_halinit.c:111.
+    ``on`` is APFM_ON_MAC; a card-disable polling timeout logs and returns, as the C."""
+    if not on:
+        return
+    try:
+        pwrseq.mac_pwr_switch(t, power_on=False)
+    except RuntimeError:
+        logger.error("rtl8821c_power_off: Power OFF Fail!!")
 
 
 def hal_init(t, info) -> None:
