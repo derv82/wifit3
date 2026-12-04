@@ -40,11 +40,9 @@ logger = logging.getLogger(__name__)
 CHANNELS_2G = list(range(1, 15))
 CHANNELS_5G = [36, 40, 44, 48, 149, 153, 157, 161, 165]
 
-# Monitor-mode management-inject TX-descriptor attributes. [WIRE] every aireplay-ng frame in the
-# capture (probe-req / RTS / auth / deauth) shares macid 1, QSEL_MGNT, raid 1, 1M CCK, retry off;
-# only TXPKTSIZE + BMC (from addr1) + the XOR checksum vary, all derived from the 802.11 frame.
 _QSEL_MGNT = 0x12              # [SRC] halmac_type.h HALMAC_TXDESC_QSEL_MGNT
-_RAID_INJECT = 1              # [WIRE] aireplay tx-desc dw1[20:16]
+RTW_IEEE80211_FCTL_FTYPE = 0x000c   # [SRC] ieee80211.h:530
+RTW_IEEE80211_FTYPE_DATA = 0x0008   # [SRC] ieee80211.h:544
 
 _WIFI_INTF_CLASS = 0xFF        # combo card: the WiFi function is the vendor-specific interface
                                # (class 0xFF, #2); the Bluetooth interfaces 0/1 are class 0xE0
@@ -253,13 +251,21 @@ class Rtl8821cuDkmsDriver(Driver):
     async def _inject_frame(self, frame_bytes: bytes) -> None:
         """Build the management TX descriptor for ``frame_bytes`` (HW ACK-retry limit
         RETRY_COUNT=6) and bulk-OUT [desc][frame] once. BMC is derived from the
-        frame's addr1; the descriptor builder is byte-verified against the aireplay-ng capture by
-        the gate's inject branch.
+        frame's addr1.
 
         Serialized under ``_io_lock`` so TX never overlaps a ``set_channel`` tune: otherwise a
         frame can go out on a half-switched / stranded synth and the AP never hears it (the
         transient 5 GHz-TX failures). The no-loop gate path bulk-outs synchronously."""
-        pkt = tx.build_mgnt_txdesc(frame_bytes, qsel=_QSEL_MGNT, raid=_RAID_INJECT)
+        # rtw_monitor_xmit_entry [SRC] rtw_xmit.c:4966-4987; retry_ctrl stays True, not the C's _FALSE (:4989).
+        if len(frame_bytes) < 24:                       # sizeof(struct rtw_ieee80211_hdr_3addr)
+            frame_ctl = 0
+        else:
+            frame_ctl = int.from_bytes(frame_bytes[0:2], "little")
+        if (frame_ctl & RTW_IEEE80211_FCTL_FTYPE) == RTW_IEEE80211_FTYPE_DATA:
+            raid = tx.RATEID_IDX_VHT_1SS                # update_monitor_frame_attrib, RF_1T1R (rtw_mlme_ext.c:7651-7652)
+        else:
+            raid = tx.RATEID_IDX_B                      # update_mgntframe_attrib, tx_rate 1M -> WIRELESS_11B (rtw_mlme_ext.c:7757-7761)
+        pkt = tx.build_mgnt_txdesc(self.transport, frame_bytes, qsel=_QSEL_MGNT, raid=raid)
         bulkout_id = rtw_halmac_usb_get_bulkout_id(self.transport, pkt)    # rtl8821cu_xmit.c:480
         try:
             loop = asyncio.get_running_loop()

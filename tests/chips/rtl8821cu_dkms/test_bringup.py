@@ -184,7 +184,7 @@ def test_bulkout_count_selects_the_rqpn_and_page_tables(monkeypatch, RtOutPipe, 
     # REG_FIFOPAGE_INFO_1..5 = hq, lq, nq, exq, pubq (acq 460 - the table's pages - gap)
     info = [op[2] for op in t.writes if op[0] == "W16" and op[1] in (0x0230, 0x0234, 0x0238, 0x023C, 0x0240)]
     assert info[-5:] == fifopage_info
-    mgnt = tx.build_mgnt_txdesc(bytes(24), qsel=0x12)
+    mgnt = tx.build_mgnt_txdesc(t, bytes(24), qsel=0x12)
     assert rtw_halmac_usb_get_bulkout_id(t, mgnt) == mgnt_bulkout_id
 
 
@@ -198,3 +198,8 @@ def test_link_speed_selects_the_bulk_out_size(monkeypatch, usb_speed, UsbBulkOut
     assert t.UsbBulkOutSize == UsbBulkOutSize
     # rtl8821cu_halmac.c:144-158: desc + chunk a multiple of UsbBulkOutSize -> PACKET_OFFSET_SZ pad
     assert len(firmware._build_txdesc_pkt(t, bytes(UsbBulkOutSize - 48))) == UsbBulkOutSize + 8
+    # rtl8821cu_xmit.c:59-66,95-103,470-476: update_txdesc keeps the pad and sets PKT_OFFSET 1
+    mgnt = tx.build_mgnt_txdesc(t, bytes(UsbBulkOutSize - 48), qsel=0x12)
+    assert len(mgnt) == UsbBulkOutSize + 8
+    assert (int.from_bytes(mgnt[0x04:0x08], "little") >> 24) & 0x1F == 1
+    assert len(tx.build_mgnt_txdesc(t, bytes(UsbBulkOutSize - 47), qsel=0x12)) == UsbBulkOutSize + 1

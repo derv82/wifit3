@@ -280,6 +280,7 @@ def build_rtl8821cu_dkms(dev: RecordingUsbDevice) -> Driver:
     driver = Rtl8821cuDkmsDriver.from_usb_device(dev, first_id(rtl8821cu_dkms.SUPPORTED_IDS))
     driver.transport.RtOutPipe = [0x05, 0x06, 0x08]
     driver.transport.pq_map = list(rtl8821cu_dkms_mac.HALMAC_RQPN_3BULKOUT_8821C)
+    driver.transport.UsbBulkOutSize = 512
     return driver
 
 

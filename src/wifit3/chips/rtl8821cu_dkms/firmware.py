@@ -212,7 +212,7 @@ def _send_rsvd_page(t, chunk: bytes, full: bool = False, rsvd_boundary: int = 0)
     t.write8(REG_CR + 1, r_cr | (1 << 0))
     r_txq = t.read8(REG_FWHW_TXQ_CTRL + 2)
     t.write8(REG_FWHW_TXQ_CTRL + 2, r_txq & ~(1 << 6))
-    pkt = tx.build_mgnt_txdesc(chunk, qsel=_QSEL_BEACON) if full else _build_txdesc_pkt(t, chunk)
+    pkt = tx.build_mgnt_txdesc(t, chunk, qsel=_QSEL_BEACON) if full else _build_txdesc_pkt(t, chunk)
     t.bulk_out(rtw_halmac_usb_get_bulkout_id(t, pkt), pkt)
     cnt = 1000
     while not (t.read8(REG_FIFOPAGE_CTRL_2 + 1) & (1 << 7)):

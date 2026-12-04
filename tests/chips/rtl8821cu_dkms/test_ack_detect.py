@@ -31,6 +31,7 @@ def _mgmt_frame(ta: bytes = bytes.fromhex("020000000001")) -> bytes:
 def _driver() -> Rtl8821cuDkmsDriver:
     d = Rtl8821cuDkmsDriver(MagicMock())
     d.transport.cck_new_agc = False             # RSSI decode is skipped for the ACK (physt=0) anyway
+    d.transport.UsbBulkOutSize = 512
     d._parsed = []
     d.register_rx_callback(d._parsed.append)
     return d
@@ -88,4 +89,15 @@ async def test_inject_builds_descriptor_with_hw_retry_limit():
     pkt = sent[0]
     rty = (int.from_bytes(pkt[0x10:0x14], "little") >> 18) & 0x3F   # RTS_DATA_RTY_LMT
     assert rty == 6
+    raid = (int.from_bytes(pkt[0x04:0x08], "little") >> 16) & 0x1F
+    assert raid == tx.RATEID_IDX_B               # rtw_mlme_ext.c:7761 rtw_get_mgntframe_raid(WIRELESS_11B)
     assert pkt[tx.TXDESC_SIZE:] == frame         # HW-stamp: payload byte-for-byte unchanged
+
+
+async def test_inject_data_frame_takes_the_monitor_frame_raid():
+    d = _driver()
+    sent: list[bytes] = []
+    d.transport.usb_write_port = lambda bulkout_id, pkt: sent.append(pkt)
+    await d.inject_frame(b"H" + _mgmt_frame()[1:])   # FC 0x48: null data
+    raid = (int.from_bytes(sent[0][0x04:0x08], "little") >> 16) & 0x1F
+    assert raid == tx.RATEID_IDX_VHT_1SS         # rtw_xmit.c:4973-4976, rtw_mlme_ext.c:7651-7652
