@@ -125,13 +125,39 @@ def test_usb_write_port_skips_usb_once_the_device_is_marked_removed(mocker):
     dev.write.assert_not_called()
 
 
-def test_bulk_out_skips_usb_once_the_device_is_marked_removed(mocker):
+def test_bulk_out_writes_once_the_device_is_marked_removed(mocker):
     dev = mocker.Mock()
     transport = Rtl8821cuTransport(dev)
+    transport.RtOutPipe = [0x05]
     transport.surprise_removed = True
-    with pytest.raises(usb.core.USBError) as excinfo:
-        transport.bulk_out(0, b"\x00" * 24)
-    assert is_device_gone(excinfo.value)
+    transport.bulk_out(0, b"\x00" * 24)
+    dev.write.assert_called_once()
+
+
+def test_usb_write_port_stops_the_driver_on_eshutdown(mocker):
+    dev = mocker.Mock()
+    dev.write.side_effect = usb.core.USBError("shutdown", errno=errno.ESHUTDOWN)
+    transport = Rtl8821cuTransport(dev)
+    transport.RtOutPipe = [0x05]
+    transport.usb_write_port(0, b"\x00" * 24)
+    assert (transport.drv_stopped, transport.surprise_removed) == (True, False)
+
+
+def test_usb_write_port_marks_the_device_removed_on_an_unlisted_status(mocker):
+    dev = mocker.Mock()
+    dev.write.side_effect = usb.core.USBError("overflow", errno=errno.EOVERFLOW)
+    transport = Rtl8821cuTransport(dev)
+    transport.RtOutPipe = [0x05]
+    transport.usb_write_port(0, b"\x00" * 24)
+    assert (transport.drv_stopped, transport.surprise_removed) == (False, True)
+
+
+def test_usb_write_port_skips_usb_once_the_driver_is_stopped(mocker):
+    dev = mocker.Mock()
+    transport = Rtl8821cuTransport(dev)
+    transport.drv_stopped = True
+    with pytest.raises(usb.core.USBError):
+        transport.usb_write_port(0, b"\x00" * 24)
     dev.write.assert_not_called()
 
 
@@ -189,3 +215,39 @@ def test_a_tx_enodev_logs_usb_write_port_status_before_raising(mocker, caplog):
         with pytest.raises(usb.core.USBError):
             t.usb_write_port(0, bytes(64))
     assert "usb_write_port, status=-19" in caplog.text
+
+
+def test_bulk_in_resubmits_after_a_bus_error_and_counts_it(mocker):
+    dev = mocker.Mock()
+    dev.read.side_effect = usb.core.USBError("io", errno=errno.EIO)
+    t = Rtl8821cuTransport(dev)
+    t._in_ep = 0x84
+    assert t.bulk_in() is None
+    assert (t.continual_io_error, t.drv_stopped, t.surprise_removed) == (1, False, False)
+
+
+def test_bulk_in_marks_the_device_removed_after_five_errors_in_a_row(mocker):
+    dev = mocker.Mock()
+    dev.read.side_effect = usb.core.USBError("io", errno=errno.EIO)
+    t = Rtl8821cuTransport(dev)
+    t._in_ep = 0x84
+    for _ in range(4):
+        t.bulk_in()
+    assert t.surprise_removed is False
+    t.bulk_in()
+    assert t.surprise_removed is True
+
+
+def test_bulk_in_stops_rx_on_a_pipe_error(mocker):
+    dev = mocker.Mock()
+    dev.read.side_effect = usb.core.USBError("pipe", errno=errno.EPIPE)
+    t = Rtl8821cuTransport(dev)
+    t._in_ep = 0x84
+    with pytest.raises(usb.core.USBError):
+        t.bulk_in()
+    assert t.drv_stopped is True
+    dev.read.reset_mock()
+    with pytest.raises(usb.core.USBError) as excinfo:
+        t.bulk_in()
+    assert is_device_gone(excinfo.value)
+    dev.read.assert_not_called()

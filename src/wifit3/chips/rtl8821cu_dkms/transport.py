@@ -60,6 +60,7 @@ RX_TIMEOUT_MS = 200
 _BULK_TIMEOUT_MS = 1000
 _WIFI_INTF_CLASS = 0xFF         # vendor-specific = the WiFi interface (intf 2); 0xE0 = the BT side
 USB_ENDPOINT_NUMBER_MASK = 0x0F   # include/uapi/linux/usb/ch9.h
+ECOMM = 70  # Linux include/uapi/asm-generic/errno.h; Python's errno lacks ECOMM on Windows
 
 # enum RTW_USB_SPEED [SRC] include/usb_ops.h:124-129
 RTW_USB_SPEED_UNKNOWN = 0
@@ -120,6 +121,7 @@ class Rtl8821cuTransport:
         self.cck_agc_report_type = 1
         self.continual_io_error = 0
         self.surprise_removed = False
+        self.drv_stopped = False
 
     def usb_dvobj_init(self) -> None:
         """usb_dvobj_init [SRC] os_dep/linux/usb_intf.c:562-637: the WiFi interface's bulk-OUT pipes and
@@ -240,21 +242,38 @@ class Rtl8821cuTransport:
     def bulk_out(self, addr: int, data: bytes) -> None:
         """usb_write_port_not_xmitframe (FW download, H2C) on RtOutPipe[addr]. [SRC]
         hal/rtl8821c/usb/rtl8821cu_halmac.c:57-128, ffaddr2pipehdl usb_ops_linux.c:285-311."""
-        if self.surprise_removed:  # not in the C, which has no RTW_CANNOT check here
-            raise usb.core.USBError("surprise removed", errno=errno.ENODEV)
         self.dev.write(self.RtOutPipe[addr], data, _BULK_TIMEOUT_MS)
 
     def usb_write_port(self, bulkout_id: int, data: bytes) -> None:
-        """TX on RtOutPipe[bulkout_id]: a failed write drops the frame. [SRC] os_dep/linux/usb_ops_linux.c:567-700."""
-        if self.surprise_removed:  # RTW_CANNOT_TX, :581-589
-            raise usb.core.USBError("surprise removed", errno=errno.ENODEV)
+        """TX on RtOutPipe[bulkout_id] and usb_write_port_complete's status handling; a failed write drops the
+        frame. [SRC] os_dep/linux/usb_ops_linux.c:432-565,567-700."""
+        if self.surprise_removed or self.drv_stopped:  # RTW_CANNOT_TX, :581-589
+            raise usb.core.USBError("surprise removed or driver stopped", errno=errno.ENODEV)
         try:
             self.dev.write(self.RtOutPipe[bulkout_id], data, _BULK_TIMEOUT_MS)
         except usb.core.USBError as e:
-            logger.info("usb_write_port, status=%d", -(e.errno or errno.EIO))  # :673
+            status = -(e.errno or errno.EIO)
             if is_device_gone(e):
+                logger.info("usb_write_port, status=%d", status)  # :673
                 self.surprise_removed = True
                 raise
+            if -status == errno.ETIMEDOUT:  # the C's URB has no timeout
+                logger.info("usb_write_port, status=%d", status)
+                return
+            logger.info("###=> urb_write_port_complete status(%d)", status)
+            if -status in (errno.EPIPE, errno.EPROTO, errno.EIO):  # libusb reports EPROTO as EIO
+                pass  # sreset_set_wifi_error_status(USB_WRITE_PORT_FAIL): DBG_CONFIG_ERROR_DETECT only
+            elif -status == errno.EINPROGRESS:
+                pass
+            elif -status == errno.ENOENT:
+                logger.info("usb_write_port_complete: -ENOENT")
+            elif -status == errno.ECONNRESET:
+                logger.info("usb_write_port_complete: -ECONNRESET")
+            elif -status == errno.ESHUTDOWN:
+                self.drv_stopped = True
+            else:
+                self.surprise_removed = True
+                logger.info("bSurpriseRemoved=TRUE")
 
     def _bulk_in_ep(self) -> int:
         if self._in_ep is not None:
@@ -275,9 +294,10 @@ class Rtl8821cuTransport:
         raise RuntimeError("RTL8821CU: no bulk-IN endpoint on the WiFi (vendor) interface")
 
     def bulk_in(self, size: int = RX_BUF_SIZE, timeout: int = RX_TIMEOUT_MS):
-        """One blocking bulk-IN read. None on a benign timeout (quiet channel)."""
-        if self.surprise_removed:  # RTW_CANNOT_RX. usb_ops_linux.c:1054
-            raise usb.core.USBError("surprise removed", errno=errno.ENODEV)
+        """One blocking bulk-IN read and usb_read_port_complete's status handling [SRC] usb_ops_linux.c:964-1035.
+        None on a timeout (quiet channel) or where the C resubmits; raises where it does not."""
+        if self.surprise_removed or self.drv_stopped:  # RTW_CANNOT_RX. usb_ops_linux.c:1054
+            raise usb.core.USBError("surprise removed or driver stopped", errno=errno.ENODEV)
         try:
             data = bytes(self.dev.read(self._bulk_in_ep(), size, timeout))
         except usb.core.USBTimeoutError:
@@ -286,6 +306,21 @@ class Rtl8821cuTransport:
             if (getattr(e, "errno", None) in (110, 10060)
                     or "timed out" in str(e).lower() or "timeout" in str(e).lower()):
                 return None
+            status = -(e.errno or errno.EIO)
+            logger.info("###=> usb_read_port_complete => urb.status(%d)", status)
+            self.continual_io_error += 1  # rtw_inc_and_chk_continual_io_error, core/rtw_io.c:463-476
+            if self.continual_io_error > MAX_CONTINUAL_IO_ERR:
+                logger.info("[ERROR] continual_io_error:%d > %d", self.continual_io_error,
+                            MAX_CONTINUAL_IO_ERR)
+                self.surprise_removed = True
+            if -status in (errno.EINVAL, errno.EPIPE, errno.ENODEV, errno.ESHUTDOWN, errno.ENOENT):
+                self.drv_stopped = True
+                raise
+            # libusb reports EPROTO/EILSEQ/ETIME/ECOMM as EIO
+            if -status in (errno.EPROTO, errno.EILSEQ, errno.ETIME, ECOMM, errno.EOVERFLOW, errno.EIO):
+                return None  # rtw_read_port resubmits
+            if -status == errno.EINPROGRESS:
+                logger.info("ERROR: URB IS IN PROGRESS!/n")
             raise
         if len(data) >= RXDESC_SIZE:  # usb_read_port_complete. usb_ops_linux.c:987
             self.continual_io_error = 0
