@@ -39,9 +39,12 @@ import shutil
 import tempfile
 import os
 import re
+import lzma
 from pathlib import Path
 
 NM_UNMANAGED_RULE = Path("/run/udev/rules.d/00-wifit3-capture-unmanaged.rules")
+FIRMWARE_ROOT = Path("/lib/firmware")
+FIRMWARE_SUFFIXES = ("", ".zst", ".xz")
 
 # A 5 GHz channel renders as "5.NNN GHz" (iwlist) or "5NNN[.N] MHz" (iw phy info); a
 # 2.4 GHz frequency matches neither. Used by detect_5g against whichever tool answered.
@@ -430,7 +433,35 @@ class Capture:
                 return cand
         return None
 
-    def collect_driver_artifacts(self, dest_dir):
+    @staticmethod
+    def firmware_source(fw_root, name):
+        """The on-disk file for firmware `name` under `fw_root`: plain, `.zst` or `.xz`
+        (distros ship compressed blobs), or None."""
+        for suffix in FIRMWARE_SUFFIXES:
+            cand = fw_root / f"{name}{suffix}"
+            if cand.exists():
+                return cand
+        return None
+
+    def _copy_firmware(self, src, dst):
+        """Copy `src` to `dst`, decompressing a `.zst` / `.xz` blob; without the zstd
+        binary a `.zst` blob is copied as is, under its compressed name."""
+        if src.suffix == ".xz":
+            dst.write_bytes(lzma.decompress(src.read_bytes()))
+            self.logger.log_main(f"[+] Firmware: {src} -> {dst} (decompressed)")
+        elif src.suffix == ".zst" and shutil.which("zstd"):
+            subprocess.run(["zstd", "-d", "-q", "-o", str(dst), str(src)], check=True)
+            self.logger.log_main(f"[+] Firmware: {src} -> {dst} (decompressed)")
+        elif src.suffix == ".zst":
+            raw_dst = dst.with_name(src.name)
+            shutil.copy(src, raw_dst)
+            self.logger.log_main(f"[!] zstd not installed: copied compressed blob {src} -> "
+                                 f"{raw_dst}, decompress with zstd -d")
+        else:
+            shutil.copy(src, dst)
+            self.logger.log_main(f"[+] Firmware: {src} -> {dst}")
+
+    def collect_driver_artifacts(self, dest_dir, fw_root=FIRMWARE_ROOT):
         """Copy the bound driver's firmware blobs (and DKMS source, if on disk)
         into dest_dir so each capture carries the exact artifacts that produced
         it. Mainline drivers ship no on-disk source. Driver.log's vermagic +
@@ -438,17 +469,16 @@ class Capture:
         if self.firmware_files:
             fw_dir = dest_dir / "firmware"
             for name in self.firmware_files:
-                src = Path("/lib/firmware") / name
+                src = self.firmware_source(fw_root, name)
                 dst = fw_dir / Path(name).name
-                if src.exists() and not dst.exists():
+                if src is None:
+                    self.logger.log_main(f"[!] Firmware declared but not on disk: {fw_root / name}")
+                elif not dst.exists():
                     fw_dir.mkdir(exist_ok=True)
                     try:
-                        shutil.copy(src, dst)
-                        self.logger.log_main(f"[+] Firmware: {src} -> {dst}")
-                    except OSError as e:
+                        self._copy_firmware(src, dst)
+                    except (OSError, lzma.LZMAError, subprocess.CalledProcessError) as e:
                         self.logger.log_main(f"[!] Firmware copy failed ({src}): {e}")
-                elif not src.exists():
-                    self.logger.log_main(f"[!] Firmware declared but not on disk: {src}")
 
         src_tree = self._dkms_source_dir()
         dst_tree = dest_dir / "driver-source"
