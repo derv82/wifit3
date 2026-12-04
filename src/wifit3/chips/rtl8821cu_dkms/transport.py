@@ -30,6 +30,7 @@ from wifit3.errors import BringUpError, is_device_gone
 
 from .dm import TrxStop
 from .rx import RXDESC_SIZE
+from .watchdog import rtw_traffic_statistics
 from .constants import (
     HALMAC_DMA_MAPPING_EXTRA,
     HALMAC_DMA_MAPPING_HIGH,
@@ -127,6 +128,7 @@ class Rtl8821cuTransport:
         # dm.py at init; defaults to 1 (the reference/BTG table). [SRC] phydm.c:180
         self.cck_agc_report_type = 1
         self.continual_io_error = 0
+        self.traffic_stat = rtw_traffic_statistics()
         self.surprise_removed = False
         self.drv_stopped = False
 

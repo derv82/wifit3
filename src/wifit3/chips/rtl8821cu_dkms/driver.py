@@ -142,7 +142,7 @@ class Rtl8821cuDkmsDriver(Driver):
         _p(0.15, "Powering on + downloading firmware")
         await loop.run_in_executor(None, bringup.phase_fw_caps, t, info)
         _p(0.35, "MAC / BB / RF init")
-        await loop.run_in_executor(None, bringup.phase_hal_init, t, info)
+        dm_state = await loop.run_in_executor(None, bringup.phase_hal_init, t, info)
         _p(0.75, "Interface + channel tune")
         await loop.run_in_executor(None, bringup.phase_iface, t, info)
         _p(0.85, "Enabling monitor RX")
@@ -152,6 +152,8 @@ class Rtl8821cuDkmsDriver(Driver):
         # phydm dynamic-check watchdog (kernel-parity — its ~2 s ticks are in the pcap). DIG runs
         # here; without it the RX AGC sits at full gain and the OFDM false-alarm count floods.
         self._wd_state = watchdog.WatchdogState(
+            cur_ig_value=dm_state.cur_ig_value, cck_n_rx=dm_state.cck_n_rx, aaa_default=dm_state.aaa_default,
+            nhm_igi=dm_state.nhm_igi, fahm_igi=dm_state.fahm_igi, rrsr_val_init=dm_state.rrsr_val_init,
             eeprom_thermal=self.info.eeprom_thermal, thermal_offset=efuse.thermal_offset(self.info))
         self._watchdog_task = loop.create_task(self._watchdog_loop())
         _p(1.0, "RTL8821CU monitor up (ch 1 @ 20 MHz)")
@@ -282,9 +284,11 @@ class Rtl8821cuDkmsDriver(Driver):
             loop = asyncio.get_running_loop()
         except RuntimeError:
             self.transport.usb_write_port(bulkout_id, pkt)
+            self.transport.traffic_stat.tx_bytes += len(frame_bytes)     # rtw_xmit.c:5168
             return
         async with self._io_lock:
             await loop.run_in_executor(None, self.transport.usb_write_port, bulkout_id, pkt)
+        self.transport.traffic_stat.tx_bytes += len(frame_bytes)         # rtw_xmit.c:5168
         self._start_tx_led_blink()
 
     def _start_tx_led_blink(self) -> None:

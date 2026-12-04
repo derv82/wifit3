@@ -118,6 +118,11 @@ class DmState:
     is_cck_high_power: bool = False
     rf_path_rx_enable: int = 0
     cur_ig_value: int = 0
+    aaa_default: int = 0
+    cck_n_rx: int = 0xFF                # phydm_cck_pd_init [SRC] phydm_cck_pd.c:1710
+    nhm_igi: int = 0xFF                 # phydm_nhm_init [SRC] phydm_ccx.c:1579
+    fahm_igi: int = 0xFF                # phydm_fahm_init [SRC] phydm_ccx.c:613
+    rrsr_val_init: int = 0
 
 
 def _common_info_self_init(t, info, st: DmState) -> None:
@@ -151,14 +156,15 @@ def _write_cck_pd_type2(t, cca_th: int, cca_th_aaa: int) -> None:
     set_bb_reg(t, R_0xaa8, 0x1F0000, cca_th_aaa)
 
 
-def _set_cckpd_lv_type2(t, aaa_default: int, lv: int) -> None:
+def _set_cckpd_lv_type2(t, st: DmState, lv: int) -> None:
     """phydm_set_cckpd_lv_type2 [SRC] phydm_cck_pd.c. cck_n_rx keys on 0xa2c BIT18 && BIT22 —
     the C ``&&`` short-circuits, so when BIT18 is clear (1R, this card) only one 0xa2c read hits
     the wire. (The lv==cur-level early-return never fires from init: cur level is CCK_PD_LV_INIT.)"""
     cck_n_rx = 2 if (get_bb_reg(t, R_0xa2c, 1 << 18) and get_bb_reg(t, R_0xa2c, 1 << 22)) else 1
+    st.cck_n_rx = cck_n_rx
     add, cs_2r_offset, pd_th = _CCKPD_LV2_PARAMS[lv]
-    cs_ratio = aaa_default + add
-    if cck_n_rx == 2:
+    cs_ratio = st.aaa_default + add
+    if st.cck_n_rx == 2:
         cs_ratio = cs_ratio - cs_2r_offset if cs_ratio >= cs_2r_offset else 0
     _write_cck_pd_type2(t, pd_th, cs_ratio)
 
@@ -167,8 +173,8 @@ def _cck_pd_init(t, info, st: DmState) -> None:
     """phydm_cck_pd_init [SRC] phydm_cck_pd.c — 8821C is CCK_PD_IC_TYPE2: latch aaa_default
     (0xaaa[4:0]) then set CCK-PD level to CCK_PD_LV_1. (phydm_dig_cckpd_coex_init is
     PHYDM_DCC_ENHANCE-gated, off for this build.)"""
-    aaa_default = t.read8(R_0xaaa) & 0x1F
-    _set_cckpd_lv_type2(t, aaa_default, _CCK_PD_LV_1)
+    st.aaa_default = t.read8(R_0xaaa) & 0x1F
+    _set_cckpd_lv_type2(t, st, _CCK_PD_LV_1)
 
 
 def _b2d(b3: int, b2: int, b1: int, b0: int) -> int:
@@ -194,7 +200,11 @@ def _nhm_init(t, st: DmState) -> None:
     """phydm_nhm_init -> phydm_nhm_th_update_chk(BACKGROUND) + phydm_nhm_set_th_reg (11AC) [SRC]
     phydm_ccx.c. Reads the live IGI to build the threshold curve, then loads 0x998/0x99c/0x9a0/
     0x994."""
-    th = _nhm_th_background(get_bb_reg(t, R_0xc50, _MASK_IGI))
+    igi_curr = get_bb_reg(t, R_0xc50, _MASK_IGI)
+    if igi_curr < 0x10:                     # Protect for invalid IGI [SRC] phydm_ccx.c:1175
+        return
+    st.nhm_igi = igi_curr
+    th = _nhm_th_background(igi_curr)
     set_bb_reg(t, R_0x998, _MASKDWORD, _b2d(th[3], th[2], th[1], th[0]))
     set_bb_reg(t, R_0x99c, _MASKDWORD, _b2d(th[7], th[6], th[5], th[4]))
     set_bb_reg(t, R_0x9a0, 0xFF, th[8])
@@ -205,11 +215,14 @@ def _fahm_init(t, st: DmState) -> None:
     """phydm_fahm_init -> phydm_fahm_th_update_chk(BACKGROUND) + phydm_fahm_set_th_reg (AC) [SRC]
     phydm_ccx.c (8821C is in PHYDM_IC_SUPPORT_FAHM). Same threshold curve as NHM, loaded into
     0x1c38/0x1c78/0x1c7c/0x1cb8, then enables CRC32 check + denominator select on 0x994."""
-    th = _nhm_th_background(get_bb_reg(t, R_0xc50, _MASK_IGI))
-    set_bb_reg(t, R_0x1c38, 0xFFFFFF00, _b2d(0, th[2], th[1], th[0]))
-    set_bb_reg(t, R_0x1c78, 0xFFFFFF00, _b2d(0, th[5], th[4], th[3]))
-    set_bb_reg(t, R_0x1c7c, 0xFFFF0000, _b2d(0, 0, th[7], th[6]))
-    set_bb_reg(t, R_0x1cb8, 0xFFFFFF00, _b2d(0, th[10], th[9], th[8]))
+    igi_curr = get_bb_reg(t, R_0xc50, _MASK_IGI)
+    if igi_curr >= 0x10:                    # Protect for invalid IGI [SRC] phydm_ccx.c:368
+        st.fahm_igi = igi_curr
+        th = _nhm_th_background(igi_curr)
+        set_bb_reg(t, R_0x1c38, 0xFFFFFF00, _b2d(0, th[2], th[1], th[0]))
+        set_bb_reg(t, R_0x1c78, 0xFFFFFF00, _b2d(0, th[5], th[4], th[3]))
+        set_bb_reg(t, R_0x1c7c, 0xFFFF0000, _b2d(0, 0, th[7], th[6]))
+        set_bb_reg(t, R_0x1cb8, 0xFFFFFF00, _b2d(0, th[10], th[9], th[8]))
     set_bb_reg(t, R_0x994, 0x18, 0x3)
     set_bb_reg(t, R_0x994, 0x7000, 0x7)
 
@@ -243,7 +256,7 @@ def _ra_info_init(t, info, st: DmState) -> None:
     """phydm_ra_info_init [SRC] phydm_rainfo.c — latch the RRSR init value (0x440) then load the
     ARFR fallback tables (`phydm_arfr_table_init`, 8821C is PHYDM_IC_RATEID_IDX_TYPE2: rate_id
     16 -> 0x494/0x498, rate_id 18 -> 0x4a4/0x4a8). `phydm_rate_adaptive_mask_init` is software."""
-    t.read32(R_0x440)
+    st.rrsr_val_init = get_bb_reg(t, R_0x440, _MASKDWORD)
     for addr, val in _ARFR_WRITES:
         set_bb_reg(t, addr, _MASKDWORD, val)
 

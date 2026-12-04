@@ -20,8 +20,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from .bb import set_bb_reg
-from .dm import (_b2d, _get_bb_dbg_port_val, _nhm_th_background, _release_bb_dbg_port,
-                 _set_bb_dbg_port, get_bb_reg)
+from .dm import (R_0x440, R_0xa0c, _b2d, _get_bb_dbg_port_val, _nhm_th_background,
+                 _release_bb_dbg_port, _set_bb_dbg_port, get_bb_reg)
 from .rf import read_rf
 
 # --- sreset status checks [SRC] rtl8821c_ops.c -----------------------------
@@ -35,8 +35,6 @@ _REG_RXDMA_AGG_PG_TH = 0x0280   # [3]=dma_usb_agg ; word = size | timeout<<8
 _BIT_EN_PRE_CALC = 1 << 29      # BIT_EN_PRE_CALC (size_limit_en) [SRC] halmac_bit_8821c.h:6346
 _BIT_RXDMA_AGG_EN = 1 << 2      # USB-mode agg enable on 0x10c
 _BIT_DMA_USB_AGG = 1 << 7       # USB-mode bit on 0x283
-# low-traffic (monitor) agg params: size 0, timeout 1 [SRC] rtl8821cu_ops.c:49-52
-_RXAGG_SIZE, _RXAGG_TIMEOUT = 0x00, 0x01
 
 _REG_RCR = 0x0608               # hw_var_rcr_get read interleaved into the tick (not watchdog state)
 
@@ -75,9 +73,6 @@ _CCKPD_LV2_PARAMS = {0: (0, 0, 0x3), 1: (2, 1, 0x7), 2: (4, 3, 0xD), 3: (6, 4, 0
 # --- adaptivity EDCCA [SRC] phydm_adaptivity.c:203 (NORMAL mode) -------------
 _REG_EDCCA = 0x08A4             # byte0 = L2H, byte1 = H2L
 _TH_L2H_DIFF_IGI, _EDCCA_TH_L2H_LB, _EDCCA_HL_DIFF_NORMAL = 8, 48, 8
-
-_REG_RRSR = 0x0440              # rtw_phydm_set_rrsr re-set (interleaved); rrsr_val_init 0x15d
-_RRSR_VAL_INIT = 0x15D
 
 # --- halrf thermal (tx-power tracking) [SRC] halrf_powertracking_ce.c:818 ----
 # A 2-phase trigger toggled by tm_trigger each callback: ARM (read meter, set RF 0x42[17:16]=3)
@@ -153,21 +148,38 @@ def _fahm_set_th(t, igi: int) -> None:
 
 
 @dataclass
+class rtw_traffic_statistics:
+    """dvobj traffic_stat, TX side: monitor RX never reaches count_rx_stats (rtw_recv.c:4255-4261), so
+    rx_bytes and cur_rx_tp stay 0. One iface: tx_bytes is xmitpriv.tx_bytes (rtw_mi.c:983)."""
+    tx_bytes: int = 0
+    cur_tx_bytes: int = 0
+    last_tx_bytes: int = 0
+    cur_tx_tp: int = 0
+
+
+def collect_traffic_statistics(traffic_stat: rtw_traffic_statistics) -> None:
+    """[SRC] rtw_mlme.c:4041-4066, TX side."""
+    traffic_stat.cur_tx_bytes = traffic_stat.tx_bytes - traffic_stat.last_tx_bytes
+    traffic_stat.last_tx_bytes = traffic_stat.tx_bytes
+    traffic_stat.cur_tx_tp = traffic_stat.cur_tx_bytes * 8 // 2 // 1024 // 1024
+
+
+@dataclass
 class WatchdogState:
-    """phydm dynamic-mechanism state carried across ticks, seeded from the init `odm_dm_init`
-    (so the first tick starts from the right values). The replay supplies the chip read-backs;
-    these are the pure-software carried fields the chip does not re-encode in a read."""
-    cur_ig_value: int = 0x20            # DIG IGI, seeded from _dig_init's 0xC50 read
+    """phydm dynamic-mechanism state carried across ticks, seeded from the `odm_dm_init` reads
+    (``dm.DmState``) so the first tick starts from the values the C's init left."""
+    cur_ig_value: int                   # dig_t->cur_ig_value
+    cck_n_rx: int                       # cckpd_t->cck_n_rx
+    aaa_default: int                    # cckpd_t->aaa_default
+    nhm_igi: int                        # ccx->nhm_igi
+    fahm_igi: int                       # ccx->fahm_igi
+    rrsr_val_init: int                  # ra_tab->rrsr_val_init
+    rrsr_val_curr: int = 0              # ra_tab->rrsr_val_curr
     cck_pd_lv: int = _CCK_PD_LV1        # _cck_pd_init commits LV_1
-    cck_n_rx: int = 1                   # _set_cckpd_lv_type2 saved n_rx (1R card -> always 1)
     cck_fa_ma: int = _CCK_FA_MA_RESET   # CCK-FA moving average (reset)
-    aaa_default: int = 0x0F             # _cck_pd_init: 0xAAA[4:0]
     first_tick: bool = True             # crc32-cnt2-rate writes fire only while *_rate_idx==0
     tm_trigger: bool = False            # halrf: init 0 -> first tick arms the thermal meter
-    # env-monitor carried state (seeded from phydm_env_monitor_init); IGI 0x20 so the th curves
-    # already match -> th writes suppressed. period/include fire on the first tick then suppress.
-    nhm_igi: int = 0x20
-    fahm_igi: int = 0x20
+    # env-monitor carried state: period/include fire on the first tick then suppress.
     nhm_period: int = 0                 # init leaves NHM/FAHM period 0; CLM period 0xffff
     fahm_period: int = 0
     clm_period: int = _CLM_PERIOD_MAX
@@ -199,16 +211,21 @@ def _sreset_check(t) -> None:
 
 
 def _usb_rx_agg(t) -> None:
-    """cfg_usb_rx_agg_88xx (USB mode, low-traffic) [SRC] halmac_usb_88xx.c:88 — re-apply the RX-DMA
-    aggregation: pre-calc enable on 0x280, USB-mode bits on 0x10c/0x283, then the size/timeout word
-    (size 0, timeout 1 in monitor)."""
+    """sethwreg HW_VAR_RXDMA_AGG_PG_TH [SRC] rtl8821cu_ops.c:47-59 -> cfg_usb_rx_agg_88xx
+    halmac_usb_88xx.c:88 (USB mode): pre-calc enable on 0x280, USB-mode bits on 0x10c/0x283, size/timeout."""
+    if t.traffic_stat.cur_tx_tp < 1:            # cur_rx_tp is 0 (rtw_traffic_statistics)
+        rxagg_usb_timeout = 0x01
+        rxagg_usb_size = 0
+    else:
+        rxagg_usb_timeout = 0x20
+        rxagg_usb_size = 0x05
     dma_usb_agg = t.read8(_REG_RXDMA_AGG_PG_TH + 3)
     agg_enable = t.read8(_REG_TXDMA_PQ_MAP)
     value32 = t.read32(_REG_RXDMA_AGG_PG_TH)
     t.write32(_REG_RXDMA_AGG_PG_TH, value32 | _BIT_EN_PRE_CALC)
     t.write8(_REG_TXDMA_PQ_MAP, agg_enable | _BIT_RXDMA_AGG_EN)
     t.write8(_REG_RXDMA_AGG_PG_TH + 3, dma_usb_agg & ~_BIT_DMA_USB_AGG)
-    t.write16(_REG_RXDMA_AGG_PG_TH, _RXAGG_SIZE | (_RXAGG_TIMEOUT << 8))
+    t.write16(_REG_RXDMA_AGG_PG_TH, rxagg_usb_size | (rxagg_usb_timeout << 8))
 
 
 def _fa_cnt_statistics(t, st: WatchdogState) -> tuple[int, int]:
@@ -257,6 +274,8 @@ def _dig(t, st: WatchdogState, cnt_all: int) -> None:
         igi -= 2
     new_igi = max(_DIG_MIN, min(igi, _DIG_MAX_OF_MIN))
     if new_igi != st.cur_ig_value:
+        if t.cck_new_agc:                       # odm_write_dig [SRC] phydm_dig.c:548-550
+            set_bb_reg(t, R_0xa0c, 0x3F00, new_igi >> 1)
         set_bb_reg(t, _REG_IGI_A, 0x7F, new_igi)
         st.cur_ig_value = new_igi
 
@@ -317,11 +336,18 @@ def _adaptivity(t, st: WatchdogState) -> None:
     set_bb_reg(t, _REG_EDCCA, 0x0000FF00, th_h2l)
 
 
-def _rrsr_reset(t) -> None:
-    """rtw_phydm_set_rrsr [SRC] hal_dm.c:1812 (interleaved into the tick, not a watchdog member):
-    re-apply the RRSR init value 0x15d (masked RMW -> unchanged)."""
-    cur = t.read32(_REG_RRSR)
-    t.write32(_REG_RRSR, (cur & ~0xFFFFF) | _RRSR_VAL_INIT)
+def _masked_rrsr_set_register(t, st: WatchdogState, rrsr_val: int) -> None:
+    """phydm_masked_rrsr_set_register [SRC] phydm_rainfo.c:1922-1932."""
+    if st.rrsr_val_curr == rrsr_val:
+        return
+    st.rrsr_val_curr = rrsr_val
+    set_bb_reg(t, R_0x440, 0xFFFFF, rrsr_val)
+
+
+def _rrsr_mask(t, st: WatchdogState) -> None:
+    """phydm_rrsr_mask, !is_linked [SRC] phydm_rainfo.c:1934-1951 (phydm_ra_info_watchdog). dynamic_rrsr_en
+    is rtw_en_dyn_rrsr=1 (os_intfs.c:1017, hal_intf.c:575)."""
+    _masked_rrsr_set_register(t, st, st.rrsr_val_init)
 
 
 def _halrf_thermal(t, st: WatchdogState) -> None:
@@ -443,7 +469,9 @@ def _env_mntr(t, st: WatchdogState) -> None:
 
 def tick(t, st: WatchdogState) -> None:
     """One dynamic-check watchdog tick, in wire order. ``phydm_noisy_detection`` / ``phydm_dig``
-    (no change) / ``phydm_ra_info_watchdog`` / ``phydm_cfo_tracking`` are software-silent here."""
+    (no change) / ``phydm_cfo_tracking`` are software-silent here."""
+    # rtw_dynamic_check_timer_handlder collects the statistics before queueing the work (rtw_mlme.c:4109).
+    collect_traffic_statistics(t.traffic_stat)
     _sreset_check(t)
     _usb_rx_agg(t)
     t.read32(_REG_RCR)                                   # hw_var_rcr_get (interleaved)
@@ -451,8 +479,7 @@ def tick(t, st: WatchdogState) -> None:
     _dig(t, st, cnt_all)
     _cck_pd_th(t, st, cnt_cck_fail)
     _adaptivity(t, st)
-    if st.first_tick:
-        _rrsr_reset(t)              # interleaved one-shot RRSR update; absent on later ticks
+    _rrsr_mask(t, st)
     _halrf_thermal(t, st)
     _dyn_bw_indication(t)
     _env_mntr(t, st)

@@ -98,7 +98,7 @@ def power_off(t, info, on: bool) -> None:
         logger.error("rtl8821c_power_off: Power OFF Fail!!")
 
 
-def hal_init(t, info) -> None:
+def hal_init(t, info) -> dm.DmState:
     """[SRC] _halmac_init_hal hal_halmac.c:3576 — the real HW init `airmon-ng start` triggers
     (via rtw_hal_init). The probe powered the chip off after reading FW caps, so this re-runs
     the full bring-up: power on, download FW, init the MAC flow, send the FW general/phydm info,
@@ -126,13 +126,14 @@ def hal_init(t, info) -> None:
     # rtl8821c_hal_init tail (after _halmac_init_hal): the driver misc/monitor RX-filter setup,
     # then the PHYDM dynamic-mechanism init (DIG/CCK-PD/adaptivity/...).
     mac.hal_init_misc(t, info)
-    dm.phy_init_haldm(t, info)
+    dm_state = dm.phy_init_haldm(t, info)
     # rtl8821c_hal_init tail after phy_init_haldm: beamforming MU-MIMO/TXBF defaults.
     mac.phy_bf_init(t)
     # rtl8821c_hal_init tail: rtw_btcoex_wifionly_hw_config [SRC] rtl8821c_halinit.c:294.
     btcwifionly.hw_config(t, info)
     # rtl8821cu_hal_init (USB wrapper) tail: hal_init_misc enables the cosmetic WL activity LED.
     led.cfg_wl_led(t)
+    return dm_state
 
 
 def iface_init(t, info) -> None:
@@ -180,10 +181,10 @@ def phase_fw_caps(t, info):
     phy.init_hw_info_by_rfe(t, info)
 
 
-def phase_hal_init(t, info):
+def phase_hal_init(t, info) -> dm.DmState:
     """The full HW init (``_halmac_init_hal`` + tail): power-on, FW, MAC flow/registers, BB/RF,
     PHYDM, WiFi-only coex config, LED — the longest phase."""
-    hal_init(t, info)
+    return hal_init(t, info)
 
 
 def phase_iface(t, info):
