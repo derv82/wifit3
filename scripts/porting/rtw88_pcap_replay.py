@@ -384,12 +384,12 @@ def extract_ctrl_ops(pcap: Path, dev: int, window=None, start=None):
 def extract_bulk_out_ops(pcap: Path, dev: int, window=None):
     """Ordered bulk-OUT submit ops for ``dev`` (the FW/TX packets the host sends).
 
-    Each op is ``{dir:'BULK', data, frame}``. Bulk-OUT data is on the submit
+    Each op is ``{dir:'BULK', data, endpoint, frame}``. Bulk-OUT data is on the submit
     (``usb.capdata``); completions carry none. Merge these with ``extract_ctrl_ops`` by
     frame number (see ``merge_ops_by_frame``) to replay a download that interleaves vendor
     register writes (the iDDMA setup) with bulk FW packets against one ``ReplayDevice``.
     ``window`` = inclusive (first_frame, last_frame)."""
-    fields = ["frame.number", "usb.capdata"]
+    fields = ["frame.number", "usb.capdata", "usb.endpoint_address"]
     flt = (f"usb.device_address=={dev} && usb.transfer_type==0x03 "
            f"&& usb.endpoint_address.direction==0")
     if window is not None:
@@ -403,10 +403,11 @@ def extract_bulk_out_ops(pcap: Path, dev: int, window=None):
     for line in out.splitlines():
         c = line.split("\t")
         c += [""] * (len(fields) - len(c))
-        frame, cap = c[:2]
+        frame, cap, endpoint = c[:3]
         data = _hex(cap)
         if data:                                   # submits carry capdata; completions don't
-            ops.append({"dir": "BULK", "data": data, "frame": int(frame)})
+            ops.append({"dir": "BULK", "data": data, "endpoint": int(endpoint, 16),
+                        "frame": int(frame)})
     return ops
 
 

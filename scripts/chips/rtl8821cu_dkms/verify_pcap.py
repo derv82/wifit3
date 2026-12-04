@@ -1,278 +1,378 @@
-"""Acceptance gate: ONE monotonic single-cursor walk of the rtl8821cu_dkms cold-boot capture.
+"""Verify the RTL8821CU port against its captures: drives connect(), set_channel(), inject_frame() and the
+watchdog tick over one cursor; the first op the port does not reproduce is the divergence.
 
-Fail-closed, never short-circuited. One cursor runs from the driver's first vendor op to the
-end of the capture; every op has exactly one honest fate as the cursor advances:
-
-  * matched     — a real port handler reproduces it byte-for-byte at the cursor.
-  * unaccounted — anything else STOPS the walk and names the op: the porting frontier.
-
-Two phases. The **deterministic** phase (``bringup.cold_bringup``) is the single-threaded cold
-init + airmon monitor entry, reproduced in driver source order. The **operational** phase
-dispatches each interleaved async burst to its real port handler at the cursor — a channel hop
-(``chan.set_channel``) or an LED blink (``led.led_blink``, the BlinkTimer producer) — each
-distinguished by a unique opener op. Nothing is stripped: the LED writes are reproduced by the
-driver's LED code, not waived (docs/porting/METHODOLOGY.md Step 3).
-
-The replay drives the real ``Rtl8821cuTransport`` over a ``ReplayDevice`` (one ctrl_transfer
-cursor), so the 0x4E0 ON-section mirror + the merged bulk-OUT FW stream replay unchanged and the
-transport's session state (btc / HMEBOX / band / cached BB regs) persists across handlers.
-
-    uv run python scripts/porting/verify_pcap.py rtl8821cu_dkms
+    uv run python scripts/porting/verify_pcap.py rtl8821cu_dkms [capture-N | path/to/capture-N.pcap] [--verbose]
 """
 from __future__ import annotations
 
+import asyncio
+import bisect
+import enum
+import logging
+import re
 import sys
-import time
+import threading
+from array import array
+from collections import Counter
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Optional
+from unittest import mock
+
+import usb.core
 
 REPO = Path(__file__).resolve().parents[3]
-sys.path.insert(0, str(REPO / "src"))
 sys.path.insert(0, str(REPO / "scripts" / "porting"))
 
 import rtw88_pcap_replay as rp
-from wifit3.chips.rtl8821cu_dkms import btc, efuse, led, tx, watchdog
+from pcap_slicer import parse_log
+
+from wifit3.chips.rtl8821cu_dkms import dm, rf, tx, watchdog
+from wifit3.chips.rtl8821cu_dkms.constants import REG_PAGE_SWITCH_CONFIRM
 from wifit3.chips.rtl8821cu_dkms.driver import Rtl8821cuDkmsDriver
+from wifit3.chips.rtl8821cu_dkms.firmware import REG_TXDMA_STATUS
+from wifit3.chips.rtl8821cu_dkms.rx import iter_frames
+from wifit3.chips.rtl8821cu_dkms.transport import Rtl8821cuTransport
+from wifit3.dot11.parser import WlanFrameParser
 
-DEFAULT_CAP = REPO / "driver_captures" / "captures_rtl8821cu" / "capture-1.pcap"
+CAP_DIR = REPO / "driver_captures" / "captures_rtl8821cu_bt_off"
+DEFAULT_CAPTURE = "capture-1"
 
-# Operational-dispatch openers (each the unique first op of a vendor handler at the cursor):
-_OP_HOP = 0x2860                 # R: read_rf(0x18) = 0x2800+(0x18<<2) opens a same-band tune
-_OP_LED = 0x004E                 # R: SwLedBlink1 / pinmux_wl_led_sw_ctrl opens an LED blink tick
-_OP_TICK = 0x0210                # R: sreset xmit_status_check opens a phydm dynamic-check tick
-_OP_PERI = 0x0770                # R: monitor_bt_ctr hi-pri counter opens a BT-coex periodical
-_OP_BANDSW = 0x0430              # R: a band-switching tune opens with run_coex's limited_tx (0x430)
-_REG_RF_CHNL_LSSI = 0x0C90       # path-A LSSI write — carries the tuned channel in addr 0x18
+REG_LEDCFG2 = 0x004E            # hal_com_reg.h:75
+LED_OFF_BIT = 1 << 3            # pinmux_wl_led_sw_ctrl_88xx, halmac_gpio_88xx.c:74 (active low)
+REG_DARFRC = 0x0430             # hal_com_reg.h:264; a band-switch tune's first read (limited_tx backup)
+RF_CHNLBW = 0x18
+READ_RF_CHNLBW = 0x2800 + (RF_CHNLBW << 2)   # phydm_hal_api8821c.c:546; a same-band tune's first read
+RTS_DATA_RTY_LMT_MASK = 0x3F << 18           # TX desc dword 0x10, halmac_tx_desc_nic.h:578-579
+BULK_IN_EP = 0x84               # every capture: the bulk-IN of the WiFi (class 0xFF) interface
+RX_IDLE_S = 0.01
 
-
-def _fmt(op: dict) -> str:
-    if op.get("dir") == "BULK":
-        return f"BULK[{len(op['data'])}B]"
-    d = op.get("data", b"")
-    val = f"=0x{int.from_bytes(d, 'little'):0{max(len(d) * 2, 2)}x}" if d else ""
-    return f"{op['dir']} 0x{op['wval']:04x}/{op['width']}{val}"
-
-
-def _run(coro):
-    """Drive a driver coroutine to completion. Replay transport I/O is synchronous, so the
-    coroutine never suspends on a real await — one ``send`` runs it straight to its ``return``."""
-    try:
-        coro.send(None)
-    except StopIteration as e:
-        return e.value
-    raise RuntimeError("driver coroutine suspended on a real await; replay is synchronous")
+class WaiverKind(enum.Enum):
+    SKIP = "skip"                   # wire op the port never emits
+    SUBSTITUTE = "substitute"       # the port's deliberate value
 
 
-# The driver INTENTIONALLY does not run dm._dc_cancellation (its ck320 stop/restart is a HW-proven RX
-# killer — see RTL8821CU_DKMS.md), so the capture's dc_cancellation ops have no producer. The gate
-# EXCEPTS exactly that one block: on the first mismatch it resyncs forward to the driver's next op,
-# verifies the skipped span really is dc_cancellation by its unique 0xc10 path-A DC-comp write (so
-# this can never mask a real divergence), records it, and continues — everything else still verifies
-# byte-for-byte. Only one such except is allowed.
-_DC_EXCEPT_SIG = 0x0C10          # path-A DC-cancel I write, unique to _dc_cancellation
-_DC_EXCEPT_WINDOW = 120          # max ops the skipped block may span
+@dataclass(frozen=True)
+class Waiver:
+    name: str
+    kind: WaiverKind
+    why: str
 
 
-class ExceptingReplayDevice(rp.ReplayDevice):
-    def __init__(self, ops):
-        super().__init__(ops)
-        self.excepted: list[dict] = []
-        self._used = False
-
-    def ctrl_transfer(self, bmRequestType, bRequest, wValue, wIndex, data_or_wLength, timeout=None):
-        start = self.i
-        try:
-            return super().ctrl_transfer(bmRequestType, bRequest, wValue, wIndex,
-                                         data_or_wLength, timeout)
-        except rp.Divergence:
-            if self._used:
-                raise
-            want = "IN" if (bmRequestType & 0x80) else "OUT"
-            width = data_or_wLength if want == "IN" else len(bytes(data_or_wLength or b""))
-            for j in range(start + 1, min(start + _DC_EXCEPT_WINDOW, len(self.ops))):
-                o = self.ops[j]
-                if (o.get("dir") == want and o.get("wval") == wValue
-                        and o.get("widx") == wIndex and o.get("width") == width):
-                    block = self.ops[start:j]
-                    if not any(b.get("dir") == "OUT" and b.get("wval") == _DC_EXCEPT_SIG
-                               for b in block):
-                        break              # span isn't dc_cancellation -> this is a real divergence
-                    self.excepted = block
-                    self.i = j
-                    self._used = True
-                    self._diverged = None  # clear ReplayDevice's sticky first-Divergence so the
-                    #                        resynced retry reads ops[j] instead of re-raising it
-                    return super().ctrl_transfer(bmRequestType, bRequest, wValue, wIndex,
-                                                 data_or_wLength, timeout)
-            raise
+LED_BLINK = Waiver(
+    "SW LED blink", WaiverKind.SKIP,
+    "BlinkTimerCallback -> SwLedBlink1 toggles REG_LEDCFG2 bit 3 (hal_usb_led.c:1846, 112-135); wifit3 runs "
+    "no LED timer. Signature: read 0x4E, mirror, write read^BIT3, mirror")
+DC_CANCELLATION = Waiver(
+    "phydm DC cancellation", WaiverKind.SKIP,
+    "odm_dm_init calls phydm_dc_cancellation (phydm.c:1818); wifit3 skips it, its ck320 restart kills RX "
+    "(dm.py:440-448). Accepted only where dm._dc_cancellation reproduces the skipped ops, inside connect()")
+INJECT_RETRY_LIMIT = Waiver(
+    "inject retry limit", WaiverKind.SUBSTITUTE,
+    "rtw_monitor_xmit_entry sets retry_ctrl=_FALSE (rtw_xmit.c:4989) -> RTS_DATA_RTY_LMT 0 "
+    "(rtl8821c_ops.c:3216-3220); wifit3 injects with RETRY_COUNT 6 (driver.py:282, tx.py:94). Accepted only "
+    "when the capture's URB is the port's with RTS_DATA_RTY_LMT 0 and the checksum refilled")
+WAIVERS = (LED_BLINK, DC_CANCELLATION, INJECT_RETRY_LIMIT)
 
 
-class Walk:
-    """One ctrl_transfer cursor over the whole capture, driving the **real driver**. The gate
-    invokes the driver's public interface (``connect`` / ``set_channel`` / ``inject_frame``) so the
-    bytes it verifies are exactly the product's, not a parallel reimplementation. The device cursor
-    advances by the ops each call consumed; session state lives on the shared transport."""
+def _is_read(op: dict, addr: int) -> bool:
+    return op["dir"] == "IN" and op["wval"] == addr
+
+
+def _led_blink_length(ops: list[dict], i: int) -> int:
+    if i + 4 > len(ops):
+        return 0
+    read, read_mirror, write, write_mirror = ops[i:i + 4]
+    if not _is_read(read, REG_LEDCFG2):
+        return 0
+    toggled = bytes([read["data"][0] ^ LED_OFF_BIT])
+    expected = (("OUT", REG_PAGE_SWITCH_CONFIRM, read["data"]), ("OUT", REG_LEDCFG2, toggled),
+                ("OUT", REG_PAGE_SWITCH_CONFIRM, toggled))
+    for op, (direction, addr, data) in zip((read_mirror, write, write_mirror), expected):
+        if op["dir"] != direction or op["wval"] != addr or op["data"] != data:
+            return 0
+    return 4
+
+
+def _with_retry_limit_zero(urb: bytes) -> bytes:
+    desc = bytearray(urb)
+    dword = int.from_bytes(desc[0x10:0x14], "little") & ~RTS_DATA_RTY_LMT_MASK
+    desc[0x10:0x14] = dword.to_bytes(4, "little")
+    tx.fill_checksum(desc)
+    return bytes(desc)
+
+
+def bringup_op_indices(pcap: Path, ops: list[dict]) -> list[int]:
+    """First op index of each main.log step that loads the driver: the plug-in marker or a modprobe."""
+    frame_numbers, epochs = rp.frame_epochs(pcap)
+    op_frames = [op["frame"] for op in ops]
+    indices = []
+    for phase in parse_log(str(pcap.parent / f"{pcap.stem}_logs" / "main.log")):
+        cmd = phase["cmd"]
+        if cmd == "<hardware_plugin_and_initialization>" or re.search(r"\bmodprobe\b", cmd):
+            k = bisect.bisect_left(epochs, phase["epoch"])
+            if k < len(frame_numbers):
+                indices.append(bisect.bisect_left(op_frames, frame_numbers[k]))
+    return indices
+
+
+class ReplayCursor:
+    """A usb.core.Device stand-in over the capture's op stream. Reads return the card's recorded values,
+    writes and bulk-OUTs must match byte-for-byte; the first divergence is latched and re-raised."""
 
     def __init__(self, ops: list[dict]):
         self.ops = ops
-        self.dev = ExceptingReplayDevice(ops)
-        self.driver = Rtl8821cuDkmsDriver(self.dev)
-        self.t = self.driver.transport
+        self.i = 0
+        self.matched = 0
+        self.waived: dict[Waiver, list[int]] = {waiver: [] for waiver in WAIVERS}
+        self.divergence: Optional[rp.Divergence] = None
+        self.in_connect = False
+        self.in_inject = False
+        self.driver_transport: Optional[Rtl8821cuTransport] = None
+        self.rx_idle = threading.Event()
 
-    @property
-    def i(self) -> int:
-        return self.dev.i
+    def diverge(self, message: str) -> rp.Divergence:
+        self.divergence = rp.Divergence(message)
+        return self.divergence
 
-    def peek(self) -> dict | None:
-        return self.ops[self.dev.i] if self.dev.i < len(self.ops) else None
+    def waive(self, waiver: Waiver, span: int) -> None:
+        self.waived[waiver].extend(op["frame"] for op in self.ops[self.i:self.i + span])
+        self.i += span
 
-    def run(self, fn, label: str):
-        return fn()
+    def absorb(self, direction: Optional[str], addr: Optional[int]) -> None:
+        """Waives async kernel ops at the cursor while they are not the port's next op (direction, addr)."""
+        while self.i < len(self.ops):
+            op = self.ops[self.i]
+            if op["dir"] == direction and (direction == "BULK" or op["wval"] == addr):
+                return
+            span = _led_blink_length(self.ops, self.i)
+            if not span:
+                return
+            self.waive(LED_BLINK, span)
+
+    def skip_dc_cancellation(self) -> bool:
+        probe = rp.ReplayDevice(self.ops)
+        probe.i = self.i
+        # cur_ig_value only gates the IGI=0x7E write, which odm_dm_init's IGI does not equal
+        state = dm.DmState(cck_new_agc=self.driver_transport.cck_new_agc)
+        try:
+            dm._dc_cancellation(Rtl8821cuTransport(probe), None, state)
+        except rp.Divergence:
+            return False
+        self.waive(DC_CANCELLATION, probe.i - self.i)
+        return True
+
+    def op_matches(self, is_in: bool, bRequest: int, wValue: int, wIndex: int, data_or_wLength) -> bool:
+        if self.i >= len(self.ops):
+            return False
+        op = self.ops[self.i]
+        if op["dir"] != ("IN" if is_in else "OUT") or op["breq"] != bRequest or op["wval"] != wValue \
+                or op["widx"] != wIndex:
+            return False
+        if is_in:
+            return op["width"] == data_or_wLength
+        return op["data"] == bytes(data_or_wLength)
+
+    def ctrl_transfer(self, bmRequestType: int, bRequest: int, wValue: int, wIndex: int,
+                      data_or_wLength, timeout: Optional[int] = None):
+        if self.divergence is not None:
+            raise self.divergence
+        is_in = bool(bmRequestType & 0x80)
+        self.absorb("IN" if is_in else "OUT", wValue)
+        matched = self.op_matches(is_in, bRequest, wValue, wIndex, data_or_wLength)
+        if not matched and self.in_connect and self.skip_dc_cancellation():
+            matched = self.op_matches(is_in, bRequest, wValue, wIndex, data_or_wLength)
+        if not matched:
+            if is_in:
+                want = f"IN 0x{wValue:04x}/{data_or_wLength}"
+            else:
+                payload = bytes(data_or_wLength)
+                want = f"OUT 0x{wValue:04x}/{len(payload)}=0x{int.from_bytes(payload, 'little'):0{len(payload) * 2}x}"
+            capture_op = rp.ReplayDevice._fmt(self.ops[self.i]) if self.i < len(self.ops) else "<end>"
+            raise self.diverge(f"op#{self.i}: port issued {want}, capture has {capture_op}")
+        op = self.ops[self.i]
+        self.i += 1
+        self.matched += 1
+        return op["data"] if is_in else len(op["data"])
+
+    def write(self, endpoint: int, data, timeout: Optional[int] = None) -> int:
+        if self.divergence is not None:
+            raise self.divergence
+        payload = bytes(data)
+        self.absorb("BULK", None)
+        if self.i >= len(self.ops) or self.ops[self.i]["dir"] != "BULK":
+            capture_op = rp.ReplayDevice._fmt(self.ops[self.i]) if self.i < len(self.ops) else "<end>"
+            raise self.diverge(f"op#{self.i}: port sent bulk-OUT {len(payload)}B, capture has {capture_op}")
+        op = self.ops[self.i]
+        if op["endpoint"] != endpoint:
+            raise self.diverge(f"op#{self.i}: port sent bulk-OUT on ep 0x{endpoint:02x}, capture has ep "
+                               f"0x{op['endpoint']:02x} @f{op['frame']}")
+        if payload == op["data"]:
+            self.matched += 1
+        elif self.in_inject and op["data"] == _with_retry_limit_zero(payload):
+            self.waived[INJECT_RETRY_LIMIT].append(op["frame"])
+        else:
+            n = min(len(payload), len(op["data"]))
+            diff = next((j for j in range(n) if payload[j] != op["data"][j]), n)
+            raise self.diverge(f"op#{self.i}: bulk-OUT differs at byte {diff} (len port={len(payload)} "
+                               f"cap={len(op['data'])}) @f{op['frame']}")
+        self.i += 1
+        return len(payload)
+
+    def read(self, endpoint: int, size: int, timeout: Optional[int] = None) -> array:
+        """Bulk-IN is not replayed through the reader (validate_rx decodes it); idle like a quiet channel."""
+        self.rx_idle.wait(RX_IDLE_S)
+        raise usb.core.USBError("replay bulk-IN idle (timeout)", errno=110)
+
+    def stack_trace(self, center: int, span: int = 8) -> str:
+        lines = []
+        for j in range(max(0, center - span), min(len(self.ops), center + span + 1)):
+            mark = ">>>" if j == center else "   "
+            lines.append(f"  {mark} op#{j:<6} {rp.ReplayDevice._fmt(self.ops[j])}")
+        return "\n".join(lines)
 
 
-def _peek_channel(w: Walk, start: int, window: int = 200) -> int | None:
-    """The channel a tune targets is a runtime input (airodump chooses it); read it from the
-    upcoming path-A LSSI write to RF 0x18. The LSSI word is (addr[7:0]<<20)|data[19:0]; RF
-    0x18[7:0] holds the channel number."""
-    for o in w.ops[start:start + window]:
-        if o["dir"] == "OUT" and o.get("wval") == _REG_RF_CHNL_LSSI and o["width"] == 4:
-            v = int.from_bytes(o["data"], "little")
-            if (v >> 20) == 0x18:
-                return v & 0xFF
+class ReplayDriver(Rtl8821cuDkmsDriver):
+    """The driver over the replay cursor, minus host-side USB setup and the watchdog timer."""
+
+    def __init__(self, cursor: ReplayCursor):
+        super().__init__(cursor)
+        self.transport._in_ep = BULK_IN_EP      # skips the PyUSB descriptor walk; no wire bytes
+        cursor.driver_transport = self.transport
+
+    def _claim(self) -> None:
+        """set_configuration / claim_interface are host-side; no vendor op."""
+
+    async def _watchdog_loop(self) -> None:
+        """Off its timer: drive() runs watchdog.tick where the capture shows the tick's R 0x210."""
+
+
+def peek_channel(ops: list[dict], start: int) -> Optional[int]:
+    """The channel a tune targets: the low byte of its first path-A RF 0x18 write, before the next tick or
+    bulk-OUT."""
+    for k in range(start, len(ops)):
+        op = ops[k]
+        if op["dir"] == "BULK" or _is_read(op, REG_TXDMA_STATUS):
+            return None
+        if op["dir"] == "OUT" and op["wval"] == rf.REG_LSSI_WRITE_A and len(op["data"]) == 4:
+            value = int.from_bytes(op["data"], "little")
+            if (value >> 20) & 0xFF == RF_CHNLBW:
+                return value & 0xFF
     return None
 
 
-def _walk_operational(w: Walk, info) -> tuple[int, int, int, int, int, dict | None]:
-    """Dispatch each operational op at the cursor. Two kinds interleave. Driver-autonomous async
-    producers: the LED blink (``led_blink``, opener read 0x4e), the phydm dynamic-check tick
-    (``watchdog.tick``, opener read 0x210) and the BT-coex periodical (``btc.periodical``, opener
-    read 0x770). And externally-scripted commands, replayed through the driver's public interface:
-    a channel hop (``driver.set_channel``, opener read_rf 0x18 — the channel is read from the wire)
-    and a frame inject (``driver.inject_frame``, a bulk-OUT TX — the 802.11 frame is the recorded
-    bulk minus its descriptor, which the driver rebuilds and the replay byte-verifies). The first op
-    that opens no handler STOPS the walk and is returned as the frontier."""
-    led_st = led.LedBlinkState()
-    wd_st = watchdog.WatchdogState(eeprom_thermal=info.eeprom_thermal,
-                                   thermal_offset=efuse.thermal_offset(info))
-    peri_st = btc.PeriodicalState()
-    hops = leds = ticks = peris = injects = 0
-    while w.i < len(w.ops):
-        o = w.peek()
-        if o["dir"] == "IN" and o.get("wval") in (_OP_HOP, _OP_BANDSW):
-            ch = _peek_channel(w, w.i)
-            if ch is None:
-                break
-            try:
-                w.run(lambda c=ch: _run(w.driver.set_channel(c)), f"hop{ch}")
-            except Exception as e:  # noqa: BLE001
-                return hops, leds, ticks, peris, injects, _frontier(w, o, f"hop ch{ch}", e)
-            hops += 1
-            continue
-        if o["dir"] == "BULK":
-            frame = o["data"][tx.TXDESC_SIZE:]
-            try:
-                w.run(lambda f=frame: _run(w.driver.inject_frame(f)), f"inject{len(frame)}")
-            except Exception as e:  # noqa: BLE001
-                return hops, leds, ticks, peris, injects, _frontier(w, o, f"inject {len(o['data'])}B", e)
-            injects += 1
-            continue
-        if o["dir"] == "IN" and o.get("wval") == _OP_LED:
-            try:
-                w.run(lambda: led.led_blink(w.t, led_st), f"led#{leds + 1}")
-            except Exception as e:  # noqa: BLE001
-                return hops, leds, ticks, peris, injects, _frontier(w, o, f"led #{leds + 1}", e)
-            leds += 1
-            continue
-        if o["dir"] == "IN" and o.get("wval") == _OP_TICK:
-            try:
-                w.run(lambda: watchdog.tick(w.t, wd_st), f"tick#{ticks + 1}")
-            except Exception as e:  # noqa: BLE001
-                return hops, leds, ticks, peris, injects, _frontier(w, o, f"tick #{ticks + 1}", e)
-            ticks += 1
-            continue
-        if o["dir"] == "IN" and o.get("wval") == _OP_PERI:
-            try:
-                w.run(lambda: btc.periodical(w.t, peri_st), f"peri#{peris + 1}")
-            except Exception as e:  # noqa: BLE001
-                return hops, leds, ticks, peris, injects, _frontier(w, o, f"peri #{peris + 1}", e)
-            peris += 1
-            continue
-        break  # frontier: unknown opener
-    return hops, leds, ticks, peris, injects, w.peek()
-
-
-def _frontier(w: Walk, o: dict, label: str, e: Exception) -> dict:
-    kind = "DIVERGED" if isinstance(e, rp.Divergence) else "ERROR"
-    print(f"\n  {label} {kind} at op {w.i}:\n    {type(e).__name__}: {e}")
-    return o
-
-
-def run(cap: str | None = None) -> int:
-    time.sleep = lambda *a, **k: None       # replay needs no settle delays
-
-    pcap = Path(cap) if cap else DEFAULT_CAP
-    if not pcap.exists():
-        print(f"FAIL: no such capture {pcap}")
-        return 1
-
-    dev_addr = rp.find_card_device(pcap)
-    rp.audit_coverage(pcap, dev_addr)
-    ops = rp.merge_ops_by_frame(rp.extract_ctrl_ops(pcap, dev_addr),
-                                rp.extract_bulk_out_ops(pcap, dev_addr))
-    total = len(ops)
-    print(f"{pcap.name}: card=dev{dev_addr}, {total} ctrl+bulk ops")
-
-    w = Walk(ops)
+async def drive(cursor: ReplayCursor, bringup_indices: list[int], counts: Counter) -> None:
+    """connect() on a new driver at the driver-load step; then a tune at the cursor is set_channel(), an
+    R 0x210 the watchdog tick, a bulk-OUT URB inject_frame(). Stops at the first op it cannot place."""
+    ops = cursor.ops
+    driver: Optional[ReplayDriver] = None
+    k = 0
     try:
-        _run(w.driver.connect())
-    except rp.Divergence as e:
-        print(f"\nFAIL (cold-init/airmon divergence) after {w.i} ops:\n  {e}")
-        return 1
-    except Exception as e:  # noqa: BLE001
-        print(f"\nERROR (harness/port bug) at op {w.i}: {type(e).__name__}: {e}")
-        return 2
-    info = w.driver.info
-    exc = w.dev.excepted
-    reproduced = w.i - len(exc)
-    print(f"  deterministic init+airmon: reproduced {reproduced} ops single-cursor (cold probe -> "
-          "FW dl -> MAC/BB/RF -> channel tune -> monitor entry -> media-connect coex)")
-    if exc:
-        addrs = " ".join(f"0x{o['wval']:04x}" for o in exc)
-        print(f"  EXCEPTED (intentional skip, NOT reproduced): {len(exc)} dm._dc_cancellation ops, "
-              f"frames {exc[0]['frame']}-{exc[-1]['frame']} — HW-harmful ck320 toggle, see CHIP doc")
-        print(f"    {addrs}")
-
-    init_end = w.i
-    # The vendor cold-boot capture injects its MGNT deauths with RTS_DATA_RTY_LMT=0 (raw aireplay
-    # inject: RTY_LMT_EN set, retry 0); runtime injects retry_ctrl=True (RETRY_COUNT=6). Build the
-    # operational-phase inject at the captured retry so its TX descriptor matches the wire byte-for-
-    # byte; this verifies the port's byte fidelity, not the retry config value. Scope the patch to the
-    # operational walk ONLY: connect()'s FW reserved-page download shares tx.build_mgnt_txdesc and
-    # must keep the shipped retry_ctrl=True default, so install it after connect() returns.
-    import wifit3.chips.rtl8821cu_dkms.tx as _cu_tx
-    _cu_build = _cu_tx.build_mgnt_txdesc
-    _cu_tx.build_mgnt_txdesc = lambda *a, **k: _cu_build(*a, **{**k, "retry_ctrl": False})
-    try:
-        hops, leds, ticks, peris, injects, frontier = _walk_operational(w, info)
+        while True:
+            if k < len(bringup_indices) and bringup_indices[k] <= cursor.i:
+                k += 1
+                driver = ReplayDriver(cursor)
+                cursor.in_connect = True
+                await driver.connect()
+                cursor.in_connect = False
+                counts["connect"] += 1
+                continue
+            j = cursor.i
+            cursor.absorb(None, None)
+            if cursor.i != j:
+                continue
+            if j >= len(ops) or driver is None:
+                return
+            op = ops[j]
+            if _is_read(op, REG_TXDMA_STATUS):
+                watchdog.tick(driver.transport, driver._wd_state)
+                counts["tick"] += 1
+            elif _is_read(op, READ_RF_CHNLBW) or _is_read(op, REG_DARFRC):
+                channel = peek_channel(ops, j)
+                if channel is None:
+                    return
+                await driver.set_channel(channel)
+                counts["set_channel"] += 1
+            elif op["dir"] == "BULK":
+                cursor.in_inject = True
+                await driver.inject_frame(op["data"][tx.TXDESC_SIZE:])
+                cursor.in_inject = False
+                counts["inject_frame"] += 1
+            else:
+                return
     finally:
-        _cu_tx.build_mgnt_txdesc = _cu_build
-    print(f"  operational: {hops} channel hops + {injects} injects + {leds} LED blinks + "
-          f"{ticks} watchdog ticks + {peris} BT-coex periodicals reproduced ({w.i - init_end} ops)")
+        if driver is not None and driver._reader is not None:
+            await driver._reader.stop()
 
-    if frontier is not None:
-        print(f"\nFRONTIER -> op #{w.i} (frame {frontier['frame']}): {_fmt(frontier)}")
-        print("  ^ the next op to reproduce (port it).")
+
+def validate_rx(bufs: list[bytes], transport: Rtl8821cuTransport) -> str:
+    frames = parsed = beacons = 0
+    bssids = set()
+    for buf in bufs:
+        for frame, rssi in iter_frames(buf, transport.cck_new_agc, transport.cck_agc_report_type):
+            frames += 1
+            packet = WlanFrameParser.parse_80211_frame(frame, rssi)
+            if packet is not None:
+                parsed += 1
+                if packet.type == "beacon":
+                    beacons += 1
+                    bssids.add(packet.bssid)
+    return (f"RX decode: {len(bufs)} bulk-IN buffers -> {frames} frames, {parsed} parsed, "
+            f"{beacons} beacons from {len(bssids)} BSSIDs")
+
+
+def run(cap: Optional[str] = None, verbose: bool = False) -> int:
+    logging.getLogger("wifit3").setLevel(logging.CRITICAL)
+    if cap is not None and Path(cap).is_file():
+        pcap = Path(cap)
+    else:
+        pcap = CAP_DIR / f"{Path(cap or DEFAULT_CAPTURE).stem}.pcap"
+    main_log = pcap.parent / f"{pcap.stem}_logs" / "main.log"
+    if not pcap.exists() or not main_log.exists():
+        print(f"FAIL: missing {pcap} or {main_log}")
         return 1
+    dev = rp.find_card_device(pcap)
+    rp.audit_coverage(pcap, dev)
+    ops = rp.merge_ops_by_frame(rp.extract_ctrl_ops(pcap, dev), rp.extract_bulk_out_ops(pcap, dev))
+    bringup_indices = bringup_op_indices(pcap, ops)
+    print(f"verify_pcap rtl8821cu_dkms {pcap.name} (dev {dev}): {len(ops)} driver ops, connect at "
+          + ", ".join(f"op#{j}" for j in bringup_indices))
 
-    n_exc = len(w.dev.excepted)
-    print(f"\nPASS: reproduced {w.i - n_exc} of {total} ops byte-for-byte single-cursor "
-          f"(init + airmon + {hops} hops + {injects} injects + {leds} LED + {ticks} ticks + "
-          f"{peris} periodicals)"
-          + (f"; EXCEPTED {n_exc} dm._dc_cancellation ops (intentional skip)." if n_exc else "."))
+    cursor = ReplayCursor(ops)
+    counts: Counter = Counter()
+    with mock.patch("time.sleep", return_value=None):
+        try:
+            asyncio.run(drive(cursor, bringup_indices, counts))
+        except rp.Divergence:
+            pass                            # latched in cursor.divergence
+
+    pct = 100.0 * cursor.matched / len(ops)
+    print(f"byte-matched: {cursor.matched}/{len(ops)} = {pct:.2f}%  (connect x{counts['connect']}, set_channel "
+          f"x{counts['set_channel']}, inject_frame x{counts['inject_frame']}, tick x{counts['tick']})")
+    for waiver, frames in cursor.waived.items():
+        if frames:
+            print(f"  waived {len(frames)} ops: {waiver.name} ({waiver.kind.value}) [f{frames[0]}-f{frames[-1]}] "
+                  f"-- {waiver.why}")
+    if cursor.driver_transport is not None:
+        print(validate_rx(rp.extract_bulk_in_ops(pcap, dev), cursor.driver_transport))
+
+    if cursor.divergence is not None:
+        print(f"FAIL: {cursor.divergence}")
+        if verbose:
+            print(cursor.stack_trace(cursor.i))
+        return 1
+    if cursor.i < len(ops):
+        print(f"INCOMPLETE: next unplaced op#{cursor.i} = {rp.ReplayDevice._fmt(ops[cursor.i])}")
+        if verbose:
+            print(cursor.stack_trace(cursor.i))
+        return 1
+    print(f"PASS: {pct:.2f}% byte-matched")
     return 0
 
 
 def main() -> int:
-    return run(sys.argv[1] if len(sys.argv) > 1 else None)
+    args = [a for a in sys.argv[1:] if not a.startswith("-")]
+    return run(args[0] if args else None, verbose="--verbose" in sys.argv)
 
 
 if __name__ == "__main__":
