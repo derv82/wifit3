@@ -1,20 +1,17 @@
 """RTL8821CU / 1T1R 802.11ac — vendor (HALMAC/PHYDM) cleanroom DKMS port.
 
-The byte-for-byte gate (``scripts/chips/rtl8821cu_dkms/verify_pcap.py``) drives this driver's public
-interface — ``connect`` (cold init + airmon monitor entry), ``set_channel`` (the airodump hops)
-and ``inject_frame`` (the aireplay-ng test + deauth TX) — and reproduces the **entire** cold-boot
-capture (all 21409 ctrl + bulk-OUT ops) byte-for-byte, so what the gate verifies is exactly the
-product code path. The chip→host interrupt-IN (C2H) and bulk-IN (RX) streams are a separate blind
-spot the host-side replay does not model — see RTL8821CU_DKMS.md.
+``scripts/chips/rtl8821cu_dkms/verify_pcap.py`` replays the captures through this driver's public
+interface — ``connect`` (cold init + airmon monitor entry), ``set_channel`` (the airodump hops),
+``inject_frame`` (the aireplay-ng test + deauth TX) and the watchdog tick. The chip→host
+interrupt-IN (C2H) and bulk-IN (RX) streams are a separate blind spot the host-side replay does
+not model — see RTL8821CU_DKMS.md.
 
 Registered in ``wlan/discovery.py``. ``connect`` claims the combo card's WiFi (vendor-class)
 interface, runs the ``bringup.cold_bringup`` phases (FW download + MAC/BB/RF + WiFi-only coex
 config + the ch1 tune), starts the bulk-IN ``RxReaderThread``, enters monitor mode, then runs the
-phydm watchdog on a background task. ``set_channel`` and ``inject_frame`` drive the phydm tune and the TX-descriptor path. The
-whole cold-boot pcap is reproduced byte-for-byte by ``scripts/chips/rtl8821cu_dkms/verify_pcap.py``, and
-cold init is HW-validated (FW boots). Hardware status — including the open monitor-RX demod fault
-(frames received, ~99% fail CRC) — is tracked in RTL8821CU_DKMS.md. Warm reattach and the ZeroCD
-mode-switch discovery blocker are open. Shares no code with the other Realtek drivers (anti-DRY).
+phydm watchdog on a background task. ``set_channel`` and ``inject_frame`` drive the phydm tune
+and the TX-descriptor path. Hardware status is tracked in RTL8821CU_DKMS.md. Warm reattach and
+the ZeroCD mode-switch discovery blocker are open. Shares no code with the other Realtek drivers (anti-DRY).
 """
 from __future__ import annotations
 

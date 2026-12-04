@@ -460,10 +460,7 @@ def stop_ic_trx(t, set_type: bool) -> int:
 
 
 def _dc_cancellation(t, info, st: DmState) -> None:
-    """NOT CALLED — hardware-harmful on this card (its ck320 stop/restart is the RX coin-toss root
-    cause; see the skip note in ``phy_init_haldm``). Kept as the verified vendor port for reference.
-
-    phydm_dc_cancellation [SRC] phydm.c (PHYDM_DC_CANCELLATION; 8821C in
+    """phydm_dc_cancellation [SRC] phydm.c (PHYDM_DC_CANCELLATION; 8821C in
     ODM_DC_CANCELLATION_SUPPORT, 20 MHz so it runs; 1T1R = path-A only). Measure the path-A DC
     offset on the BB debug port with TRX stopped, LNA off and 3-wire halted, then write the
     compensation. The measured dbg-port value (recorded on the wire) drives the 0xc10/0xc14 fields.

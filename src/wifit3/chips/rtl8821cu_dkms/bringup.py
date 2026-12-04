@@ -205,9 +205,9 @@ def phase_monitor(t, info):
 def cold_bringup(t):
     """The deterministic cold init the driver's connect() runs, in the order the wire shows (see
     module docstring), through monitor entry. Returns the ``EfuseInfo`` so the operational phase
-    (airodump channel hops + the LED blink) can drive ``chan.set_channel``. Verified byte-for-byte
-    by ``scripts/porting/verify_pcap.py rtl8821cu_dkms``. connect() runs these same phases individually for
-    progress reporting and the RX reader start."""
+    (airodump channel hops) can drive ``chan.set_channel``. Replayed by
+    ``scripts/porting/verify_pcap.py rtl8821cu_dkms``. connect() runs these same phases individually
+    for progress reporting and the RX reader start."""
     info = phase_chip_info(t)
     phase_fw_caps(t, info)
     phase_hal_init(t, info)
