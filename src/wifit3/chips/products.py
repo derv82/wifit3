@@ -67,6 +67,7 @@ class ALFA(ProductName, brand="ALFA", oui_vendor=r"Alfa$"):
     AWUS036NH    = "AWUS036NH"
     AWUS036NHA   = "AWUS036NHA"
     AWUS036NHR   = "AWUS036NHR"
+    AWUS051NH_V1 = "AWUS051NH v1"
     AWUS051NH_V2 = "AWUS051NH v2"
     AWUS1900     = "AWUS1900"
 
