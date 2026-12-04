@@ -17,6 +17,9 @@ class Rec:
         self.current_channel = 0
         self.bChnlBWInitialized = False
         self.CurrentCenterFrequencyIndex1 = 0
+        self.bSwChnl = self.bSetChnlBW = False
+        self.bScanInProcess = False
+        self.surprise_removed = self.drv_stopped = False
         self.rf_calibrate_info = dm.dm_rf_calibration_struct()
 
     def read8(self, a):

@@ -131,6 +131,7 @@ _RF_T_METER_RD = 0x2908            # read_rf(0x42) = 0x2800 + (0x42 << 2)
 def _cali_rec(rfe_type: int, reads=None) -> Rec:
     rec = Rec(reads)
     rec.rf_calibrate_info = dm.dm_rf_calibration_struct()
+    rec.bScanInProcess = False
     rf.odm_config_rf_with_tx_pwr_track_header_file(rec, SimpleNamespace(phydm_rfe_type=rfe_type))
     return rec
 
@@ -191,6 +192,7 @@ def test_thermal_callback_on_5g_band1_uses_the_rfe_table(monkeypatch, rfe_type, 
     rec.current_channel = 44
     cali_info = rec.rf_calibrate_info
     cali_info.default_ofdm_index = 24
+    cali_info.thermal_value_lck = 30                   # odm_txpowertracking_thermal_meter_init; delta_lck 4
     dm.odm_clear_txpowertracking_state(rec, SimpleNamespace(eeprom_thermal=30))
     watchdog.odm_txpowertracking_callback_thermal_meter(rec, _state(eeprom_thermal=30, thermal_offset=4,
                                                                     p_rate_index=0x0C))
@@ -202,3 +204,73 @@ def test_pwr_tracking_rate_is_cck_1m_on_2g_and_ofdm_6m_on_5g():
     # _rtw_phydm_pwr_tracking_rate_check (hal_dm.c:1722-1763): CCK skipped on 5G -> 6M.
     assert [watchdog._rtw_phydm_pwr_tracking_rate_check(SimpleNamespace(current_channel=ch))
             for ch in (1, 14, 36, 149)] == [0x02, 0x02, 0x0C, 0x0C]
+
+
+# --- real-time LCK [SRC] halphyrf_ce.c:556-576, halrf.c:2018-2187, halrf_8821c.c:293-339 ---------
+
+_LCK_REGS = {0x2B24, 0x0C90}       # read_rf(0xc9) = 0x2800 + (0xc9 << 2); the LSSI write port
+_LCK_OPS = [("R32", 0x2B24),                                       # aac_check_8821c: RF 0xc9[7:3] = 0
+            ("W32", 0x0C90, 0xCA << 20),                           # RF 0xca[19] = 0
+            ("W32", 0x0C90, (0xB2 << 20) | (0x6 << 14)),           # RF 0xb2[18:14] = 6
+            ("W32", 0x0C90, (0xCC << 20) | 0x2018),
+            ("W32", 0x0C90, (0xC4 << 20) | 0x8F602),
+            ("W32", 0x0C90, (0xCC << 20) | 0x201C)]
+
+
+def _lck_rec(monkeypatch, meter: int, scan: bool = False) -> Rec:
+    monkeypatch.setattr(watchdog.txpower, "phy_get_tx_power_index", lambda *a: 0x28)
+    rec = _cali_rec(0x0, reads={_RF_T_METER_RD: meter << 10})
+    rec.current_channel = 1
+    rec.bScanInProcess = scan
+    dm.odm_txpowertracking_thermal_meter_init(rec, SimpleNamespace(eeprom_thermal=30))
+    return rec
+
+
+def _lck_ops(rec: Rec) -> list:
+    return [op for op in rec.ops if op[1] in _LCK_REGS]
+
+
+def test_thermal_meter_init_seeds_thermal_value_lck():
+    rec = _cali_rec(0x0)
+    dm.odm_txpowertracking_thermal_meter_init(rec, SimpleNamespace(eeprom_thermal=30))
+    assert rec.rf_calibrate_info.thermal_value_lck == 30      # halrf_powertracking_ce.c:714
+
+
+def test_lck_runs_when_thermal_moves_8_from_the_last_lck(monkeypatch):
+    rec = _lck_rec(monkeypatch, 38)
+    st = _state(eeprom_thermal=30, p_rate_index=0x02)
+    watchdog.odm_txpowertracking_callback_thermal_meter(rec, st)
+    assert _lck_ops(rec)[:len(_LCK_OPS)] == _LCK_OPS
+    assert (rec.rf_calibrate_info.thermal_value_lck, st.aac_checked) == (38, True)
+
+
+def test_lck_aac_check_runs_once(monkeypatch):
+    rec = _lck_rec(monkeypatch, 38)
+    st = _state(eeprom_thermal=30, p_rate_index=0x02)
+    watchdog.halrf_lck_trigger(rec, st)
+    rec.ops.clear()
+    watchdog.halrf_lck_trigger(rec, st)
+    assert _lck_ops(rec) == _LCK_OPS[3:]
+
+
+def test_no_lck_below_the_threshold(monkeypatch):
+    rec = _lck_rec(monkeypatch, 37)
+    watchdog.odm_txpowertracking_callback_thermal_meter(rec, _state(eeprom_thermal=30, p_rate_index=0x02))
+    assert ("R32", 0x2B24) not in rec.ops
+    assert rec.rf_calibrate_info.thermal_value_lck == 30
+
+
+def test_no_lck_while_scanning(monkeypatch):
+    rec = _lck_rec(monkeypatch, 38, scan=True)
+    watchdog.odm_txpowertracking_callback_thermal_meter(rec, _state(eeprom_thermal=30, p_rate_index=0x02))
+    assert ("R32", 0x2B24) not in rec.ops
+    assert rec.rf_calibrate_info.thermal_value_lck == 30      # the gate wraps the update (:558-564)
+
+
+def test_set_channel_scan_flag_is_bscaninprocess(monkeypatch):
+    monkeypatch.setattr(driver_mod.chan, "set_channel", lambda *a: None)
+    d = Rtl8821cuDkmsDriver(MagicMock())
+    _drive(d.set_channel(6, scan=True))
+    assert d.transport.bScanInProcess is True
+    _drive(d.set_channel(6))
+    assert d.transport.bScanInProcess is False

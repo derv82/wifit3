@@ -87,6 +87,9 @@ class _FakeTransport:
         self.current_channel = None
         self.bChnlBWInitialized = False
         self.CurrentCenterFrequencyIndex1 = 0
+        self.bSwChnl = self.bSetChnlBW = False
+        self.bScanInProcess = False
+        self.surprise_removed = self.drv_stopped = False
         self.api_table = TrxStop()
         self.rf_calibrate_info = dm_rf_calibration_struct()
         self.cck_new_agc = False

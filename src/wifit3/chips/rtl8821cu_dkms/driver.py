@@ -230,6 +230,8 @@ class Rtl8821cuDkmsDriver(Driver):
         the watchdog tick (``_io_lock``) and offloaded."""
         if channel not in self.SUPPORTED_CHANNELS:
             raise SetChannelError(f"RTL8821CU: channel {channel} not supported")
+        # bScanInProcess = WIFI_UNDER_SURVEY (hal_dm.c:1876-1879): a scan hop is wifit3's site survey.
+        self.transport.bScanInProcess = scan
         loop = asyncio.get_running_loop()
         async with self._io_lock:
             await loop.run_in_executor(None, chan.set_channel, self.transport, self.info, channel)

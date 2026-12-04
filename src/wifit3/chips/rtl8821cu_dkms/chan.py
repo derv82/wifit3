@@ -8,13 +8,21 @@ not transcribed.
 """
 from __future__ import annotations
 
+import errno
+import logging
+
+import usb.core
+
 from . import btcwifionly, dm, efuse, txpower
 from .bb import set_bb_reg
-from .rf import read_rf, write_rf, write_rf_masked
+from .rf import config_phydm_read_rf_check_8821c, read_rf, write_rf, write_rf_masked
+
+logger = logging.getLogger(__name__)
 
 _MASKDWORD = 0xFFFFFFFF
 _KFREE_GAIN_BMASK = 0x7C000        # RF 0x55/0x65 [18:14] kfree gain field
 _BAND_2_4G, _BAND_5G = 0, 1       # [SRC] include/rtw_rf.h:97
+BAND_MAX = 2                      # [SRC] include/rtw_rf.h:99
 _SWITCH_TO_BTG, _SWITCH_TO_WLG, _SWITCH_TO_WLA = 0, 1, 2   # [SRC] phydm_hal_api8821c.h rf_set enum
 _ODM_CUT_A = 0                    # [SRC] phydm_pre_define.h:753 — A-cut LCK fix branch (RF 0xb8)
 
@@ -52,11 +60,12 @@ def _switch_rf_set(t, rf_set: int) -> None:
     set_bb_reg(t, 0x0CB8, _MASKDWORD, bb)
 
 
-def _switch_band(t, info, central_ch: int) -> None:
+def _switch_band(t, info, central_ch: int) -> bool:
     """config_phydm_switch_band_8821c [SRC] phydm_hal_api8821c.c:707 (2.4 GHz arm). Enable the CCK
     block, clear the MAC/BB CCK checks, set the CCA mask, route the RF set, then write the RF band/
     channel word (RF 0x18) with TRX stopped. ``phydm_rfe_8821c`` after it is `#if 0` (silent)."""
     rf18 = read_rf(t, 0x18)
+    rf_reg_status = config_phydm_read_rf_check_8821c(rf18)
     set_bb_reg(t, 0x0808, 1 << 28, 0x1)                     # enable CCK block
     set_bb_reg(t, 0x0454, 1 << 7, 0x0)                      # disable MAC CCK check
     set_bb_reg(t, 0x0A80, 1 << 18, 0x0)                     # disable BB CCK check
@@ -68,14 +77,18 @@ def _switch_band(t, info, central_ch: int) -> None:
     dm.stop_ic_trx(t, True)
     write_rf(t, 0x18, rf18)
     dm.stop_ic_trx(t, False)
+    if not rf_reg_status:
+        return False
+    return True
 
 
-def _switch_band_5g(t, central_ch: int) -> None:
+def _switch_band_5g(t, central_ch: int) -> bool:
     """config_phydm_switch_band_8821c [SRC] phydm_hal_api8821c.c:756 (5G arm). The mirror of the
     2.4 GHz arm: disable the CCK block + re-enable the CCK checks (5G has no CCK), set the CCA mask,
     set the RF band/channel word (RF 0x18 |= BIT16|BIT8 = 5G), route the RF set to WLA, clear the
     RF TXA_TANK LUT-mode bit, then write RF 0x18 with TRX stopped. No RF 0x64 write on the 5G arm."""
     rf18 = read_rf(t, 0x18)
+    rf_reg_status = config_phydm_read_rf_check_8821c(rf18)
     set_bb_reg(t, 0x0A80, 1 << 18, 0x1)                     # enable BB CCK check
     set_bb_reg(t, 0x0454, 1 << 7, 0x1)                      # enable MAC CCK check
     set_bb_reg(t, 0x0808, 1 << 28, 0x0)                     # disable CCK block
@@ -87,6 +100,9 @@ def _switch_band_5g(t, central_ch: int) -> None:
     dm.stop_ic_trx(t, True)
     write_rf(t, 0x18, rf18)
     dm.stop_ic_trx(t, False)
+    if not rf_reg_status:
+        return False
+    return True
 
 
 def phy_get_tx_bbswing_8821c(t, info, band: int) -> int:
@@ -136,7 +152,7 @@ def phy_set_bb_swing_by_band_8821c(t, info, band: int, previous_band: int | None
     dm.odm_clear_txpowertracking_state(t, info)
 
 
-def _switch_channel_5g(t, central_ch: int, cut: int) -> None:
+def _switch_channel_5g(t, central_ch: int, cut: int) -> bool:
     """config_phydm_switch_channel_8821c [SRC] phydm_hal_api8821c.c:865 (5G arm): set the RF band/
     channel word (RF 0x18 + the >64 sub-band bits BIT17/BIT18), the AGC table index by sub-band
     (0xc1c[11:8]: 36-64->1, 100-144->2, >=149->3), the clock-offset central frequency (0x860), then
@@ -144,7 +160,11 @@ def _switch_channel_5g(t, central_ch: int, cut: int) -> None:
     read-modify-writes RF 0xb8[19] for the 5285-5375 MHz (ch 57-75) LCK-fail fix [SRC] :831-950 —
     gated on the runtime cut, so the pcap card (cut 4) never touches RF 0xb8 (byte-identical)."""
     rf18 = read_rf(t, 0x18)
-    rf_b8 = read_rf(t, 0xB8) if cut == _ODM_CUT_A else 0    # [SRC] :831 A-cut only
+    rf_reg_status = config_phydm_read_rf_check_8821c(rf18)
+    rf_b8 = 0
+    if cut == _ODM_CUT_A:                                   # [SRC] :830-833
+        rf_b8 = read_rf(t, 0xB8)
+        rf_reg_status = rf_reg_status and config_phydm_read_rf_check_8821c(rf_b8)
     rf18 = (rf18 & ~((1 << 18) | (1 << 17) | 0xFF)) | central_ch
     if 100 <= central_ch <= 140:
         rf18 |= 1 << 17
@@ -176,6 +196,9 @@ def _switch_channel_5g(t, central_ch: int, cut: int) -> None:
     dm.stop_ic_trx(t, False)
     if cut == _ODM_CUT_A:                                   # [SRC] :949-950 write RF 0xb8
         write_rf(t, 0xB8, rf_b8)
+    if not rf_reg_status:
+        return False
+    return True
 
 
 # --- CSI-mask 5760 MHz spur notch (5G ch 151/153/155) [SRC] phydm_api.c:1190 -
@@ -230,14 +253,18 @@ def _csi_mask_setting_5760(t, central_ch: int) -> None:
     _csi_mask_enable(t, True)
 
 
-def _switch_channel(t, central_ch: int, cut: int) -> None:
+def _switch_channel(t, central_ch: int, cut: int) -> bool:
     """config_phydm_switch_channel_8821c [SRC] phydm_hal_api8821c.c:812 (2.4 GHz arm): set the RF
     band/channel word (RF 0x18), select AGC table 0 (0xc1c[11:8]), the clock-offset central
     frequency (0x860[28:17]=0x96a), and re-apply the cached CCK-TX-filter regs (ch != 14). An A-cut
     part additionally sets RF 0xb8[19] (LCK fix) [SRC] :831-950 — gated on the runtime cut, so the
     pcap card (cut 4) never touches RF 0xb8 (byte-identical)."""
     rf18 = read_rf(t, 0x18)
-    rf_b8 = read_rf(t, 0xB8) if cut == _ODM_CUT_A else 0    # [SRC] :831 A-cut only
+    rf_reg_status = config_phydm_read_rf_check_8821c(rf18)
+    rf_b8 = 0
+    if cut == _ODM_CUT_A:                                   # [SRC] :830-833
+        rf_b8 = read_rf(t, 0xB8)
+        rf_reg_status = rf_reg_status and config_phydm_read_rf_check_8821c(rf_b8)
     rf18 = (rf18 & ~((1 << 18) | (1 << 17) | 0xFF)) | central_ch
     set_bb_reg(t, 0x0C1C, 0x00000F00, 0x0)                 # AGC table idx 0
     set_bb_reg(t, 0x0860, 0x1FFE0000, 0x96A)               # clock-offset fc
@@ -256,7 +283,10 @@ def _switch_channel(t, central_ch: int, cut: int) -> None:
     dm.stop_ic_trx(t, False)
     if cut == _ODM_CUT_A:                                   # [SRC] :949-950 write RF 0xb8
         write_rf(t, 0xB8, rf_b8)
+    if not rf_reg_status:
+        return False
     # phydm_ccapar_8821c is #if 0 (and cut != B) -> silent.
+    return True
 
 
 def _set_kfree_to_rf_2g(t, data: int) -> None:
@@ -298,25 +328,29 @@ def _config_kfree(t, info, channel: int) -> None:
         _set_kfree_to_rf_5g(t, efuse.kfree_5g_gain(info, channel))
 
 
-def _switch_bandwidth_20(t) -> None:
+def _switch_bandwidth_20(t) -> bool:
     """config_phydm_switch_bandwidth_8821c(20 MHz) [SRC] phydm_hal_api8821c.c:972: the 0x8ac
     BW/ADC-DAC-clock word (& 0xffcffc00 | 0x10010000), 0x8c4[30] ADC buffer clock, RF 0x18 |=
     BIT11|BIT10 under stopped TRX, then RX-DFIR (0x948/0x94c[29:28]=2, 0xc20[31]=1, 0x8f0[31]=0)
     and the BW-fixed indication (0x840[3:0]=pri_ch_idx 0, then 0x840[4]=enable). ccapar_by_bw /
     ccapar_8821c are #if 0 -> silent."""
     rf18 = read_rf(t, 0x18)
+    rf_reg_status = config_phydm_read_rf_check_8821c(rf18)
     t.write32(0x08AC, (t.read32(0x08AC) & 0xFFCFFC00) | 0x10010000)
     set_bb_reg(t, 0x08C4, 1 << 30, 0x1)
     rf18 |= (1 << 11) | (1 << 10)
     dm.stop_ic_trx(t, True)
     write_rf(t, 0x18, rf18)
     dm.stop_ic_trx(t, False)
+    if not rf_reg_status:
+        return False
     set_bb_reg(t, 0x0948, (1 << 29) | (1 << 28), 0x2)      # RX DFIR
     set_bb_reg(t, 0x094C, (1 << 29) | (1 << 28), 0x2)
     set_bb_reg(t, 0x0C20, 1 << 31, 0x1)
     set_bb_reg(t, 0x08F0, 1 << 31, 0x0)
     set_bb_reg(t, 0x0840, 0xF, 0x0)                        # bw_fixed_setting (pri_ch_idx 0)
     set_bb_reg(t, 0x0840, 1 << 4, 0x1)                     # bw_fixed_enable
+    return True
 
 
 def _mac_switch_bandwidth(t, channel: int, pri_ch_idx: int) -> None:
@@ -334,49 +368,76 @@ def _mac_switch_bandwidth(t, channel: int, pri_ch_idx: int) -> None:
     t.write8(0x0454, cck | (0x80 if channel > 35 else 0))
 
 
-def set_channel(t, info, channel: int) -> None:
-    """rtl8821c_handle_sw_chnl_and_set_bw [SRC] rtl8821c_phy.c:826 -> rtl8821c_switch_chnl_and_set_bw
-    :740 (20 MHz: center channel == channel, 40/80 offsets DONT_CARE). A same-channel set is a no-op;
-    band switch only on a band change, channel RF only on a channel change, BW only on the first set
-    or a change, then kfree and tx-power."""
-    central_ch = channel
-    bSwChnl = False
-    bSetChnlBW = False
-    if t.current_channel != channel:
-        bSwChnl = True
-    # Width and the 40/80 offsets never change at 20 MHz; only the center channel can.
-    if not t.bChnlBWInitialized:
-        t.bChnlBWInitialized = True
-        bSetChnlBW = True
-    elif t.CurrentCenterFrequencyIndex1 != central_ch:
-        bSetChnlBW = True
-    if not bSetChnlBW and not bSwChnl:      # bNeedIQK is never set on a monitor tune
-        return
-    if bSwChnl:
-        t.current_channel = channel
-        t.CurrentCenterFrequencyIndex1 = channel
-    if bSetChnlBW:
-        t.CurrentCenterFrequencyIndex1 = central_ch
-    is_5g = channel > 14
-    # phy_switch_wireless_band_8821c [SRC] rtl8821c_phy.c:700 — band-switch sub-step, gated.
+def rtl8821c_switch_chnl_and_set_bw(t, info) -> None:
+    """[SRC] rtl8821c_phy.c:740-813, 20 MHz: primary-channel index 0. RTW_CANNOT_RUN raises
+    USBError(ENODEV) where the C returns, as the transport's RTW_CANNOT_TX/RX."""
+    if t.surprise_removed or t.drv_stopped:                 # RTW_CANNOT_RUN [SRC] drv_types.h:1991-1993
+        raise usb.core.USBError("surprise removed or driver stopped", errno=errno.ENODEV)
+    central_ch = t.current_channel
+    is_5g = central_ch > 14
+    # phy_switch_wireless_band_8821c [SRC] rtl8821c_phy.c:700-733.
     current_band = t.current_band
-    if _need_switch_band(t, channel):
+    if _need_switch_band(t, central_ch):
         # rtw_btcoex_wifionly_switchband_notify -> ex_hal8821c_wifi_only_switchbandnotify
         # [SRC] rtl8821c_phy.c:721, halbtc8821cwifionly.c:194.
         btcwifionly.switch_antenna(t, info, is_5g)
         if is_5g:
-            _switch_band_5g(t, central_ch)
+            ret = _switch_band_5g(t, central_ch)
         else:
-            _switch_band(t, info, central_ch)
-        phy_set_bb_swing_by_band_8821c(t, info, t.current_band, current_band)
-    if bSwChnl:
+            ret = _switch_band(t, info, central_ch)
+        if not ret:
+            logger.error("phy_switch_wireless_band_8821c: config_phydm_switch_band_8821c fail")
+        else:
+            phy_set_bb_swing_by_band_8821c(t, info, t.current_band, current_band)
+    if t.bSwChnl:
         if is_5g:
-            _switch_channel_5g(t, central_ch, info.chip_ver)
+            ret = _switch_channel_5g(t, central_ch, info.chip_ver)
         else:
-            _switch_channel(t, central_ch, info.chip_ver)
-    _config_kfree(t, info, channel)
-    if bSetChnlBW:
-        # set bandwidth (20 MHz, primary-channel index 0)
-        _mac_switch_bandwidth(t, channel, 0)
-        _switch_bandwidth_20(t)
-    txpower.set_tx_power_level(t, info, channel)
+            ret = _switch_channel(t, central_ch, info.chip_ver)
+        t.bSwChnl = False
+        if not ret:
+            logger.info("rtl8821c_switch_chnl_and_set_bw: config_phydm_switch_channel_8821c fail")
+            return
+    _config_kfree(t, info, central_ch)
+    if t.bSetChnlBW:
+        _mac_switch_bandwidth(t, central_ch, 0)
+        ret = _switch_bandwidth_20(t)
+        t.bSetChnlBW = False
+        if not ret:
+            logger.info("rtl8821c_switch_chnl_and_set_bw: config_phydm_switch_bandwidth_8821c fail")
+            return
+    txpower.set_tx_power_level(t, info, central_ch)
+
+
+def set_channel(t, info, channel: int) -> None:
+    """rtl8821c_handle_sw_chnl_and_set_bw [SRC] rtl8821c_phy.c:826-905, 20 MHz: center channel ==
+    channel, 40/80 offsets DONT_CARE. RTW_CANNOT_RUN rolls the hal state back, then raises as
+    rtl8821c_switch_chnl_and_set_bw does."""
+    central_ch = channel
+    tmpChannel = t.current_channel
+    tmpCenterFrequencyIndex1 = t.CurrentCenterFrequencyIndex1
+    # HAL_IsLegalChannel: an illegal channel raises SetChannelError in the driver before this.
+    if t.current_channel != channel:
+        t.bSwChnl = True
+    # Width and the 40/80 offsets never change at 20 MHz; only the center channel can.
+    if not t.bChnlBWInitialized:
+        t.bChnlBWInitialized = True
+        t.bSetChnlBW = True
+    elif t.CurrentCenterFrequencyIndex1 != central_ch:
+        t.bSetChnlBW = True
+    if not t.bSetChnlBW and not t.bSwChnl:      # bNeedIQK is never set on a monitor tune
+        return
+    if t.bSwChnl:
+        t.current_channel = channel
+        t.CurrentCenterFrequencyIndex1 = channel
+    if t.bSetChnlBW:
+        t.CurrentCenterFrequencyIndex1 = central_ch
+    if not (t.surprise_removed or t.drv_stopped):           # RTW_CANNOT_RUN [SRC] drv_types.h:1991-1993
+        rtl8821c_switch_chnl_and_set_bw(t, info)
+    else:
+        if t.bSwChnl:
+            t.current_channel = tmpChannel
+            t.CurrentCenterFrequencyIndex1 = tmpChannel
+        if t.bSetChnlBW:
+            t.CurrentCenterFrequencyIndex1 = tmpCenterFrequencyIndex1
+        raise usb.core.USBError("surprise removed or driver stopped", errno=errno.ENODEV)

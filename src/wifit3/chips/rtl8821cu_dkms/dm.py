@@ -351,6 +351,8 @@ class dm_rf_calibration_struct:
     """dm->rf_calibrate_info (halrf_powertracking_ce.h:92), the fields the 8821C power tracking uses;
     per-path arrays sized MAX_PATH_NUM_8821C. One per device, held as ``t.rf_calibrate_info``."""
     thermal_value: int = 0
+    thermal_value_lck: int = 0
+    is_lck_in_progress: bool = False
     thermal_value_avg: list[int] = field(default_factory=lambda: [0] * AVG_THERMAL_NUM)
     thermal_value_avg_index: int = 0
     power_index_offset: list[int] = field(default_factory=lambda: [0] * MAX_PATH_NUM_8821C)
@@ -384,6 +386,7 @@ def odm_txpowertracking_thermal_meter_init(t, info) -> None:
     cali_info = t.rf_calibrate_info
     swing_idx = get_swing_index(t)
     cali_info.thermal_value = info.eeprom_thermal
+    cali_info.thermal_value_lck = info.eeprom_thermal
     if not cali_info.default_bb_swing_index_flag:
         if swing_idx >= TXSCALE_TABLE_SIZE:
             cali_info.default_ofdm_index = 24

@@ -24,7 +24,7 @@ from .bb import set_bb_reg
 from .dm import (MAX_PATH_NUM_8821C, R_0x440, R_0xa0c, _b2d, _get_bb_dbg_port_val, _nhm_th_background,
                  _release_bb_dbg_port, _set_bb_dbg_port, get_bb_reg, tx_scaling_table_jaguar)
 from .efuse import EfuseInfo
-from .rf import read_rf
+from .rf import read_rf, write_rf, write_rf_masked
 
 # --- sreset status checks [SRC] rtl8821c_ops.c -----------------------------
 _REG_TXDMA_STATUS = 0x0210      # xmit_status_check :583 (==0 -> no reset)
@@ -85,6 +85,7 @@ _THERMAL_FIELD = 0xFC00         # meter value = RF 0x42[15:10]  [SRC] halphyrf_c
 _REG_OFDM_TX_AGC = 0x0C94       # R_0xc94 [6:1] = absolute_ofdm_swing_idx & 0x3f  [SRC] halrf_8821c.c:221
 _REG_OFDM_BB_SWING = 0x0C1C     # REG_A_TX_SCALE_JAGUAR [31:21]  [SRC] halrf_8821c.c:222
 AVG_THERMAL_NUM_8821C = 4       # c.average_thermal_num [SRC] halrf_8821c.h:19
+IQK_THRESHOLD = 8               # c.threshold_iqk [SRC] halrf.h:405, halrf_8821c.c:384
 TXPWR_TRACK_TABLE_SIZE = 30     # [SRC] halrf_powertracking_ce.h:40
 IEEE80211_CCK_RATE_1MB = 0x02   # [SRC] ieee80211.h:793
 IEEE80211_OFDM_RATE_6MB = 0x0C  # [SRC] ieee80211.h:798
@@ -171,6 +172,9 @@ class WatchdogState:
     # t.rf_calibrate_info.
     eeprom_thermal: int = 0x12          # rf->eeprom_thermal (EFUSE 0xBA); delta base
     thermal_offset: int = 0             # kfree thermal trim (EFUSE 0x1EF), added to the raw meter
+    aac_checked: bool = False           # rf->aac_checked, cleared by halrf_init (halrf.c:2296)
+    # iqk_info->rfk_forbidden: not linked, so _rtw_phydm_rfk_condition_check allows RF-K (hal_dm.c:1689-1698).
+    rfk_forbidden: bool = False
 
 
 # ======================================================================
@@ -427,9 +431,40 @@ def odm_tx_pwr_track_set_pwr8821c(t, st: WatchdogState, rf_path: int) -> None:
                tx_scaling_table_jaguar[cali_info.bb_swing_idx_ofdm[rf_path]])
 
 
+def aac_check_8821c(t, st: WatchdogState) -> None:
+    """[SRC] halrf_8821c.c:293-307."""
+    if not st.aac_checked:
+        temp = (read_rf(t, 0xC9) & 0xF8) >> 3
+        if temp < 4 or temp > 7:
+            write_rf_masked(t, 0xCA, 1 << 19, 0x0)
+            write_rf_masked(t, 0xB2, 0x7C000, 0x6)
+        st.aac_checked = True
+
+
+def _phy_lc_calibrate_8821c(t, st: WatchdogState) -> None:
+    """[SRC] halrf_8821c.c:332-340, the #if 1 arm."""
+    aac_check_8821c(t, st)
+    write_rf(t, 0xCC, 0x2018)
+    write_rf(t, 0xC4, 0x8F602)
+    write_rf(t, 0xCC, 0x201C)
+
+
+def halrf_lck_trigger(t, st: WatchdogState) -> None:
+    """[SRC] halrf.c:2018-2187: *mp_mode 0, no MP hooks (CONFIG_MP_INCLUDED=n), HAL_RF_LCK set
+    (halrf.c:1275-1281)."""
+    if st.rfk_forbidden:
+        return
+    if t.bScanInProcess:
+        return
+    cali_info = t.rf_calibrate_info
+    if not cali_info.is_lck_in_progress:
+        cali_info.is_lck_in_progress = True
+        _phy_lc_calibrate_8821c(t, st)                  # phy_lc_calibrate_8821c, halrf.c:2140-2143
+        cali_info.is_lck_in_progress = False
+
+
 def odm_txpowertracking_callback_thermal_meter(t, st: WatchdogState) -> None:
-    """[SRC] halphyrf_ce.c:409-853, 8821C path A, txpowertrack_control set, not linked (no IQK).
-    TODO: the real-time LCK step (halphyrf_ce.c:556-576) is unported."""
+    """[SRC] halphyrf_ce.c:409-853, 8821C path A, txpowertrack_control set, not linked (no IQK)."""
     cali_info = t.rf_calibrate_info
     thermal_value = (read_rf(t, _REG_RF_T_METER) & _THERMAL_FIELD) >> 10
     thermal_value_temp = thermal_value + st.thermal_offset
@@ -454,6 +489,12 @@ def odm_txpowertracking_callback_thermal_meter(t, st: WatchdogState) -> None:
     if thermal_value_avg_count:
         thermal_value = thermal_value_avg // thermal_value_avg_count
     delta = abs(thermal_value - cali_info.thermal_value)
+    delta_lck = abs(thermal_value - cali_info.thermal_value_lck)
+    if not t.bScanInProcess and not st.rfk_forbidden:
+        if delta_lck >= IQK_THRESHOLD:
+            cali_info.thermal_value_lck = thermal_value
+            # c.phy_lc_calibrate; the ODM_RTL8821 (8821A) exclusion does not cover the 8821C.
+            halrf_lck_trigger(t, st)
     if delta > 0:
         delta = abs(thermal_value - st.eeprom_thermal)
         if delta >= TXPWR_TRACK_TABLE_SIZE:

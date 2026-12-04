@@ -18,6 +18,7 @@ from .rf_radioa_tbl import RADIOA_TBL
 REG_LSSI_WRITE_A = 0x0C90          # rA_LSSIWrite_Jaguar — path-A RF 3-wire write port
 _SI_READ_A_BASE = 0x2800           # config_phydm_read_rf_reg_8821c: BB read at base + (addr<<2)
 _RFREGOFFSETMASK = 0xFFFFF
+INVALID_RF_DATA = 0xFFFFFFFF       # [SRC] phydm_api.h:76
 
 
 def write_rf(t, addr: int, data: int) -> None:
@@ -30,6 +31,11 @@ def read_rf(t, addr: int) -> int:
     """config_phydm_read_rf_reg_8821c [SRC] phydm_hal_api8821c.c (path A): the RF readback is a
     direct BB read at 0x2800 + (addr<<2) — e.g. RF 0xef reads back at 0x2bbc."""
     return t.read32(_SI_READ_A_BASE + ((addr & 0xFF) << 2)) & _RFREGOFFSETMASK
+
+
+def config_phydm_read_rf_check_8821c(data: int) -> bool:
+    """[SRC] phydm_hal_api8821c.h:25."""
+    return data != INVALID_RF_DATA
 
 
 def write_rf_masked(t, addr: int, mask: int, data: int) -> None:

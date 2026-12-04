@@ -146,7 +146,10 @@ def iface_init(t, info) -> None:
 
 def init_hw_mlme_ext(t, info) -> None:
     """[SRC] init_hw_mlme_ext rtw_mlme_ext.c:1279 — sync driver/HW state: enable RX BAR, then the
-    first channel/bandwidth set (current_channel/bw were forced invalid so this always runs)."""
+    first channel/bandwidth set."""
+    # rtw_mlme_ext.c:1289-1296, CONFIG_IEEE80211_BAND_5GHZ arm; current_channel_bw is not tracked at 20 MHz.
+    t.current_channel = 0
+    t.current_band = chan.BAND_MAX
     mac.enable_rx_bar(t)
     # set_channel_bwmode(cur_channel): the default airmon channel is 1 (2.4 GHz, 20 MHz).
     chan.set_channel(t, info, 1)

@@ -115,6 +115,11 @@ class Rtl8821cuTransport:
         # runs the BW set on the first set or a center-channel change.
         self.bChnlBWInitialized = False
         self.CurrentCenterFrequencyIndex1 = 0
+        # hal->bSwChnl / bSetChnlBW: set by rtl8821c_handle_sw_chnl_and_set_bw, cleared once applied.
+        self.bSwChnl = False
+        self.bSetChnlBW = False
+        # hal->bScanInProcess (*dm->is_scan_in_process, hal_dm.c:486): the real-time LCK gate.
+        self.bScanInProcess = False
         # dm->api_table: what phydm_stop_ic_trx(SET) saves and REVERT restores.
         self.api_table = TrxStop()
         # dm->rf_calibrate_info: the TX power-tracking state init, band switch and watchdog share.

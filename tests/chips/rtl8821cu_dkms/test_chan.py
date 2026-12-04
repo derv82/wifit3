@@ -5,11 +5,13 @@ The full byte-for-byte check vs the cold-boot capture is
 (ODM_CUT_A) RF 0xb8 LCK-fix that a non-reference silicon revision would take, and confirms
 the reference cut leaves RF 0xb8 untouched (byte-identical).
 """
+import errno
 from types import SimpleNamespace
 
 import pytest
+import usb.core
 
-from wifit3.chips.rtl8821cu_dkms import chan, dm
+from wifit3.chips.rtl8821cu_dkms import bringup, chan, dm, rf
 
 _stop_ic_trx = dm.stop_ic_trx    # the real one; the autouse fixture stubs the module attribute
 _RF18_RD = 0x2860        # read_rf(0x18) = 0x2800 + (0x18<<2)
@@ -165,15 +167,16 @@ def steps(monkeypatch):
     calls = []
     for name in ("_switch_band", "phy_set_bb_swing_by_band_8821c", "_switch_channel", "_config_kfree",
                  "_mac_switch_bandwidth", "_switch_bandwidth_20"):
-        monkeypatch.setattr(chan, name, lambda *a, _n=name: calls.append(_n))
+        monkeypatch.setattr(chan, name, lambda *a, _n=name: calls.append(_n) or True)
     monkeypatch.setattr(chan.btcwifionly, "switch_antenna", lambda *a: calls.append("switch_antenna"))
     monkeypatch.setattr(chan.txpower, "set_tx_power_level", lambda *a: calls.append("set_tx_power_level"))
     return calls
 
 
 def _hal():
-    return SimpleNamespace(current_channel=None, current_band=None, rf_calibrate_info=dm.dm_rf_calibration_struct(),
-                           bChnlBWInitialized=False, CurrentCenterFrequencyIndex1=0)
+    return SimpleNamespace(current_channel=0, current_band=chan.BAND_MAX, rf_calibrate_info=dm.dm_rf_calibration_struct(),
+                           bChnlBWInitialized=False, CurrentCenterFrequencyIndex1=0, bSwChnl=False, bSetChnlBW=False,
+                           surprise_removed=False, drv_stopped=False)
 
 
 def test_first_set_runs_band_channel_and_bw(steps):
@@ -207,6 +210,70 @@ def test_bw_skipped_when_center_channel_unchanged(steps):
     t.bChnlBWInitialized, t.CurrentCenterFrequencyIndex1 = True, 6
     chan.set_channel(t, SimpleNamespace(chip_ver=4), 6)
     assert steps == ["_switch_channel", "_config_kfree", "set_tx_power_level"]
+
+
+def test_init_hw_mlme_ext_forces_the_band_switch_on_a_reconnect(steps, monkeypatch):
+    # rtw_mlme_ext.c:1290-1296: current_channel 0, current_band_type BAND_MAX before set_channel_bwmode.
+    monkeypatch.setattr(bringup.mac, "enable_rx_bar", lambda t: None)
+    t = _hal()
+    t.current_channel, t.current_band = 1, chan._BAND_2_4G
+    bringup.init_hw_mlme_ext(t, SimpleNamespace(chip_ver=4))
+    assert steps[:3] == ["switch_antenna", "_switch_band", "phy_set_bb_swing_by_band_8821c"]
+    assert (t.current_channel, t.current_band) == (1, chan._BAND_2_4G)
+
+
+def test_cannot_run_rolls_back_and_keeps_bswchnl(steps):
+    # rtl8821c_phy.c:893-904: the hal channel is restored; bSwChnl/bSetChnlBW stay set, so the next
+    # set runs the channel switch even for the same channel.
+    t = _hal()
+    chan.set_channel(t, SimpleNamespace(chip_ver=4), 1)
+    steps.clear()
+    t.surprise_removed = True
+    with pytest.raises(usb.core.USBError) as e:
+        chan.set_channel(t, SimpleNamespace(chip_ver=4), 6)
+    assert e.value.errno == errno.ENODEV
+    assert steps == []
+    assert (t.current_channel, t.CurrentCenterFrequencyIndex1, t.bSwChnl, t.bSetChnlBW) == (1, 1, True, True)
+    t.surprise_removed = False
+    chan.set_channel(t, SimpleNamespace(chip_ver=4), 1)
+    assert steps == ["_switch_channel", "_config_kfree", "_mac_switch_bandwidth", "_switch_bandwidth_20",
+                     "set_tx_power_level"]
+
+
+def test_band_switch_fail_skips_bb_swing_only(steps, monkeypatch):
+    # rtl8821c_phy.c:724-730: the return leaves phy_switch_wireless_band_8821c, not the tune.
+    monkeypatch.setattr(chan, "_switch_band", lambda *a: steps.append("_switch_band") and False)
+    chan.set_channel(_hal(), SimpleNamespace(chip_ver=4), 1)
+    assert steps == ["switch_antenna", "_switch_band", "_switch_channel", "_config_kfree",
+                     "_mac_switch_bandwidth", "_switch_bandwidth_20", "set_tx_power_level"]
+
+
+def test_channel_switch_fail_stops_the_tune(steps, monkeypatch):
+    # rtl8821c_phy.c:764-771: bSwChnl cleared, then return before kfree / BW / TX power.
+    monkeypatch.setattr(chan, "_switch_channel", lambda *a: steps.append("_switch_channel") and False)
+    t = _hal()
+    chan.set_channel(t, SimpleNamespace(chip_ver=4), 1)
+    assert steps[-1] == "_switch_channel"
+    assert (t.bSwChnl, t.bSetChnlBW) == (False, True)
+
+
+def test_bandwidth_switch_fail_skips_tx_power(steps, monkeypatch):
+    # rtl8821c_phy.c:786-792: bSetChnlBW cleared, then return before rtw_hal_set_tx_power_level.
+    monkeypatch.setattr(chan, "_switch_bandwidth_20", lambda *a: steps.append("_switch_bandwidth_20") and False)
+    t = _hal()
+    chan.set_channel(t, SimpleNamespace(chip_ver=4), 1)
+    assert steps[-1] == "_switch_bandwidth_20"
+    assert t.bSetChnlBW is False
+
+
+def test_read_rf_check_fails_the_switch_after_the_rf_write(monkeypatch):
+    # phydm_hal_api8821c.c:827-828, 945-956: RF 0x18 is still written, then the switch returns false.
+    monkeypatch.setattr(chan, "config_phydm_read_rf_check_8821c", lambda data: False)
+    rec = Rec()
+    assert chan._switch_channel(rec, 1, 4) is False
+    assert ("W32", _LSSI, (0x18 << 20) | 1) in rec.ops
+    assert (rf.config_phydm_read_rf_check_8821c(0xFFFFFFFF), rf.config_phydm_read_rf_check_8821c(0xFFFFF)) == (
+        False, True)
 
 
 # --- phydm_stop_ic_trx [SRC] phydm_api.c:606-718 (11AC arm) ----------------------
