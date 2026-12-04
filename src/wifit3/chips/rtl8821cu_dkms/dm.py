@@ -18,7 +18,7 @@ this window (triggered later, on channel-set / watchdog).
 from __future__ import annotations
 
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from .bb import set_bb_reg
 from .rf import write_rf, write_rf_masked
@@ -82,6 +82,13 @@ R_0x10 = 0x0010                    # crystal-cap control-by-WiFi bit6
 
 # --- phydm_rf_init (get_swing_index) + phydm_dc_cancellation [SRC] -----------
 R_0xc1c = 0x0C1C                   # OFDM TX BB-swing (get_swing_index read)
+TXSCALE_TABLE_SIZE = 37            # [SRC] halrf_powertracking_ce.h:34
+tx_scaling_table_jaguar = (        # [SRC] halrf_powertracking_ce.c:538-576, -12.0 dB .. +6.0 dB
+    0x081, 0x088, 0x090, 0x099, 0x0A2, 0x0AC, 0x0B6, 0x0C0, 0x0CC, 0x0D8, 0x0E5, 0x0F2, 0x101,
+    0x110, 0x120, 0x131, 0x143, 0x156, 0x16A, 0x180, 0x197, 0x1AF, 0x1C8, 0x1E3, 0x200, 0x21E,
+    0x23E, 0x261, 0x285, 0x2AB, 0x2D3, 0x2FE, 0x32B, 0x35C, 0x38E, 0x3C4, 0x3FE)
+AVG_THERMAL_NUM = 8                # [SRC] halrf_powertracking_ce.h:45
+MAX_PATH_NUM_8821C = 1             # [SRC] phydm_pre_define.h:67
 R_0x198c = 0x198C                  # BB dbg-port clock enable [2:0]
 R_0x8fc = 0x08FC                   # BB dbg-port index select
 R_0xfa0 = 0x0FA0                   # BB dbg-port read-back value (11AC)
@@ -339,11 +346,73 @@ def _lna_setting(t, *, enable: bool) -> None:
     write_rf_masked(t, 0xEE, 1 << 12, 0x0)
 
 
+@dataclass
+class dm_rf_calibration_struct:
+    """dm->rf_calibrate_info (halrf_powertracking_ce.h:92), the fields the 8821C power tracking uses;
+    per-path arrays sized MAX_PATH_NUM_8821C. One per device, held as ``t.rf_calibrate_info``."""
+    thermal_value: int = 0
+    thermal_value_avg: list[int] = field(default_factory=lambda: [0] * AVG_THERMAL_NUM)
+    thermal_value_avg_index: int = 0
+    power_index_offset: list[int] = field(default_factory=lambda: [0] * MAX_PATH_NUM_8821C)
+    delta_power_index: list[int] = field(default_factory=lambda: [0] * MAX_PATH_NUM_8821C)
+    delta_power_index_last: list[int] = field(default_factory=lambda: [0] * MAX_PATH_NUM_8821C)
+    bb_swing_idx_ofdm: list[int] = field(default_factory=lambda: [0] * MAX_PATH_NUM_8821C)
+    absolute_ofdm_swing_idx: list[int] = field(default_factory=lambda: [0] * MAX_PATH_NUM_8821C)
+    remnant_ofdm_swing_idx: list[int] = field(default_factory=lambda: [0] * MAX_PATH_NUM_8821C)
+    bb_swing_diff_2g: int = 0
+    bb_swing_diff_5g: int = 0
+    default_bb_swing_index_flag: bool = False
+    default_ofdm_index: int = 0
+    delta_swing_table_idx_2ga_p: tuple[int, ...] = ()
+    delta_swing_table_idx_2ga_n: tuple[int, ...] = ()
+    delta_swing_table_idx_5ga_p: tuple[tuple[int, ...], ...] = ()
+    delta_swing_table_idx_5ga_n: tuple[tuple[int, ...], ...] = ()
+
+
+def get_swing_index(t) -> int:
+    """[SRC] halrf_powertracking_ce.c:595-639 (8821C arm): the tx_scaling_table_jaguar index of
+    0xc1c[31:21], TXSCALE_TABLE_SIZE when no entry matches."""
+    bb_swing = get_bb_reg(t, R_0xc1c, 0xFFE00000)
+    for i in range(TXSCALE_TABLE_SIZE):
+        if bb_swing == tx_scaling_table_jaguar[i]:
+            return i
+    return TXSCALE_TABLE_SIZE
+
+
+def odm_txpowertracking_thermal_meter_init(t, info) -> None:
+    """[SRC] halrf_powertracking_ce.c:684-789, the 8821C (default) arm and the path-A fields."""
+    cali_info = t.rf_calibrate_info
+    swing_idx = get_swing_index(t)
+    cali_info.thermal_value = info.eeprom_thermal
+    if not cali_info.default_bb_swing_index_flag:
+        if swing_idx >= TXSCALE_TABLE_SIZE:
+            cali_info.default_ofdm_index = 24
+        else:
+            cali_info.default_ofdm_index = swing_idx
+        cali_info.default_bb_swing_index_flag = True
+    for p in range(MAX_PATH_NUM_8821C):
+        cali_info.delta_power_index[p] = 0
+        cali_info.delta_power_index_last[p] = 0
+        cali_info.power_index_offset[p] = 0
+
+
+def odm_clear_txpowertracking_state(t, info) -> None:
+    """[SRC] halphyrf_ce.c:134-169, the path-A fields."""
+    cali_info = t.rf_calibrate_info
+    for p in range(MAX_PATH_NUM_8821C):
+        cali_info.bb_swing_idx_ofdm[p] = cali_info.default_ofdm_index
+        cali_info.power_index_offset[p] = 0
+        cali_info.delta_power_index[p] = 0
+        cali_info.delta_power_index_last[p] = 0
+        cali_info.absolute_ofdm_swing_idx[p] = 0
+        cali_info.remnant_ofdm_swing_idx[p] = 0
+    cali_info.thermal_value = info.eeprom_thermal
+
+
 def _rf_init(t, info, st: DmState) -> None:
-    """phydm_rf_init [SRC] halphyrf_ce.c:1152 -> odm_txpowertracking_init. Almost all software
-    (thermal-meter/swing bookkeeping); the only register touch on 8821C is ``get_swing_index``
-    reading the OFDM TX BB-swing (0xc1c[31:21]) to seed the default swing index."""
-    t.read32(R_0xc1c)
+    """phydm_rf_init [SRC] halphyrf_ce.c:1152-1159."""
+    odm_txpowertracking_thermal_meter_init(t, info)     # odm_txpowertracking_init
+    odm_clear_txpowertracking_state(t, info)
 
 
 @dataclass

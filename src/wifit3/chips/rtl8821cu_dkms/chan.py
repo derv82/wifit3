@@ -89,23 +89,51 @@ def _switch_band_5g(t, central_ch: int) -> None:
     dm.stop_ic_trx(t, False)
 
 
-# onePathSwing (swing & 0x3) -> 0xc1c[31:21] word [SRC] phy_get_tx_bbswing_8821c rtl8821c_phy.c:644.
-_BB_SWING_WORD = {0x0: 0x200, 0x1: 0x16A, 0x2: 0x101, 0x3: 0x0B6}  # 0/-3/-6/-9 dB
+def phy_get_tx_bbswing_8821c(t, info, band: int) -> int:
+    """[SRC] rtl8821c_phy.c:556-674, RF_PATH_A, autoload OK and registry TxBBSwing AUTO (0xFF,
+    os_intfs.c:739); an autoload-fail map fails the probe (rtl8821c_ops.c:404-409)."""
+    cali_info = t.rf_calibrate_info
+    if band == _BAND_2_4G:
+        swing = info.tx_bbswing_2g
+    else:
+        swing = info.tx_bbswing_5g
+    onePathSwing = swing & 0x3
+    if onePathSwing == 0x0:
+        if band == _BAND_2_4G:
+            cali_info.bb_swing_diff_2g = 0
+        else:
+            cali_info.bb_swing_diff_5g = 0
+        out = 0x200     # 0 dB
+    elif onePathSwing == 0x1:
+        if band == _BAND_2_4G:
+            cali_info.bb_swing_diff_2g = -3
+        else:
+            cali_info.bb_swing_diff_5g = -3
+        out = 0x16A     # -3 dB
+    elif onePathSwing == 0x2:
+        if band == _BAND_2_4G:
+            cali_info.bb_swing_diff_2g = -6
+        else:
+            cali_info.bb_swing_diff_5g = -6
+        out = 0x101     # -6 dB
+    else:
+        if band == _BAND_2_4G:
+            cali_info.bb_swing_diff_2g = -9
+        else:
+            cali_info.bb_swing_diff_5g = -9
+        out = 0x0B6     # -9 dB
+    return out
 
 
-def _tx_bbswing_word(swing_byte: int) -> int:
-    """phy_get_tx_bbswing_8821c [SRC] rtl8821c_phy.c:610-668 (autoload-OK, registry AUTO) — RF_PATH_A
-    onePathSwing = tx_bbswing & 0x3, mapped to the 0xc1c[31:21] word. The registry TxBBSwing default
-    is AUTO in this build, so the EEPROM tx_bbswing drives it; an unfused card reads 0 -> 0x200."""
-    return _BB_SWING_WORD[swing_byte & 0x3]
-
-
-def _set_bb_swing_by_band_5g(t, info) -> None:
-    """phy_set_bb_swing_by_band_8821c [SRC] rtl8821c_phy.c:676 (5G band) — 0xc1c[31:21] = tx BB swing
-    from the per-card EEPROM tx_bbswing_5G. The reference reads 0 -> 0x200. (The companion
-    `odm_clear_txpowertracking_state` is software — its thermal-baseline reset is applied to the
-    watchdog state by the gate's band-switch handler, see RTL8821CU_DKMS.md.)"""
-    set_bb_reg(t, 0x0C1C, 0xFFE00000, _tx_bbswing_word(info.tx_bbswing_5g))
+def phy_set_bb_swing_by_band_8821c(t, info, band: int, previous_band: int | None) -> None:
+    """[SRC] rtl8821c_phy.c:676-698."""
+    set_bb_reg(t, 0x0C1C, 0xFFE00000, phy_get_tx_bbswing_8821c(t, info, band))
+    cali_info = t.rf_calibrate_info
+    if band != previous_band:
+        BBDiffBetweenBand = cali_info.bb_swing_diff_2g - cali_info.bb_swing_diff_5g
+        BBDiffBetweenBand = BBDiffBetweenBand if band == _BAND_2_4G else -1 * BBDiffBetweenBand
+        cali_info.default_ofdm_index += BBDiffBetweenBand * 2
+    dm.odm_clear_txpowertracking_state(t, info)
 
 
 def _switch_channel_5g(t, central_ch: int, cut: int) -> None:
@@ -200,12 +228,6 @@ def _csi_mask_setting_5760(t, central_ch: int) -> None:
     tone_idx = abs(fc - _SPUR_5760) << 5
     _set_csi_mask(t, tone_idx, _SPUR_5760 >= fc)
     _csi_mask_enable(t, True)
-
-
-def _set_bb_swing_by_band_2g(t, info) -> None:
-    """phy_set_bb_swing_by_band_8821c [SRC] rtl8821c_phy.c:676 (2.4 GHz band) — 0xc1c[31:21] = tx BB
-    swing from the per-card EEPROM tx_bbswing_2G. The reference reads 0 -> 0x200 (no change)."""
-    set_bb_reg(t, 0x0C1C, 0xFFE00000, _tx_bbswing_word(info.tx_bbswing_2g))
 
 
 def _switch_channel(t, central_ch: int, cut: int) -> None:
@@ -337,17 +359,16 @@ def set_channel(t, info, channel: int) -> None:
         t.CurrentCenterFrequencyIndex1 = central_ch
     is_5g = channel > 14
     # phy_switch_wireless_band_8821c [SRC] rtl8821c_phy.c:700 — band-switch sub-step, gated.
+    current_band = t.current_band
     if _need_switch_band(t, channel):
-        t.thermal_reset_pending = True          # phy_set_bb_swing -> odm_clear_txpowertracking_state
         # rtw_btcoex_wifionly_switchband_notify -> ex_hal8821c_wifi_only_switchbandnotify
         # [SRC] rtl8821c_phy.c:721, halbtc8821cwifionly.c:194.
         btcwifionly.switch_antenna(t, info, is_5g)
         if is_5g:
             _switch_band_5g(t, central_ch)
-            _set_bb_swing_by_band_5g(t, info)
         else:
             _switch_band(t, info, central_ch)
-            _set_bb_swing_by_band_2g(t, info)
+        phy_set_bb_swing_by_band_8821c(t, info, t.current_band, current_band)
     if bSwChnl:
         if is_5g:
             _switch_channel_5g(t, central_ch, info.chip_ver)

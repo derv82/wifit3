@@ -3,7 +3,7 @@ wifi-only front-end config / antenna switch emit and that the set_channel band s
 """
 from types import SimpleNamespace
 
-from wifit3.chips.rtl8821cu_dkms import btcwifionly, chan
+from wifit3.chips.rtl8821cu_dkms import btcwifionly, chan, dm
 
 
 class Rec:
@@ -17,7 +17,7 @@ class Rec:
         self.current_channel = 0
         self.bChnlBWInitialized = False
         self.CurrentCenterFrequencyIndex1 = 0
-        self.thermal_reset_pending = False
+        self.rf_calibrate_info = dm.dm_rf_calibration_struct()
 
     def read8(self, a):
         self.ops.append(("R8", a))
@@ -99,7 +99,7 @@ def test_switch_antenna_no_ext_switch_is_silent():
 
 def test_set_channel_band_switch_runs_wifionly_switch_antenna(monkeypatch):
     # Isolate the coex branch: stub the band/channel/bandwidth/tx-power sub-steps.
-    for name in ("_switch_band", "_set_bb_swing_by_band_2g", "_switch_channel",
+    for name in ("_switch_band", "phy_set_bb_swing_by_band_8821c", "_switch_channel",
                  "_config_kfree", "_mac_switch_bandwidth", "_switch_bandwidth_20"):
         monkeypatch.setattr(chan, name, lambda *a, **k: None)
     monkeypatch.setattr(chan.txpower, "set_tx_power_level", lambda *a, **k: None)

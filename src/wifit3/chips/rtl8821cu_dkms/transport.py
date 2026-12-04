@@ -28,7 +28,7 @@ import usb.util
 
 from wifit3.errors import BringUpError, is_device_gone
 
-from .dm import TrxStop
+from .dm import TrxStop, dm_rf_calibration_struct
 from .rx import RXDESC_SIZE
 from .watchdog import rtw_traffic_statistics
 from .constants import (
@@ -117,9 +117,8 @@ class Rtl8821cuTransport:
         self.CurrentCenterFrequencyIndex1 = 0
         # dm->api_table: what phydm_stop_ic_trx(SET) saves and REVERT restores.
         self.api_table = TrxStop()
-        # cali_info reset pending: a band switch ran phy_set_bb_swing -> odm_clear_txpowertracking_
-        # state, which resets the thermal-tracking baseline; the next thermal callback applies it.
-        self.thermal_reset_pending = False
+        # dm->rf_calibrate_info: the TX power-tracking state init, band switch and watchdog share.
+        self.rf_calibrate_info = dm_rf_calibration_struct()
         # dm->cck_new_agc: the CCK-AGC report-format latch (0xa9c[17]) phydm reads once at
         # odm_dm_init; the RX RSSI decode picks the CCK formula on it. Set by dm.py at init.
         self.cck_new_agc = False

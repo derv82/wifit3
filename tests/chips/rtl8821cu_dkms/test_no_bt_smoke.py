@@ -11,7 +11,7 @@ The wifi-only coex this exercises:
   * ``chan.set_channel`` band switch      — ``btcwifionly.switch_antenna`` (the #53 crash site)
 """
 from wifit3.chips.rtl8821cu_dkms import efuse
-from wifit3.chips.rtl8821cu_dkms.dm import TrxStop
+from wifit3.chips.rtl8821cu_dkms.dm import TrxStop, dm_rf_calibration_struct
 from wifit3.chips.rtl8821cu_dkms.driver import Rtl8821cuDkmsDriver
 from wifit3.chips.rtl8821cu_dkms.transport import RTW_USB_SPEED_2
 
@@ -84,7 +84,7 @@ class _FakeTransport:
         self.bChnlBWInitialized = False
         self.CurrentCenterFrequencyIndex1 = 0
         self.api_table = TrxStop()
-        self.thermal_reset_pending = False
+        self.rf_calibrate_info = dm_rf_calibration_struct()
         self.cck_new_agc = False
         self.cck_agc_report_type = 1
         self.rega24 = self.rega28 = self.regaac = 0

@@ -54,3 +54,87 @@ def config_radioa(t, cfg: phy_cond.PhyCondConfig) -> None:
         else:
             write_rf(t, addr, data)    # then ODM_delay_us(1)
     phy_cond.walk(RADIOA_TBL, cfg, apply)
+
+
+delta_swingidx_mp_2ga_p_txpwrtrk_8821c = (  # halhwimg8821c_rf.c:2811
+    0, 1, 1, 1, 1, 2, 2, 2, 3, 3, 3, 3, 4, 4, 5,
+    5, 5, 5, 6, 6, 6, 7, 7, 7, 8, 8, 9, 9, 9, 9,
+)
+delta_swingidx_mp_2ga_n_txpwrtrk_8821c = (  # halhwimg8821c_rf.c:2808
+    0, 0, 0, 1, 1, 1, 2, 2, 2, 3, 3, 3, 3, 3, 4,
+    4, 4, 4, 5, 5, 5, 5, 6, 6, 6, 7, 7, 8, 8, 9,
+)
+delta_swingidx_mp_5ga_p_txpwrtrk_8821c = (  # halhwimg8821c_rf.c:2793
+    (0, 1, 1, 2, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 11, 11, 12, 12, 12, 12, 12, 12, 12),
+    (0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 5, 6, 7, 7, 8, 8, 9, 10, 10, 11, 11, 12, 12, 12, 12, 12, 12, 12, 12),
+    (0, 1, 1, 1, 2, 3, 3, 3, 4, 4, 4, 5, 6, 6, 7, 7, 8, 8, 9, 10, 10, 11, 11, 12, 12, 12, 12, 12, 12, 12),
+)
+delta_swingidx_mp_5ga_n_txpwrtrk_8821c = (  # halhwimg8821c_rf.c:2784
+    (0, 1, 1, 2, 3, 3, 3, 4, 4, 5, 5, 6, 6, 6, 7, 8, 8, 8, 9, 9, 9, 10, 10, 11, 11, 12, 12, 12, 12, 12),
+    (0, 1, 1, 1, 2, 3, 3, 4, 4, 5, 5, 5, 6, 6, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 12, 12, 12, 12, 12),
+    (0, 1, 2, 2, 3, 4, 4, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 9, 10, 10, 11, 11, 12, 12, 12, 12, 12, 12),
+)
+delta_swingidx_mp_2ga_p_txpwrtrk_type0x20_8821c = (  # halhwimg8821c_rf.c:2928
+    0, 1, 1, 1, 1, 2, 2, 2, 3, 3, 3, 3, 4, 4, 5,
+    5, 5, 5, 6, 6, 6, 7, 7, 7, 8, 8, 9, 9, 9, 9,
+)
+delta_swingidx_mp_2ga_n_txpwrtrk_type0x20_8821c = (  # halhwimg8821c_rf.c:2925
+    0, 0, 0, 1, 1, 1, 2, 2, 2, 3, 3, 3, 3, 3, 4,
+    4, 4, 4, 5, 5, 5, 5, 6, 6, 6, 7, 7, 8, 8, 9,
+)
+delta_swingidx_mp_5ga_p_txpwrtrk_type0x20_8821c = (  # halhwimg8821c_rf.c:2910
+    (0, 1, 2, 2, 2, 3, 3, 4, 5, 5, 5, 6, 6, 7, 8, 8, 8, 9, 9, 10, 11, 11, 12, 12, 12, 12, 12, 12, 12, 12),
+    (0, 1, 2, 2, 3, 4, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 8, 9, 10, 10, 11, 11, 12, 12, 12, 12, 12, 12, 12, 12),
+    (0, 1, 1, 1, 2, 3, 3, 3, 4, 4, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 12, 12, 12, 12, 12),
+)
+delta_swingidx_mp_5ga_n_txpwrtrk_type0x20_8821c = (  # halhwimg8821c_rf.c:2901
+    (0, 0, 1, 1, 2, 3, 3, 4, 4, 5, 5, 6, 6, 6, 7, 8, 8, 8, 9, 9, 9, 10, 10, 11, 11, 12, 12, 12, 12, 12),
+    (0, 0, 1, 1, 2, 2, 3, 3, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 12, 12, 12, 12, 12),
+    (0, 1, 2, 3, 4, 4, 4, 5, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 9, 10, 10, 11, 11, 12, 12, 12, 12, 12, 12, 12),
+)
+delta_swingidx_mp_2ga_p_txpwrtrk_type0x28_8821c = (  # halhwimg8821c_rf.c:3045
+    0, 1, 1, 1, 1, 2, 2, 2, 3, 3, 3, 3, 4, 4, 5,
+    5, 5, 5, 6, 6, 6, 7, 7, 7, 8, 8, 9, 9, 9, 9,
+)
+delta_swingidx_mp_2ga_n_txpwrtrk_type0x28_8821c = (  # halhwimg8821c_rf.c:3042
+    0, 0, 0, 1, 1, 1, 2, 2, 2, 3, 3, 3, 3, 3, 4,
+    4, 4, 4, 5, 5, 5, 5, 6, 6, 6, 7, 7, 8, 8, 9,
+)
+delta_swingidx_mp_5ga_p_txpwrtrk_type0x28_8821c = (  # halhwimg8821c_rf.c:3027
+    (0, 1, 2, 3, 3, 3, 4, 5, 7, 7, 8, 8, 9, 9, 10, 11, 12, 12, 13, 14, 15, 16, 16, 17, 17, 17, 17, 17, 17, 17),
+    (0, 1, 2, 3, 3, 4, 4, 5, 6, 7, 8, 9, 10, 10, 11, 13, 13, 14, 15, 15, 16, 16, 17, 17, 17, 17, 17, 17, 17, 17),
+    (0, 1, 2, 2, 3, 4, 4, 5, 6, 7, 7, 8, 8, 9, 10, 10, 11, 12, 13, 14, 14, 14, 14, 15, 16, 16, 16, 16, 16, 16),
+)
+delta_swingidx_mp_5ga_n_txpwrtrk_type0x28_8821c = (  # halhwimg8821c_rf.c:3018
+    (0, 1, 3, 3, 4, 5, 5, 6, 7, 8, 8, 9, 10, 10, 11, 12, 12, 12, 14, 15, 15, 16, 16, 17, 18, 18, 18, 18, 18, 18),
+    (0, 1, 2, 3, 4, 4, 5, 7, 7, 8, 8, 9, 10, 10, 11, 12, 12, 13, 14, 14, 15, 16, 16, 17, 18, 18, 18, 18, 18, 18),
+    (0, 1, 2, 3, 4, 6, 6, 6, 6, 7, 8, 9, 10, 11, 11, 12, 12, 13, 14, 14, 15, 16, 16, 17, 18, 18, 18, 18, 18, 18),
+)
+
+# READ_AND_CONFIG(8821c, <txt>) path-A tables: (2ga_p, 2ga_n, 5ga_p, 5ga_n), halhwimg8821c_rf.c:2829-3110.
+_txpowertrack = (delta_swingidx_mp_2ga_p_txpwrtrk_8821c, delta_swingidx_mp_2ga_n_txpwrtrk_8821c,
+                 delta_swingidx_mp_5ga_p_txpwrtrk_8821c, delta_swingidx_mp_5ga_n_txpwrtrk_8821c)
+_txpowertrack_type0x20 = (delta_swingidx_mp_2ga_p_txpwrtrk_type0x20_8821c,
+                          delta_swingidx_mp_2ga_n_txpwrtrk_type0x20_8821c,
+                          delta_swingidx_mp_5ga_p_txpwrtrk_type0x20_8821c,
+                          delta_swingidx_mp_5ga_n_txpwrtrk_type0x20_8821c)
+_txpowertrack_type0x28 = (delta_swingidx_mp_2ga_p_txpwrtrk_type0x28_8821c,
+                          delta_swingidx_mp_2ga_n_txpwrtrk_type0x28_8821c,
+                          delta_swingidx_mp_5ga_p_txpwrtrk_type0x28_8821c,
+                          delta_swingidx_mp_5ga_n_txpwrtrk_type0x28_8821c)
+
+
+def odm_config_rf_with_tx_pwr_track_header_file(t, info) -> None:
+    """[SRC] phydm_hwconfig.c:799-807: the delta-swing tables by dm->rfe_type into
+    t.rf_calibrate_info (path A; MAX_PATH_NUM_8821C is 1)."""
+    if info.phydm_rfe_type == 0x5:
+        txt = _txpowertrack_type0x28
+    elif info.phydm_rfe_type == 0x4:
+        txt = _txpowertrack_type0x20
+    else:
+        txt = _txpowertrack
+    cali_info = t.rf_calibrate_info
+    cali_info.delta_swing_table_idx_2ga_p = txt[0]
+    cali_info.delta_swing_table_idx_2ga_n = txt[1]
+    cali_info.delta_swing_table_idx_5ga_p = txt[2]
+    cali_info.delta_swing_table_idx_5ga_n = txt[3]

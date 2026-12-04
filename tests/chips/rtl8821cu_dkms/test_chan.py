@@ -105,25 +105,57 @@ _C1C = 0x0C1C
 _SWING_SHIFT = 21          # mask 0xFFE00000 lowest set bit
 
 
-def test_tx_bbswing_word_maps_one_path_swing():
-    # onePathSwing = swing & 0x3 -> 0/-3/-6/-9 dB words [SRC] rtl8821c_phy.c:644-668.
-    assert chan._tx_bbswing_word(0x00) == 0x200
-    assert chan._tx_bbswing_word(0x01) == 0x16A
-    assert chan._tx_bbswing_word(0x02) == 0x101
-    assert chan._tx_bbswing_word(0x03) == 0x0B6
-    assert chan._tx_bbswing_word(0xFC) == 0x200      # only bits[1:0] select
+def _swing_rec():
+    rec = Rec()
+    rec.rf_calibrate_info = dm.dm_rf_calibration_struct()
+    return rec
+
+
+def test_tx_bbswing_maps_one_path_swing_and_sets_bb_swing_diff():
+    # onePathSwing = swing & 0x3 -> 0/-3/-6/-9 dB words and bb_swing_diff [SRC] rtl8821c_phy.c:644-668.
+    rec = _swing_rec()
+    got = []
+    for swing in (0x00, 0x01, 0x02, 0x03, 0xFC):
+        info = SimpleNamespace(tx_bbswing_2g=swing, tx_bbswing_5g=swing)
+        out_2g = chan.phy_get_tx_bbswing_8821c(rec, info, chan._BAND_2_4G)
+        out_5g = chan.phy_get_tx_bbswing_8821c(rec, info, chan._BAND_5G)
+        got.append((out_2g, out_5g, rec.rf_calibrate_info.bb_swing_diff_2g, rec.rf_calibrate_info.bb_swing_diff_5g))
+    assert got == [(0x200, 0x200, 0, 0), (0x16A, 0x16A, -3, -3), (0x101, 0x101, -6, -6),
+                   (0x0B6, 0x0B6, -9, -9), (0x200, 0x200, 0, 0)]
 
 
 def test_set_bb_swing_2g_reference_zero_yields_0x200():
-    rec = Rec()
-    chan._set_bb_swing_by_band_2g(rec, SimpleNamespace(tx_bbswing_2g=0))
+    rec = _swing_rec()
+    info = SimpleNamespace(tx_bbswing_2g=0, eeprom_thermal=0x1E)
+    chan.phy_set_bb_swing_by_band_8821c(rec, info, chan._BAND_2_4G, None)
     assert ("W32", _C1C, 0x200 << _SWING_SHIFT) in rec.ops
 
 
 def test_set_bb_swing_5g_reads_per_card_swing():
-    rec = Rec()
-    chan._set_bb_swing_by_band_5g(rec, SimpleNamespace(tx_bbswing_5g=0x02))
+    rec = _swing_rec()
+    info = SimpleNamespace(tx_bbswing_5g=0x02, eeprom_thermal=0x1E)
+    chan.phy_set_bb_swing_by_band_8821c(rec, info, chan._BAND_5G, chan._BAND_2_4G)
     assert ("W32", _C1C, 0x101 << _SWING_SHIFT) in rec.ops
+
+
+def test_band_change_shifts_default_ofdm_index_and_clears_tracking():
+    # rtl8821c_phy.c:684-695: default_ofdm_index += (diff_2g - diff_5g) * 2, negated on 5G.
+    # 2G -3 dB, 5G 0 dB: first 2G set 24 -> 18 (diff_5g still 0), 5G 18 -> 24, 2G 24 -> 18.
+    rec = _swing_rec()
+    cali_info = rec.rf_calibrate_info
+    cali_info.default_ofdm_index = 24
+    info = SimpleNamespace(tx_bbswing_2g=0x01, tx_bbswing_5g=0x00, eeprom_thermal=0x1E)
+    seen = []
+    for band, previous_band in ((chan._BAND_2_4G, None), (chan._BAND_5G, chan._BAND_2_4G),
+                                (chan._BAND_2_4G, chan._BAND_5G)):
+        cali_info.absolute_ofdm_swing_idx[0] = cali_info.remnant_ofdm_swing_idx[0] = 5
+        cali_info.thermal_value = 0x20
+        chan.phy_set_bb_swing_by_band_8821c(rec, info, band, previous_band)
+        seen.append((cali_info.default_ofdm_index, cali_info.bb_swing_idx_ofdm[0],
+                     cali_info.absolute_ofdm_swing_idx[0], cali_info.remnant_ofdm_swing_idx[0],
+                     cali_info.thermal_value))
+    # odm_clear_txpowertracking_state (halphyrf_ce.c:134-169) after each shift.
+    assert seen == [(18, 18, 0, 0, 0x1E), (24, 24, 0, 0, 0x1E), (18, 18, 0, 0, 0x1E)]
 
 
 # --- rtl8821c_handle_sw_chnl_and_set_bw gates [SRC] rtl8821c_phy.c:826-904 -------
@@ -131,7 +163,7 @@ def test_set_bb_swing_5g_reads_per_card_swing():
 @pytest.fixture
 def steps(monkeypatch):
     calls = []
-    for name in ("_switch_band", "_set_bb_swing_by_band_2g", "_switch_channel", "_config_kfree",
+    for name in ("_switch_band", "phy_set_bb_swing_by_band_8821c", "_switch_channel", "_config_kfree",
                  "_mac_switch_bandwidth", "_switch_bandwidth_20"):
         monkeypatch.setattr(chan, name, lambda *a, _n=name: calls.append(_n))
     monkeypatch.setattr(chan.btcwifionly, "switch_antenna", lambda *a: calls.append("switch_antenna"))
@@ -140,13 +172,13 @@ def steps(monkeypatch):
 
 
 def _hal():
-    return SimpleNamespace(current_channel=None, current_band=None, thermal_reset_pending=False,
+    return SimpleNamespace(current_channel=None, current_band=None, rf_calibrate_info=dm.dm_rf_calibration_struct(),
                            bChnlBWInitialized=False, CurrentCenterFrequencyIndex1=0)
 
 
 def test_first_set_runs_band_channel_and_bw(steps):
     chan.set_channel(_hal(), SimpleNamespace(chip_ver=4), 1)
-    assert steps == ["switch_antenna", "_switch_band", "_set_bb_swing_by_band_2g", "_switch_channel",
+    assert steps == ["switch_antenna", "_switch_band", "phy_set_bb_swing_by_band_8821c", "_switch_channel",
                      "_config_kfree", "_mac_switch_bandwidth", "_switch_bandwidth_20",
                      "set_tx_power_level"]
 

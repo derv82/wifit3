@@ -90,7 +90,7 @@ byte-identical):
 - **CCK RSSI LNA-gain table** — `rx.decode_rssi` picks the 16-entry table_1 (BTG) or 8-entry table_0
   (WLG/WLA) on `default_rf_set`, surfaced to RX via `transport.cck_agc_report_type` at dm init (H3)
   [SRC] phydm_cck_rssi_8821c :42-60 / phydm_cck_lna_bit_num_chk :178-185. Reference (BTG) → table_1.
-- **BB tx-swing per band** — `chan._set_bb_swing_by_band_2g/5g` write 0xc1c[31:21] from EEPROM
+- **BB tx-swing per band** — `chan.phy_set_bb_swing_by_band_8821c` writes 0xc1c[31:21] from EEPROM
   tx_bbswing (0xC6/0xC7, default 0 when unfused), not a hardcoded 0x200 (H2) [SRC] Hal_EfuseTxBBSwing
   / phy_get_tx_bbswing_8821c :610-668. Reference tx_bbswing = 0x00 → 0x200 (byte-identical).
 - **TXAGC PG base fallback + clamp** — `txpower.parse_pg` substitutes the IC-default PG base

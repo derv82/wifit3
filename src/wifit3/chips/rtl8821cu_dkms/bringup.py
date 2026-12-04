@@ -121,6 +121,7 @@ def hal_init(t, info) -> dm.DmState:
     bb.phy_parameter_init(t, post=False)
     bb.init_bb_reg(t, cfg, info.default_rf_set, info.crystal_cap)
     rf.config_radioa(t, cfg)
+    rf.odm_config_rf_with_tx_pwr_track_header_file(t, info)   # rtl8821c_phy.c:269
     bb.phy_parameter_init(t, post=True)
     mac.init_interface_cfg(t)
     # rtl8821c_hal_init tail (after _halmac_init_hal): the driver misc/monitor RX-filter setup,

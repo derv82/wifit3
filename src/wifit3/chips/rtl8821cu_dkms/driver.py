@@ -154,6 +154,7 @@ class Rtl8821cuDkmsDriver(Driver):
         self._wd_state = watchdog.WatchdogState(
             cur_ig_value=dm_state.cur_ig_value, cck_n_rx=dm_state.cck_n_rx, aaa_default=dm_state.aaa_default,
             nhm_igi=dm_state.nhm_igi, fahm_igi=dm_state.fahm_igi, rrsr_val_init=dm_state.rrsr_val_init,
+            info=self.info,
             eeprom_thermal=self.info.eeprom_thermal, thermal_offset=efuse.thermal_offset(self.info))
         self._watchdog_task = loop.create_task(self._watchdog_loop())
         _p(1.0, "RTL8821CU monitor up (ch 1 @ 20 MHz)")
