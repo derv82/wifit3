@@ -30,7 +30,7 @@ sys.path.insert(0, str(REPO / "scripts" / "porting"))
 import rtw88_pcap_replay as rp
 from pcap_slicer import parse_log
 
-from wifit3.chips.rtl8821cu_dkms import led, rf, tx, watchdog
+from wifit3.chips.rtl8821cu_dkms import led, mac, rf, tx, watchdog
 from wifit3.chips.rtl8821cu_dkms.constants import REG_PAGE_SWITCH_CONFIRM
 from wifit3.chips.rtl8821cu_dkms.driver import Rtl8821cuDkmsDriver
 from wifit3.chips.rtl8821cu_dkms.firmware import REG_TXDMA_STATUS
@@ -70,7 +70,12 @@ INJECT_RETRY_LIMIT = Waiver(
     "rtw_monitor_xmit_entry sets retry_ctrl=_FALSE (rtw_xmit.c:4989) -> RTS_DATA_RTY_LMT 0 "
     "(rtl8821c_ops.c:3216-3220); wifit3 injects with RETRY_COUNT 6 (driver.py:282, tx.py:94). Accepted only "
     "when the capture's URB is the port's with RTS_DATA_RTY_LMT 0 and the checksum refilled")
-WAIVERS = (LED_BLINK, INJECT_RETRY_LIMIT)
+ACK_FILTER = Waiver(
+    "ACK filter at monitor entry", WaiverKind.SUBSTITUTE,
+    "hw_var_set_opmode writes RXFLTMAP1=0xFFFF (rtl8821c_ops.c:917-919); wifit3 keeps ACKs out of RX until "
+    "_enable_rx_acks (mac.py set_opmode_monitor). Accepted only when the capture's RXFLTMAP1 write is the "
+    "port's with BIT_CTRLFLT13EN set")
+WAIVERS = (LED_BLINK, INJECT_RETRY_LIMIT, ACK_FILTER)
 
 
 def _is_read(op: dict, addr: int) -> bool:
@@ -185,6 +190,13 @@ class ReplayCursor:
         is_in = bool(bmRequestType & 0x80)
         self.absorb("IN" if is_in else "OUT", wValue)
         matched = self.op_matches(is_in, bRequest, wValue, wIndex, data_or_wLength)
+        if not matched and not is_in and wValue == mac.REG_RXFLTMAP1 and self.i < len(self.ops):
+            port = int.from_bytes(bytes(data_or_wLength), "little")
+            op = self.ops[self.i]
+            if op["dir"] == "OUT" and op["wval"] == wValue and len(op["data"]) == len(bytes(data_or_wLength))                     and int.from_bytes(op["data"], "little") == port | mac.BIT_CTRLFLT13EN:
+                self.waived[ACK_FILTER].append(op["frame"])
+                self.i += 1
+                return len(op["data"])
         if not matched:
             if is_in:
                 want = f"IN 0x{wValue:04x}/{data_or_wLength}"

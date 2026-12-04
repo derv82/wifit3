@@ -71,6 +71,7 @@ REG_CAMCMD = 0x0670
 REG_NAN_RX_TSF_FILTER = 0x0691
 REG_RXFLTMAP0 = 0x06A0          # mgmt-subtype accept map
 REG_RXFLTMAP1 = 0x06A2          # ctrl-subtype accept map
+BIT_CTRLFLT13EN = 1 << 13       # ACK subtype [SRC] halmac_bit_8821c.h:15508
 REG_RXFLTMAP2 = 0x06A4          # data-subtype accept map
 REG_EDCA_VO_PARAM = 0x0500
 REG_EDCA_VI_PARAM = 0x0504
@@ -467,7 +468,7 @@ def _config_rx_info_sniffer(t) -> None:
 def set_opmode_monitor(t) -> None:
     """hw_var_set_opmode(MONITOR) [SRC] rtl8821c_ops.c:1035 -> Set_MSR(NOLINK) + hw_var_set_monitor:
     promiscuous RCR (AAP|APP_PHYSTS|APP_FCS), sniffer drv-info, RX_DRVINFO_SZ|0x80, and all-open
-    RXFLTMAP — the airmon monitor RX-enable."""
+    RXFLTMAP except ACKs (wifit3: off until _enable_rx_acks) — the airmon monitor RX-enable."""
     _set_msr(t, _HW_STATE_NOLINK)
     t.read32(REG_RCR)                                       # mon->rcr backup
     t.write32(REG_RCR, _MONITOR_RCR)
@@ -475,8 +476,9 @@ def set_opmode_monitor(t) -> None:
     t.write8(REG_RX_DRVINFO_SZ, t.read8(REG_RX_DRVINFO_SZ) | 0x80)
     for r in (REG_RXFLTMAP0, REG_RXFLTMAP1, REG_RXFLTMAP2):    # back up all three first,
         t.read16(r)
-    for r in (REG_RXFLTMAP0, REG_RXFLTMAP1, REG_RXFLTMAP2):    # then open all (accept everything)
-        t.write16(r, 0xFFFF)
+    t.write16(REG_RXFLTMAP0, 0xFFFF)                            # then open all
+    t.write16(REG_RXFLTMAP1, 0xFFFF & ~BIT_CTRLFLT13EN)
+    t.write16(REG_RXFLTMAP2, 0xFFFF)
 
 
 # RXDMA burst [SRC] halmac_usb_88xx.c:20 enum + halmac_bit2.h

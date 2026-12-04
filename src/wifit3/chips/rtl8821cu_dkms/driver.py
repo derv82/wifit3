@@ -31,7 +31,7 @@ from wifit3.chips.driver import DeviceID, Driver, FakeMacSupport, ProgressCallba
 from wifit3.errors import BringUpError, SetChannelError
 from wifit3.dot11.parser import WlanFrameParser
 
-from . import bringup, chan, efuse, mac, phy, tx, watchdog
+from . import bringup, chan, efuse, led, mac, phy, tx, watchdog
 from .rx import iter_frames
 from .transport import Rtl8821cuTransport, rtw_halmac_usb_get_bulkout_id
 
@@ -73,6 +73,7 @@ class Rtl8821cuDkmsDriver(Driver):
         self._io_lock = asyncio.Lock()              # serialize set_channel / inject / watchdog / mac-write
         self._wd_state = None
         self._watchdog_task = None
+        self._tx_led_task: Optional[asyncio.Task] = None
 
     @classmethod
     def from_usb_device(cls, dev: usb.core.Device, id_entry: DeviceID) -> "Rtl8821cuDkmsDriver":
@@ -209,14 +210,24 @@ class Rtl8821cuDkmsDriver(Driver):
                 if parsed is not None:
                     cb(parsed)
 
+    async def _set_rx_acks(self, enabled: bool) -> None:
+        """RXFLTMAP1 BIT_CTRLFLT13EN (ACK subtype) on or off; set_opmode_monitor leaves it off."""
+        def _update() -> None:
+            value = self.transport.read16(mac.REG_RXFLTMAP1)
+            if enabled:
+                value |= mac.BIT_CTRLFLT13EN
+            else:
+                value &= ~mac.BIT_CTRLFLT13EN
+            self.transport.write16(mac.REG_RXFLTMAP1, value)
+        loop = asyncio.get_running_loop()
+        async with self._io_lock:
+            await loop.run_in_executor(None, _update)
+
     async def _enable_rx_acks(self) -> None:
-        """No-op: set_opmode_monitor accept-alls RXFLTMAP1, so the recipient's ACK control frames
-        (FC=0xD4) already reach RX. Nothing to enable on the chip (the base arms the tally)."""
-        return
+        await self._set_rx_acks(True)
 
     async def _disable_rx_acks(self) -> None:
-        """No-op, matching ``_enable_rx_acks``: the monitor RX filter is left untouched."""
-        return
+        await self._set_rx_acks(False)
 
     async def set_channel(self, channel: int, scan: bool = False) -> None:
         """Tune to ``channel`` via the phydm band/channel/bandwidth set (``chan.set_channel``,
@@ -274,6 +285,29 @@ class Rtl8821cuDkmsDriver(Driver):
             return
         async with self._io_lock:
             await loop.run_in_executor(None, self.transport.usb_write_port, bulkout_id, pkt)
+        self._start_tx_led_blink()
+
+    def _start_tx_led_blink(self) -> None:
+        if self._tx_led_task is not None and not self._tx_led_task.done():
+            return
+        self._tx_led_task = asyncio.create_task(self._blink_tx_led())
+
+    async def _blink_tx_led(self) -> None:
+        loop = asyncio.get_running_loop()
+        try:
+            async with self._io_lock:
+                await loop.run_in_executor(None, led.swledon, self.transport)
+            await asyncio.sleep(led.TX_BLINK_INTERVAL_S)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 — LED failure must not break packet injection
+            logger.debug("RTL8821CU TX LED blink failed", exc_info=True)
+        finally:
+            try:
+                async with self._io_lock:
+                    await loop.run_in_executor(None, led.swledoff, self.transport)
+            except Exception:  # noqa: BLE001 — closing/unplugged devices can reject LED-off
+                logger.debug("RTL8821CU TX LED off failed", exc_info=True)
 
     def _stamp_tx_seq(self, frame_bytes: bytes) -> bytes:
         """Realtek HW assigns the 802.11 sequence number (the txdesc sets EN_HWSEQ), so the
@@ -308,6 +342,13 @@ class Rtl8821cuDkmsDriver(Driver):
             except asyncio.CancelledError:
                 pass
             self._watchdog_task = None
+        if self._tx_led_task is not None:
+            self._tx_led_task.cancel()
+            try:
+                await self._tx_led_task
+            except asyncio.CancelledError:
+                pass
+            self._tx_led_task = None
         if self._reader is not None:
             await self._reader.stop()       # join the reader BEFORE releasing the USB handle
             self._reader = None

@@ -1,13 +1,13 @@
 """rtl8821cu_dkms TX-ACK detection: the RX tap that counts the AP's link-layer ACKs to a
 MAC we inject as, plus the inject descriptor's HW ACK-retry wiring. No hardware (synthetic frames).
 
-set_opmode_monitor accept-alls RXFLTMAP1, so ``_enable_rx_acks`` is a documented no-op; the tap
-lives in ``_dispatch`` (raw frames), before the parser drops the ACK control frame. The tally and
-arming live on the ``Driver`` base (``record_ack`` / ``enable_rx_acks`` / ``acks_seen``)."""
+set_opmode_monitor leaves RXFLTMAP1's ACK bit off; ``_enable_rx_acks`` sets it. The tap lives in
+``_dispatch`` (raw frames), before the parser drops the ACK control frame. The tally and arming
+live on the ``Driver`` base (``record_ack`` / ``enable_rx_acks`` / ``acks_seen``)."""
 import struct
 from unittest.mock import MagicMock
 
-from wifit3.chips.rtl8821cu_dkms import tx
+from wifit3.chips.rtl8821cu_dkms import led, mac, tx
 from wifit3.chips.rtl8821cu_dkms.driver import Rtl8821cuDkmsDriver
 
 
@@ -34,6 +34,9 @@ def _driver() -> Rtl8821cuDkmsDriver:
     d.transport.UsbBulkOutSize = 512
     d._parsed = []
     d.register_rx_callback(d._parsed.append)
+    d._regs = {mac.REG_RXFLTMAP1: 0xFFFF & ~mac.BIT_CTRLFLT13EN}   # as set_opmode_monitor leaves it
+    d.transport.read16 = d._regs.__getitem__
+    d.transport.write16 = d._regs.__setitem__
     return d
 
 
@@ -71,6 +74,26 @@ async def test_disable_rx_acks_stops_the_tally():
     await d.disable_rx_acks()
     d._dispatch(_ack_buf(ra))
     assert d.acks_seen(ra) == 0
+
+
+async def test_enable_rx_acks_sets_and_disable_clears_the_ack_filter_bit():
+    d = _driver()
+    await d.enable_rx_acks()
+    assert d._regs[mac.REG_RXFLTMAP1] == 0xFFFF
+    await d.disable_rx_acks()
+    assert d._regs[mac.REG_RXFLTMAP1] == 0xFFFF & ~mac.BIT_CTRLFLT13EN
+
+
+async def test_inject_lights_the_led_then_turns_it_off():
+    d = _driver()
+    d.transport.usb_write_port = lambda bulkout_id, pkt: None
+    regs = {led.REG_LED_CFG + 2: 1 << 3}                      # cfg_wl_led leaves the LED off
+    writes: list[int] = []
+    d.transport.read8 = regs.__getitem__
+    d.transport.write8 = lambda a, v: (writes.append(v), regs.__setitem__(a, v))
+    await d.inject_frame(_mgmt_frame())
+    await d._tx_led_task
+    assert writes == [0, 1 << 3]                              # 0x4e[3] active-low: on, then off
 
 
 def test_stamp_tx_seq_is_identity():
