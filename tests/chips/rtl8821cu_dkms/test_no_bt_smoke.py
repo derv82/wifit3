@@ -67,6 +67,7 @@ class _FakeTransport:
         0x1703: 0x20,     # LTECOEX_CTRL+3: read/write-ready bit5
         0x041A: 0xFF,     # TXPKT_EMPTY: FIFO reads empty
         0x041B: 0x06,     # TXPKT_EMPTY+1: empty-check bits
+        0x8A00: 0xFF01,   # h2cq dump (page 0x78F): the queued H2C header 0x01, 0xFF
     }
 
     def __init__(self, phys_map: bytes):

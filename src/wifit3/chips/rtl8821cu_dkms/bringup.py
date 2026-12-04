@@ -49,33 +49,42 @@ def read_mac_hidden_rpt(t, info) -> None:
     report and acknowledge. The cold-boot firmware download is reached from here.
     """
     mac_hidden_rpt = bytes(_MAC_HIDDEN_RPT_LEN)
-    timeout_ms = 800
-    min_cnt = 10
-    on = power_on(t, info, already_on=False)
-    t.write8(REG_C2HEVT_MSG_NORMAL, _C2H_DEFEATURE_RSVD)
-    firmware.fw_dl(t, info, on, power_on)
     start = time.monotonic()
     cnt = 0
-    while True:
-        cnt += 1
-        id = t.read8(REG_C2HEVT_MSG_NORMAL)
+    timeout_ms = 800
+    min_cnt = 10
+    id = _C2H_DEFEATURE_RSVD
+    on = power_on(t, info, already_on=False)
+    t.write8(REG_C2HEVT_MSG_NORMAL, _C2H_DEFEATURE_RSVD)
+    try:
+        firmware.fw_dl(t, info, on, power_on)
+        fwdl_error = None
+    except RuntimeError as err:
+        logger.error("rtl8821c_fw_dl Download Firmware from array failed")
+        fwdl_error = err
+    if fwdl_error is None:
+        start = time.monotonic()
+        while True:
+            cnt += 1
+            id = t.read8(REG_C2HEVT_MSG_NORMAL)
+            if id == _C2H_MAC_HIDDEN_RPT:
+                break
+            time.sleep(0.010)
+            if not ((time.monotonic() - start) * 1000 < timeout_ms or cnt < min_cnt):
+                break
         if id == _C2H_MAC_HIDDEN_RPT:
-            break
-        time.sleep(0.010)
-        if not ((time.monotonic() - start) * 1000 < timeout_ms or cnt < min_cnt):
-            break
-    if id == _C2H_MAC_HIDDEN_RPT:
-        mac_hidden_rpt = bytes(t.read8(REG_C2HEVT_MSG_NORMAL + 2 + i)
-                               for i in range(_MAC_HIDDEN_RPT_LEN))
-    t.write8(REG_C2HEVT_MSG_NORMAL, _C2H_DBG)
-    # c2h_mac_hidden_rpt_hdl [SRC] hal_com.c:1426 — PackageType = report[4] bits 4..6. It feeds
+            mac_hidden_rpt = bytes(t.read8(REG_C2HEVT_MSG_NORMAL + 2 + i)
+                                   for i in range(_MAC_HIDDEN_RPT_LEN))
+        t.write8(REG_C2HEVT_MSG_NORMAL, _C2H_DBG)
+    # mac_hidden_rpt_hdl: c2h_mac_hidden_rpt_hdl [SRC] hal_com.c:1426 — PackageType = report[4] bits 4..6. It feeds
     # the phydm general-info H2C, but only on the *next* init: this report is read after the cold
     # _send_general_info already ran (inside fw_dl above), so cold sends package_type=0.
     info.package_type = (mac_hidden_rpt[4] >> 4) & 0x07
     power_off(t, info, on)
-    if id != _C2H_MAC_HIDDEN_RPT:
+    if fwdl_error is not None or id != _C2H_MAC_HIDDEN_RPT:
         raise RuntimeError(f"RTL8821CU: hal_read_mac_hidden_rpt Fail! ({cnt}, "
-                           f"{int((time.monotonic() - start) * 1000)}ms), id:0x{id:02x}")
+                           f"{int((time.monotonic() - start) * 1000)}ms), fwdl:{int(fwdl_error is None)}, "
+                           f"id:0x{id:02x}") from fwdl_error
 
 
 def power_off(t, info, on: bool) -> None:

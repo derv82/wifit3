@@ -1,5 +1,5 @@
-"""Probe failures (chip id, cut, EFUSE), the USB EFUSE mask, the hal_read_mac_hidden_rpt timeout and the
-rtl8821c_power_off card-disable failure, through connect()."""
+"""Probe failures (chip id, cut, EFUSE), the USB EFUSE mask, the hal_read_mac_hidden_rpt timeout, the
+rtl8821c_power_off card-disable failure and the FW download failure paths, through connect()."""
 import logging
 
 import pytest
@@ -23,7 +23,7 @@ def test_mac_hidden_rpt_timeout_acks_powers_off_then_fails(monkeypatch):
     t = _FakeTransport(_efuse_phys_map())
     t._READS = {**t._READS, 0x01A0: 0x00}       # C2HEVT never reaches C2H_MAC_HIDDEN_RPT
 
-    with pytest.raises(RuntimeError, match=r"Fail! \(80, 800ms\), id:0x00"):
+    with pytest.raises(RuntimeError, match=r"Fail! \(80, 800ms\), fwdl:1, id:0x00"):
         _drive(_driver(t).connect())
 
     # hal_com.c:1599-1611: C2H_DBG, then rtw_hal_power_off's card_dis_flow (0x93=0xC4 first row).
@@ -85,3 +85,53 @@ def test_usb_efuse_mask_blanks_masked_logical_bytes(monkeypatch):
     assert _drive(driver.connect()) is True
     # Array_MP_8821C_MUSB[1] = 0xF3: bit 0x02 (0x1A-0x1B) set keeps them, bit 0x04 (0x1C-0x1D) clear masks.
     assert driver.info.log_map[0x1A:0x1E] == bytes((0x11, 0x22, 0xFF, 0xFF))
+
+
+@pytest.mark.parametrize("reads", [
+    {0x1208: 1 << 27},      # check_fw_chksum_88xx: DDMA_CH0CTRL CHKSUM_STS set
+    {0x0205: 0x00},         # dl_rsvd_page_88xx: FIFOPAGE_CTRL_2+1 bcn-valid never set
+    {0x0080: 0x0050},       # dlfw_end_flow_88xx: checksums OK, 0x80 never reaches 0xC078
+])
+def test_fw_download_failure_runs_dlfw_fail_and_powers_off(monkeypatch, reads):
+    monkeypatch.setattr("time.sleep", lambda *a, **k: None)
+    t = _FakeTransport(_efuse_phys_map())
+    t._READS = {**t._READS, **reads}
+
+    with pytest.raises(RuntimeError, match=r"Fail! \(0, \d+ms\), fwdl:0, id:0xfd"):
+        _drive(_driver(t).connect())
+
+    tail = t.writes[t.writes.index(("W8", 0x01A0, 0xFD)):]
+    # halmac_fw_88xx.c:216-229 DLFW_FAIL: FWDL_EN clear, CPU enable, LTE 0x38 restored.
+    lte = tail.index(("W32", 0x1700, 0xC00F0038))
+    mcufw = t._READS[0x0080] & 0xFF
+    assert tail[lte - 3:lte + 1] == [("W8", 0x0080, mcufw & ~1), ("W8", 0x0003, 0x04),
+                                     ("W32", 0x1704, 0x00000000), ("W32", 0x1700, 0xC00F0038)]
+    # hal_com.c:1581-1582: no poll and no C2H_DBG; rtw_hal_power_off's card_dis_flow still runs.
+    assert ("W8", 0x01A0, 0x00) not in tail
+    assert ("W8", 0x0093, 0xC4) in tail[lte:]
+
+
+def test_txfifo_not_empty_retries_for_2s_then_fw_dl_fails(monkeypatch):
+    clock = [0.0]
+    monkeypatch.setattr("time.sleep", lambda s: clock.__setitem__(0, clock[0] + s))
+    monkeypatch.setattr("time.monotonic", lambda: clock[0])
+    t = _FakeTransport(_efuse_phys_map())
+    t._READS = {**t._READS, 0x041A: 0x00}       # TXPKT_EMPTY never 0xFF
+
+    with pytest.raises(RuntimeError, match="fwdl:0") as err:
+        _drive(_driver(t).connect())
+    assert "Fail to wait txfifo empty!" in str(err.value.__cause__)
+    assert clock[0] > 2.0                       # hal_halmac.c:3371 rtw_halmac_txfifo_wait_empty(d, 2000)
+    assert ("W32", 0x1700, 0x800F0038) not in t.writes      # download_firmware_88xx never ran
+
+
+def test_h2cq_compare_retries_100_dumps_then_fails(monkeypatch):
+    monkeypatch.setattr("time.sleep", lambda *a, **k: None)
+    t = _FakeTransport(_efuse_phys_map())
+    t._READS = {**t._READS, 0x8A00: 0x0000}     # h2cq_ele never {0x01, 0xFF}
+
+    with pytest.raises(RuntimeError, match="fwdl:0") as err:
+        _drive(_driver(t).connect())
+    assert "h2cq compare!!" in str(err.value.__cause__)
+    # halmac_fw_88xx.c:1086-1101: 100 dump_fifo_88xx calls, each selecting TX-FIFO page 0x78F.
+    assert t.writes.count(("W16", 0x0140, 0x078F)) == 100
