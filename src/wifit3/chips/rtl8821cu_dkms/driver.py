@@ -9,9 +9,9 @@ spot the host-side replay does not model — see RTL8821CU_DKMS.md.
 
 Registered in ``wlan/discovery.py``. ``connect`` claims the combo card's WiFi (vendor-class)
 interface, starts the bulk-IN ``RxReaderThread``, runs ``bringup.cold_bringup`` (FW download +
-MAC/BB/RF + BT-coex + the ch1 monitor tune over the ep-0x05 FW/TX pipe — which leaves the chip in
-the vendor's exact receiving config, byte-for-byte), then runs the phydm watchdog on a background
-task. ``set_channel`` and ``inject_frame`` drive the phydm tune and the TX-descriptor path. The
+MAC/BB/RF + WiFi-only coex config + the ch1 monitor tune over the ep-0x05 FW/TX pipe — which
+leaves the chip in the vendor's exact receiving config, byte-for-byte), then runs the phydm
+watchdog on a background task. ``set_channel`` and ``inject_frame`` drive the phydm tune and the TX-descriptor path. The
 whole cold-boot pcap is reproduced byte-for-byte by ``scripts/chips/rtl8821cu_dkms/verify_pcap.py``, and
 cold init is HW-validated (FW boots). Hardware status — including the open monitor-RX demod fault
 (frames received, ~99% fail CRC) — is tracked in RTL8821CU_DKMS.md. Warm reattach and the ZeroCD
@@ -50,10 +50,6 @@ _WIFI_INTF_CLASS = 0xFF        # combo card: the WiFi function is the vendor-spe
                                # (class 0xFF, #2); the Bluetooth interfaces 0/1 are class 0xE0
 
 _WATCHDOG_PERIOD_S = 2.0        # phydm dynamic-check cadence [SRC] rtw_cmd.c rtw_dynamic_chk_wk
-
-# 2.4 GHz re-lock after cold init: the cold ch1 tune lands before the antenna switches to WiFi, so
-# the LO never locks (RF18 BIT16 stuck). _prime_2g_band re-runs the band switch post-antenna-switch.
-_PRIME_2G_CH = 1
 
 # The pcap-gated reference card's EFUSE burn. A card whose burn differs selects ported-but-hardware-
 # untested branches (walker rows / cut / rf_set / rfe-2 / ant port), so connect() tags it once.
@@ -120,7 +116,7 @@ class Rtl8821cuDkmsDriver(Driver):
 
     async def connect(self, progress_cb: Optional[ProgressCallback] = None) -> bool:
         """Cold bring-up + airmon monitor entry (``bringup.cold_bringup``), caching the decoded
-        EFUSE/board info that ``set_channel`` and the watchdog/coex producers key on. The cold path
+        EFUSE/board info that ``set_channel`` and the watchdog key on. The cold path
         is reproduced byte-for-byte by ``scripts/chips/rtl8821cu_dkms/verify_pcap.py`` — which drives this
         method synchronously with NO running loop, so that path skips the RX reader (host->chip
         only). Under a real event loop the bulk-IN RX reader starts FIRST: the monitor RX-enable
@@ -155,8 +151,6 @@ class Rtl8821cuDkmsDriver(Driver):
         await loop.run_in_executor(None, bringup.phase_monitor, t, info)
         self.info = info
         self._log_detected_config(info)
-        _p(0.90, "Priming 2.4 GHz band")
-        await self._prime_2g_band()
         # phydm dynamic-check watchdog (kernel-parity — its ~2 s ticks are in the pcap). DIG runs
         # here; without it the RX AGC sits at full gain and the OFDM false-alarm count floods.
         self._wd_state = watchdog.WatchdogState(
@@ -169,9 +163,8 @@ class Rtl8821cuDkmsDriver(Driver):
         """One-line log of the EFUSE-derived board burn at connect. The pcap-gated reference card is
         rfe_type_expand 0x22 (BTG / cut 4 / 1-Ant@main / combo); the runtime EFUSE branches
         (chan cut-A RF 0xb8, mac rfe-2 PAD_CTRL1, the phydm table walker's cut/rfe/package rows,
-        default_rf_set AGC-diff, btc RFE decode) are ported from vendor C but only this burn is
-        HW-verified, so a different burn is tagged. A 2-antenna board has no ported coex module
-        (only the 1-antenna path is ported) and is called out as a genuinely untested variant."""
+        default_rf_set AGC-diff, wifi-only RFE decode) are ported from vendor C but only this burn
+        is HW-verified, so a different burn is tagged."""
         rf_set = "BTG" if info.default_rf_set == phy.SWITCH_TO_BTG else "WLG"
         ant_port = "main" if info.single_ant_path == 1 else "aux"
         untested = info.rfe_type != _REF_RFE_TYPE or info.chip_ver != _REF_CUT
@@ -180,18 +173,6 @@ class Rtl8821cuDkmsDriver(Driver):
             "bt_coex=%s%s", info.rfe_type, rf_set, info.chip_ver, info.ant_num, ant_port,
             info.phydm_package_type, info.crystal_cap, info.bt_coexist,
             " [untested variant]" if untested else "")
-        if info.ant_num == 2:
-            logger.warning("RTL8821CU: untested variant: 2-antenna board — only the 1-antenna "
-                           "BT-coex path is ported; antenna routing may be wrong.")
-
-    async def _prime_2g_band(self) -> None:
-        """Re-lock 2.4 GHz after cold init. The cold ch1 tune runs before the antenna is switched to
-        WiFi, so the LO never locks (RF18 BIT16 stays set) and 2.4 GHz decodes nothing. Invalidating
-        ``current_band`` and re-tuning re-runs the full band switch, now post-antenna-switch; a bare
-        ``RF18[16]=0`` write does not lock it. ``set_channel`` pauses the reader across the RF18
-        write so it lands."""
-        self.transport.current_band = None
-        await self.set_channel(_PRIME_2G_CH)
 
     async def _watchdog_loop(self) -> None:
         """Run the phydm dynamic-check tick at the kernel ~2 s cadence (DIG / CCK-PD / RX-agg /

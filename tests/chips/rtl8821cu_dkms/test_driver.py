@@ -1,7 +1,7 @@
 """Hardware-free regression for the connect() detected-config log.
 
 The reference EFUSE burn is logged untagged; a burn that selects a ported-but-HW-untested branch
-is tagged `[untested variant]`, and a 2-antenna board (no ported coex module) is called out.
+is tagged `[untested variant]`.
 """
 import errno
 import logging
@@ -44,11 +44,6 @@ def test_non_reference_rfe_is_tagged(caplog):
 def test_non_reference_cut_is_tagged(caplog):
     txt = _log(_info(chip_ver=0), caplog)      # A-cut
     assert "[untested variant]" in txt
-
-
-def test_two_antenna_board_warned(caplog):
-    txt = _log(_info(ant_num=2), caplog)
-    assert "2-antenna board" in txt
 
 
 async def test_a_failed_tune_keeps_the_latched_band(monkeypatch):

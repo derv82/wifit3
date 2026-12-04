@@ -14,13 +14,12 @@ Active monitor (HW-ACK a forged MAC) works too — WPS-PBC HW-confirmed (see log
 Three hardware bugs, all invisible to the byte-gate, were found and fixed (see Gotchas + log):
 
 - the cross-band RX coin toss — `_dc_cancellation` is no longer called (its ck320 toggle killed RX).
-- fixed-channel 2.4 GHz dead — a reader-quieted band bounce in `connect` (`_prime_2g_band`).
+- fixed-channel 2.4 GHz dead — a reader-quieted band bounce in `connect` (since removed, see below).
 - runtime focus RX-dead + transient 5 GHz TX — the same reader-vs-RF18 race at runtime: a reader
   pause across deliberate (`scan=False`) tunes + `inject` under `_io_lock`.
 
-The no-BT (`bt_coexist=FALSE`) WiFi-only coex front-end is ported (`btcwifionly.py`, issue #53) but
-HARDWARE-UNVERIFIED — no no-BT card is available here. It is dead code on the combo reference
-(byte-gate unchanged), so it is regression-safe.
+The port follows the C built with `CONFIG_BT_COEXIST = n`: every card, combo or not, takes the
+WiFi-only coex path (`btcwifionly.py`); the BT-coex module (`halbtc8821c1ant`) is not ported.
 
 Not done: ZeroCD discovery (the card enumerates as a CD-ROM — see Gotchas) and warm reattach.
 
@@ -41,14 +40,10 @@ bands ~half of cold boots. Its DC compensation is unneeded here — skipping it 
 rate. Don't re-enable without re-validating on hardware; the byte-gate can't catch it (every wire op
 matches the vendor — the failure is the analog clock-restart transient, not a register value).
 
-**2.4 GHz needs a band-bounce prime, with the reader quiet.** The cold ch1 tune never makes the synth
-actually jump TO 2.4 GHz (it runs `_switch_band` but the LO doesn't re-lock on the premature,
-pre-antenna-switch tune), so RF18 BIT16 reads stuck-SET and every 2.4 GHz frame fails CRC. Only a
-real 5→2.4 GHz band switch re-locks the LO — a direct `RF18[16]=0` write does not (a reverted
-regression). `driver._prime_2g_band` bounces 2.4→5→2.4 after cold init; crucially the band-switch
-RF18 write is DROPPED if the bulk-IN reader runs concurrently (`_switch_channel` re-writes the stale
-BIT16=1), so it STOPS the reader across the bounce, then restarts it. Continuous hopping hides this
-(a later switch lands); only a fixed-2.4 GHz session exposes it.
+**No 2.4 GHz band-bounce prime.** The old `_prime_2g_band` (re-tune ch1 after cold init) worked
+around an antenna switched to WiFi only after the ch1 tune, by the BT-coex media notify. Under
+`CONFIG_BT_COEXIST = n`, `hw_config` gives GNT to WL before the first tune and `switch_antenna`
+runs inside the ch1 band switch, so the prime was removed. Re-test fixed-ch1 RX on hardware.
 
 **The byte-gate is blind to timing and to read-modify-write correctness.** `verify_pcap` replays the
 *captured* read values, so a dropped settle delay, or an RMW that's only wrong when the real chip
@@ -78,8 +73,8 @@ byte-identical:
 - **default_rf_set (BTG/WLG)** → `chan._switch_rf_set`, the BTG AGC-diff table (`bb.phy_agc_config`,
   BTG-only per [SRC] phydm_hwconfig.c:1225 — a WLG card correctly applies none), the TX-power
   RF_PATH_B lookup (`txpower`).
-- **rfe module type / single_ant_path** → `btc._decode_rfe` (all 32 module types [SRC]
-  halbtc8821c1ant.c:2474) + the single-ant park in `btc.power_on_setting`.
+- **rfe module type** → `btcwifionly._decode_rfe` (module types 0-7, rest default to case 0 [SRC]
+  halbtc8821cwifionly.c:93).
 
 Generalization gaps closed (were hardcoded to the reference; now runtime-gated, reference
 byte-identical):
@@ -106,12 +101,6 @@ byte-identical):
 Residual gaps (vendor-ported but HW-untested; only the reference burn is pcap+HW gated):
 
 - Every non-reference branch above is vendor-ported but hardware-untested — hence the connect tag.
-- **2-antenna board** (`ant_num == 2`): only the 1-antenna BT-coex module (`halbtc8821c1ant`) is
-  ported, not `halbtc8821c2ant`. connect() warns; the card "gives it a shot" on the 1-antenna path.
-- **No-BT card** (`bt_coexist == FALSE`): the WiFi-only coex front-end (`halbtc8821cwifionly.c`) is
-  ported in `btcwifionly.py` and gated in on the `else` of every `bt_coexist` branch (hal-init,
-  set_channel band-switch). Its rfe decode diverges from `btc._decode_rfe` for module types 10-15
-  (the wifi-only variant only recognizes types 1-7, rest default to WLG/main). HW-unverified.
 - **IQK / TX-power tracking** (`config_phydm_set_ant_path`, `default_ant_num_8821c`) is unported for
   ALL cards (monitor mode never sets `bNeedIQK`), so its antenna-number branch is moot here.
 - The A-cut `phydm_ccapar*` tables are `#if 0` in the vendor build (compiled out — not a gap).
@@ -120,8 +109,8 @@ Residual gaps (vendor-ported but HW-untested; only the reference burn is pcap+HW
 
 Start at `bringup.cold_bringup` — init → power seq → firmware → MAC → BB → RF, in kernel order.
 Channel tuning is `chan.set_channel` (band-switch sub-step only when the band changes). RSSI is
-`rx.decode_rssi` — jgr2 phystatus (decoding it as Jaguar-1 was an early mistake). The two
-hardware-bug fixes live in `dm.phy_init_haldm` (the skipped cal) and `driver._prime_2g_band`. Names
+`rx.decode_rssi` — jgr2 phystatus (decoding it as Jaguar-1 was an early mistake). The
+dc_cancellation fix lives in `dm.phy_init_haldm` (the skipped cal). Names
 match the vendor C, so grep the bundle's `driver-source/` to cross-reference.
 
 ## Scripts

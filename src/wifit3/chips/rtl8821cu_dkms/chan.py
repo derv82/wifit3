@@ -8,7 +8,7 @@ not transcribed.
 """
 from __future__ import annotations
 
-from . import btc, btcwifionly, dm, efuse, txpower
+from . import btcwifionly, dm, efuse, txpower
 from .bb import set_bb_reg
 from .rf import read_rf, write_rf, write_rf_masked
 
@@ -328,20 +328,13 @@ def set_channel(t, info, channel: int) -> None:
     # phy_switch_wireless_band_8821c [SRC] rtl8821c_phy.c:700 — band-switch sub-step, gated.
     if _need_switch_band(t, channel):
         t.thermal_reset_pending = True          # phy_set_bb_swing -> odm_clear_txpowertracking_state
-        # A no-BT card notifies the WiFi-only coex (antenna switch) instead of the btc switchband
-        # notify, which needs a t.btc it never has [SRC] rtl8821c_phy.c:707-722.
+        # rtw_btcoex_wifionly_switchband_notify -> ex_hal8821c_wifi_only_switchbandnotify
+        # [SRC] rtl8821c_phy.c:721, halbtc8821cwifionly.c:194.
+        btcwifionly.switch_antenna(t, info, is_5g)
         if is_5g:
-            if info.bt_coexist:
-                btc.switchband_notify_5g(t)
-            else:
-                btcwifionly.switch_antenna(t, info, is_5g=True)
             _switch_band_5g(t, central_ch)
             _set_bb_swing_by_band_5g(t, info)
         else:
-            if info.bt_coexist:
-                btc.switchband_notify_2g(t)
-            else:
-                btcwifionly.switch_antenna(t, info, is_5g=False)
             _switch_band(t, info, central_ch)
             _set_bb_swing_by_band_2g(t, info)
     if is_5g:

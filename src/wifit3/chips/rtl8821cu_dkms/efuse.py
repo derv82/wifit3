@@ -137,11 +137,11 @@ def eeprom_parser(phy_map: bytes) -> bytes:
 
 @dataclass
 class EfuseInfo:
-    """The handful of parsed EFUSE fields the post-EFUSE bring-up consumes (BT-coex
-    power-on, RF front-end). Read at runtime, never hardcoded — a sibling card differs."""
+    """The handful of parsed EFUSE fields the post-EFUSE bring-up consumes (RF front-end).
+    Read at runtime, never hardcoded — a sibling card differs."""
     autoload_ok: bool
     log_map: bytes
-    bt_coexist: bool        # combo card with BT fused on -> rtw_hal_power_on runs btc PowerOnSetting
+    bt_coexist: bool        # EEPROMBluetoothCoexist: combo card with BT fused on
     rfe_type: int           # RF front-end module type (board_info->rfe_type)
     single_ant_path: int    # 0 = RF_PATH_A/aux, 1 = RF_PATH_B/main
     ant_num: int            # 1 or 2 BT/WL shared antennas

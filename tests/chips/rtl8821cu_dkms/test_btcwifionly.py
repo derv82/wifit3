@@ -1,8 +1,5 @@
-"""Hardware-free regression for the no-BT (bt_coexist=FALSE) WiFi-only coex path (issue #53).
-
-The pcap card is a combo (bt_coexist=TRUE), so the byte gate never exercises these branches; this
-pins the register writes the wifi-only front-end config / antenna switch emit and confirms the
-no-BT set_channel band-switch routes through btcwifionly without touching t.btc.
+"""Hardware-free regression for the WiFi-only coex path (issue #53): pins the register writes the
+wifi-only front-end config / antenna switch emit and that the set_channel band switch runs it.
 """
 from types import SimpleNamespace
 
@@ -10,7 +7,7 @@ from wifit3.chips.rtl8821cu_dkms import btcwifionly, chan
 
 
 class Rec:
-    """Records ops and serves canned reads; accessing .btc fails (no-BT card has none)."""
+    """Records ops and serves canned reads."""
 
     def __init__(self, reads=None):
         self.ops = []
@@ -19,10 +16,6 @@ class Rec:
         self.current_band = -1
         self.current_channel = 0
         self.thermal_reset_pending = False
-
-    @property
-    def btc(self):
-        raise AssertionError("no-BT path must not touch t.btc")
 
     def read8(self, a):
         self.ops.append(("R8", a))
@@ -50,8 +43,8 @@ def _w32(rec):
     return [o for o in rec.ops if o[0] == "W32"]
 
 
-def _info(rfe=0x22, bt_coexist=False):
-    return SimpleNamespace(rfe_type=rfe, bt_coexist=bt_coexist, chip_ver=4)
+def _info(rfe=0x22):
+    return SimpleNamespace(rfe_type=rfe, chip_ver=4)
 
 
 def test_hw_config_reference_emits_gnt_and_coex_tables():
@@ -102,13 +95,13 @@ def test_switch_antenna_no_ext_switch_is_silent():
     assert rec.ops == []
 
 
-def test_set_channel_no_bt_routes_wifionly_without_touching_btc(monkeypatch):
+def test_set_channel_band_switch_runs_wifionly_switch_antenna(monkeypatch):
     # Isolate the coex branch: stub the band/channel/bandwidth/tx-power sub-steps.
     for name in ("_switch_band", "_set_bb_swing_by_band_2g", "_switch_channel",
                  "_config_kfree", "_mac_switch_bandwidth", "_switch_bandwidth_20"):
         monkeypatch.setattr(chan, name, lambda *a, **k: None)
     monkeypatch.setattr(chan.txpower, "set_tx_power_level", lambda *a, **k: None)
     rec = Rec()
-    chan.set_channel(rec, _info(), 1)                 # bt_coexist=False; must not raise (t.btc)
+    chan.set_channel(rec, _info(), 1)
     # the wifi-only antenna switch ran (its 0x4c DPDT-SW write is the signature)
     assert ("W32", 0x4C, 0x01000000) in _w32(rec)

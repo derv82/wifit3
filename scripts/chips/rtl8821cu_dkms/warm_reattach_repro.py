@@ -1,10 +1,9 @@
 """RTL8821CU 2.4 GHz-deafness repro: does landing on 2.4 GHz after 5 GHz come up deaf?
 
-Background (driver.py:_prime_2g_band): after a 5 GHz tune the RF18 BIT16 5G-band bit can read
-stuck-SET and the 2.4 GHz demod decodes 0 frames. Only a real 5G->2.4G band switch re-locks the
-LO, and that RF18 write is DROPPED if the bulk-IN RX reader runs concurrently. The cold path primes
-2.4 GHz with the reader stopped, so a fresh connect self-heals. This script hunts the two ways the
-field bug (BUGS.md) can still bite, with the reader LIVE throughout:
+Background: after a 5 GHz tune the RF18 BIT16 5G-band bit can read stuck-SET and the 2.4 GHz
+demod decodes 0 frames. Only a real 5G->2.4G band switch re-locks the LO, and that RF18 write is
+DROPPED if the bulk-IN RX reader runs concurrently. This script hunts the two ways the field bug
+(BUGS.md) can bite, with the reader LIVE throughout:
 
   * runtime    one bring-up, then repeatedly 5G->2.4G (a Focus view pinned to 2.4 GHz never hops)
   * reconnect  close the driver while on 5G (or 2.4G, control), warm-reattach, land on 2.4 GHz

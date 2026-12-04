@@ -3,7 +3,7 @@
 
 The real hal op is ``rtl8821cu_hal_init`` ([SRC] hal/rtl8821c/usb/rtl8821cu_halinit.c:55), the
 USB wrapper that runs the core ``rtl8821c_hal_init`` (everything in ``bringup.hal_init`` up to and
-including BT-coex) then ``hal_init_misc`` ([SRC] :41). On this SW-LED card ``init_hwled`` is a
+including the wifi-only coex config) then ``hal_init_misc`` ([SRC] :41). On this SW-LED card ``init_hwled`` is a
 no-op (``LedStrategy != HW_LED``), so the only wire traffic is
 ``rtw_halmac_led_cfg(enable=TRUE, mode=3)`` ([SRC] hal_halmac.c:5094): pinmux the WL_LED GPIO
 function on, then put the LED in software-control mode.

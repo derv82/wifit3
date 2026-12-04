@@ -27,7 +27,7 @@ sys.path.insert(0, str(REPO / "scripts" / "porting"))
 import rtw88_pcap_replay as rp
 from pcap_slicer import parse_log
 
-from wifit3.chips.rtl8821cu_dkms import dm, rf, tx, watchdog
+from wifit3.chips.rtl8821cu_dkms import dm, led, rf, tx, watchdog
 from wifit3.chips.rtl8821cu_dkms.constants import REG_PAGE_SWITCH_CONFIRM
 from wifit3.chips.rtl8821cu_dkms.driver import Rtl8821cuDkmsDriver
 from wifit3.chips.rtl8821cu_dkms.firmware import REG_TXDMA_STATUS
@@ -40,7 +40,6 @@ DEFAULT_CAPTURE = "capture-1"
 
 REG_LEDCFG2 = 0x004E            # hal_com_reg.h:75
 LED_OFF_BIT = 1 << 3            # pinmux_wl_led_sw_ctrl_88xx, halmac_gpio_88xx.c:74 (active low)
-REG_DARFRC = 0x0430             # hal_com_reg.h:264; a band-switch tune's first read (limited_tx backup)
 RF_CHNLBW = 0x18
 READ_RF_CHNLBW = 0x2800 + (RF_CHNLBW << 2)   # phydm_hal_api8821c.c:546; a same-band tune's first read
 RTS_DATA_RTY_LMT_MASK = 0x3F << 18           # TX desc dword 0x10, halmac_tx_desc_nic.h:578-579
@@ -287,7 +286,7 @@ async def drive(cursor: ReplayCursor, bringup_indices: list[int], counts: Counte
             if _is_read(op, REG_TXDMA_STATUS):
                 watchdog.tick(driver.transport, driver._wd_state)
                 counts["tick"] += 1
-            elif _is_read(op, READ_RF_CHNLBW) or _is_read(op, REG_DARFRC):
+            elif _is_read(op, READ_RF_CHNLBW) or _is_read(op, led.REG_LED_CFG):
                 channel = peek_channel(ops, j)
                 if channel is None:
                     return

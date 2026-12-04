@@ -12,8 +12,8 @@ entry) extend ``cold_bringup`` past the report readback.
 """
 from __future__ import annotations
 
-from . import (bb, btc, btcwifionly, chan, chipid, dm, efuse, firmware, init, led, mac, phy,
-               phy_cond, pwrseq, rf)
+from . import (bb, btcwifionly, chan, chipid, dm, efuse, firmware, init, led, mac, phy, phy_cond,
+               pwrseq, rf)
 
 REG_C2HEVT_MSG_NORMAL = 0x01A0      # [SRC] include/hal_com_reg.h:149
 _C2H_DEFEATURE_RSVD = 0xFD          # [SRC] hal/hal_com_c2h.h:79 — "FW: report MAC-hidden via reg"
@@ -23,18 +23,16 @@ _MAC_HIDDEN_RPT_LEN = 8 + 5         # MAC_HIDDEN_RPT_LEN + MAC_HIDDEN_RPT_2_LEN
 
 
 def power_on(t, info, already_on: bool = False) -> bool:
-    """[SRC] rtl8821c_power_on halinit.c:78 + rtw_hal_power_on btc tail hal_intf.c:461.
+    """[SRC] rtl8821c_power_on halinit.c:78 via rtw_hal_power_on hal_intf.c:461.
 
     The APFM_ON_MAC software flag makes the power sequence idempotent: the first call runs
-    hal_power_on (pre-init, card-enable switch, post-switch config) and the second skips it,
-    but the BT-coex power-on setting re-runs either way (combo card). Returns the new flag.
+    hal_power_on (pre-init, card-enable switch, post-switch config) and the second skips it.
+    Returns the new flag.
     """
     if not already_on:
         init.pre_init_system_cfg(t)
         pwrseq.mac_pwr_switch(t, power_on=True)
         init.init_system_cfg(t)
-    if info.bt_coexist:
-        btc.power_on_setting(t, info.rfe_type, info.single_ant_path)
     return True
 
 
@@ -62,16 +60,11 @@ def read_mac_hidden_rpt(t, info) -> None:
     power_off(t, info)
 
 
-REG_BT_SCOREBOARD = 0x00AA          # WiFi on/off bit cleared at power-off [SRC] hal_btcoex.c:5904
-
-
 def power_off(t, info) -> None:
-    """[SRC] rtw_hal_power_off hal_intf.c:475 — clear the BT-coex scoreboard WiFi bit (combo
-    card) then the card-disable power switch. The probe powered the chip on only to read FW
-    caps; with HW init not yet complete it powers back off (the real hal_init powers on again).
+    """[SRC] rtw_hal_power_off hal_intf.c:475 — the card-disable power switch. The probe powered
+    the chip on only to read FW caps; with HW init not yet complete it powers back off (the real
+    hal_init powers on again).
     """
-    if info.bt_coexist:
-        t.write16(REG_BT_SCOREBOARD, 0x8000)
     pwrseq.mac_pwr_switch(t, power_on=False)
 
 
@@ -106,12 +99,8 @@ def hal_init(t, info) -> None:
     dm.phy_init_haldm(t, info)
     # rtl8821c_hal_init tail after phy_init_haldm: beamforming MU-MIMO/TXBF defaults.
     mac.phy_bf_init(t)
-    # rtl8821c_hal_init tail: BT-coex HAL init (combo card -> rtw_btcoex_HAL_Initialize); a no-BT
-    # card runs the WiFi-only front-end config instead [SRC] rtl8821c_halinit.c:285-294.
-    if info.bt_coexist:
-        btc.hal_init(t, info)
-    else:
-        btcwifionly.hw_config(t, info)
+    # rtl8821c_hal_init tail: rtw_btcoex_wifionly_hw_config [SRC] rtl8821c_halinit.c:294.
+    btcwifionly.hw_config(t, info)
     # rtl8821cu_hal_init (USB wrapper) tail: hal_init_misc enables the cosmetic WL activity LED.
     led.cfg_wl_led(t)
 
@@ -136,15 +125,9 @@ def init_hw_mlme_ext(t, info) -> None:
 def set_monitor_mode(t, info) -> None:
     """The airmon vif setopmode sequence after the channel tune ([SRC] hw_var_set_opmode
     rtl8821c_ops.c:1002): set STATION net-type on the primary vif, then MONITOR (promiscuous RCR +
-    all-open RXFLTMAP) on the monitor vif — the driver-side RX-enable for monitor capture. For a
-    combo card the MONITOR setopmode handler ends by firing the BT-coex media-connect notify
-    ([SRC] setopmode_hdl core/rtw_mlme_ext.c:13575), which switches the shared antenna to WiFi."""
+    all-open RXFLTMAP) on the monitor vif — the driver-side RX-enable for monitor capture."""
     mac.set_opmode_station(t, efuse.mac_address(info))
     mac.set_opmode_monitor(t)
-    if info.bt_coexist:
-        btc.media_status_notify_connect_2g(t)
-    # No-BT card: the wifi-only connect notify is just switch_antenna, already done by the first
-    # set_channel band-switch (btcwifionly.switch_antenna) — nothing further to route here.
 
 
 # Cold bring-up split into coarse phases so connect() can report progress between them: connect()
@@ -169,7 +152,7 @@ def phase_fw_caps(t, info):
 
 def phase_hal_init(t, info):
     """The full HW init (``_halmac_init_hal`` + tail): power-on, FW, MAC flow/registers, BB/RF,
-    PHYDM, BT-coex, LED — the longest phase."""
+    PHYDM, WiFi-only coex config, LED — the longest phase."""
     hal_init(t, info)
 
 
@@ -180,7 +163,7 @@ def phase_iface(t, info):
 
 
 def phase_monitor(t, info):
-    """Monitor opmode / RX-enable (+ combo-card antenna-to-WiFi notify)."""
+    """Monitor opmode / RX-enable."""
     set_monitor_mode(t, info)
 
 
