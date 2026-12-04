@@ -1006,16 +1006,15 @@ class FocusViewV2(Screen):
             f"[bold]Identity probe[/bold] on [cyan]{label}[/cyan] [dim](CH {ap.channel})[/dim]"
         ))
         try:
-            async with array.claim(iface):
-                self._log_wps_implementation(await probe_wps_implementation(array, iface, ap))
-                result = await probe_ap(array, iface, ap)
-                if result.ok:
-                    self._log(treelog.leaf_ok(f"probe matched: [bold]{escape(ap.identity.summary)}[/bold]"))
-                    self._log_identity_details(ap)
-                else:
-                    self._log(treelog.leaf_fail(
-                        f"identity probe failed [dim]({escape(result.detail or 'no detail')})[/dim]"
-                    ))
+            self._log_wps_implementation(await probe_wps_implementation(array, iface, ap))
+            result = await probe_ap(array, iface, ap)
+            if result.ok:
+                self._log(treelog.leaf_ok(f"probe matched: [bold]{escape(ap.identity.summary)}[/bold]"))
+                self._log_identity_details(ap)
+            else:
+                self._log(treelog.leaf_fail(
+                    f"identity probe failed [dim]({escape(result.detail or 'no detail')})[/dim]"
+                ))
         except asyncio.CancelledError:
             self._log(treelog.leaf_fail("identity probe cancelled"))
             raise
