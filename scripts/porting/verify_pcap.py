@@ -90,6 +90,8 @@ REGISTRY: dict[str, Chip] = {
                       "Ralink RT2570 rt2x00 (vendor 0x06/0x07)"),
     "rt3572": Chip("rt3572", "chips/rt3572/verify_pcap.py",
                       "Ralink RT3572 / ALFA AWUS051NH v2 rt2x00 (vendor 0x06/0x07)"),
+    "rt2870": Chip("rt2870", "chips/rt2870/verify_pcap.py",
+                   "Ralink RT2872 + RF2750 / ALFA AWUS051NH v1 (vendor 0x06/0x07)"),
     "rt3070": Chip("rt3070", "chips/rt3070/verify_pcap.py",
                    "Ralink RT3070 / ALFA AWUS036NH clean-room (vendor 0x06/0x07)"),
     "rt5370": Chip("rt5370", "chips/rt5370/verify_pcap.py",
