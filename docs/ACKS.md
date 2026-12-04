@@ -87,7 +87,7 @@ Does the card's hardware answer a frame addressed to it with an ACK? Numbers are
 | RTL8812AU  | yes (2G 104, 5G 100)   | 0   | yes (2G 107, 5G 100) | 0 |
 | RTL8814AU  | yes (2G 100, 5G 100)   | 0   | yes (2G 100, 5G 100) | 0 |
 | RTL8821AU  | yes (2G 100, 5G 100)   | 0   | yes (2G 101, 5G 100) | 0 |
-| RTL8821CU  | yes (2G 101, 5G 100)   | 0   | yes (2026-12-04)     | 0 |
+| RTL8821CU  | yes (2G 101, 5G 100)   | 0   | yes (2G 101, 5G 100) | 0 |
 | RTL8922AU  | yes (2G 100, 5G 100)   | 0   | no (2G 0, 5G 0)      | 0 |
 | RTL8822BU  | yes (2G 108, 5G 100)   | 0   | yes (2G 111, 5G 100) | 0 |
 | RTL8822CU  | yes (2G 101, 5G 99)    | 0   | yes (2G 102, 5G 100) | 0 |
@@ -123,9 +123,7 @@ No card ACKs a MAC it has only transmitted from, outside active monitor, whether
   retry table above (the Realtek and Atheros cards key on Addr2; the MediaTek mt76x0u / mt76x2u and the
   Ralink rt30xx / rt53xx / rt5572 need active monitor). Two notes: the missing-seq-stamp bug (every
   inject left seq 0, folding the retry histogram into one bucket) hit mt76x2u, mt76x0u, rt5572 and
-  rt3572, each now fixed to stamp an incrementing seqctl; the 8821cu's silicon-MAC auto-ACK was
-  confirmed on both bands on 2026-12-04 (MT7925AU prober, which counts every retried copy: 1344 and
-  1491 ACKs for 100 injects at 2G / 5G; bogus and AM-off controls 0).
+  rt3572, each now fixed to stamp an incrementing seqctl.
 - **RT3572 (rt3572 driver)** auto-ACKs a spoofed MAC and its own silicon MAC (103 / 102 per 100), so
   `SPOOFABLE` is confirmed. The one test unit has an unburned EFUSE, so its injected TX is too weak to
   reach the AP (0 ACKs back on every scenario): its retry family is unmeasured, not inferred. Its inject
