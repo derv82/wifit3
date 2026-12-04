@@ -1,6 +1,6 @@
 """Hardware-free smoke test: the cold bring-up of a no-BT card runs to completion with NO
 unhandled exception (issue #53 — a no-BT die crashed the first channel tune). This
-drives the *real* ``driver.connect()`` (which with no running loop runs ``bringup.cold_bringup``:
+drives the *real* ``driver.connect()`` (which runs the ``bringup.cold_bringup`` phases:
 EFUSE parse -> power-on -> FW download -> MAC/BB/RF/PHYDM init -> the wifi-only front-end config ->
 the ch1 band-switch antenna route -> monitor entry) over a permissive fake transport whose EFUSE
 decodes to a VALID, non-combo, rfe-0x22 / 1-Ant-main card. Only USB device I/O is faked; every
@@ -10,6 +10,10 @@ The wifi-only coex this exercises:
   * ``bringup.hal_init``                  — ``btcwifionly.hw_config`` (GNT owner + coex tables)
   * ``chan.set_channel`` band switch      — ``btcwifionly.switch_antenna`` (the #53 crash site)
 """
+import asyncio
+from unittest import mock
+
+from wifit3.chips.rtl8821cu_dkms import driver as driver_mod
 from wifit3.chips.rtl8821cu_dkms import efuse
 from wifit3.chips.rtl8821cu_dkms.dm import TrxStop, dm_rf_calibration_struct
 from wifit3.chips.rtl8821cu_dkms.driver import Rtl8821cuDkmsDriver
@@ -127,13 +131,9 @@ class _FakeTransport:
 
 
 def _drive(coro) -> object:
-    """Run a driver coroutine that never suspends on a real await (no running loop -> the sync
-    bring-up path) straight to its return value, mirroring the pcap gate's synchronous driver."""
-    try:
-        coro.send(None)
-    except StopIteration as stop:
-        return stop.value
-    raise AssertionError("coroutine suspended on a real await; the no-loop path should be sync")
+    """Run a driver coroutine on an event loop, with the USB interface claim and the RX reader stubbed."""
+    with mock.patch.object(Rtl8821cuDkmsDriver, "_claim"), mock.patch.object(driver_mod, "RxReaderThread"):
+        return asyncio.run(coro)
 
 
 def _w32(t: _FakeTransport) -> list:

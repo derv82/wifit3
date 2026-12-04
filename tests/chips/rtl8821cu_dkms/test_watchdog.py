@@ -64,7 +64,7 @@ def test_dm_init_invalid_igi_leaves_nhm_fahm_igi_and_thresholds():
 async def test_connect_seeds_watchdog_state_from_dm_init(monkeypatch):
     dm_state = dm.DmState(cur_ig_value=0x26, aaa_default=0x0C, cck_n_rx=2, nhm_igi=0x24, fahm_igi=0x25,
                           rrsr_val_init=0x0000035D)
-    info = SimpleNamespace(eeprom_thermal=0x1A)
+    info = SimpleNamespace(eeprom_thermal=0x1A, log_map=bytes(0x200))
     monkeypatch.setattr(driver_mod.bringup, "phase_chip_info", lambda t: info)
     monkeypatch.setattr(driver_mod.bringup, "phase_fw_caps", lambda t, i: None)
     monkeypatch.setattr(driver_mod.bringup, "phase_hal_init", lambda t, i: dm_state)

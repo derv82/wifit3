@@ -3,6 +3,7 @@
 The reference EFUSE burn is logged untagged; a burn that selects a ported-but-HW-untested branch
 is tagged `[untested variant]`.
 """
+import asyncio
 import errno
 import logging
 from types import SimpleNamespace
@@ -12,6 +13,7 @@ import pytest
 import usb.core
 
 from wifit3.chips.rtl8821cu_dkms import driver as driver_mod
+from wifit3.chips.rtl8821cu_dkms.efuse import EEPROM_MAC_ADDR_8821CU
 from wifit3.chips.rtl8821cu_dkms.driver import Rtl8821cuDkmsDriver
 from wifit3.errors import SetChannelError
 
@@ -64,3 +66,26 @@ async def test_set_channel_rejects_an_unsupported_channel():
     d = Rtl8821cuDkmsDriver(MagicMock())
     with pytest.raises(SetChannelError):
         await d.set_channel(15)
+
+
+async def test_connect_starts_the_rx_reader_after_the_first_tune_and_sets_the_efuse_mac(monkeypatch):
+    calls = []
+    log_map = bytearray(0x200)
+    log_map[EEPROM_MAC_ADDR_8821CU:EEPROM_MAC_ADDR_8821CU + 6] = bytes.fromhex("02000000AB01")
+    info = SimpleNamespace(eeprom_thermal=0x1A, log_map=bytes(log_map))
+    monkeypatch.setattr(driver_mod.bringup, "phase_chip_info", lambda t: info)
+    for phase in ("phase_fw_caps", "phase_hal_init", "phase_iface", "phase_monitor"):
+        monkeypatch.setattr(driver_mod.bringup, phase, lambda t, i, phase=phase: calls.append(phase) or MagicMock())
+    monkeypatch.setattr(driver_mod.efuse, "thermal_offset", lambda i: 0)
+    reader = MagicMock()
+    reader.start.side_effect = lambda: calls.append("reader")
+    monkeypatch.setattr(driver_mod, "RxReaderThread", MagicMock(return_value=reader))
+    d = Rtl8821cuDkmsDriver(MagicMock())
+    d._claim = lambda: None
+    d.transport.usb_dvobj_init = lambda: None
+    d._log_detected_config = lambda i: None
+    await d.connect()
+    d._watchdog_task.cancel()
+    await asyncio.gather(d._watchdog_task, return_exceptions=True)
+    assert calls == ["phase_fw_caps", "phase_hal_init", "phase_iface", "reader", "phase_monitor"]
+    assert d.mac_address == "02:00:00:00:ab:01"

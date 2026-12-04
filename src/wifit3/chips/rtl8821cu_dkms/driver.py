@@ -8,10 +8,9 @@ product code path. The chip→host interrupt-IN (C2H) and bulk-IN (RX) streams a
 spot the host-side replay does not model — see RTL8821CU_DKMS.md.
 
 Registered in ``wlan/discovery.py``. ``connect`` claims the combo card's WiFi (vendor-class)
-interface, starts the bulk-IN ``RxReaderThread``, runs ``bringup.cold_bringup`` (FW download +
-MAC/BB/RF + WiFi-only coex config + the ch1 monitor tune — which
-leaves the chip in the vendor's exact receiving config, byte-for-byte), then runs the phydm
-watchdog on a background task. ``set_channel`` and ``inject_frame`` drive the phydm tune and the TX-descriptor path. The
+interface, runs the ``bringup.cold_bringup`` phases (FW download + MAC/BB/RF + WiFi-only coex
+config + the ch1 tune), starts the bulk-IN ``RxReaderThread``, enters monitor mode, then runs the
+phydm watchdog on a background task. ``set_channel`` and ``inject_frame`` drive the phydm tune and the TX-descriptor path. The
 whole cold-boot pcap is reproduced byte-for-byte by ``scripts/chips/rtl8821cu_dkms/verify_pcap.py``, and
 cold init is HW-validated (FW boots). Hardware status — including the open monitor-RX demod fault
 (frames received, ~99% fail CRC) — is tracked in RTL8821CU_DKMS.md. Warm reattach and the ZeroCD
@@ -29,6 +28,7 @@ import usb.util
 from wifit3.chips.rx_reader import RxReaderThread
 from wifit3.chips.driver import DeviceID, Driver, FakeMacSupport, ProgressCallback
 from wifit3.errors import BringUpError, SetChannelError
+from wifit3.dot11.mac import mac_to_str
 from wifit3.dot11.parser import WlanFrameParser
 
 from . import bringup, chan, efuse, led, mac, phy, tx, watchdog
@@ -111,25 +111,12 @@ class Rtl8821cuDkmsDriver(Driver):
         self._wifi_intf = intf_num
 
     async def connect(self, progress_cb: Optional[ProgressCallback] = None) -> bool:
-        """Cold bring-up + airmon monitor entry (``bringup.cold_bringup``), caching the decoded
-        EFUSE/board info that ``set_channel`` and the watchdog key on. The cold path
-        is reproduced byte-for-byte by ``scripts/chips/rtl8821cu_dkms/verify_pcap.py`` — which drives this
-        method synchronously with NO running loop, so that path skips the RX reader (host->chip
-        only). Under a real event loop the bulk-IN RX reader starts FIRST: the monitor RX-enable
-        lives inside ``cold_bringup``, and the kernel posts RX URBs before that gate — a reader
-        started after it leaves the RX-DMA stalled (the chip's RX-starvation history)."""
-        try:
-            loop = asyncio.get_running_loop()
-        except RuntimeError:
-            self.transport.usb_dvobj_init()
-            self.info = bringup.cold_bringup(self.transport)
-            return True
+        """Cold bring-up + airmon monitor entry (the ``bringup.cold_bringup`` phases), caching the
+        decoded EFUSE/board info that ``set_channel`` and the watchdog key on. The bulk-IN RX reader
+        starts after the first tune and before the monitor RX enable."""
+        loop = asyncio.get_running_loop()
         self._claim()
         self.transport.usb_dvobj_init()
-        self._reader = RxReaderThread(
-            loop, self._read_once, self._dispatch, name="8821cu-dkms-rx",
-            on_fatal=lambda e: self._on_lost and self._on_lost(e))
-        self._reader.start()
         # Run cold_bringup's phases individually so the UI gets progress between them. Each phase is
         # offloaded to the executor; progress_cb fires here on the loop thread (never from the
         # executor thread, which Textual can't repaint from). Order matches bringup.cold_bringup.
@@ -139,12 +126,17 @@ class Rtl8821cuDkmsDriver(Driver):
         t = self.transport
         _p(0.05, "Reading chip ID / EFUSE")
         info = await loop.run_in_executor(None, bringup.phase_chip_info, t)
+        self.mac_address = mac_to_str(efuse.mac_address(info))
         _p(0.15, "Powering on + downloading firmware")
         await loop.run_in_executor(None, bringup.phase_fw_caps, t, info)
         _p(0.35, "MAC / BB / RF init")
         dm_state = await loop.run_in_executor(None, bringup.phase_hal_init, t, info)
         _p(0.75, "Interface + channel tune")
         await loop.run_in_executor(None, bringup.phase_iface, t, info)
+        self._reader = RxReaderThread(
+            loop, self._read_once, self._dispatch, name="8821cu-dkms-rx",
+            on_fatal=lambda e: self._on_lost and self._on_lost(e))
+        self._reader.start()
         _p(0.85, "Enabling monitor RX")
         await loop.run_in_executor(None, bringup.phase_monitor, t, info)
         self.info = info
@@ -234,33 +226,13 @@ class Rtl8821cuDkmsDriver(Driver):
 
     async def set_channel(self, channel: int, scan: bool = False) -> None:
         """Tune to ``channel`` via the phydm band/channel/bandwidth set (``chan.set_channel``,
-        20 MHz). Requires a prior ``connect`` (needs the cached ``info``). Under a real loop the
-        tune is serialized with inject / the watchdog tick (``_io_lock``) and offloaded; the offline
-        gate drives it synchronously (no running loop).
-
-        A deliberate (non-``scan``) tune pauses the RX reader across the switch: a concurrent
-        bulk-IN reverts the RF18 read-modify-write (documented HW race), and a one-shot focus/attack
-        tune has nothing to re-land it, so it would otherwise strand the synth — dead RX and
-        mis-tuned TX. Hopping (``scan``) self-heals (a later switch lands), so it skips the pause to
-        avoid the per-hop drain. No RX is lost either way: ``chan.set_channel`` stops TRX for the
-        RF18 write."""
+        20 MHz). Requires a prior ``connect`` (needs the cached ``info``). Serialized with inject /
+        the watchdog tick (``_io_lock``) and offloaded."""
         if channel not in self.SUPPORTED_CHANNELS:
             raise SetChannelError(f"RTL8821CU: channel {channel} not supported")
-        try:
-            loop = asyncio.get_running_loop()
-        except RuntimeError:
-            chan.set_channel(self.transport, self.info, channel)
-            return
+        loop = asyncio.get_running_loop()
         async with self._io_lock:
-            reader = self._reader
-            pause = reader is not None and not scan
-            if pause:
-                await loop.run_in_executor(None, reader.pause)
-            try:
-                await loop.run_in_executor(None, chan.set_channel, self.transport, self.info, channel)
-            finally:
-                if pause:
-                    reader.resume()
+            await loop.run_in_executor(None, chan.set_channel, self.transport, self.info, channel)
 
     async def _inject_frame(self, frame_bytes: bytes) -> None:
         """Build the management TX descriptor for ``frame_bytes`` (HW ACK-retry limit
@@ -269,7 +241,7 @@ class Rtl8821cuDkmsDriver(Driver):
 
         Serialized under ``_io_lock`` so TX never overlaps a ``set_channel`` tune: otherwise a
         frame can go out on a half-switched / stranded synth and the AP never hears it (the
-        transient 5 GHz-TX failures). The no-loop gate path bulk-outs synchronously."""
+        transient 5 GHz-TX failures)."""
         # rtw_monitor_xmit_entry [SRC] rtw_xmit.c:4966-4987; retry_ctrl stays True, not the C's _FALSE (:4989).
         if len(frame_bytes) < 24:                       # sizeof(struct rtw_ieee80211_hdr_3addr)
             frame_ctl = 0
@@ -281,12 +253,7 @@ class Rtl8821cuDkmsDriver(Driver):
             raid = tx.RATEID_IDX_B                      # update_mgntframe_attrib, tx_rate 1M -> WIRELESS_11B (rtw_mlme_ext.c:7757-7761)
         pkt = tx.build_mgnt_txdesc(self.transport, frame_bytes, qsel=_QSEL_MGNT, raid=raid)
         bulkout_id = rtw_halmac_usb_get_bulkout_id(self.transport, pkt)    # rtl8821cu_xmit.c:480
-        try:
-            loop = asyncio.get_running_loop()
-        except RuntimeError:
-            self.transport.usb_write_port(bulkout_id, pkt)
-            self.transport.traffic_stat.tx_bytes += len(frame_bytes)     # rtw_xmit.c:5168
-            return
+        loop = asyncio.get_running_loop()
         async with self._io_lock:
             await loop.run_in_executor(None, self.transport.usb_write_port, bulkout_id, pkt)
         self.transport.traffic_stat.tx_bytes += len(frame_bytes)         # rtw_xmit.c:5168

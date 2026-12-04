@@ -204,7 +204,7 @@ def cold_bringup(t):
     module docstring), through monitor entry. Returns the ``EfuseInfo`` so the operational phase
     (airodump channel hops + the LED blink) can drive ``chan.set_channel``. Verified byte-for-byte
     by ``scripts/porting/verify_pcap.py rtl8821cu_dkms``. connect() runs these same phases individually for
-    progress reporting; this flat wrapper is what the no-loop verify path drives."""
+    progress reporting and the RX reader start."""
     info = phase_chip_info(t)
     phase_fw_caps(t, info)
     phase_hal_init(t, info)
