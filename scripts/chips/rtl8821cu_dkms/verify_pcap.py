@@ -10,16 +10,19 @@ import bisect
 import enum
 import logging
 import re
+import subprocess
 import sys
 import threading
 from array import array
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Optional
 from unittest import mock
 
 import usb.core
+import usb.util
 
 REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO / "scripts" / "porting"))
@@ -111,12 +114,32 @@ def bringup_op_indices(pcap: Path, ops: list[dict]) -> list[int]:
     return indices
 
 
+def captured_configuration(pcap: Path, dev: int) -> tuple[list[SimpleNamespace], int]:
+    """The card's GET_DESCRIPTOR(CONFIGURATION) response as PyUSB-shaped interfaces, and the link speed its bulk
+    wMaxPacketSize implies (64 full, 512 high, 1024 super: USB 2.0 5.8.3, USB 3.2 9.6.6)."""
+    fields = ("usb.bInterfaceClass", "usb.bNumEndpoints", "usb.bEndpointAddress", "usb.bmAttributes",
+              "usb.wMaxPacketSize")
+    out = subprocess.run(["tshark", "-r", str(pcap), "-Y", f"usb.device_address=={dev} && usb.bNumEndpoints",
+                          "-T", "fields", *(arg for field in fields for arg in ("-e", field))],
+                         capture_output=True, text=True, check=True).stdout.splitlines()[0]
+    classes, counts, addresses, attributes, sizes = ([int(v, 0) for v in column.split(",")]
+                                                     for column in out.split("	"))
+    endpoints = [SimpleNamespace(bEndpointAddress=a, bmAttributes=m) for a, m in zip(addresses, attributes)]
+    starts = [sum(counts[:i]) for i in range(len(counts))]
+    interfaces = [SimpleNamespace(bInterfaceClass=c, endpoints=lambda e=tuple(endpoints[k:k + n]): e)
+                  for c, k, n in zip(classes, starts, counts)]
+    bulk_size = next(size for size, m in zip(sizes, attributes) if m & 0x03 == usb.util.ENDPOINT_TYPE_BULK)
+    return interfaces, {64: usb.util.SPEED_FULL, 512: usb.util.SPEED_HIGH, 1024: usb.util.SPEED_SUPER}[bulk_size]
+
+
 class ReplayCursor:
     """A usb.core.Device stand-in over the capture's op stream. Reads return the card's recorded values,
     writes and bulk-OUTs must match byte-for-byte; the first divergence is latched and re-raised."""
 
-    def __init__(self, ops: list[dict]):
+    def __init__(self, ops: list[dict], configuration: list[SimpleNamespace], speed: int):
         self.ops = ops
+        self.configuration = configuration
+        self.speed = speed
         self.i = 0
         self.matched = 0
         self.waived: dict[Waiver, list[int]] = {waiver: [] for waiver in WAIVERS}
@@ -198,6 +221,9 @@ class ReplayCursor:
                                f"cap={len(op['data'])}) @f{op['frame']}")
         self.i += 1
         return len(payload)
+
+    def get_active_configuration(self) -> list[SimpleNamespace]:
+        return self.configuration
 
     def read(self, endpoint: int, size: int, timeout: Optional[int] = None) -> array:
         """Bulk-IN is not replayed through the reader (validate_rx decodes it); idle like a quiet channel."""
@@ -316,7 +342,7 @@ def run(cap: Optional[str] = None, verbose: bool = False) -> int:
     print(f"verify_pcap rtl8821cu_dkms {pcap.name} (dev {dev}): {len(ops)} driver ops, connect at "
           + ", ".join(f"op#{j}" for j in bringup_indices))
 
-    cursor = ReplayCursor(ops)
+    cursor = ReplayCursor(ops, *captured_configuration(pcap, dev))
     counts: Counter = Counter()
     with mock.patch("time.sleep", return_value=None):
         try:

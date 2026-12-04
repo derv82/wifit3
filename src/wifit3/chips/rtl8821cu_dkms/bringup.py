@@ -16,7 +16,7 @@ import logging
 import time
 
 from . import (bb, btcwifionly, chan, chipid, dm, efuse, firmware, init, led, mac, phy, phy_cond,
-               pwrseq, rf)
+               pwrseq, rf, transport)
 
 logger = logging.getLogger(__name__)
 
@@ -167,6 +167,7 @@ def phase_chip_info(t):
     _, chip_ver = chipid.mount_get_chip_info(t)
     chipid.phy_cfg_usb_8821c(chip_ver)
     chipid.read_chip_version(t)
+    transport.rtl8821cu_interface_configure(t)      # rtw_hal_chip_configure, usb_intf.c:1129
     info = efuse.read_efuse(t)
     info.chip_ver = chip_ver
     return info

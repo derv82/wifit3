@@ -82,6 +82,7 @@ from wifit3.chips.rtl8188ftv_dkms.driver import Rtl8188ftvDkmsDriver
 from wifit3.chips.rtl8812au_dkms.driver import Rtl8812auDkmsDriver
 from wifit3.chips.rtl8814au_dkms.driver import Rtl8814auDkmsDriver
 from wifit3.chips.rtl8821au_dkms.driver import Rtl8821auDkmsDriver
+from wifit3.chips.rtl8821cu_dkms import mac as rtl8821cu_dkms_mac
 from wifit3.chips.rtl8821cu_dkms.driver import Rtl8821cuDkmsDriver
 from wifit3.chips.rtl8822bu_dkms.driver import Rtl8822buDkmsDriver
 from wifit3.chips.rtl8822cu.driver import RTL8822CUDriver
@@ -276,7 +277,10 @@ def build_rtl8821au_dkms(dev: RecordingUsbDevice) -> Driver:
 
 
 def build_rtl8821cu_dkms(dev: RecordingUsbDevice) -> Driver:
-    return Rtl8821cuDkmsDriver.from_usb_device(dev, first_id(rtl8821cu_dkms.SUPPORTED_IDS))
+    driver = Rtl8821cuDkmsDriver.from_usb_device(dev, first_id(rtl8821cu_dkms.SUPPORTED_IDS))
+    driver.transport.RtOutPipe = [0x05, 0x06, 0x08]
+    driver.transport.pq_map = list(rtl8821cu_dkms_mac.HALMAC_RQPN_3BULKOUT_8821C)
+    return driver
 
 
 def build_rtl8822bu_dkms(dev: RecordingUsbDevice) -> Driver:

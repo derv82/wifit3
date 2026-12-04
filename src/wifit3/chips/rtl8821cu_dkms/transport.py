@@ -26,10 +26,20 @@ import logging
 import usb.core
 import usb.util
 
-from wifit3.errors import is_device_gone
+from wifit3.errors import BringUpError, is_device_gone
 
 from .rx import RXDESC_SIZE
 from .constants import (
+    HALMAC_DMA_MAPPING_EXTRA,
+    HALMAC_DMA_MAPPING_HIGH,
+    HALMAC_DMA_MAPPING_LOW,
+    HALMAC_DMA_MAPPING_NORMAL,
+    HALMAC_PQ_MAP_BE,
+    HALMAC_PQ_MAP_BK,
+    HALMAC_PQ_MAP_MG,
+    HALMAC_PQ_MAP_NUM,
+    HALMAC_PQ_MAP_VI,
+    HALMAC_PQ_MAP_VO,
     MAX_VENDOR_REQ_CMD_SIZE,
     ON_SEC_RANGES,
     REALTEK_USB_VENQT_CMD_IDX,
@@ -49,6 +59,30 @@ RX_BUF_SIZE = 0x8000
 RX_TIMEOUT_MS = 200
 _BULK_TIMEOUT_MS = 1000
 _WIFI_INTF_CLASS = 0xFF         # vendor-specific = the WiFi interface (intf 2); 0xE0 = the BT side
+USB_ENDPOINT_NUMBER_MASK = 0x0F   # include/uapi/linux/usb/ch9.h
+
+# enum RTW_USB_SPEED [SRC] include/usb_ops.h:124-129
+RTW_USB_SPEED_UNKNOWN = 0
+RTW_USB_SPEED_1_1 = 1
+RTW_USB_SPEED_2 = 2
+RTW_USB_SPEED_3 = 3
+USB_SUPER_SPEED_BULK_SIZE = 1024  # [SRC] include/usb_ops.h:135-137
+USB_HIGH_SPEED_BULK_SIZE = 512
+USB_FULL_SPEED_BULK_SIZE = 64
+
+# enum halmac_qsel [SRC] hal/halmac/halmac_type.h:647-668 (HALMAC_TXDESC_QSEL_* :610-630)
+HALMAC_QSEL_VO = 6
+HALMAC_QSEL_VI = 4
+HALMAC_QSEL_BE = 0
+HALMAC_QSEL_BK = 1
+HALMAC_QSEL_VO_V2 = 7
+HALMAC_QSEL_VI_V2 = 5
+HALMAC_QSEL_BE_V2 = 3
+HALMAC_QSEL_BK_V2 = 2
+HALMAC_QSEL_BCN = 0x10
+HALMAC_QSEL_HIGH = 0x11
+HALMAC_QSEL_MGNT = 0x12
+HALMAC_QSEL_CMD = 0x13
 
 
 def _is_on_sec(addr: int) -> bool:
@@ -58,10 +92,13 @@ def _is_on_sec(addr: int) -> bool:
 
 
 class Rtl8821cuTransport:
-    def __init__(self, dev: usb.core.Device, bulk_out_ep: int = 0x04):
+    def __init__(self, dev: usb.core.Device):
         self.dev = dev
-        self._bulk_out_ep = bulk_out_ep
         self._in_ep = None  # bulk-IN (RX) endpoint, probed lazily
+        self.RtOutPipe: list[int] = []
+        self.usb_speed = RTW_USB_SPEED_UNKNOWN
+        self.UsbBulkOutSize = 0
+        self.pq_map = [HALMAC_DMA_MAPPING_EXTRA] * HALMAC_PQ_MAP_NUM   # halmac adapter, zeroed
         # hal->LastHMEBoxNum: the HMEBOX index rtw_halmac_send_h2c rotates through (mod 4),
         # reset to 0 after each FW download. [SRC] hal_halmac.c:4128.
         self.last_hme_box = 0
@@ -83,6 +120,28 @@ class Rtl8821cuTransport:
         self.cck_agc_report_type = 1
         self.continual_io_error = 0
         self.surprise_removed = False
+
+    def usb_dvobj_init(self) -> None:
+        """usb_dvobj_init [SRC] os_dep/linux/usb_intf.c:562-637: the WiFi interface's bulk-OUT pipes and
+        the link speed; an unknown speed fails the probe."""
+        self.RtOutPipe = []
+        phost_iface = usb.util.find_descriptor(self.dev.get_active_configuration(),
+                                               bInterfaceClass=_WIFI_INTF_CLASS)
+        for pendp_desc in phost_iface.endpoints():
+            if (usb.util.endpoint_type(pendp_desc.bmAttributes) == usb.util.ENDPOINT_TYPE_BULK
+                    and usb.util.endpoint_direction(pendp_desc.bEndpointAddress) == usb.util.ENDPOINT_OUT):
+                self.RtOutPipe.append(pendp_desc.bEndpointAddress & USB_ENDPOINT_NUMBER_MASK)
+        speed = self.dev.speed
+        if speed in (usb.util.SPEED_LOW, usb.util.SPEED_FULL):
+            self.usb_speed = RTW_USB_SPEED_1_1
+        elif speed == usb.util.SPEED_HIGH:
+            self.usb_speed = RTW_USB_SPEED_2
+        elif speed == usb.util.SPEED_SUPER:
+            self.usb_speed = RTW_USB_SPEED_3
+        else:
+            logger.info("USB_SPEED_UNKNOWN(%x)", speed)
+            self.usb_speed = RTW_USB_SPEED_UNKNOWN
+            raise BringUpError("usb_dvobj_init", "UNKNOWN USB SPEED MODE, ERROR !!!")
 
     # --- vendor control transfers (with the ON-section page-switch mirror) ---
     def usbctrl_vendorreq(self, reqtype: int, addr: int, pdata: bytearray) -> None:
@@ -178,18 +237,19 @@ class Rtl8821cuTransport:
         self.writeN(addr, (val & 0xFFFFFFFF).to_bytes(4, "little"))
 
     # --- bulk OUT (FW/TX) / bulk IN (RX) -------------------------------------
-    def bulk_out(self, data: bytes) -> None:
-        """usb_write_port_not_xmitframe (FW download, H2C). [SRC] hal/rtl8821c/usb/rtl8821cu_halmac.c:57-128."""
+    def bulk_out(self, addr: int, data: bytes) -> None:
+        """usb_write_port_not_xmitframe (FW download, H2C) on RtOutPipe[addr]. [SRC]
+        hal/rtl8821c/usb/rtl8821cu_halmac.c:57-128, ffaddr2pipehdl usb_ops_linux.c:285-311."""
         if self.surprise_removed:  # not in the C, which has no RTW_CANNOT check here
             raise usb.core.USBError("surprise removed", errno=errno.ENODEV)
-        self.dev.write(self._bulk_out_ep, data, _BULK_TIMEOUT_MS)
+        self.dev.write(self.RtOutPipe[addr], data, _BULK_TIMEOUT_MS)
 
-    def usb_write_port(self, data: bytes) -> None:
-        """TX: a failed write drops the frame. [SRC] os_dep/linux/usb_ops_linux.c:567-700."""
+    def usb_write_port(self, bulkout_id: int, data: bytes) -> None:
+        """TX on RtOutPipe[bulkout_id]: a failed write drops the frame. [SRC] os_dep/linux/usb_ops_linux.c:567-700."""
         if self.surprise_removed:  # RTW_CANNOT_TX, :581-589
             raise usb.core.USBError("surprise removed", errno=errno.ENODEV)
         try:
-            self.dev.write(self._bulk_out_ep, data, _BULK_TIMEOUT_MS)
+            self.dev.write(self.RtOutPipe[bulkout_id], data, _BULK_TIMEOUT_MS)
         except usb.core.USBError as e:
             logger.info("usb_write_port, status=%d", -(e.errno or errno.EIO))  # :673
             if is_device_gone(e):
@@ -233,3 +293,44 @@ class Rtl8821cuTransport:
 
     def close(self) -> None:
         usb.util.dispose_resources(self.dev)
+
+
+def rtl8821cu_interface_configure(t) -> None:
+    """UsbBulkOutSize by link speed. [SRC] hal/rtl8821c/usb/rtl8821cu_halinit.c:257-267"""
+    if t.usb_speed == RTW_USB_SPEED_3:
+        t.UsbBulkOutSize = USB_SUPER_SPEED_BULK_SIZE
+    elif t.usb_speed == RTW_USB_SPEED_2:
+        t.UsbBulkOutSize = USB_HIGH_SPEED_BULK_SIZE
+    else:
+        t.UsbBulkOutSize = USB_FULL_SPEED_BULK_SIZE
+
+
+def rtw_halmac_usb_get_bulkout_id(t, buf: bytes) -> int:
+    """rtw_halmac_usb_get_bulkout_id [SRC] hal/hal_halmac.c:5677-5693 -> get_usb_bulkout_id_88xx
+    halmac_usb_88xx.c:273-345: TX-desc QSEL -> DMA mapping -> bulk-OUT id, 0 when halmac fails."""
+    queue_sel = (int.from_bytes(buf[4:8], "little") >> 8) & 0x1F    # GET_TX_DESC_QSEL
+    if queue_sel in (HALMAC_QSEL_VO, HALMAC_QSEL_VO_V2):
+        dma_mapping = t.pq_map[HALMAC_PQ_MAP_VO]
+    elif queue_sel in (HALMAC_QSEL_VI, HALMAC_QSEL_VI_V2):
+        dma_mapping = t.pq_map[HALMAC_PQ_MAP_VI]
+    elif queue_sel in (HALMAC_QSEL_BE, HALMAC_QSEL_BE_V2):
+        dma_mapping = t.pq_map[HALMAC_PQ_MAP_BE]
+    elif queue_sel in (HALMAC_QSEL_BK, HALMAC_QSEL_BK_V2):
+        dma_mapping = t.pq_map[HALMAC_PQ_MAP_BK]
+    elif queue_sel == HALMAC_QSEL_MGNT:
+        dma_mapping = t.pq_map[HALMAC_PQ_MAP_MG]
+    elif queue_sel in (HALMAC_QSEL_HIGH, HALMAC_QSEL_BCN, HALMAC_QSEL_CMD):
+        dma_mapping = HALMAC_DMA_MAPPING_HIGH
+    else:
+        logger.error("[ERR]Qsel is out of range")
+        return 0
+    if dma_mapping == HALMAC_DMA_MAPPING_HIGH:
+        return 0
+    if dma_mapping == HALMAC_DMA_MAPPING_NORMAL:
+        return 1
+    if dma_mapping == HALMAC_DMA_MAPPING_LOW:
+        return 2
+    if dma_mapping == HALMAC_DMA_MAPPING_EXTRA:
+        return 3
+    logger.error("[ERR]out of range")
+    return 0

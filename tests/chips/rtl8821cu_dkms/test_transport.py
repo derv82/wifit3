@@ -100,7 +100,8 @@ def test_usb_write_port_drops_a_frame_on_a_pipe_error(mocker):
     dev = mocker.Mock()
     dev.write.side_effect = usb.core.USBError("pipe", errno=errno.EPIPE)
     transport = Rtl8821cuTransport(dev)
-    transport.usb_write_port(b"\x00" * 24)
+    transport.RtOutPipe = [0x05]
+    transport.usb_write_port(0, b"\x00" * 24)
     assert transport.surprise_removed is False
 
 
@@ -108,8 +109,9 @@ def test_usb_write_port_raises_and_marks_the_device_removed_on_enodev(mocker):
     dev = mocker.Mock()
     dev.write.side_effect = usb.core.USBError("no device", errno=errno.ENODEV)
     transport = Rtl8821cuTransport(dev)
+    transport.RtOutPipe = [0x05]
     with pytest.raises(usb.core.USBError):
-        transport.usb_write_port(b"\x00" * 24)
+        transport.usb_write_port(0, b"\x00" * 24)
     assert transport.surprise_removed is True
 
 
@@ -118,7 +120,7 @@ def test_usb_write_port_skips_usb_once_the_device_is_marked_removed(mocker):
     transport = Rtl8821cuTransport(dev)
     transport.surprise_removed = True
     with pytest.raises(usb.core.USBError) as excinfo:
-        transport.usb_write_port(b"\x00" * 24)
+        transport.usb_write_port(0, b"\x00" * 24)
     assert is_device_gone(excinfo.value)
     dev.write.assert_not_called()
 
@@ -128,7 +130,7 @@ def test_bulk_out_skips_usb_once_the_device_is_marked_removed(mocker):
     transport = Rtl8821cuTransport(dev)
     transport.surprise_removed = True
     with pytest.raises(usb.core.USBError) as excinfo:
-        transport.bulk_out(b"\x00" * 24)
+        transport.bulk_out(0, b"\x00" * 24)
     assert is_device_gone(excinfo.value)
     dev.write.assert_not_called()
 
@@ -182,7 +184,8 @@ def test_a_tx_enodev_logs_usb_write_port_status_before_raising(mocker, caplog):
     dev = mocker.Mock()
     dev.write.side_effect = usb.core.USBError("No such device", errno=errno.ENODEV)
     t = Rtl8821cuTransport(dev)
+    t.RtOutPipe = [0x05]
     with caplog.at_level("INFO"):
         with pytest.raises(usb.core.USBError):
-            t.usb_write_port(bytes(64))
+            t.usb_write_port(0, bytes(64))
     assert "usb_write_port, status=-19" in caplog.text

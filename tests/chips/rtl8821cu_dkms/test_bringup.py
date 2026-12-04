@@ -1,12 +1,14 @@
 """Probe failures (chip id, cut, EFUSE), the USB EFUSE mask, the hal_read_mac_hidden_rpt timeout, the
-rtl8821c_power_off card-disable failure and the FW download failure paths, through connect()."""
+rtl8821c_power_off card-disable failure, the FW download failure paths, and the bulk-OUT count and
+link-speed tables, through connect()."""
 import logging
 
 import pytest
 
 from tests.chips.rtl8821cu_dkms.test_no_bt_smoke import _drive, _efuse_phys_map, _FakeTransport, _pack_block
-from wifit3.chips.rtl8821cu_dkms import efuse
+from wifit3.chips.rtl8821cu_dkms import efuse, firmware, tx
 from wifit3.chips.rtl8821cu_dkms.driver import Rtl8821cuDkmsDriver
+from wifit3.chips.rtl8821cu_dkms.transport import RTW_USB_SPEED_1_1, RTW_USB_SPEED_3, rtw_halmac_usb_get_bulkout_id
 from wifit3.errors import BringUpError
 
 
@@ -163,3 +165,36 @@ def test_h2c_free_space_not_8_pages_fails_init(monkeypatch):
     assert "get h2c free space error!" in str(err.value.__cause__)
     assert ("W8", 0x0100, 0xFF) in t.writes
     assert ("W32", 0x1330, 1 << 31) in t.writes
+
+
+@pytest.mark.parametrize("RtOutPipe, txdma_pq_map, fifopage_info, mgnt_bulkout_id", [
+    # HALMAC_RQPN_2BULKOUT_8821C / HALMAC_PG_NUM_2BULKOUT_8821C (halmac_init_8821c.c:184-186, 288): MG -> HQ
+    ([0x05, 0x06], 0xFEA0, [16, 0, 16, 0, 460 - 16 - 0 - 16 - 0 - 1], 0),
+    # HALMAC_RQPN_4BULKOUT_8821C / HALMAC_PG_NUM_4BULKOUT_8821C (halmac_init_8821c.c:230-232, 310): MG -> EXQ
+    ([0x05, 0x06, 0x08, 0x09], 0xC5A0, [16, 16, 16, 14, 460 - 16 - 16 - 16 - 14 - 1], 3),
+])
+def test_bulkout_count_selects_the_rqpn_and_page_tables(monkeypatch, RtOutPipe, txdma_pq_map, fifopage_info,
+                                                       mgnt_bulkout_id):
+    monkeypatch.setattr("time.sleep", lambda *a, **k: None)
+    t = _FakeTransport(_efuse_phys_map())
+    t.RtOutPipe = RtOutPipe
+
+    assert _drive(_driver(t).connect()) is True
+    assert ("W16", 0x010C, txdma_pq_map) in t.writes
+    # REG_FIFOPAGE_INFO_1..5 = hq, lq, nq, exq, pubq (acq 460 - the table's pages - gap)
+    info = [op[2] for op in t.writes if op[0] == "W16" and op[1] in (0x0230, 0x0234, 0x0238, 0x023C, 0x0240)]
+    assert info[-5:] == fifopage_info
+    mgnt = tx.build_mgnt_txdesc(bytes(24), qsel=0x12)
+    assert rtw_halmac_usb_get_bulkout_id(t, mgnt) == mgnt_bulkout_id
+
+
+@pytest.mark.parametrize("usb_speed, UsbBulkOutSize", [(RTW_USB_SPEED_1_1, 64), (RTW_USB_SPEED_3, 1024)])
+def test_link_speed_selects_the_bulk_out_size(monkeypatch, usb_speed, UsbBulkOutSize):
+    monkeypatch.setattr("time.sleep", lambda *a, **k: None)
+    t = _FakeTransport(_efuse_phys_map())
+    t.usb_speed = usb_speed
+
+    assert _drive(_driver(t).connect()) is True
+    assert t.UsbBulkOutSize == UsbBulkOutSize
+    # rtl8821cu_halmac.c:144-158: desc + chunk a multiple of UsbBulkOutSize -> PACKET_OFFSET_SZ pad
+    assert len(firmware._build_txdesc_pkt(t, bytes(UsbBulkOutSize - 48))) == UsbBulkOutSize + 8

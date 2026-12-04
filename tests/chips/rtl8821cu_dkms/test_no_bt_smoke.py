@@ -12,6 +12,7 @@ The wifi-only coex this exercises:
 """
 from wifit3.chips.rtl8821cu_dkms import efuse
 from wifit3.chips.rtl8821cu_dkms.driver import Rtl8821cuDkmsDriver
+from wifit3.chips.rtl8821cu_dkms.transport import RTW_USB_SPEED_2
 
 
 def _pack_block(blk: int, words: dict) -> bytes:
@@ -83,6 +84,11 @@ class _FakeTransport:
         self.cck_new_agc = False
         self.cck_agc_report_type = 1
         self.rega24 = self.rega28 = self.regaac = 0
+        self.RtOutPipe = [0x05, 0x06, 0x08]
+        self.usb_speed = RTW_USB_SPEED_2
+
+    def usb_dvobj_init(self) -> None:
+        """The probe's descriptor walk: RtOutPipe and usb_speed are set above."""
 
     def _read(self, addr: int, width: int) -> int:
         if addr == self._EFUSE_CTRL:
@@ -109,7 +115,7 @@ class _FakeTransport:
             self._efuse_addr = (val >> 8) & 0x3FF          # latch the byte address for the next read
         self.writes.append(("W32", addr, val & 0xFFFFFFFF))
 
-    def bulk_out(self, data: bytes) -> None:
+    def bulk_out(self, addr: int, data: bytes) -> None:
         self.bulks.append(bytes(data))
 
     def close(self) -> None:

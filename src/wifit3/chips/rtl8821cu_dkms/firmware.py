@@ -28,6 +28,7 @@ import time
 from pathlib import Path
 
 from . import mac, tx
+from .transport import rtw_halmac_usb_get_bulkout_id
 
 logger = logging.getLogger(__name__)
 
@@ -87,7 +88,6 @@ _OCPBASE_TXBUF = 0x18780000        # [SRC] halmac_88xx_cfg.h:38
 _OCPBASE_DMEM = 0x00200000         # [SRC] halmac_88xx_cfg.h:39
 _TX_DESC_SIZE = 48                 # [SRC] rtw_xmit.h:219 TXDESC_SIZE (HALMAC_TX_DESC_SIZE_8821C)
 _PACKET_OFFSET_SZ = 8              # [SRC] rtw_xmit.h:239
-_USB_BULK_OUT_SIZE = 512           # USB2 bulk-OUT max packet (UsbBulkOutSize)
 _DLFW_PKT_SIZE = 4096              # adapter->dlfw_pkt_size for 8821c USB (recorded chunk size)
 _QSEL_BEACON = 0x10                # [SRC] halmac_type.h:627 HALMAC_TXDESC_QSEL_BEACON
 _DMA_MAPPING_HIGH = 3              # [SRC] halmac_type.h HALMAC_DMA_MAPPING_HIGH
@@ -171,13 +171,13 @@ def _wlan_cpu_en(t, enable: bool) -> None:
 
 
 # --- the rsvd-page TX packet (txdesc + chunk) -------------------------------
-def _build_txdesc_pkt(chunk: bytes, qsel: int = _QSEL_BEACON, set_offset: bool = True) -> bytes:
+def _build_txdesc_pkt(t, chunk: bytes, qsel: int = _QSEL_BEACON, set_offset: bool = True) -> bytes:
     """usb_write_data [SRC] rtl8821cu_halmac.c:142-182: a zeroed 48-byte TX desc + the chunk with
     the HW XOR checksum. The BEACON (rsvd-page) path sets OFFSET and the +8 PACKET_OFFSET arm
     (which fires only when (48+size) aligns to the USB bulk size — not on this card's chunks); the
     H2C_CMD path sets only TXPKTSIZE + QSEL."""
     size = len(chunk)
-    extra = _PACKET_OFFSET_SZ if (set_offset and (_TX_DESC_SIZE + size) % _USB_BULK_OUT_SIZE == 0) else 0
+    extra = _PACKET_OFFSET_SZ if (set_offset and (_TX_DESC_SIZE + size) % t.UsbBulkOutSize == 0) else 0
     buf = bytearray(_TX_DESC_SIZE + extra + size)
     buf[_TX_DESC_SIZE + extra:] = chunk
     _set_field(buf, 0x00, 0, 16, size)                  # TXPKTSIZE
@@ -205,15 +205,15 @@ def _send_rsvd_page(t, chunk: bytes, full: bool = False, rsvd_boundary: int = 0)
     rtl8821cu_xmit.c:35. ``rsvd_boundary`` is the window restored at the end (``txff_alloc
     .rsvd_boundary``): 0 on the cold FW download (it runs before the first init_mac_flow), and
     the MAC reserved-page boundary afterwards (it persists in adapter state into the airmon dl)."""
-    if (len(chunk) + _TX_DESC_SIZE) % _USB_BULK_OUT_SIZE == 0:
+    if not ((len(chunk) + _TX_DESC_SIZE) & (512 - 1)):     # send_fwpkt_88xx, halmac_fw_88xx.c:725-726
         chunk = chunk + b"\x00"             # send_fwpkt dummy (untested here — never aligns)
     t.write16(REG_FIFOPAGE_CTRL_2, 0 | (1 << 15))       # pg_addr 0 (src fixed at 0)
     r_cr = t.read8(REG_CR + 1)
     t.write8(REG_CR + 1, r_cr | (1 << 0))
     r_txq = t.read8(REG_FWHW_TXQ_CTRL + 2)
     t.write8(REG_FWHW_TXQ_CTRL + 2, r_txq & ~(1 << 6))
-    pkt = tx.build_mgnt_txdesc(chunk, qsel=_QSEL_BEACON) if full else _build_txdesc_pkt(chunk)
-    t.bulk_out(pkt)
+    pkt = tx.build_mgnt_txdesc(chunk, qsel=_QSEL_BEACON) if full else _build_txdesc_pkt(t, chunk)
+    t.bulk_out(rtw_halmac_usb_get_bulkout_id(t, pkt), pkt)
     cnt = 1000
     while not (t.read8(REG_FIFOPAGE_CTRL_2 + 1) & (1 << 7)):
         cnt -= 1
@@ -407,7 +407,8 @@ def _send_h2c_pkt(t, h2c: bytes) -> None:
     """send_h2c_pkt_88xx -> PLTFM_SEND_H2C_PKT (usb_write_data H2C_CMD): wrap the 32-byte H2C in a
     TX desc (QSEL=H2C, no OFFSET) and bulk it out. [SRC] common_88xx.c:640 / rtl8821cu_halmac.c:165.
     The free-space guard never fires (buf_fs starts at the full h2cq size), so this is one bulk."""
-    t.bulk_out(_build_txdesc_pkt(h2c, qsel=_QSEL_H2C, set_offset=False))
+    pkt = _build_txdesc_pkt(t, h2c, qsel=_QSEL_H2C, set_offset=False)
+    t.bulk_out(rtw_halmac_usb_get_bulkout_id(t, pkt), pkt)
 
 
 def _dump_fifo(t, start_addr: int) -> bytes:

@@ -38,7 +38,6 @@ from wifit3.chips.rtl8821cu_dkms.transport import Rtl8821cuTransport
 from wifit3.dot11.parser import WlanFrameParser
 
 USB_VID, USB_PID = 0x0BDA, 0xC820
-FW_BULK_OUT_EP = 0x05               # FW/TX bulk-OUT is on ep 0x05 (NOT the 0x04 default)
 
 
 def _fail(msg: str) -> int:
@@ -153,7 +152,8 @@ def main() -> int:
                      "Devices -> the 0bda:c820 entry\n       whose interface is the vendor/WiFi one "
                      "-> Replace with WinUSB, then re-run.")
 
-    t = Rtl8821cuTransport(dev, bulk_out_ep=FW_BULK_OUT_EP)
+    t = Rtl8821cuTransport(dev)
+    t.usb_dvobj_init()
     try:
         chip_id, chip_ver = chipid.mount_get_chip_info(t)
         print(f"[*] chip_id=0x{chip_id:x}  chip_ver(cut)={chip_ver}")

@@ -81,7 +81,7 @@ def test_stamp_tx_seq_is_identity():
 async def test_inject_builds_descriptor_with_hw_retry_limit():
     d = _driver()
     sent: list[bytes] = []
-    d.transport.usb_write_port = lambda pkt: sent.append(pkt)
+    d.transport.usb_write_port = lambda bulkout_id, pkt: sent.append(pkt)
     frame = _mgmt_frame()
     await d.inject_frame(frame)   # base entry -> _stamp_tx_seq -> _inject_frame
     assert len(sent) == 1

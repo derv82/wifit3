@@ -34,3 +34,18 @@ FW_START_ADDRESS = 0x1000              # [SRC] include/usb_ops_linux.h (FW DL wi
 # [SRC] os_dep/linux/usb_ops_linux.c:171-201 (t_reg = 0x4e0 at :191)
 REG_PAGE_SWITCH_CONFIRM = 0x04E0
 ON_SEC_RANGES = ((0x0000, 0x00FF), (0x1000, 0x10FF))
+
+# enum halmac_dma_mapping [SRC] hal/halmac/halmac_type.h:588-592
+HALMAC_DMA_MAPPING_EXTRA = 0
+HALMAC_DMA_MAPPING_LOW = 1
+HALMAC_DMA_MAPPING_NORMAL = 2
+HALMAC_DMA_MAPPING_HIGH = 3
+
+# enum halmac_pq_map_id [SRC] hal/halmac/halmac_type.h:637-643
+HALMAC_PQ_MAP_VO = 0
+HALMAC_PQ_MAP_VI = 1
+HALMAC_PQ_MAP_BE = 2
+HALMAC_PQ_MAP_BK = 3
+HALMAC_PQ_MAP_MG = 4
+HALMAC_PQ_MAP_HI = 5
+HALMAC_PQ_MAP_NUM = 6

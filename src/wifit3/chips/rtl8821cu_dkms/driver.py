@@ -9,7 +9,7 @@ spot the host-side replay does not model — see RTL8821CU_DKMS.md.
 
 Registered in ``wlan/discovery.py``. ``connect`` claims the combo card's WiFi (vendor-class)
 interface, starts the bulk-IN ``RxReaderThread``, runs ``bringup.cold_bringup`` (FW download +
-MAC/BB/RF + WiFi-only coex config + the ch1 monitor tune over the ep-0x05 FW/TX pipe — which
+MAC/BB/RF + WiFi-only coex config + the ch1 monitor tune — which
 leaves the chip in the vendor's exact receiving config, byte-for-byte), then runs the phydm
 watchdog on a background task. ``set_channel`` and ``inject_frame`` drive the phydm tune and the TX-descriptor path. The
 whole cold-boot pcap is reproduced byte-for-byte by ``scripts/chips/rtl8821cu_dkms/verify_pcap.py``, and
@@ -33,7 +33,7 @@ from wifit3.dot11.parser import WlanFrameParser
 
 from . import bringup, chan, efuse, mac, phy, tx, watchdog
 from .rx import iter_frames
-from .transport import Rtl8821cuTransport
+from .transport import Rtl8821cuTransport, rtw_halmac_usb_get_bulkout_id
 
 logger = logging.getLogger(__name__)
 
@@ -64,10 +64,7 @@ class Rtl8821cuDkmsDriver(Driver):
     def __init__(self, dev: usb.core.Device):
         super().__init__()          # base owns the ACK tally (_ack_detect_on / _our_tx_macs / _ack_counts)
         self.dev = dev
-        # FW download + TX bulk-OUT is on ep 0x05, not the transport's 0x04 default [WIRE]
-        # coverage audit. (The offline gate's ReplayDevice ignores the endpoint, so this only
-        # matters on real silicon — without it the FW download writes to the wrong pipe.)
-        self.transport = Rtl8821cuTransport(dev, bulk_out_ep=0x05)
+        self.transport = Rtl8821cuTransport(dev)
         self.mac_address: Optional[str] = None
         self.is_warm: bool = False
         self.info = None                # EfuseInfo from cold_bringup; set_channel/inject need it
@@ -125,9 +122,11 @@ class Rtl8821cuDkmsDriver(Driver):
         try:
             loop = asyncio.get_running_loop()
         except RuntimeError:
+            self.transport.usb_dvobj_init()
             self.info = bringup.cold_bringup(self.transport)
             return True
         self._claim()
+        self.transport.usb_dvobj_init()
         self._reader = RxReaderThread(
             loop, self._read_once, self._dispatch, name="8821cu-dkms-rx",
             on_fatal=lambda e: self._on_lost and self._on_lost(e))
@@ -261,13 +260,14 @@ class Rtl8821cuDkmsDriver(Driver):
         frame can go out on a half-switched / stranded synth and the AP never hears it (the
         transient 5 GHz-TX failures). The no-loop gate path bulk-outs synchronously."""
         pkt = tx.build_mgnt_txdesc(frame_bytes, qsel=_QSEL_MGNT, raid=_RAID_INJECT)
+        bulkout_id = rtw_halmac_usb_get_bulkout_id(self.transport, pkt)    # rtl8821cu_xmit.c:480
         try:
             loop = asyncio.get_running_loop()
         except RuntimeError:
-            self.transport.usb_write_port(pkt)
+            self.transport.usb_write_port(bulkout_id, pkt)
             return
         async with self._io_lock:
-            await loop.run_in_executor(None, self.transport.usb_write_port, pkt)
+            await loop.run_in_executor(None, self.transport.usb_write_port, bulkout_id, pkt)
 
     def _stamp_tx_seq(self, frame_bytes: bytes) -> bytes:
         """Realtek HW assigns the 802.11 sequence number (the txdesc sets EN_HWSEQ), so the
