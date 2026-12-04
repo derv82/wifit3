@@ -136,10 +136,8 @@ def hal_init(t, info) -> None:
 
 
 def iface_init(t, info) -> None:
-    """[SRC] rtw_hal_iface_init hal_intf.c:521 — runs after rtw_hal_init returns. Programs the
-    interface MAC into REG_MACID (HW_VAR_MAC_ADDR), then enables the HW port (BCN_CTRL).
-    `rtw_led_control(POWER_ON)` between hal_init and here is wire-silent (the LED was already put
-    in SW-control by hal_init_misc)."""
+    """rtw_hal_init after hal_init [SRC] hal_intf.c:588-611 (no CONFIG_NEW_NETDEV_HDL): rtw_mi_set_mac_addr
+    (HW_VAR_MAC_ADDR into REG_MACID) :609, then rtw_restore_hw_port_cfg (BCN_CTRL) :611."""
     mac.set_mac_addr(t, efuse.mac_address(info))
     mac.hw_port_enable(t)
 

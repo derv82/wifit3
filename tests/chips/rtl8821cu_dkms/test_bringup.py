@@ -135,3 +135,31 @@ def test_h2cq_compare_retries_100_dumps_then_fails(monkeypatch):
     assert "h2cq compare!!" in str(err.value.__cause__)
     # halmac_fw_88xx.c:1086-1101: 100 dump_fifo_88xx calls, each selecting TX-FIFO page 0x78F.
     assert t.writes.count(("W16", 0x0140, 0x078F)) == 100
+
+
+def test_fwen_set_clears_polls_fwff_then_restores(monkeypatch, caplog):
+    monkeypatch.setattr("time.sleep", lambda *a, **k: None)
+    t = _FakeTransport(_efuse_phys_map())
+    t._READS = {**t._READS, 0x0601: 0x80, 0x029C: 0x0001}   # BIT_FWEN set, FWFF_CTRL != FWFF_PKT_INFO
+
+    with caplog.at_level(logging.ERROR):
+        assert _drive(_driver(t).connect()) is True
+    # halmac_init_8821c.c:440-454: FWEN cleared, fwff poll fails (logged, init goes on), CR, FWEN restored.
+    assert "polling fwff empty fail" in caplog.text and "fwff is not empty" in caplog.text
+    clear = t.writes.index(("W8", 0x0601, 0x00))
+    assert t.writes[clear:clear + 6] == [("W8", 0x0601, 0x00), ("W8", 0x0100, 0x00), ("W16", 0x029C, 0x0000),
+                                         ("W8", 0x0100, 0xFF), ("W8", 0x0601, 0x80), ("W32", 0x1330, 1 << 31)]
+
+
+def test_h2c_free_space_not_8_pages_fails_init(monkeypatch):
+    monkeypatch.setattr("time.sleep", lambda *a, **k: None)
+    t = _FakeTransport(_efuse_phys_map())
+    t._READS = {**t._READS, 0x10D4: 0x10}       # H2C_PKT_WRITEADDR 16 B past H2C_PKT_READADDR
+
+    # halmac_init_8821c.c:858-864: buf_fs 1024 - 16 != h2cq_size 1024 -> HALMAC_RET_GET_H2C_SPACE_ERR;
+    # the probe's rtw_halmac_dlfw -> init_mac_flow (hal_halmac.c:3993) fails the FW download.
+    with pytest.raises(RuntimeError, match="fwdl:0") as err:
+        _drive(_driver(t).connect())
+    assert "get h2c free space error!" in str(err.value.__cause__)
+    assert ("W8", 0x0100, 0xFF) in t.writes
+    assert ("W32", 0x1330, 1 << 31) in t.writes

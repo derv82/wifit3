@@ -14,7 +14,12 @@ The bulk-OUT count selects the RQPN / page-num tables; an 8821CU enumerates 3 OU
 """
 from __future__ import annotations
 
+import logging
+
 from .mac_reg_tbl import MAC_REG_TBL
+from .tx import TXDESC_SIZE
+
+logger = logging.getLogger(__name__)
 
 # --- registers [SRC] halmac_reg2.h -----------------------------------------
 REG_MACID = 0x0610              # port-0 MAC address (REG_MACID) [SRC] hal_com_reg.h:419
@@ -70,6 +75,7 @@ REG_BCNDMATIM = 0x0559
 REG_RXTSF_OFFSET_CCK = 0x055E
 REG_TIMER0_SRC_SEL = 0x05B4
 REG_WMAC_FWPKT_CR = 0x0601
+_BIT_FWEN = 1 << 7                  # [SRC] halmac_bit2.h:46581
 REG_TCR = 0x0604
 REG_RCR = 0x0608
 REG_RX_PKT_LIMIT = 0x060C
@@ -92,11 +98,43 @@ _TX_FIFO_SIZE = 65536
 _RX_FIFO_SIZE = 16384
 _TX_PAGE_SHIFT = 7
 _C2H_PKT_BUF = 256
-# reserved-page counts [SRC] halmac_88xx_cfg.h RSVD_PG_*_NUM (drv clamped to 8 by
-# cfg_drv_rsvd_pg_num_88xx for 8821c).
-_RSVD_DRV, _RSVD_H2C_EXTRA, _RSVD_H2C_STATIC = 8, 24, 8
+# reserved-page counts [SRC] halmac_init_8821c.c:39-46 RSVD_PG_*_NUM
+_RSVD_H2C_EXTRA, _RSVD_H2C_STATIC = 24, 8
 _RSVD_H2CQ, _RSVD_CPU_INSTR, _RSVD_FW_TXBUF, _RSVD_CSIBUF = 8, 0, 4, 0
 _BLK_DESC_NUM = 3                  # USB descriptor blocks [SRC] init_8821c.c:617
+MAX_BEACON_LEN = 512               # [SRC] rtw_xmit.h:107
+
+
+def _page_num(length: int, size: int) -> int:
+    """PageNum [SRC] hal_com.h:225."""
+    return length // size + (1 if length & (size - 1) else 0)
+
+
+def _rtw_hal_get_rsvd_page_num() -> int:
+    """rtw_hal_get_rsvd_page_num -> _rtw_hal_set_fw_rsvd_page(page_num) [SRC] hal_com.c:11880-12214
+    at init: no iface associated, no WOW, CONFIG_BT_COEXIST off: beacon, PS-Poll, Null, QoS Null."""
+    page_size = 1 << _TX_PAGE_SHIFT
+    beacon_length = MAX_BEACON_LEN - TXDESC_SIZE
+    total_page_num = _page_num(TXDESC_SIZE + beacon_length, page_size)
+    total_page_num += _page_num(TXDESC_SIZE + 16, page_size)  # PSPollLength [SRC] hal_com.c:8024
+    total_page_num += _page_num(TXDESC_SIZE + 24, page_size)  # sizeof(rtw_ieee80211_hdr_3addr)
+    total_page_num += _page_num(TXDESC_SIZE + 26, page_size)  # sizeof(rtw_ieee80211_hdr_3addr_qos)
+    return total_page_num
+
+
+def _rsvd_page_num_drv2halmac(num: int) -> int:
+    """[SRC] hal_halmac.c:2861-2882, as the page count cfg_drv_rsvd_pg_num_88xx stores."""
+    for pg_num in (8, 16, 24, 32, 64, 128):
+        if num <= pg_num:
+            return pg_num
+    if num > 256:
+        logger.warning("_rsvd_page_num_drv2halmac: Fail to allocate RSVD page(%d)!! "
+                       "The MAX RSVD page number is 256...", num)
+    return 256
+
+
+# _cfg_drv_rsvd_pg_num [SRC] hal_halmac.c:3126-3161, run by init_mac_flow before init_mac_cfg
+_RSVD_DRV = _rsvd_page_num_drv2halmac(_rtw_hal_get_rsvd_page_num())
 
 # DMA mapping ids [SRC] halmac_type.h ; 3-bulkout NORMAL rqpn/pg tables [SRC] init_8821c.c
 _MAP_LOW, _MAP_NORMAL, _MAP_HIGH = 1, 2, 3
@@ -133,12 +171,28 @@ def _init_trx_cfg(t, bulkout_num: int) -> None:
     if bulkout_num != 3:
         raise NotImplementedError("RTL8821CU: only the 3-bulkout RQPN table is ported")
     t.write16(REG_TXDMA_PQ_MAP, pq)
-    if t.read8(REG_WMAC_FWPKT_CR) & 0x80:       # en_fwff (BIT_FWEN) — off on this card
-        raise NotImplementedError("RTL8821CU: fwff-enabled path not ported")
+    en_fwff = t.read8(REG_WMAC_FWPKT_CR) & _BIT_FWEN
+    if en_fwff:
+        t.write8(REG_WMAC_FWPKT_CR, t.read8(REG_WMAC_FWPKT_CR) & ~_BIT_FWEN)
+        if not _fwff_is_empty(t):
+            logger.error("fwff is not empty")
     t.write8(REG_CR, 0)
     t.write16(REG_FWFF_CTRL, t.read16(REG_FWFF_PKT_INFO))
     t.write8(REG_CR, _MAC_TRX_ENABLE)
+    if en_fwff:
+        t.write8(REG_WMAC_FWPKT_CR, t.read8(REG_WMAC_FWPKT_CR) | _BIT_FWEN)
     t.write32(REG_H2CQ_CSR, 1 << 31)
+
+
+def _fwff_is_empty(t) -> bool:
+    """fwff_is_empty_88xx [SRC] halmac_init_88xx.c:897-912; the 50 us delay is a re-read."""
+    cnt = 5000
+    while t.read16(REG_FWFF_CTRL) != t.read16(REG_FWFF_PKT_INFO):
+        if cnt == 0:
+            logger.error("polling fwff empty fail")
+            return False
+        cnt -= 1
+    return True
 
 
 def _priority_queue_cfg(t) -> None:
@@ -182,9 +236,16 @@ def _init_h2c(t) -> None:
     t.write8(REG_H2C_INFO, (t.read8(REG_H2C_INFO) & 0xFC) | 0x01)
     t.write8(REG_H2C_INFO, (t.read8(REG_H2C_INFO) & 0xFB) | 0x04)
     t.write8(REG_TXDMA_OFFSET_CHK + 1, (t.read8(REG_TXDMA_OFFSET_CHK + 1) & 0x7F) | 0x80)
-    # get_h2c_buf_free_space_88xx: read the H2C queue write/read pointers (free-space sanity).
-    t.read32(REG_H2C_PKT_WRITEADDR)
-    t.read32(REG_H2C_PKT_READADDR)
+    buf_size = h2cq_size
+    # get_h2c_buf_free_space_88xx [SRC] halmac_common_88xx.c:674-690
+    hw_wptr = t.read32(REG_H2C_PKT_WRITEADDR) & 0x3FFFF
+    fw_rptr = t.read32(REG_H2C_PKT_READADDR) & 0x3FFFF
+    if hw_wptr >= fw_rptr:
+        buf_fs = buf_size - (hw_wptr - fw_rptr)
+    else:
+        buf_fs = fw_rptr - hw_wptr
+    if buf_size != buf_fs:
+        raise RuntimeError("RTL8821CU: get h2c free space error!")
 
 
 def _init_protocol_cfg(t) -> None:
@@ -342,8 +403,10 @@ def set_opmode_station(t, mac6: bytes) -> None:
     MAC, disable TSF update (BCN_CTRL[DIS_TSF_UDT], already set so no write), net-type STATION,
     stop beacon TX, then BCN_CTRL = EN_BCN_FUNCTION | DIS_TSF_UDT."""
     set_mac_addr(t, mac6)
-    if not (t.read8(REG_BCN_CTRL) & _BIT_DIS_TSF_UDT):
-        t.write8(REG_BCN_CTRL, t.read8(REG_BCN_CTRL) | _BIT_DIS_TSF_UDT)
+    # rtw_iface_disable_tsf_update -> rtw_hal_set_tsf_update(0) [SRC] hal_com.c:3340-3367
+    val8 = t.read8(REG_BCN_CTRL)
+    if not (val8 & _BIT_DIS_TSF_UDT):
+        t.write8(REG_BCN_CTRL, val8 | _BIT_DIS_TSF_UDT)
     _set_msr(t, _HW_STATE_STATION)
     _stop_tx_beacon(t)
     t.write8(REG_BCN_CTRL, _BIT_EN_BCN_FUNCTION | _BIT_DIS_TSF_UDT)
