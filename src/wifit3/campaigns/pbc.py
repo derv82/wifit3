@@ -70,13 +70,12 @@ class WpsPbcCampaign(Campaign):
             return AttemptOutcome(PinResult.ABORTED, "<PBC>", detail="no card can reach channel")
         # The lease enters active monitor + own-MAC registration + ACK tally on enter, and
         # clears all three (and restores the channel) on exit.
-        lease = self.array.lease(channel=self.channel, fake_mac=self.our_mac,
+        lease = self.array.lease(channel=self.channel, fake_mac=True,
                                  bssid=str_to_mac(self.bssid), ack_tally=True, iface=self.iface)
         wsc_2_0 = self.target.wps_version == "2.0"
         async with lease as iface:
             await asyncio.sleep(SETTLE_S)
-            if lease.active_monitor_mac:
-                self.our_mac = str_to_mac(lease.active_monitor_mac)
+            self.our_mac = str_to_mac(lease.active_monitor_mac)
             assoc = Association(iface, self.bssid, self.target.ssid_bytes or b"",
                                 self.channel, our_mac=self.our_mac,
                                 assoc_trailer_ies=wps_assoc_ie(WPS_REQ_ENROLLEE, wsc_2_0),

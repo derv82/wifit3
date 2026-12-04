@@ -149,8 +149,8 @@ class DecloakCampaign(Campaign):
             self._log(f"trying '{self.candidate_ssids[0]}'")
         else:
             self._log(f"guessing from '{self.sibling_ssid}'")
-        lease = self.array.lease(channel=self.ap.channel, fake_mac=self.source_mac,
-                                 bssid=self.ap.bssid, iface=self.iface)
+        lease = self.array.lease(channel=self.ap.channel, fake_mac=True,
+                                 bssid=self.bssid_bytes, iface=self.iface)
         async with lease:
             self.source_mac = str_to_mac(lease.active_monitor_mac)
             logger.info("[DECLOAK] %s: sweeping %d candidate(s) as STA %s", self.ap.bssid,

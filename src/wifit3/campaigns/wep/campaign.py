@@ -27,8 +27,7 @@ from typing import Callable, Optional
 from rich.markup import escape
 
 from wifit3.models import AccessPoint
-from wifit3.dot11 import random_client_mac, str_to_mac
-from wifit3.wlan.lease import SPOOFABLE
+from wifit3.dot11 import str_to_mac
 from wifit3.campaigns.campaign import Campaign
 from wifit3.campaigns.wep.fake_auth import WepFakeAuth
 from wifit3.campaigns.wep.arp_replay import WepArpReplay
@@ -82,7 +81,6 @@ class WepCampaign(Campaign):
         self._log = log_callback or (lambda _m: None)
         self._active = False
         self._lease = None           # campaign-lifetime hold: STA MAC + channel
-        self._own_fallback = None    # STA MAC we registered ourselves on a can't-AM card
 
         self.cracker = PtwCracker()
         self.recovered_key: Optional[bytes] = None
@@ -117,19 +115,12 @@ class WepCampaign(Campaign):
             f"[bold green]ARP Replay starting[/bold green] on "
             f"[bold]{escape(self.target.ssid_displayable or '<hidden>')}[/bold]"
         )
-        # The lease enters active monitor (random STA for SPOOFABLE, the card's own for FIXED_MAC),
-        # registers that STA as own and holds it for the whole run. fake-auth, replay and chopchop
-        # share this MAC.
-        self._lease = self.array.lease(channel=self.target.channel, fake_mac=SPOOFABLE,
-                                       bssid=self.target.bssid, iface=self.iface)
+        # The lease registers our STA MAC as own and holds it for the whole run. fake-auth, replay and
+        # chopchop share this MAC.
+        self._lease = self.array.lease(channel=self.target.channel, fake_mac=True,
+                                       bssid=str_to_mac(self.target.bssid), iface=self.iface)
         await self._lease.acquire()
-        if self._lease.active_monitor_mac:
-            source_mac = str_to_mac(self._lease.active_monitor_mac)
-        else:
-            # A card that can't active-monitor: the lease registered nothing, so pick a random
-            # STA and register it ourselves to keep the own-TX (fixed-IV) drop for the whole replay.
-            source_mac = random_client_mac()
-            self._own_fallback = self.array.register_own_mac(source_mac)
+        source_mac = str_to_mac(self._lease.active_monitor_mac)
         self.fake_auth.source_mac = source_mac
         self.replay.source_mac = source_mac
         self.fake_auth.start()
@@ -186,9 +177,6 @@ class WepCampaign(Campaign):
         # Stop replay (TX) before releasing the lease that exits active monitor.
         self.replay.stop()
         self.fake_auth.stop()
-        if self._own_fallback is not None:
-            self.array.unregister_own_mac(self._own_fallback)
-            self._own_fallback = None
         if self._lease is not None:
             await self._lease.release()   # exit active monitor + restore channel
             self._lease = None

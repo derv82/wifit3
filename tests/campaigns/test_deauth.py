@@ -77,7 +77,7 @@ class _FakeArray:
     def select_iface(self, channel):
         return self._radio
 
-    def lease(self, channel=None, fake_mac=None, bssid=None, ack_tally=False, iface=None):
+    def lease(self, channel=None, fake_mac=False, bssid=None, ack_tally=False, iface=None):
         return Lease(self, iface or self._radio, channel=channel, fake_mac=fake_mac,
                      bssid=bssid, ack_tally=ack_tally)
 

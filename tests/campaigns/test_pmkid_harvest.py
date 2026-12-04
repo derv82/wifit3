@@ -39,6 +39,7 @@ class _FakeIface:
         self._pmkid = pmkid
         self._fake_mac_supported = fake_mac_supported
         self.current_channel = 36
+        self.mac_address = None
         self.ap = SimpleNamespace(handshakes={})
         self.access_points = {_BSSID: self.ap}
         self.sent: list = []
@@ -58,7 +59,7 @@ class _FakeIface:
     def unregister_own_mac(self, mac):
         pass
 
-    def lease(self, channel=None, fake_mac=None, bssid=None, ack_tally=False, iface=None):
+    def lease(self, channel=None, fake_mac=False, bssid=None, ack_tally=False, iface=None):
         from wifit3.wlan.lease import Lease
         return Lease(self, iface or self, channel=channel, fake_mac=fake_mac,
                      bssid=bssid, ack_tally=ack_tally)
@@ -73,7 +74,7 @@ class _FakeIface:
         if not self._fake_mac_supported:
             return None                              # card lacks FAKE_MAC → un-ACKed
         self.fake_mac_arms += 1
-        return ":".join(f"{b:02x}" for b in mac)
+        return "02:aa:bb:cc:dd:ee"
 
     async def clear_fake_mac(self):
         self.fake_mac_clears += 1

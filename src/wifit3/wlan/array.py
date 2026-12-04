@@ -162,7 +162,8 @@ class WlanArray:
             return self._preferred
         return min(cands, key=fake_mac_rank)
 
-    def lease(self, channel=None, fake_mac=None, bssid=None, ack_tally=False, iface=None) -> Lease:
+    def lease(self, channel: Optional[int] = None, fake_mac: bool = False, bssid: Optional[bytes] = None,
+              ack_tally: bool = False, iface: Optional[WlanInterface] = None) -> Lease:
         """Scoped hold on one interface (selected by ``channel`` unless ``iface`` is given).
         Restores channel, fake MAC and ACK tally on exit; raises when no interface can serve."""
         target = iface

@@ -14,7 +14,7 @@ from wifit3.campaigns.wep import WepCampaign
 def _real_lease(mock):
     """Give a MagicMock array a real ``lease()`` (it doubles as its own radio)."""
     mock.lease = lambda **kw: Lease(mock, kw.get("iface") or mock, channel=kw.get("channel"),
-                                    fake_mac=kw.get("fake_mac"), bssid=kw.get("bssid"),
+                                    fake_mac=kw.get("fake_mac", False), bssid=kw.get("bssid"),
                                     ack_tally=kw.get("ack_tally", False))
 
 
@@ -61,6 +61,7 @@ def _tracking_iface(mocker, active_monitor_mac):
     iface.clear_fake_mac = mocker.AsyncMock()
     iface.select_iface.return_value = iface
     iface.current_channel = 6
+    iface.mac_address = None
     iface.wep_store = WepCaptureStore()
     iface._reg, iface._unreg = [], []
     iface.register_own_mac = lambda m: (iface._reg.append(m), m)[1]
@@ -82,7 +83,6 @@ async def test_campaign_registers_and_releases_sta_mac_via_lease(mocker):
     assert iface._reg == [active_monitor_mac]                   # registered as own
     assert campaign.fake_auth.source_mac == str_to_mac(active_monitor_mac)   # shared to the sub-attacks
     assert campaign.replay.source_mac == str_to_mac(active_monitor_mac)
-    assert campaign._own_fallback is None                       # active monitor path: no manual fallback
 
     await campaign.stop()
     assert iface._unreg == [active_monitor_mac]                 # lease released it
@@ -90,20 +90,18 @@ async def test_campaign_registers_and_releases_sta_mac_via_lease(mocker):
 
 
 async def test_campaign_registers_random_sta_on_non_am_card(mocker):
-    """A card that can't active-monitor: the lease registers nothing, so the campaign picks a
-    random STA and own-registers it itself (the IV guard), releasing it on stop()."""
+    """A card that can't active-monitor: the lease registers a random STA (the IV guard), the
+    campaign shares it to fake-auth, and stop() releases it."""
     iface = _tracking_iface(mocker, None)                       # set_fake_mac -> None
     ap = AccessPoint(bssid="11:22:33:44:55:66", ssid="W", channel=6, encryption="WEP")
 
     campaign = WepCampaign(iface, ap)
     campaign.run()
     await asyncio.sleep(0.05)
-    assert len(iface._reg) == 1                                 # only the campaign's fallback
-    assert iface._reg[0] == campaign.fake_auth.source_mac == campaign._own_fallback
+    assert iface._reg == [campaign.fake_auth.source_mac]        # the lease's random STA
 
     await campaign.stop()
-    assert iface._unreg == [iface._reg[0]]                      # fallback unregistered on stop
-    assert campaign._own_fallback is None                      # cleared after release
+    assert iface._unreg == iface._reg                           # released on stop
 
 
 @pytest.mark.slow

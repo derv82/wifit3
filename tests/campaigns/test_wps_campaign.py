@@ -44,7 +44,7 @@ def _driver():
 
 
 def _iface():
-    ns = SimpleNamespace(access_points={}, driver=_driver(), current_channel=1,
+    ns = SimpleNamespace(access_points={}, driver=_driver(), current_channel=1, mac_address=None,
                          set_fake_mac=_set_fake_mac, clear_fake_mac=_clear_fake_mac,
                          enable_rx_acks=_noop_async, disable_rx_acks=_noop_async,
                          acks_seen=lambda _mac: 0)
@@ -56,7 +56,7 @@ def _iface():
     ns.register_own_mac = lambda mac: mac if isinstance(mac, str) else ":".join(f"{b:02x}" for b in mac)
     ns.unregister_own_mac = lambda _mac: None
 
-    def _lease(channel=None, fake_mac=None, bssid=None, ack_tally=False, iface=None):
+    def _lease(channel=None, fake_mac=False, bssid=None, ack_tally=False, iface=None):
         from wifit3.wlan.lease import Lease
         return Lease(ns, iface or ns, channel=channel, fake_mac=fake_mac,
                      bssid=bssid, ack_tally=ack_tally)
@@ -483,14 +483,14 @@ async def test_teardown_releases_lease_and_saves_state(tmp_path):
         cleared.append(True)
 
     async def _armed(mac, bssid=None):
-        return ":".join(f"{b:02x}" for b in mac)   # HW-ACK armed, so release clears it
+        return "02:aa:bb:cc:dd:ee"   # HW-ACK armed, so release clears it
 
     iface = _iface()
     iface.set_fake_mac = _armed
     iface.clear_fake_mac = _clear
     c = WpsCampaign(iface, _target(), log=lambda m: None)
     c.state.tested = 42
-    c._lease = iface.lease(channel=c.channel, fake_mac=c.our_mac, ack_tally=c._tx_ack)
+    c._lease = iface.lease(channel=c.channel, fake_mac=True, ack_tally=c._tx_ack)
     await c._lease.acquire()
     await c.teardown()
     assert cleared == [True]                       # lease release cleared the armed MAC
