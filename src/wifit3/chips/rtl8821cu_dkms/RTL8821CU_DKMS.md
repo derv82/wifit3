@@ -2,8 +2,7 @@
 
 A self-contained port of the Realtek vendor/DKMS driver (`rtl8821cu-5.12.0.4`, in the capture
 bundle). RTL8821C silicon: 1T1R, 2.4 + 5 GHz 802.11ac, HALMAC + PHYDM, Jaguar-2 phystatus,
-firmware-based. Its power tables and init are specific enough that it doesn't share a base with
-other drivers.
+firmware-based. It shares no code with the other Realtek drivers.
 
 ## Status
 
@@ -15,14 +14,12 @@ TX only; ACK frames stay out of RX until `_enable_rx_acks`; `mac_address` is rea
 The port follows the C built with `CONFIG_BT_COEXIST = n`: every card, combo or not, takes the
 WiFi-only coex path (`btcwifionly.py`); the BT-coex module (`halbtc8821c1ant`) is not ported.
 
-Not done: ZeroCD discovery (the card enumerates as a CD-ROM — see Gotchas) and warm reattach.
+Not done: warm reattach (`is_warm` is always False; every `connect()` cold-inits).
 
 ## Gotchas
 
-**The card hides as a CD-ROM (ZeroCD).** It enumerates as USB mass-storage and must be mode-switched
-to the Wi-Fi PID `0bda:c820` before any driver binds — so a freshly-plugged card shows a CD-ROM and
-Wifit3 finds nothing until the discovery layer handles the switch (a manager-level gap that hits most
-Realtek USB adapters). The offline port and gate are unaffected; the pcap was captured in Wi-Fi mode.
+**The card can enumerate as a CD-ROM (ZeroCD).** `device/zerocd.py` ejects the mass-storage stub
+`0bda:1a2b` (`ZEROCD_IDS`) on scan and the card re-enumerates as `0bda:c820`.
 
 **DFS channels need no extra DIG path.** phydm's DFS DIG bounds (`phydm_dig_dfs_mode_en`) only engage
 with DFS master on [SRC] phydm_dig.c:1328, an AP-mode feature; monitor mode never takes them.
@@ -43,13 +40,13 @@ from byte-faithful ports.
 ## EFUSE variants (board burn)
 
 The driver runs on any card matching `SUPPORTED_IDS` regardless of its EFUSE burn. The pcap-gated
-reference card is **rfe_type_expand 0x22** (raw 0xCA): BTG default RF set, cut 4, 1-antenna at the
+reference card is **rfe_type_expand 0x22** (EFUSE 0xCA): BTG default RF set, cut 4, 1-antenna at the
 main port, phydm package-1, combo (BT fused on), crystal 0x2e. `connect()` logs the detected burn
-once (`RTL8821CU board: ...`), tagging `[untested variant]` when the burn differs (only the
-reference is HW-verified).
+once (`RTL8821CU board: ...`), tagging `[untested variant]` when rfe_type or cut differ from the
+reference (only the reference is HW-verified).
 
 Two kinds of fuse data. **Values** (crystal, TX-power PG, MAC, thermal/kfree trim) feed computation
-— any value already works (read at runtime, never hardcoded). **Branches** select code paths; each
+— read at runtime, never hardcoded. **Branches** select code paths; each
 is runtime-gated on the fuse, so a non-reference card takes its own path while the reference wire is
 byte-identical:
 
@@ -82,15 +79,14 @@ byte-identical):
   tx_bbswing (0xC6/0xC7, default 0 when unfused), not a hardcoded 0x200 (H2) [SRC] Hal_EfuseTxBBSwing
   / phy_get_tx_bbswing_8821c :610-668. Reference tx_bbswing = 0x00 → 0x200 (byte-identical).
 - **TXAGC PG base fallback + clamp** — `txpower.parse_pg` substitutes the IC-default PG base
-  (2.4G 0x2D / 5G 0x28) for any invalid (> txgi_max) EFUSE base and `set_tx_power_level` clamps the
-  final index to [0,63] (H1) [SRC] hal_load_pg_txpwr_info :1004 / clamp :6126. Reference PG is fully
+  (2.4G 0x2D / 5G 0x28) for any invalid (> txgi_max) EFUSE base and `phy_get_tx_power_index` clamps
+  the final index to [0,63] (H1) [SRC] hal_load_pg_txpwr_info :1004 / clamp :6126. Reference PG is fully
   fused and ≤ 63, so both are no-ops.
 
 Residual gaps (vendor-ported but HW-untested; only the reference burn is pcap+HW gated):
 
 - Every non-reference branch above is vendor-ported but hardware-untested — hence the connect tag.
-- **IQK** (`config_phydm_set_ant_path`, `default_ant_num_8821c`) is unported for
-  ALL cards (monitor mode never sets `bNeedIQK`), so its antenna-number branch is moot here.
+- **IQK** is unported for all cards: monitor mode never sets `bNeedIQK` (rtl8821c_phy.c:801).
 - The A-cut `phydm_ccapar*` tables are `#if 0` in the vendor build (compiled out — not a gap).
 
 ## Deviations from the C
@@ -134,7 +130,6 @@ vendor C, so grep the bundle's `driver-source/` to cross-reference.
   ACK filter.
 - `scripts/rx/beacon_watch.py` (+ `beacon_watch_usbcap.py`) — live beacons/s vs the kernel baseline.
 - `bringup_hop.py` — continuous dual-band RX-health check, GOOD/DEAD per launch.
-- `dc_ab.py` / `dc_steps.py` — one-offs for the old `_dc_cancellation` skip; safe to delete.
 
 ## Debug log
 
@@ -146,7 +141,7 @@ runtime-gated so the reference stays byte-identical. See the "Generalization gap
 - **tx-swing branch (H2):** the reference's `bautoload_fail_flag` is FALSE — `rtl8821c_read_efuse`
   overwrites it from the EEPROM-ID (map-valid), NOT the AUTOLOAD_SUS bit [SRC] rtl8821c_ops.c:475/492.
   So it takes the autoload-OK branch and reads EEPROM tx_bbswing (0xC6/0xC7 = 0x00 → 0x200), not the
-  registry-swing branch the old comment claimed. `info.autoload_ok` (the sus bit) is a different flag.
+  registry-swing branch.
 - **PG diffs need no fallback (H1):** an unfused 0xFF diff nibble parses to -1, which is a valid diff
   (`IS_PG_TXPWR_DIFF_INVALID` is `>7 || <-8`), so the vendor keeps it — only PG *bases* fall back.
   Reference path-B 5G bases are 0xFF but the BTG card reads 5G from path A, so the fallback is unseen.
@@ -154,7 +149,7 @@ runtime-gated so the reference stays byte-identical. See the "Generalization gap
 ### 2026-06-24 — active-monitor (HW-ACK forged MAC)
 
 `FAKE_MAC` UNIMPLEMENTED → SPOOFABLE. `enter/exit_active_monitor` re-point REG_MACID (0x0610)
-to the chosen MAC and back to the EFUSE MAC — MAC-only, like every Realtek sibling: the
-accept-all monitor RCR (`_MONITOR_RCR` AAP) already HW-ACKs `RA==REG_MACID`, no RCR flip. Both
-run under `_io_lock`, offloaded, like `set_channel` / the watchdog tick. HW-confirmed: WPS-PBC
-completes against an ACK-strict AP (~25 EAPOLs).
+to the chosen MAC and back to the EFUSE MAC — MAC-only: the accept-all monitor RCR (`_MONITOR_RCR`
+AAP) already HW-ACKs `RA==REG_MACID`, no RCR flip. Both run under `_io_lock`, offloaded, like
+`set_channel` / the watchdog tick. HW-confirmed: WPS-PBC completes against an ACK-strict AP (~25
+EAPOLs).

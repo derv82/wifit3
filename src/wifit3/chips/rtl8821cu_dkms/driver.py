@@ -10,8 +10,8 @@ Registered in ``wlan/discovery.py``. ``connect`` claims the combo card's WiFi (v
 interface, runs the ``bringup.cold_bringup`` phases (FW download + MAC/BB/RF + WiFi-only coex
 config + the ch1 tune), starts the bulk-IN ``RxReaderThread``, enters monitor mode, then runs the
 phydm watchdog on a background task. ``set_channel`` and ``inject_frame`` drive the phydm tune
-and the TX-descriptor path. Hardware status is tracked in RTL8821CU_DKMS.md. Warm reattach and
-the ZeroCD mode-switch discovery blocker are open. Shares no code with the other Realtek drivers (anti-DRY).
+and the TX-descriptor path. Hardware status is tracked in RTL8821CU_DKMS.md. Warm reattach is
+not ported (every connect cold-inits). Shares no code with the other Realtek drivers (anti-DRY).
 """
 from __future__ import annotations
 
