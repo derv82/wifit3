@@ -42,6 +42,7 @@ UNLOAD_SETTLE_S = 1
 CHANNELS_2G = list(range(1, 15))
 CHANNELS_5G = [36, 40, 44, 48, 52, 56, 60, 64, 100, 104, 108, 112, 116, 120, 124, 128, 132,
                136, 140, 144, 149, 153, 157, 161, 165]
+SIX_GHZ_START_MHZ = 5925
 RESTART_CHANNELS = (1, 6, 11)
 
 USBMON_DEVICE = "/dev/usbmon0"
@@ -456,17 +457,19 @@ def hop_all_channels(log: CaptureLog, monitor_socket: MonitorSocket, interface: 
 
 
 def probe_strongest_aps(log: CaptureLog, monitor_socket: MonitorSocket, interface: str,
-                        beacons: dict[bytes, Beacon], device_mac: bytes, five_ghz: bool) -> None:
-    """On each band, probe the most-heard AP that isn't hidden, from the device's MAC and from a
-    spoofed one, and count the ACKs and probe responses."""
+                        beacons: dict[bytes, Beacon], device_mac: bytes, five_ghz: bool,
+                        no_tx_channels: set[int]) -> None:
+    """On each band, probe the most-heard AP that isn't hidden or on a no-IR / radar channel, from
+    the device's MAC and from a spoofed one, and count the ACKs and probe responses."""
     bands = [("2.4 GHz", CHANNELS_2G)]
     if five_ghz:
         bands.append(("5 GHz", CHANNELS_5G))
     for band, band_channels in bands:
         visible_aps = [(beacon.count, bssid) for bssid, beacon in beacons.items()
-                       if beacon.channel in band_channels and beacon.ssid.strip(b"\0")]
+                       if beacon.channel in band_channels and beacon.channel not in no_tx_channels
+                       and beacon.ssid.strip(b"\0")]
         if not visible_aps:
-            log.line(f"{FAILED} {band}: no AP heard")
+            log.line(f"{FAILED} {band}: no AP heard on a channel the regulatory domain allows TX on")
             continue
         bssid = max(visible_aps)[1]
         channel, ssid = beacons[bssid].channel, beacons[bssid].ssid.decode(errors="replace")
@@ -640,9 +643,15 @@ def run_capture_steps(log: CaptureLog, log_dir: Path, interface: str, module: st
     enter_monitor_mode(log, interface)
     phy = Path(os.path.realpath(f"/sys/class/net/{interface}/phy80211")).name
     phy_info = subprocess.run(["iw", "phy", phy, "info"], capture_output=True, text=True).stdout
-    phy_channels = {int(channel) for channel in re.findall(r"MHz \[(\d+)\]", phy_info)}
-    disabled_channels = {int(channel)
-                         for channel in re.findall(r"\[(\d+)\] \(disabled\)", phy_info)}
+    channel_flags = {int(channel): flags
+                     for mhz, channel, flags
+                     in re.findall(r"(\d+)(?:\.\d+)? MHz \[(\d+)\](.*)", phy_info)
+                     if int(mhz) < SIX_GHZ_START_MHZ}
+    phy_channels = set(channel_flags)
+    disabled_channels = {channel for channel, flags in channel_flags.items()
+                         if "(disabled)" in flags}
+    no_tx_channels = {channel for channel, flags in channel_flags.items()
+                      if "no IR" in flags or "radar detection" in flags}
     five_ghz = bool(phy_channels & set(CHANNELS_5G))
     supported_channels = [channel for channel in CHANNELS_2G + CHANNELS_5G
                           if channel in phy_channels]
@@ -657,7 +666,8 @@ def run_capture_steps(log: CaptureLog, log_dir: Path, interface: str, module: st
     monitor_socket = MonitorSocket(interface)
     try:
         beacons = hop_all_channels(log, monitor_socket, interface, channels)
-        probe_strongest_aps(log, monitor_socket, interface, beacons, device_mac, five_ghz)
+        probe_strongest_aps(log, monitor_socket, interface, beacons, device_mac, five_ghz,
+                            no_tx_channels)
     finally:
         monitor_socket.close()
     restarted_interface = restart_driver(log, module)
