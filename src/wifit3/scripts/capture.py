@@ -386,7 +386,7 @@ def run_command(log: CaptureLog, *command: str, required: bool = False) -> str:
     log.status("Running: " + " ".join(command))
     result = subprocess.run(command, capture_output=True, text=True)
     if result.returncode != 0:
-        output = (result.stdout + result.stderr).strip()
+        output = " ".join((result.stdout + result.stderr).split())
         failure = f"{' '.join(command)} (exit {result.returncode}): {output}"
         log.write(f"[!] {failure}")
         log.failed_commands.append(failure)
@@ -595,8 +595,12 @@ def run_capture_steps(log: CaptureLog, log_dir: Path, interface: str, module: st
     phy = Path(os.path.realpath(f"/sys/class/net/{interface}/phy80211")).name
     phy_info = subprocess.run(["iw", "phy", phy, "info"], capture_output=True, text=True).stdout
     five_ghz = "5180" in phy_info
-    channels = CHANNELS_2G + (CHANNELS_5G if five_ghz else [])
-    log.line(f"[+] 5 GHz: {'yes' if five_ghz else 'no'}; hopping {len(channels)} channels")
+    disabled_channels = {int(channel)
+                         for channel in re.findall(r"\[(\d+)\] \(disabled\)", phy_info)}
+    supported_channels = CHANNELS_2G + (CHANNELS_5G if five_ghz else [])
+    channels = [channel for channel in supported_channels if channel not in disabled_channels]
+    log.line(f"[+] 5 GHz: {'yes' if five_ghz else 'no'}; hopping {len(channels)} channels "
+             f"({len(supported_channels) - len(channels)} disabled by the regulatory domain)")
     device_mac = bytes.fromhex(read_sysfs(Path(f"/sys/class/net/{interface}/address"))
                                .replace(":", ""))
     monitor_socket = MonitorSocket(interface)
