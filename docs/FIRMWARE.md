@@ -38,6 +38,7 @@ the verification detail, frame ranges, and hashes; this file is the licensing su
 | `mt7610e.bin` | MT7610U (MT76x0U) | `linux-firmware` `mediatek/mt7610e.bin` | MediaTek redistributable (`LICENCE.mediatek`) | ✅ pcap body == `mt7610e.bin[32:]` |
 | `mt7610u.bin` | MT7610U (MT76x0U) | `linux-firmware` `mediatek/mt7610u.bin` | MediaTek redistributable (`LICENCE.mediatek`) | ✅ shipped verbatim (kernel fallback variant) |
 | `rt5572.bin` | RT5572 / RT3572 (RT2800USB) | `linux-firmware` `rt2870.bin` (USB half, offset 4096) | Ralink redistributable (`LICENCE.ralink-firmware.txt`) | ✅ md5 `8d98ca9f…`, second 4 KB of `rt2870.bin` |
+| `rt2870_fw.bin` | RT2870 (RT2860/RT2872) | `linux-firmware` `rt2870.bin` (first 4 KB, offset 0) | Ralink redistributable (`LICENCE.ralink-firmware.txt`) | ✅ md5 `d94f0280…` (byte-identical to `rt3070_fw.bin`), wire multiwrite == `rt2870.bin[:4096]` in `verify_pcap` |
 | `rt3070_fw.bin` | RT3070 | `linux-firmware` `rt2870.bin` (first 4 KB, offset 0) | Ralink redistributable (`LICENCE.ralink-firmware.txt`) | ✅ md5 `d94f0280…`, wire multiwrite == `rt2870.bin[:4096]` |
 | `rt5372_fw.bin` | RT5372 | `linux-firmware` `rt2870.bin` (USB half, offset 4096) | Ralink redistributable (`LICENCE.ralink-firmware.txt`) | ✅ md5 `8d98ca9f…`, `rt2870.bin[4096:]` |
 | `rt5370_fw.bin` | RT5370 | `linux-firmware` `rt2870.bin` (USB half, offset 4096) | Ralink redistributable (`LICENCE.ralink-firmware.txt`) | ✅ md5 `8d98ca9f…`, `rt2870.bin[4096:]` (byte-identical to `rt5372_fw.bin`) |
@@ -45,9 +46,9 @@ the verification detail, frame ranges, and hashes; this file is the licensing su
 
 Notes:
 
-- **One blob shared, two slices.** The Ralink `rt3070_fw.bin`, `rt5370_fw.bin`, `rt5372_fw.bin`,
-  and `rt5572.bin` are all carved from the single `linux-firmware` `rt2870.bin`: RT3070 uses the
-  first 4 KB (PCI half), RT5370/RT5372/RT5572 use the second 4 KB (USB half). In `WHENCE`,
+- **One blob shared, two slices.** The Ralink `rt2870_fw.bin`, `rt3070_fw.bin`, `rt5370_fw.bin`,
+  `rt5372_fw.bin`, and `rt5572.bin` are all carved from the single `linux-firmware` `rt2870.bin`:
+  RT2860/RT2872/RT3070 use the first 4 KB (PCI half), RT5370/RT5372/RT5572 use the second 4 KB (USB half). In `WHENCE`,
   `rt3070.bin` is a symlink to `rt2870.bin`, and `rt3071.bin` is documented as "a copy of
   bytes 4096-8191 of rt2870.bin."
 - **RTL8814AU.** The vendor-DKMS (`rtl8814au_dkms`) port carries the 68320-byte Realtek 8814a

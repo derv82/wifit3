@@ -35,6 +35,7 @@ live in each chip's `<CHIP>.md` (linked under its table).
 | [RTL8822CU](#rtl8822cu) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | A |
 | [RT3070](#rt3070) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | A |
 | [RT5372](#rt5372) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | A |
+| [RT2870](#rt2870) | ✅ | ✅ | ⬜ | ✅ | ⬜ | ✅ | A (provisional) |
 | [RTL8188FTV](#rtl8188ftv) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | B |
 | [RT5370](#rt5370) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | B |
 | [RT5572](#rt5572) | ✅ | ⚠️ | ✅ | ✅ | ✅ | ✅ | B |
@@ -477,6 +478,25 @@ live in each chip's `<CHIP>.md` (linked under its table).
 | Stress | ⚠️ | 2026-07-29 | Solo: 30-min soak, mild late taper. Died at 2m in a 4-card soak (bus contention, not the driver). |
 
 → [RT2500USB.md](../src/wifit3/chips/rt2500usb/RT2500USB.md)
+
+### RT2870
+*ALFA AWUS051NH v1 · 2.4 / 5 GHz · 1T2R (RT2872 + RF2750)*
+
+| Capability | Status | Date | Notes |
+|---|:--:|---|---|
+| **Grade** | **A (provisional)** | 2026-12-04 | Linux-parity dual-band RX, deauth → handshake on both bands, PMKID, flat soak. Provisional: ACK lab, WEP and WPS not run yet. |
+| RX | ✅ | 2026-12-04 | Ref AP 9.2 vs 9.2/s (2.4 GHz), 9.7 vs 9.7/s (5 GHz); APs per band match Linux; RSSI median +0.0 dB (3 A/B pairs). |
+| TX | ✅ | 2026-12-04 | Directed probes 30/30 ACK'd with active monitor (CH1, CH112); 1 Mbps CCK on 2.4 GHz, 6 Mbps OFDM on 5 GHz. |
+| ACKs | ⬜ | 2026-12-04 | Lab not run (needs a second card). Active monitor on the card's own MAC: HW-ACKs the AP's replies, stops retrying on its ACK. |
+| Port | ✅ | 2026-12-04 | Matches rt2800usb (kernel 7.0): beacon rate, breadth and RSSI parity. |
+| Handshake | ✅ | 2026-12-04 | Deauth → 4-way (M1–M4) on 2.4 GHz CH1 (20/20 ACK'd) and 5 GHz DFS CH112 (19/20). |
+| PMKID | ✅ | 2026-12-04 | Active extract on 2.4 GHz in 1 s; no 5 GHz AP that sends one was available. |
+| WEP | ⬜ | 2026-12-04 | Not run: no WEP AP. |
+| WPS | ⬜ | 2026-12-04 | Not run: both test APs refuse WPS; the auth/assoc/EAP exchange completed. |
+| AP | ⬜ | | Not run. |
+| Stress | ✅ | 2026-12-04 | 20-min 38-ch soak, flat (trend 1.14). |
+
+→ [RT2870.md](../src/wifit3/chips/rt2870/RT2870.md)
 
 ### RT3070
 <img align="right" width="70" height="330" src="../assets/cardart/stack-rt3070.png" alt="ALFA AWUS036NH / D-Link DWA-140">
