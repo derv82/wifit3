@@ -12,8 +12,13 @@ entry) extend ``cold_bringup`` past the report readback.
 """
 from __future__ import annotations
 
-from . import (bb, btc, btcwifionly, chan, chipid, dm, efuse, firmware, init, led, mac, phy,
-               phy_cond, pwrseq, rf)
+import logging
+import time
+
+from . import (bb, btcwifionly, chan, chipid, dm, efuse, firmware, init, led, mac, phy, phy_cond,
+               pwrseq, rf, transport)
+
+logger = logging.getLogger(__name__)
 
 REG_C2HEVT_MSG_NORMAL = 0x01A0      # [SRC] include/hal_com_reg.h:149
 _C2H_DEFEATURE_RSVD = 0xFD          # [SRC] hal/hal_com_c2h.h:79 — "FW: report MAC-hidden via reg"
@@ -23,18 +28,16 @@ _MAC_HIDDEN_RPT_LEN = 8 + 5         # MAC_HIDDEN_RPT_LEN + MAC_HIDDEN_RPT_2_LEN
 
 
 def power_on(t, info, already_on: bool = False) -> bool:
-    """[SRC] rtl8821c_power_on halinit.c:78 + rtw_hal_power_on btc tail hal_intf.c:461.
+    """[SRC] rtl8821c_power_on halinit.c:78 via rtw_hal_power_on hal_intf.c:461.
 
     The APFM_ON_MAC software flag makes the power sequence idempotent: the first call runs
-    hal_power_on (pre-init, card-enable switch, post-switch config) and the second skips it,
-    but the BT-coex power-on setting re-runs either way (combo card). Returns the new flag.
+    hal_power_on (pre-init, card-enable switch, post-switch config) and the second skips it.
+    Returns the new flag.
     """
     if not already_on:
         init.pre_init_system_cfg(t)
-        pwrseq.mac_pwr_switch(t, power_on=True)
+        pwrseq.mac_pwr_switch(t, info.chip_ver, power_on=True)
         init.init_system_cfg(t)
-    if info.bt_coexist:
-        btc.power_on_setting(t, info.rfe_type, info.single_ant_path)
     return True
 
 
@@ -45,37 +48,57 @@ def read_mac_hidden_rpt(t, info) -> None:
     (C2HEVT = DEFEATURE), download firmware (which powers on again — idempotent), then poll the
     report and acknowledge. The cold-boot firmware download is reached from here.
     """
+    mac_hidden_rpt = bytes(_MAC_HIDDEN_RPT_LEN)
+    start = time.monotonic()
+    cnt = 0
+    timeout_ms = 800
+    min_cnt = 10
+    id = _C2H_DEFEATURE_RSVD
     on = power_on(t, info, already_on=False)
     t.write8(REG_C2HEVT_MSG_NORMAL, _C2H_DEFEATURE_RSVD)
-    firmware.fw_dl(t, info, on, power_on)
-    for _ in range(800):
-        if t.read8(REG_C2HEVT_MSG_NORMAL) == _C2H_MAC_HIDDEN_RPT:
-            break
-    else:
-        raise RuntimeError("RTL8821CU: MAC-hidden report not ready")
-    rpt = bytes(t.read8(REG_C2HEVT_MSG_NORMAL + 2 + i) for i in range(_MAC_HIDDEN_RPT_LEN))
-    # c2h_mac_hidden_rpt_hdl [SRC] hal_com.c:1426 — PackageType = report[4] bits 4..6. It feeds
+    try:
+        firmware.fw_dl(t, info, on, power_on)
+        fwdl_error = None
+    except RuntimeError as err:
+        logger.error("rtl8821c_fw_dl Download Firmware from array failed")
+        fwdl_error = err
+    if fwdl_error is None:
+        start = time.monotonic()
+        while True:
+            cnt += 1
+            id = t.read8(REG_C2HEVT_MSG_NORMAL)
+            if id == _C2H_MAC_HIDDEN_RPT:
+                break
+            time.sleep(0.010)
+            if not ((time.monotonic() - start) * 1000 < timeout_ms or cnt < min_cnt):
+                break
+        if id == _C2H_MAC_HIDDEN_RPT:
+            mac_hidden_rpt = bytes(t.read8(REG_C2HEVT_MSG_NORMAL + 2 + i)
+                                   for i in range(_MAC_HIDDEN_RPT_LEN))
+        t.write8(REG_C2HEVT_MSG_NORMAL, _C2H_DBG)
+    # mac_hidden_rpt_hdl: c2h_mac_hidden_rpt_hdl [SRC] hal_com.c:1426 — PackageType = report[4] bits 4..6. It feeds
     # the phydm general-info H2C, but only on the *next* init: this report is read after the cold
     # _send_general_info already ran (inside fw_dl above), so cold sends package_type=0.
-    info.package_type = (rpt[4] >> 4) & 0x07
-    t.write8(REG_C2HEVT_MSG_NORMAL, _C2H_DBG)
-    power_off(t, info)
+    info.package_type = (mac_hidden_rpt[4] >> 4) & 0x07
+    power_off(t, info, on)
+    if fwdl_error is not None or id != _C2H_MAC_HIDDEN_RPT:
+        raise RuntimeError(f"RTL8821CU: hal_read_mac_hidden_rpt Fail! ({cnt}, "
+                           f"{int((time.monotonic() - start) * 1000)}ms), fwdl:{int(fwdl_error is None)}, "
+                           f"id:0x{id:02x}") from fwdl_error
 
 
-REG_BT_SCOREBOARD = 0x00AA          # WiFi on/off bit cleared at power-off [SRC] hal_btcoex.c:5904
+def power_off(t, info, on: bool) -> None:
+    """[SRC] rtw_hal_power_off hal_intf.c:475 -> rtl8821c_power_off rtl8821c_halinit.c:111.
+    ``on`` is APFM_ON_MAC; a card-disable polling timeout logs and returns, as the C."""
+    if not on:
+        return
+    try:
+        pwrseq.mac_pwr_switch(t, info.chip_ver, power_on=False)
+    except RuntimeError:
+        logger.error("rtl8821c_power_off: Power OFF Fail!!")
 
 
-def power_off(t, info) -> None:
-    """[SRC] rtw_hal_power_off hal_intf.c:475 — clear the BT-coex scoreboard WiFi bit (combo
-    card) then the card-disable power switch. The probe powered the chip on only to read FW
-    caps; with HW init not yet complete it powers back off (the real hal_init powers on again).
-    """
-    if info.bt_coexist:
-        t.write16(REG_BT_SCOREBOARD, 0x8000)
-    pwrseq.mac_pwr_switch(t, power_on=False)
-
-
-def hal_init(t, info) -> None:
+def hal_init(t, info) -> dm.DmState:
     """[SRC] _halmac_init_hal hal_halmac.c:3576 — the real HW init `airmon-ng start` triggers
     (via rtw_hal_init). The probe powered the chip off after reading FW caps, so this re-runs
     the full bring-up: power on, download FW, init the MAC flow, send the FW general/phydm info,
@@ -98,36 +121,35 @@ def hal_init(t, info) -> None:
     bb.phy_parameter_init(t, post=False)
     bb.init_bb_reg(t, cfg, info.default_rf_set, info.crystal_cap)
     rf.config_radioa(t, cfg)
+    rf.odm_config_rf_with_tx_pwr_track_header_file(t, info)   # rtl8821c_phy.c:269
     bb.phy_parameter_init(t, post=True)
     mac.init_interface_cfg(t)
     # rtl8821c_hal_init tail (after _halmac_init_hal): the driver misc/monitor RX-filter setup,
     # then the PHYDM dynamic-mechanism init (DIG/CCK-PD/adaptivity/...).
     mac.hal_init_misc(t, info)
-    dm.phy_init_haldm(t, info)
+    dm_state = dm.phy_init_haldm(t, info)
     # rtl8821c_hal_init tail after phy_init_haldm: beamforming MU-MIMO/TXBF defaults.
     mac.phy_bf_init(t)
-    # rtl8821c_hal_init tail: BT-coex HAL init (combo card -> rtw_btcoex_HAL_Initialize); a no-BT
-    # card runs the WiFi-only front-end config instead [SRC] rtl8821c_halinit.c:285-294.
-    if info.bt_coexist:
-        btc.hal_init(t, info)
-    else:
-        btcwifionly.hw_config(t, info)
+    # rtl8821c_hal_init tail: rtw_btcoex_wifionly_hw_config [SRC] rtl8821c_halinit.c:294.
+    btcwifionly.hw_config(t, info)
     # rtl8821cu_hal_init (USB wrapper) tail: hal_init_misc enables the cosmetic WL activity LED.
     led.cfg_wl_led(t)
+    return dm_state
 
 
 def iface_init(t, info) -> None:
-    """[SRC] rtw_hal_iface_init hal_intf.c:521 — runs after rtw_hal_init returns. Programs the
-    interface MAC into REG_MACID (HW_VAR_MAC_ADDR), then enables the HW port (BCN_CTRL).
-    `rtw_led_control(POWER_ON)` between hal_init and here is wire-silent (the LED was already put
-    in SW-control by hal_init_misc)."""
+    """rtw_hal_init after hal_init [SRC] hal_intf.c:588-611 (no CONFIG_NEW_NETDEV_HDL): rtw_mi_set_mac_addr
+    (HW_VAR_MAC_ADDR into REG_MACID) :609, then rtw_restore_hw_port_cfg (BCN_CTRL) :611."""
     mac.set_mac_addr(t, efuse.mac_address(info))
     mac.hw_port_enable(t)
 
 
 def init_hw_mlme_ext(t, info) -> None:
     """[SRC] init_hw_mlme_ext rtw_mlme_ext.c:1279 — sync driver/HW state: enable RX BAR, then the
-    first channel/bandwidth set (current_channel/bw were forced invalid so this always runs)."""
+    first channel/bandwidth set."""
+    # rtw_mlme_ext.c:1289-1296, CONFIG_IEEE80211_BAND_5GHZ arm; current_channel_bw is not tracked at 20 MHz.
+    t.current_channel = 0
+    t.current_band = chan.BAND_MAX
     mac.enable_rx_bar(t)
     # set_channel_bwmode(cur_channel): the default airmon channel is 1 (2.4 GHz, 20 MHz).
     chan.set_channel(t, info, 1)
@@ -136,15 +158,9 @@ def init_hw_mlme_ext(t, info) -> None:
 def set_monitor_mode(t, info) -> None:
     """The airmon vif setopmode sequence after the channel tune ([SRC] hw_var_set_opmode
     rtl8821c_ops.c:1002): set STATION net-type on the primary vif, then MONITOR (promiscuous RCR +
-    all-open RXFLTMAP) on the monitor vif — the driver-side RX-enable for monitor capture. For a
-    combo card the MONITOR setopmode handler ends by firing the BT-coex media-connect notify
-    ([SRC] setopmode_hdl core/rtw_mlme_ext.c:13575), which switches the shared antenna to WiFi."""
+    all-open RXFLTMAP) on the monitor vif — the driver-side RX-enable for monitor capture."""
     mac.set_opmode_station(t, efuse.mac_address(info))
     mac.set_opmode_monitor(t)
-    if info.bt_coexist:
-        btc.media_status_notify_connect_2g(t)
-    # No-BT card: the wifi-only connect notify is just switch_antenna, already done by the first
-    # set_channel band-switch (btcwifionly.switch_antenna) — nothing further to route here.
 
 
 # Cold bring-up split into coarse phases so connect() can report progress between them: connect()
@@ -154,7 +170,9 @@ def set_monitor_mode(t, info) -> None:
 def phase_chip_info(t):
     """Chip detect + version + EFUSE decode. Returns the ``EfuseInfo`` the later phases extend."""
     _, chip_ver = chipid.mount_get_chip_info(t)
+    chipid.phy_cfg_usb_8821c(chip_ver)
     chipid.read_chip_version(t)
+    transport.rtl8821cu_interface_configure(t)      # rtw_hal_chip_configure, usb_intf.c:1129
     info = efuse.read_efuse(t)
     info.chip_ver = chip_ver
     return info
@@ -167,10 +185,10 @@ def phase_fw_caps(t, info):
     phy.init_hw_info_by_rfe(t, info)
 
 
-def phase_hal_init(t, info):
+def phase_hal_init(t, info) -> dm.DmState:
     """The full HW init (``_halmac_init_hal`` + tail): power-on, FW, MAC flow/registers, BB/RF,
-    PHYDM, BT-coex, LED — the longest phase."""
-    hal_init(t, info)
+    PHYDM, WiFi-only coex config, LED — the longest phase."""
+    return hal_init(t, info)
 
 
 def phase_iface(t, info):
@@ -180,16 +198,16 @@ def phase_iface(t, info):
 
 
 def phase_monitor(t, info):
-    """Monitor opmode / RX-enable (+ combo-card antenna-to-WiFi notify)."""
+    """Monitor opmode / RX-enable."""
     set_monitor_mode(t, info)
 
 
 def cold_bringup(t):
     """The deterministic cold init the driver's connect() runs, in the order the wire shows (see
     module docstring), through monitor entry. Returns the ``EfuseInfo`` so the operational phase
-    (airodump channel hops + the LED blink) can drive ``chan.set_channel``. Verified byte-for-byte
-    by ``scripts/porting/verify_pcap.py rtl8821cu_dkms``. connect() runs these same phases individually for
-    progress reporting; this flat wrapper is what the no-loop verify path drives."""
+    (airodump channel hops) can drive ``chan.set_channel``. Replayed by
+    ``scripts/porting/verify_pcap.py rtl8821cu_dkms``. connect() runs these same phases individually
+    for progress reporting and the RX reader start."""
     info = phase_chip_info(t)
     phase_fw_caps(t, info)
     phase_hal_init(t, info)

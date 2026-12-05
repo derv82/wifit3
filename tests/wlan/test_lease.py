@@ -4,13 +4,15 @@ from unittest.mock import AsyncMock
 import pytest
 import usb.core
 
-from wifit3.wlan.lease import Lease, SPOOFABLE
+from wifit3.dot11 import mac_to_str
+from wifit3.wlan.lease import Lease
 
 
 class FakeIface:
-    def __init__(self, channel=1, active_monitor_mac="02:aa:bb:cc:dd:ee"):
+    def __init__(self, channel=1, active_monitor_mac="02:aa:bb:cc:dd:ee", mac_address=None):
         self.current_channel = channel
         self._active_monitor_mac = active_monitor_mac
+        self.mac_address = mac_address
         self.calls = []
 
     async def set_channel(self, ch, scan=False):
@@ -37,8 +39,9 @@ class FakeArray:
         self.own = set()
 
     def register_own_mac(self, mac):
-        self.own.add(mac.lower())
-        return mac.lower()
+        mac_str = mac_to_str(mac) if isinstance(mac, bytes) else mac.lower()
+        self.own.add(mac_str)
+        return mac_str
 
     def unregister_own_mac(self, mac):
         self.own.discard(mac.lower())
@@ -46,8 +49,8 @@ class FakeArray:
 
 async def test_lease_enters_active_monitor_and_restores():
     iface, arr = FakeIface(channel=1), FakeArray()
-    async with Lease(arr, iface, channel=6, fake_mac=SPOOFABLE,
-                     bssid="aa:bb:cc:dd:ee:ff", ack_tally=True) as got:
+    async with Lease(arr, iface, channel=6, fake_mac=True,
+                     bssid=bytes.fromhex("aabbccddeeff"), ack_tally=True) as got:
         assert got is iface
         assert iface.current_channel == 6
         assert "02:aa:bb:cc:dd:ee" in arr.own
@@ -73,28 +76,32 @@ async def test_lease_channel_only_restores_original():
     assert iface.current_channel == 3
 
 
-async def test_lease_registers_concrete_mac_when_active_monitor_fails():
-    iface, arr = FakeIface(active_monitor_mac=None), FakeArray()
-    async with Lease(arr, iface, fake_mac="02:11:22:33:44:55") as got:
-        assert got is iface
-        assert "02:11:22:33:44:55" in arr.own          # still transmit from it, un-ACKed
+async def test_lease_registers_the_cards_own_mac_when_active_monitor_fails():
+    iface, arr = FakeIface(active_monitor_mac=None, mac_address="00:11:22:33:44:55"), FakeArray()
+    lease = Lease(arr, iface, fake_mac=True)
+    async with lease:
+        assert arr.own == {"00:11:22:33:44:55"}
     assert arr.own == set()
 
 
-async def test_lease_spoofable_active_monitor_failure_registers_nothing():
+async def test_lease_registers_a_random_mac_when_the_cards_own_mac_is_unknown():
     iface, arr = FakeIface(active_monitor_mac=None), FakeArray()
-    async with Lease(arr, iface, fake_mac=SPOOFABLE):
-        assert arr.own == set()
+    lease = Lease(arr, iface, fake_mac=True)
+    async with lease:
+        assert lease.active_monitor_mac is not None
+        assert arr.own == {lease.active_monitor_mac}       # still transmit from it, un-ACKed
+    assert arr.own == set()
 
 
 async def test_enter_active_monitor_replaces_the_mac():
-    iface, arr = FakeIface(active_monitor_mac=None), FakeArray()          # un-ACKed: own == requested
-    lease = Lease(arr, iface, fake_mac="02:aa:aa:aa:aa:01")
+    iface, arr = FakeIface(active_monitor_mac=None), FakeArray()
+    lease = Lease(arr, iface, fake_mac=True)
     async with lease:
-        assert arr.own == {"02:aa:aa:aa:aa:01"}
-        await lease.enter_active_monitor("02:bb:bb:bb:bb:02")
-        assert arr.own == {"02:bb:bb:bb:bb:02"}              # old released, new registered
-        assert lease.active_monitor_mac == "02:bb:bb:bb:bb:02"
+        first = lease.active_monitor_mac
+        second = mac_to_str(await lease.rotate_mac())
+        assert second != first
+        assert arr.own == {second}                           # old released, new registered
+        assert lease.active_monitor_mac == second
     assert arr.own == set()                                  # released on exit
 
 
@@ -132,7 +139,7 @@ async def test_lease_enter_failure_undoes_the_steps_that_ran():
     iface, arr = UnpluggedIface(channel=1), FakeArray()
     iface.enable_rx_acks = AsyncMock(side_effect=usb.core.USBError("Pipe error", errno=32))
     with pytest.raises(usb.core.USBError):
-        async with Lease(arr, iface, channel=6, fake_mac=SPOOFABLE, ack_tally=True):
+        async with Lease(arr, iface, channel=6, fake_mac=True, ack_tally=True):
             pass
     assert ("clear_fake_mac",) in iface.calls
     assert arr.own == set()
@@ -141,7 +148,7 @@ async def test_lease_enter_failure_undoes_the_steps_that_ran():
 
 async def test_lease_exit_on_an_unplugged_device_logs_and_releases_the_own_mac(caplog):
     iface, arr = UnpluggedIface(channel=1), FakeArray()
-    async with Lease(arr, iface, channel=6, fake_mac=SPOOFABLE, ack_tally=True):
+    async with Lease(arr, iface, channel=6, fake_mac=True, ack_tally=True):
         iface.unplug()
     assert arr.own == set()
     assert len([r for r in caplog.records if r.levelname == "ERROR"]) == 3

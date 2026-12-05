@@ -8,8 +8,7 @@ A single card is an array of one: dedupe is a no-op and every read passes straig
 import asyncio
 import logging
 import time
-from contextlib import asynccontextmanager
-from typing import AsyncIterator, Callable, Dict, List, Optional, Set
+from typing import Callable, Dict, List, Optional, Set
 
 from wifit3.chips.driver import FakeMacSupport
 from wifit3.dot11.chan import is_dfs_channel
@@ -163,7 +162,8 @@ class WlanArray:
             return self._preferred
         return min(cands, key=fake_mac_rank)
 
-    def lease(self, channel=None, fake_mac=None, bssid=None, ack_tally=False, iface=None) -> Lease:
+    def lease(self, channel: Optional[int] = None, fake_mac: bool = False, bssid: Optional[bytes] = None,
+              ack_tally: bool = False, iface: Optional[WlanInterface] = None) -> Lease:
         """Scoped hold on one interface (selected by ``channel`` unless ``iface`` is given).
         Restores channel, fake MAC and ACK tally on exit; raises when no interface can serve."""
         target = iface
@@ -313,7 +313,7 @@ class WlanArray:
         if not any(m.current_channel == channel for m in self._members):
             raise SetChannelError(f"no device could tune to channel {channel}")
 
-    def _partition(self, channels: List[int], members: Optional[List[WlanInterface]] = None) -> dict:
+    def _partition(self, channels: List[int]) -> dict:
         """SPREAD: give each channel to one capable card, balancing counts, so N cards cover N-way
         more air per hop. Iterate channels high-first (5 GHz before 2.4 GHz) so a dual-band card
         absorbs the scarce 5 GHz work before the all-band 2.4 GHz channels spread. That keeps cards
@@ -321,7 +321,7 @@ class WlanArray:
         channels) then hops every filter channel it supports, doubling up for redundant RX rather
         than stranding on its last channel. A channel no card supports is dropped, and so is a DFS
         channel unless the hop includes them."""
-        pool = members if members is not None else self._members
+        pool = self._members
         if not self._hop_include_dfs_channels:
             channels = [ch for ch in channels if not is_dfs_channel(ch)]
         assignment = {m: [] for m in pool}
@@ -335,30 +335,6 @@ class WlanArray:
             if not assignment[m]:
                 assignment[m] = [ch for ch in channels if ch in m.supported_channels]
         return {m: sorted(chs) for m, chs in assignment.items()}
-
-    @asynccontextmanager
-    async def claim(self, iface: WlanInterface) -> AsyncIterator[WlanInterface]:
-        """Claim one device from hopping; re-partitions remaining devices."""
-        was_hopping = self._hopping
-        hop_channels = self._hop_channels
-        hop_interval = self._hop_interval
-        hop_include_dfs_channels = self._hop_include_dfs_channels
-        await iface.stop_hopping()
-        if was_hopping:
-            remaining = [m for m in self._members if m is not iface]
-            if remaining:
-                chans = hop_channels or self.supported_channels
-                assignment = self._partition(chans, members=remaining)
-                await asyncio.gather(*(
-                    m.start_hopping(channels=subset, interval=hop_interval)
-                    for m, subset in assignment.items() if subset
-                ))
-        try:
-            yield iface
-        finally:
-            if was_hopping and self._hopping:
-                await self.start_hopping(channels=hop_channels, interval=hop_interval,
-                                         include_dfs_channels=hop_include_dfs_channels)
 
     async def start_hopping(self, channels: Optional[List[int]] = None,
                             interval: float = 0.5, include_dfs_channels: bool = True) -> None:

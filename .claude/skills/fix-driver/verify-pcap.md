@@ -3,6 +3,12 @@
 verify_pcap replays a capture of the Linux driver against the port. It's a
 test, not a score. Never optimize for its pass count.
 
+## Before changing it
+- Run it as-is on every capture first. If it already follows these rules, leave it.
+- Edit the existing script; don't rewrite it.
+- All captures should stop at the same op for the same step. If they don't, the
+  captures differ (build flags, timers): fix that before trusting the replay.
+
 ## Drive the driver
 - Call the driver's own entry points: _bringup(), set_channel(),
   _inject_frame(), close(), periodic-work ticks. Never a sequence written in
@@ -21,6 +27,7 @@ test, not a score. Never optimize for its pass count.
 - Sleeps are patched to zero for the run.
 
 ## Waivers
+- Waivers exist only for wont-fix.md items and the run's "decided, don't reopen" list.
 - Every waiver has a name (the fact it waives) and a why (C file:line, what
   wifit3 does instead). Kinds: skip (wire op the port never emits),
   substitute (the port's deliberate value), extra (port op with no wire op).
@@ -30,9 +37,12 @@ test, not a score. Never optimize for its pass count.
   module, reused under the same name.
 - A gap not yet fixed gets no waiver: the walk stops there, and that stop is
   recorded in progress.md.
+- A port step with no C counterpart (a workaround, a skipped C step) is a gap,
+  never a waiver, whatever the port's comments say about it.
 
 ## Async kernel traffic
-- LED timer, watchdog, link tuner ops land mid-tune. Absorb them at the cursor
+- Watchdog and link-tuner ops land mid-tune (LED timer ops too, until the
+  captures are retaken with the LED timer off). Absorb them at the cursor
   by register-set signature, only while the port's next op doesn't match.
 - Derive each signature from all captures, not one.
 

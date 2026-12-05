@@ -300,18 +300,6 @@ async def test_attach_while_hopping_without_dfs_channels_keeps_them_out():
     assert five.hop_calls[-1] == [36, 149]
 
 
-async def test_claim_restores_hopping_without_dfs_channels():
-    a = WlanArray()
-    m1 = FakeIface("wlan0", [6, 36, 52])
-    m2 = FakeIface("wlan1", [6, 36, 52])
-    a.attach(m1)
-    a.attach(m2)
-    await a.start_hopping(interval=0.25, include_dfs_channels=False)
-    async with a.claim(m1):
-        assert m2.hop_calls[-1] == [6, 36]
-    assert 52 not in m1.hop_calls[-1] + m2.hop_calls[-1]
-
-
 # ----- member loss -----------------------------------------------------------
 
 def test_member_lost_reemits_with_remaining_count():
@@ -416,48 +404,3 @@ async def test_set_channel_raises_when_every_card_fails():
     a = _pool(_Boom("wlan0", [1, 6, 11]), _Boom("wlan1", [1, 6, 11]))
     with pytest.raises(SetChannelError):
         await a.set_channel(6)
-
-
-async def test_claim_single_card_suspends_and_restores_hopping():
-    a = WlanArray()
-    m1 = FakeIface("wlan0", [1, 6, 11])
-    a.attach(m1)
-    await a.start_hopping(interval=0.25)
-    assert len(m1.hop_calls) == 1
-    assert m1.stopped == 0
-
-    async with a.claim(m1) as claimed:
-        assert claimed is m1
-        assert m1.stopped == 1
-
-    assert len(m1.hop_calls) == 2, "hopping resumed on context exit"
-
-
-async def test_claim_multicard_repartitions_remaining_card_and_restores():
-    a = WlanArray()
-    m1 = FakeIface("wlan0", [1, 6, 11])
-    m2 = FakeIface("wlan1", [1, 6, 11])
-    a.attach(m1)
-    a.attach(m2)
-    await a.start_hopping([1, 6, 11], interval=0.25)
-    before_m1 = len(m1.hop_calls)
-    before_m2 = len(m2.hop_calls)
-
-    async with a.claim(m1):
-        assert m1.stopped == 1
-        # m2 should have been given all channels while m1 is claimed
-        assert len(m2.hop_calls) > before_m2
-        assert m2.hop_calls[-1] == [1, 6, 11]
-
-    # After exit, both resume hopping with full partition
-    assert len(m1.hop_calls) > before_m1
-    assert len(m2.hop_calls) > before_m2
-
-
-async def test_claim_when_not_hopping_is_inert():
-    a = WlanArray()
-    m1 = FakeIface("wlan0", [1, 6, 11])
-    a.attach(m1)
-    async with a.claim(m1) as claimed:
-        assert claimed is m1
-    assert m1.hop_calls == []

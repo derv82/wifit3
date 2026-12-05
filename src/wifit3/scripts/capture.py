@@ -92,9 +92,12 @@ class Capture:
     # re-enumeration; the extract tooling filters by the vendor-control signature anyway.
     USBMON = "usbmon0"
     BASE_IFACE = "wlan0"
-    # Seconds to wait after "INSERT CARD NOW" for the operator to plug in and the
-    # device to enumerate, before bringing up monitor mode.
-    PLUG_IN_WAIT = 10
+    # Seconds to wait after "INSERT CARD NOW" for the card's interface to appear (VM
+    # passthrough can be slow), then for the new interfaces to hold steady: udev renames
+    # wlan0 to wlx<mac> just after it appears.
+    PLUG_IN_TIMEOUT = 30
+    IFACE_SETTLE = 2
+    IFACE_POLL = 0.5
 
     def __init__(self, target=None, client=None, run_air=True, fast_hop=False,
                  bssid2g=None, channel2g=1, client2g=None,
@@ -253,6 +256,22 @@ class Capture:
                 if name and not name.startswith("p2p-"):
                     out.add(name)
         return out
+
+    @staticmethod
+    def wait_for_new_ifaces(list_ifaces, baseline, timeout, settle, poll,
+                            clock=time.monotonic, sleep=time.sleep):
+        """Interfaces in `list_ifaces()` but not `baseline`, once unchanged for `settle`
+        seconds, else as last seen at `timeout` (empty if none appeared)."""
+        deadline = clock() + timeout
+        current, stable_since = set(), None
+        while clock() < deadline:
+            new = list_ifaces() - baseline
+            if new != current:
+                current, stable_since = new, clock()
+            elif current and clock() - stable_since >= settle:
+                return current
+            sleep(poll)
+        return current
 
     def throw(self, msg):
         self.logger.log_main(f"\n[ERROR] {msg}")
@@ -799,22 +818,22 @@ class Capture:
         self.iface_baseline = self.parse_wifi_ifaces(
             subprocess.run(["iw", "dev"], capture_output=True, text=True).stdout)
 
-        # Give the operator time to plug the card in and let it enumerate before
-        # bringing up monitor mode.
+        # The card's netdev is the wlan interface that appeared since the pre-plug
+        # baseline, same "whatever showed up IS the card" logic as the lsusb diff.
         self.logger.log_main(f"[{time.time():.3f}] --> INSERT THE USB CARD NOW <--")
-        time.sleep(self.PLUG_IN_WAIT)
+        plug_start = time.monotonic()
+        appeared = sorted(self.wait_for_new_ifaces(
+            lambda: self.parse_wifi_ifaces(
+                subprocess.run(["iw", "dev"], capture_output=True, text=True).stdout),
+            self.iface_baseline, self.PLUG_IN_TIMEOUT, self.IFACE_SETTLE, self.IFACE_POLL))
 
         # What appeared on the bus is the card.
         self.snapshot_usb("post-plug")
 
-        # The card's netdev is the wlan interface that appeared since the pre-plug
-        # baseline, same "whatever showed up IS the card" logic as the lsusb diff.
-        appeared = sorted(self.parse_wifi_ifaces(
-            subprocess.run(["iw", "dev"], capture_output=True, text=True).stdout)
-            - self.iface_baseline)
         if appeared:
             self.base_iface = appeared[-1]
-            self.logger.log_main(f"[*] Card enumerated as: {self.base_iface}")
+            self.logger.log_main(f"[*] Card enumerated as: {self.base_iface} "
+                                 f"(after {time.monotonic() - plug_start:.1f}s)")
         else:
             self.logger.log_main(f"[!] No new wlan interface appeared; using {self.base_iface}.")
 

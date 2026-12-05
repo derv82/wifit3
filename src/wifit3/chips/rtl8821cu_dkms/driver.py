@@ -1,21 +1,17 @@
 """RTL8821CU / 1T1R 802.11ac — vendor (HALMAC/PHYDM) cleanroom DKMS port.
 
-The byte-for-byte gate (``scripts/chips/rtl8821cu_dkms/verify_pcap.py``) drives this driver's public
-interface — ``connect`` (cold init + airmon monitor entry), ``set_channel`` (the airodump hops)
-and ``inject_frame`` (the aireplay-ng test + deauth TX) — and reproduces the **entire** cold-boot
-capture (all 21409 ctrl + bulk-OUT ops) byte-for-byte, so what the gate verifies is exactly the
-product code path. The chip→host interrupt-IN (C2H) and bulk-IN (RX) streams are a separate blind
-spot the host-side replay does not model — see RTL8821CU_DKMS.md.
+``scripts/chips/rtl8821cu_dkms/verify_pcap.py`` replays the captures through this driver's public
+interface — ``connect`` (cold init + airmon monitor entry), ``set_channel`` (the airodump hops),
+``inject_frame`` (the aireplay-ng test + deauth TX) and the watchdog tick. The chip→host
+interrupt-IN (C2H) and bulk-IN (RX) streams are a separate blind spot the host-side replay does
+not model — see RTL8821CU_DKMS.md.
 
 Registered in ``wlan/discovery.py``. ``connect`` claims the combo card's WiFi (vendor-class)
-interface, starts the bulk-IN ``RxReaderThread``, runs ``bringup.cold_bringup`` (FW download +
-MAC/BB/RF + BT-coex + the ch1 monitor tune over the ep-0x05 FW/TX pipe — which leaves the chip in
-the vendor's exact receiving config, byte-for-byte), then runs the phydm watchdog on a background
-task. ``set_channel`` and ``inject_frame`` drive the phydm tune and the TX-descriptor path. The
-whole cold-boot pcap is reproduced byte-for-byte by ``scripts/chips/rtl8821cu_dkms/verify_pcap.py``, and
-cold init is HW-validated (FW boots). Hardware status — including the open monitor-RX demod fault
-(frames received, ~99% fail CRC) — is tracked in RTL8821CU_DKMS.md. Warm reattach and the ZeroCD
-mode-switch discovery blocker are open. Shares no code with the other Realtek drivers (anti-DRY).
+interface, runs the ``bringup.cold_bringup`` phases (FW download + MAC/BB/RF + WiFi-only coex
+config + the ch1 tune), starts the bulk-IN ``RxReaderThread``, enters monitor mode, then runs the
+phydm watchdog on a background task. ``set_channel`` and ``inject_frame`` drive the phydm tune
+and the TX-descriptor path. Hardware status is tracked in RTL8821CU_DKMS.md. Warm reattach is
+not ported (every connect cold-inits). Shares no code with the other Realtek drivers (anti-DRY).
 """
 from __future__ import annotations
 
@@ -29,31 +25,26 @@ import usb.util
 from wifit3.chips.rx_reader import RxReaderThread
 from wifit3.chips.driver import DeviceID, Driver, FakeMacSupport, ProgressCallback
 from wifit3.errors import BringUpError, SetChannelError
+from wifit3.dot11.mac import mac_to_str
 from wifit3.dot11.parser import WlanFrameParser
 
-from . import bringup, chan, efuse, mac, phy, tx, watchdog
+from . import bringup, chan, efuse, led, mac, phy, tx, watchdog
 from .rx import iter_frames
-from .transport import Rtl8821cuTransport
+from .transport import Rtl8821cuTransport, rtw_halmac_usb_get_bulkout_id
 
 logger = logging.getLogger(__name__)
 
 CHANNELS_2G = list(range(1, 15))
 CHANNELS_5G = [36, 40, 44, 48, 149, 153, 157, 161, 165]
 
-# Monitor-mode management-inject TX-descriptor attributes. [WIRE] every aireplay-ng frame in the
-# capture (probe-req / RTS / auth / deauth) shares macid 1, QSEL_MGNT, raid 1, 1M CCK, retry off;
-# only TXPKTSIZE + BMC (from addr1) + the XOR checksum vary, all derived from the 802.11 frame.
 _QSEL_MGNT = 0x12              # [SRC] halmac_type.h HALMAC_TXDESC_QSEL_MGNT
-_RAID_INJECT = 1              # [WIRE] aireplay tx-desc dw1[20:16]
+RTW_IEEE80211_FCTL_FTYPE = 0x000c   # [SRC] ieee80211.h:530
+RTW_IEEE80211_FTYPE_DATA = 0x0008   # [SRC] ieee80211.h:544
 
 _WIFI_INTF_CLASS = 0xFF        # combo card: the WiFi function is the vendor-specific interface
                                # (class 0xFF, #2); the Bluetooth interfaces 0/1 are class 0xE0
 
 _WATCHDOG_PERIOD_S = 2.0        # phydm dynamic-check cadence [SRC] rtw_cmd.c rtw_dynamic_chk_wk
-
-# 2.4 GHz re-lock after cold init: the cold ch1 tune lands before the antenna switches to WiFi, so
-# the LO never locks (RF18 BIT16 stuck). _prime_2g_band re-runs the band switch post-antenna-switch.
-_PRIME_2G_CH = 1
 
 # The pcap-gated reference card's EFUSE burn. A card whose burn differs selects ported-but-hardware-
 # untested branches (walker rows / cut / rf_set / rfe-2 / ant port), so connect() tags it once.
@@ -68,10 +59,7 @@ class Rtl8821cuDkmsDriver(Driver):
     def __init__(self, dev: usb.core.Device):
         super().__init__()          # base owns the ACK tally (_ack_detect_on / _our_tx_macs / _ack_counts)
         self.dev = dev
-        # FW download + TX bulk-OUT is on ep 0x05, not the transport's 0x04 default [WIRE]
-        # coverage audit. (The offline gate's ReplayDevice ignores the endpoint, so this only
-        # matters on real silicon — without it the FW download writes to the wrong pipe.)
-        self.transport = Rtl8821cuTransport(dev, bulk_out_ep=0x05)
+        self.transport = Rtl8821cuTransport(dev)
         self.mac_address: Optional[str] = None
         self.is_warm: bool = False
         self.info = None                # EfuseInfo from cold_bringup; set_channel/inject need it
@@ -82,6 +70,7 @@ class Rtl8821cuDkmsDriver(Driver):
         self._io_lock = asyncio.Lock()              # serialize set_channel / inject / watchdog / mac-write
         self._wd_state = None
         self._watchdog_task = None
+        self._tx_led_task: Optional[asyncio.Task] = None
 
     @classmethod
     def from_usb_device(cls, dev: usb.core.Device, id_entry: DeviceID) -> "Rtl8821cuDkmsDriver":
@@ -119,23 +108,12 @@ class Rtl8821cuDkmsDriver(Driver):
         self._wifi_intf = intf_num
 
     async def connect(self, progress_cb: Optional[ProgressCallback] = None) -> bool:
-        """Cold bring-up + airmon monitor entry (``bringup.cold_bringup``), caching the decoded
-        EFUSE/board info that ``set_channel`` and the watchdog/coex producers key on. The cold path
-        is reproduced byte-for-byte by ``scripts/chips/rtl8821cu_dkms/verify_pcap.py`` — which drives this
-        method synchronously with NO running loop, so that path skips the RX reader (host->chip
-        only). Under a real event loop the bulk-IN RX reader starts FIRST: the monitor RX-enable
-        lives inside ``cold_bringup``, and the kernel posts RX URBs before that gate — a reader
-        started after it leaves the RX-DMA stalled (the chip's RX-starvation history)."""
-        try:
-            loop = asyncio.get_running_loop()
-        except RuntimeError:
-            self.info = bringup.cold_bringup(self.transport)
-            return True
+        """Cold bring-up + airmon monitor entry (the ``bringup.cold_bringup`` phases), caching the
+        decoded EFUSE/board info that ``set_channel`` and the watchdog key on. The bulk-IN RX reader
+        starts after the first tune and before the monitor RX enable."""
+        loop = asyncio.get_running_loop()
         self._claim()
-        self._reader = RxReaderThread(
-            loop, self._read_once, self._dispatch, name="8821cu-dkms-rx",
-            on_fatal=lambda e: self._on_lost and self._on_lost(e))
-        self._reader.start()
+        self.transport.usb_dvobj_init()
         # Run cold_bringup's phases individually so the UI gets progress between them. Each phase is
         # offloaded to the executor; progress_cb fires here on the loop thread (never from the
         # executor thread, which Textual can't repaint from). Order matches bringup.cold_bringup.
@@ -145,21 +123,27 @@ class Rtl8821cuDkmsDriver(Driver):
         t = self.transport
         _p(0.05, "Reading chip ID / EFUSE")
         info = await loop.run_in_executor(None, bringup.phase_chip_info, t)
+        self.mac_address = mac_to_str(efuse.mac_address(info))
         _p(0.15, "Powering on + downloading firmware")
         await loop.run_in_executor(None, bringup.phase_fw_caps, t, info)
         _p(0.35, "MAC / BB / RF init")
-        await loop.run_in_executor(None, bringup.phase_hal_init, t, info)
+        dm_state = await loop.run_in_executor(None, bringup.phase_hal_init, t, info)
         _p(0.75, "Interface + channel tune")
         await loop.run_in_executor(None, bringup.phase_iface, t, info)
+        self._reader = RxReaderThread(
+            loop, self._read_once, self._dispatch, name="8821cu-dkms-rx",
+            on_fatal=lambda e: self._on_lost and self._on_lost(e))
+        self._reader.start()
         _p(0.85, "Enabling monitor RX")
         await loop.run_in_executor(None, bringup.phase_monitor, t, info)
         self.info = info
         self._log_detected_config(info)
-        _p(0.90, "Priming 2.4 GHz band")
-        await self._prime_2g_band()
         # phydm dynamic-check watchdog (kernel-parity — its ~2 s ticks are in the pcap). DIG runs
         # here; without it the RX AGC sits at full gain and the OFDM false-alarm count floods.
         self._wd_state = watchdog.WatchdogState(
+            cur_ig_value=dm_state.cur_ig_value, cck_n_rx=dm_state.cck_n_rx, aaa_default=dm_state.aaa_default,
+            nhm_igi=dm_state.nhm_igi, fahm_igi=dm_state.fahm_igi, rrsr_val_init=dm_state.rrsr_val_init,
+            info=self.info,
             eeprom_thermal=self.info.eeprom_thermal, thermal_offset=efuse.thermal_offset(self.info))
         self._watchdog_task = loop.create_task(self._watchdog_loop())
         _p(1.0, "RTL8821CU monitor up (ch 1 @ 20 MHz)")
@@ -169,9 +153,8 @@ class Rtl8821cuDkmsDriver(Driver):
         """One-line log of the EFUSE-derived board burn at connect. The pcap-gated reference card is
         rfe_type_expand 0x22 (BTG / cut 4 / 1-Ant@main / combo); the runtime EFUSE branches
         (chan cut-A RF 0xb8, mac rfe-2 PAD_CTRL1, the phydm table walker's cut/rfe/package rows,
-        default_rf_set AGC-diff, btc RFE decode) are ported from vendor C but only this burn is
-        HW-verified, so a different burn is tagged. A 2-antenna board has no ported coex module
-        (only the 1-antenna path is ported) and is called out as a genuinely untested variant."""
+        default_rf_set AGC-diff, wifi-only RFE decode) are ported from vendor C but only this burn
+        is HW-verified, so a different burn is tagged."""
         rf_set = "BTG" if info.default_rf_set == phy.SWITCH_TO_BTG else "WLG"
         ant_port = "main" if info.single_ant_path == 1 else "aux"
         untested = info.rfe_type != _REF_RFE_TYPE or info.chip_ver != _REF_CUT
@@ -180,18 +163,6 @@ class Rtl8821cuDkmsDriver(Driver):
             "bt_coex=%s%s", info.rfe_type, rf_set, info.chip_ver, info.ant_num, ant_port,
             info.phydm_package_type, info.crystal_cap, info.bt_coexist,
             " [untested variant]" if untested else "")
-        if info.ant_num == 2:
-            logger.warning("RTL8821CU: untested variant: 2-antenna board — only the 1-antenna "
-                           "BT-coex path is ported; antenna routing may be wrong.")
-
-    async def _prime_2g_band(self) -> None:
-        """Re-lock 2.4 GHz after cold init. The cold ch1 tune runs before the antenna is switched to
-        WiFi, so the LO never locks (RF18 BIT16 stays set) and 2.4 GHz decodes nothing. Invalidating
-        ``current_band`` and re-tuning re-runs the full band switch, now post-antenna-switch; a bare
-        ``RF18[16]=0`` write does not lock it. ``set_channel`` pauses the reader across the RF18
-        write so it lands."""
-        self.transport.current_band = None
-        await self.set_channel(_PRIME_2G_CH)
 
     async def _watchdog_loop(self) -> None:
         """Run the phydm dynamic-check tick at the kernel ~2 s cadence (DIG / CCK-PD / RX-agg /
@@ -231,62 +202,83 @@ class Rtl8821cuDkmsDriver(Driver):
                 if parsed is not None:
                     cb(parsed)
 
+    async def _set_rx_acks(self, enabled: bool) -> None:
+        """RXFLTMAP1 BIT_CTRLFLT13EN (ACK subtype) on or off; set_opmode_monitor leaves it off."""
+        def _update() -> None:
+            value = self.transport.read16(mac.REG_RXFLTMAP1)
+            if enabled:
+                value |= mac.BIT_CTRLFLT13EN
+            else:
+                value &= ~mac.BIT_CTRLFLT13EN
+            self.transport.write16(mac.REG_RXFLTMAP1, value)
+        loop = asyncio.get_running_loop()
+        async with self._io_lock:
+            await loop.run_in_executor(None, _update)
+
     async def _enable_rx_acks(self) -> None:
-        """No-op: set_opmode_monitor accept-alls RXFLTMAP1, so the recipient's ACK control frames
-        (FC=0xD4) already reach RX. Nothing to enable on the chip (the base arms the tally)."""
-        return
+        await self._set_rx_acks(True)
 
     async def _disable_rx_acks(self) -> None:
-        """No-op, matching ``_enable_rx_acks``: the monitor RX filter is left untouched."""
-        return
+        await self._set_rx_acks(False)
 
     async def set_channel(self, channel: int, scan: bool = False) -> None:
         """Tune to ``channel`` via the phydm band/channel/bandwidth set (``chan.set_channel``,
-        20 MHz). Requires a prior ``connect`` (needs the cached ``info``). Under a real loop the
-        tune is serialized with inject / the watchdog tick (``_io_lock``) and offloaded; the offline
-        gate drives it synchronously (no running loop).
-
-        A deliberate (non-``scan``) tune pauses the RX reader across the switch: a concurrent
-        bulk-IN reverts the RF18 read-modify-write (documented HW race), and a one-shot focus/attack
-        tune has nothing to re-land it, so it would otherwise strand the synth — dead RX and
-        mis-tuned TX. Hopping (``scan``) self-heals (a later switch lands), so it skips the pause to
-        avoid the per-hop drain. No RX is lost either way: ``chan.set_channel`` stops TRX for the
-        RF18 write."""
+        20 MHz). Requires a prior ``connect`` (needs the cached ``info``). Serialized with inject /
+        the watchdog tick (``_io_lock``) and offloaded."""
         if channel not in self.SUPPORTED_CHANNELS:
             raise SetChannelError(f"RTL8821CU: channel {channel} not supported")
-        try:
-            loop = asyncio.get_running_loop()
-        except RuntimeError:
-            chan.set_channel(self.transport, self.info, channel)
-            return
+        # bScanInProcess = WIFI_UNDER_SURVEY (hal_dm.c:1876-1879): a scan hop is wifit3's site survey.
+        self.transport.bScanInProcess = scan
+        loop = asyncio.get_running_loop()
         async with self._io_lock:
-            reader = self._reader
-            pause = reader is not None and not scan
-            if pause:
-                await loop.run_in_executor(None, reader.pause)
-            try:
-                await loop.run_in_executor(None, chan.set_channel, self.transport, self.info, channel)
-            finally:
-                if pause:
-                    reader.resume()
+            await loop.run_in_executor(None, chan.set_channel, self.transport, self.info, channel)
 
     async def _inject_frame(self, frame_bytes: bytes) -> None:
         """Build the management TX descriptor for ``frame_bytes`` (HW ACK-retry limit
         RETRY_COUNT=6) and bulk-OUT [desc][frame] once. BMC is derived from the
-        frame's addr1; the descriptor builder is byte-verified against the aireplay-ng capture by
-        the gate's inject branch.
+        frame's addr1.
 
         Serialized under ``_io_lock`` so TX never overlaps a ``set_channel`` tune: otherwise a
         frame can go out on a half-switched / stranded synth and the AP never hears it (the
-        transient 5 GHz-TX failures). The no-loop gate path bulk-outs synchronously."""
-        pkt = tx.build_mgnt_txdesc(frame_bytes, qsel=_QSEL_MGNT, raid=_RAID_INJECT)
-        try:
-            loop = asyncio.get_running_loop()
-        except RuntimeError:
-            self.transport.usb_write_port(pkt)
-            return
+        transient 5 GHz-TX failures)."""
+        # rtw_monitor_xmit_entry [SRC] rtw_xmit.c:4966-4987; retry_ctrl stays True, not the C's _FALSE (:4989).
+        if len(frame_bytes) < 24:                       # sizeof(struct rtw_ieee80211_hdr_3addr)
+            frame_ctl = 0
+        else:
+            frame_ctl = int.from_bytes(frame_bytes[0:2], "little")
+        if (frame_ctl & RTW_IEEE80211_FCTL_FTYPE) == RTW_IEEE80211_FTYPE_DATA:
+            raid = tx.RATEID_IDX_VHT_1SS                # update_monitor_frame_attrib, RF_1T1R (rtw_mlme_ext.c:7651-7652)
+        else:
+            raid = tx.RATEID_IDX_B                      # update_mgntframe_attrib, tx_rate 1M -> WIRELESS_11B (rtw_mlme_ext.c:7757-7761)
+        pkt = tx.build_mgnt_txdesc(self.transport, frame_bytes, qsel=_QSEL_MGNT, raid=raid)
+        bulkout_id = rtw_halmac_usb_get_bulkout_id(self.transport, pkt)    # rtl8821cu_xmit.c:480
+        loop = asyncio.get_running_loop()
         async with self._io_lock:
-            await loop.run_in_executor(None, self.transport.usb_write_port, pkt)
+            await loop.run_in_executor(None, self.transport.usb_write_port, bulkout_id, pkt)
+        self.transport.traffic_stat.tx_bytes += len(frame_bytes)         # rtw_xmit.c:5168
+        self._start_tx_led_blink()
+
+    def _start_tx_led_blink(self) -> None:
+        if self._tx_led_task is not None and not self._tx_led_task.done():
+            return
+        self._tx_led_task = asyncio.create_task(self._blink_tx_led())
+
+    async def _blink_tx_led(self) -> None:
+        loop = asyncio.get_running_loop()
+        try:
+            async with self._io_lock:
+                await loop.run_in_executor(None, led.swledon, self.transport)
+            await asyncio.sleep(led.TX_BLINK_INTERVAL_S)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 — LED failure must not break packet injection
+            logger.debug("RTL8821CU TX LED blink failed", exc_info=True)
+        finally:
+            try:
+                async with self._io_lock:
+                    await loop.run_in_executor(None, led.swledoff, self.transport)
+            except Exception:  # noqa: BLE001 — closing/unplugged devices can reject LED-off
+                logger.debug("RTL8821CU TX LED off failed", exc_info=True)
 
     def _stamp_tx_seq(self, frame_bytes: bytes) -> bytes:
         """Realtek HW assigns the 802.11 sequence number (the txdesc sets EN_HWSEQ), so the
@@ -321,6 +313,13 @@ class Rtl8821cuDkmsDriver(Driver):
             except asyncio.CancelledError:
                 pass
             self._watchdog_task = None
+        if self._tx_led_task is not None:
+            self._tx_led_task.cancel()
+            try:
+                await self._tx_led_task
+            except asyncio.CancelledError:
+                pass
+            self._tx_led_task = None
         if self._reader is not None:
             await self._reader.stop()       # join the reader BEFORE releasing the USB handle
             self._reader = None

@@ -82,12 +82,6 @@ def test_probe_req_round_trips_a_full_length_ssid():
     assert parsed is not None and parsed.ssid == "X" * 32
 
 
-async def test_teardown_unregisters_the_forged_mac():
-    campaign = _campaign(["Foo"])
-    await campaign.teardown()
-    campaign.array.unregister_own_mac.assert_called_once_with(campaign.source_mac)
-
-
 # ----- association sweep -------------------------------------------------------
 
 

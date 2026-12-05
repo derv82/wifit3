@@ -7,7 +7,7 @@ Phases:
   open : USB claim + chip-ID read (rejects implausible values) — confirms WinUSB binding + the
          bRequest-0x05 control plumbing.
   init : open, then bringup.cold_bringup — the byte-for-byte-verified cold init (chip-ID/EFUSE,
-         iDDMA firmware download, MAC/BB/RF, BT-coex, and the channel tune to ch 1 / 20 MHz). This
+         iDDMA firmware download, MAC/BB/RF, coex, and the channel tune to ch 1 / 20 MHz). This
          is where real silicon catches what the offline replay can't: the FW actually booting
          (0xC078 ready poll) and live register read-backs feeding the RMW math.
   rx   : init, then a synchronous bulk-IN loop on the tuned channel (1), counting raw bytes and
@@ -38,7 +38,6 @@ from wifit3.chips.rtl8821cu_dkms.transport import Rtl8821cuTransport
 from wifit3.dot11.parser import WlanFrameParser
 
 USB_VID, USB_PID = 0x0BDA, 0xC820
-FW_BULK_OUT_EP = 0x05               # FW/TX bulk-OUT is on ep 0x05 (NOT the 0x04 default)
 
 
 def _fail(msg: str) -> int:
@@ -153,7 +152,8 @@ def main() -> int:
                      "Devices -> the 0bda:c820 entry\n       whose interface is the vendor/WiFi one "
                      "-> Replace with WinUSB, then re-run.")
 
-    t = Rtl8821cuTransport(dev, bulk_out_ep=FW_BULK_OUT_EP)
+    t = Rtl8821cuTransport(dev)
+    t.usb_dvobj_init()
     try:
         chip_id, chip_ver = chipid.mount_get_chip_info(t)
         print(f"[*] chip_id=0x{chip_id:x}  chip_ver(cut)={chip_ver}")
@@ -163,7 +163,7 @@ def main() -> int:
             print("[PASS] control-transfer plumbing works.")
             return 0
 
-        print("[*] running cold bring-up (FW download + MAC/BB/RF + BT-coex + channel tune)...")
+        print("[*] running cold bring-up (FW download + MAC/BB/RF + wifi-only coex + channel tune)...")
         bringup.cold_bringup(t)
         print("[PASS] cold init complete (FW booted, no bus errors, radio tuned to ch 1).")
         if args.phase == "init":

@@ -149,38 +149,21 @@ class DecloakCampaign(Campaign):
             self._log(f"trying '{self.candidate_ssids[0]}'")
         else:
             self._log(f"guessing from '{self.sibling_ssid}'")
-        async with self.array.claim(self.iface):
-            if self.iface.current_channel != self.ap.channel:
-                await self.iface.set_channel(self.ap.channel)
-            await self._adopt_acking_mac()
-            try:
-                for enabled, method in ((self.use_directed_probe, self._probe_directed),
-                                        (self.use_broadcast_probe, self._probe_broadcast),
-                                        (self.use_authassoc_probe, self._claim_candidates)):
-                    if self.stopped or self.revealed is not None:
-                        break
-                    if enabled:
-                        self.revealed = await method()
-            finally:
-                await self.iface.clear_fake_mac()
+        lease = self.array.lease(channel=self.ap.channel, fake_mac=True,
+                                 bssid=self.bssid_bytes, iface=self.iface)
+        async with lease:
+            self.source_mac = str_to_mac(lease.active_monitor_mac)
+            logger.info("[DECLOAK] %s: sweeping %d candidate(s) as STA %s", self.ap.bssid,
+                        len(self.candidate_ssids), mac_to_str(self.source_mac))
+            for enabled, method in ((self.use_directed_probe, self._probe_directed),
+                                    (self.use_broadcast_probe, self._probe_broadcast),
+                                    (self.use_authassoc_probe, self._claim_candidates)):
+                if self.stopped or self.revealed is not None:
+                    break
+                if enabled:
+                    self.revealed = await method()
         if self.revealed is None and not self.stopped:
             logger.info("[DECLOAK] %s: no candidate matched", self.ap.bssid)
-
-    async def _adopt_acking_mac(self) -> None:
-        """Take the MAC the card will HW-ACK as our STA identity. Without it a MediaTek
-        card retransmits each probe ~12 times and the AP retransmits every reply."""
-        assumed = await self.iface.set_fake_mac(self.source_mac, self.ap.bssid)
-        if assumed is None:
-            logger.info("[DECLOAK] %s has no active monitor; replies go unACKed",
-                        self.ap.bssid)
-        else:
-            self.source_mac = str_to_mac(assumed)
-        self.array.register_forged_mac(self.source_mac)
-        logger.info("[DECLOAK] %s: sweeping %d candidate(s) as STA %s", self.ap.bssid,
-                    len(self.candidate_ssids), mac_to_str(self.source_mac))
-
-    async def teardown(self) -> None:
-        self.array.unregister_own_mac(self.source_mac)
 
     # ----- probes ------------------------------------------------------------
 

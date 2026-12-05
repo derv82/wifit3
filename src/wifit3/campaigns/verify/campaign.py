@@ -9,7 +9,7 @@ from typing import Optional
 
 from wifit3.wlan.station import build_client_leaving
 from wifit3.campaigns.campaign import Campaign
-from wifit3.dot11 import random_client_mac, str_to_mac
+from wifit3.dot11 import str_to_mac
 from wifit3.models import CREDENTIAL_NAMES, CaptureType
 
 logger = logging.getLogger(__name__)
@@ -67,7 +67,7 @@ class VerifyCampaign(Campaign):
             self.outcome, self.error = VerifyOutcome.ERROR, f"AP not heard on channel {self.target.channel}"
             return
         bssid_mac = str_to_mac(bssid)
-        lease = self.array.lease(channel=self.target.channel, fake_mac=random_client_mac(), bssid=bssid_mac,
+        lease = self.array.lease(channel=self.target.channel, fake_mac=True, bssid=bssid_mac,
                                  ack_tally=True, iface=self.iface)
         async with lease as iface:
             our_mac = str_to_mac(lease.active_monitor_mac)

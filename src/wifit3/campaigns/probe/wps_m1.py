@@ -6,12 +6,11 @@ from typing import TYPE_CHECKING, Optional
 
 from wifit3.wlan.station import Association, WlanTransport, build_client_leaving
 from wifit3.campaigns.probe.base import BaseApProbe, ProbeResult
-from wifit3.dot11 import random_client_mac, str_to_mac
+from wifit3.dot11 import str_to_mac
 from wifit3.dot11.wsc import messages as M
 from wifit3.dot11.wsc.assoc_ie import WPS_REQ_REGISTRAR, wps_assoc_ie
 from wifit3.dot11.wsc.identity import apply_wsc_identity
 from wifit3.models import IdSource
-from wifit3.wlan.lease import SPOOFABLE
 
 if TYPE_CHECKING:
     from wifit3.models import AccessPoint
@@ -94,11 +93,9 @@ class WpsM1Probe(BaseApProbe):
         bssid_bytes = str_to_mac(ap.bssid.lower())
         await iface.set_channel(ap.channel)
         await asyncio.sleep(0.1)
-        lease = array.lease(fake_mac=SPOOFABLE, bssid=bssid_bytes, iface=iface)
+        lease = array.lease(fake_mac=True, bssid=bssid_bytes, iface=iface)
         await lease.acquire()
-        fake_mac = lease.active_monitor_mac
-        our_mac_str = fake_mac or (iface.mac_address if isinstance(iface.mac_address, str) else None)
-        our_mac = str_to_mac(our_mac_str) if our_mac_str else random_client_mac()
+        our_mac = str_to_mac(lease.active_monitor_mac)
 
         assoc = Association(
             iface, ap.bssid.lower(), ap.ssid_bytes or b"", ap.channel, our_mac=our_mac,

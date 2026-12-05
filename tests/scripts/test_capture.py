@@ -435,3 +435,58 @@ def test_collect_logs_missing_firmware(tmp_path):
         cap.collect_driver_artifacts(dest, fw_root=fw_root)
     assert not (dest / "firmware").exists()
     assert "Firmware declared but not on disk" in (tmp_path / "tmp" / "main.log").read_text()
+
+
+# --- plug-in wait: poll for the card's interface, settle past renames ---------
+
+class _FakeClock:
+    def __init__(self):
+        self.now = 0.0
+
+    def __call__(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+
+def _scripted_ifaces(clock, timeline):
+    """`iw dev` interface sets over time: `timeline` is [(from_second, {ifaces})]."""
+    def list_ifaces():
+        current = set()
+        for start, ifaces in timeline:
+            if clock.now >= start:
+                current = ifaces
+        return set(current)
+    return list_ifaces
+
+
+def _wait(clock, timeline, baseline=frozenset({"wlp1s0"})):
+    return Capture.wait_for_new_ifaces(
+        _scripted_ifaces(clock, timeline), set(baseline), timeout=30, settle=2, poll=0.5,
+        clock=clock, sleep=clock.sleep)
+
+
+def test_wait_for_new_ifaces_returns_after_settle():
+    clock = _FakeClock()
+    assert _wait(clock, [(0, {"wlp1s0"}), (3, {"wlp1s0", "wlan0"})]) == {"wlan0"}
+    assert 5 <= clock.now < 6
+
+
+def test_wait_for_new_ifaces_follows_udev_rename():
+    clock = _FakeClock()
+    timeline = [(0, {"wlp1s0"}), (12, {"wlp1s0", "wlan0"}),
+                (12.5, {"wlp1s0", "wlx00c0ca000001"})]
+    assert _wait(clock, timeline) == {"wlx00c0ca000001"}
+
+
+def test_wait_for_new_ifaces_empty_on_timeout():
+    clock = _FakeClock()
+    assert _wait(clock, [(0, {"wlp1s0"})]) == set()
+    assert clock.now >= 30
+
+
+def test_wait_for_new_ifaces_ignores_preexisting():
+    clock = _FakeClock()
+    timeline = [(0, {"wlp1s0", "wlan5"}), (4, {"wlp1s0", "wlan5", "wlan6"})]
+    assert _wait(clock, timeline, baseline={"wlp1s0", "wlan5"}) == {"wlan6"}

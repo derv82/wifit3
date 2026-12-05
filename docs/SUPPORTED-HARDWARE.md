@@ -29,6 +29,7 @@ live in each chip's `<CHIP>.md` (linked under its table).
 | [RTL8192FU](#rtl8192fu) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | A |
 | [RTL8812AU](#rtl8812au) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | A |
 | [RTL8821AU](#rtl8821au) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | A |
+| [RTL8821CU](#rtl8821cu) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | A |
 | [RTL8922AU](#rtl8922au) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | A |
 | [RTL8822BU](#rtl8822bu) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | A |
 | [RTL8822CU](#rtl8822cu) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | A |
@@ -37,7 +38,6 @@ live in each chip's `<CHIP>.md` (linked under its table).
 | [RTL8188FTV](#rtl8188ftv) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | B |
 | [RT5370](#rt5370) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | B |
 | [RT5572](#rt5572) | ✅ | ⚠️ | ✅ | ✅ | ✅ | ✅ | B |
-| [RTL8821CU](#rtl8821cu) | ⚠️ | ✅ | ✅ | ⚠️ | ✅ | ✅ | B |
 | [RTL8192EU](#rtl8192eu) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | B |
 | [RTL8187L](#rtl8187l) | ✅ | ✅ | ⚠️ | ✅ | ⚠️ | ✅ | C |
 | [RTL8814AU](#rtl8814au) | ❌ | ✅ | ✅ | ⚠️ | ✅ | ✅ | D |
@@ -275,16 +275,17 @@ live in each chip's `<CHIP>.md` (linked under its table).
 
 | Capability | Status | Date | Notes |
 |---|:--:|---|---|
-| **Grade** | **B** | 2026-07-25 | Full dual-band attack suite; 2.4 GHz can come up silent after a 5→2.4 switch (until switched back). |
-| RX | ⚠️ | 2026-07-25 | Matches Linux both bands on a clean connect; 2.4 GHz can go silent after a 5→2.4 switch. |
-| Port | ⚠️ | 2026-07-25 | Unfaithful port: the 2.4-after-5 silence is a bug in our port, not Linux. |
+| **Grade** | **90% (A)** | 2026-12-04 | 5→2.4 silence fixed; dual-band RX at/above the previous port, full attack suite, WEP ~160 IVs/s. |
+| RX | ✅ | 2026-12-04 | 5→2.4 switch: ch1 heard 495/453/524 frames in 10 s (3/3 runs). 5-min soaks ×2: ref2g 7.5/6.5, ref5g 9.7/9.7 bcn/s, 92/96 APs (previous port: 6.9/7.3, 9.6/9.6, 84/85). |
+| Port | ✅ | 2026-12-04 | `verify_pcap` reproduces connect + 57 tunes + 37 watchdog ticks on 3 captures (`close()` not ported); remaining deviations in the chip doc. Bring-up 10/10 in ~15 loops. |
+| TX | ✅ | 2026-12-04 | Deauth works. tx_lab: flood 500/500 (ch1), 497/500 (ch149); FakeAP beacons 282/282, 275/281; responder 50/50 ACKed + answered (2G+5G). |
 | Handshake | ✅ | 2026-06-24 | 4-way captured. |
-| PMKID | ✅ | 2026-06-24 | Capture + active extract (2.4 + 5). |
-| WEP | ✅ | 2026-07-06 | 2.4 ChopChop + ARP replay ~225 IVs/s (no 5 GHz WEP target). |
-| WPS | ✅ | 2026-06-24 | PBC: ~25 EAPOLs (HW-ACK forged MAC). |
-| ACKs | ✅ | 2026-06-24 | HW-ACK forged MAC (WPS + 5 GHz PMKID/deauth). |
+| PMKID | ✅ | 2026-12-04 | Works. |
+| WEP | ✅ | 2026-12-04 | ChopChop + ARP replay ~160 IVs/s (no 5 GHz WEP target). |
+| WPS | ✅ | 2026-12-04 | PIN + PBC; WPS probe. |
+| ACKs | ✅ | 2026-12-04 | Auto-ACK spoofed MAC via active monitor (on: 100/100 ch1, off: 0) & silicon (101/100, 2G). Stop-on-ACK: median 1 copy (live target), 7 (dead). |
 | AP | ✅ | 2026-11-28 | beacons and completes auth/assoc/m2 (2G+5G) |
-| Stress | ✅ | 2026-07-29 | 30-min 22-ch soak, flat (trend 0.96, no death-detect). |
+| Stress | ✅ | 2026-12-04 | 20-min 39-ch soak, flat (trend 1.06, no death-detect). |
 
 → [RTL8821CU_DKMS.md](../src/wifit3/chips/rtl8821cu_dkms/RTL8821CU_DKMS.md)
 
