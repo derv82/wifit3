@@ -480,6 +480,8 @@ live in each chip's `<CHIP>.md` (linked under its table).
 → [RT2500USB.md](../src/wifit3/chips/rt2500usb/RT2500USB.md)
 
 ### RT2870
+<img align="right" width="75" height="165" src="../assets/cardart/card-awus051nh.png" alt="ALFA AWUS051NH v1">
+
 *ALFA AWUS051NH v1 · 2.4 / 5 GHz · 1T2R (RT2872 + RF2750)*
 
 | Capability | Status | Date | Notes |
