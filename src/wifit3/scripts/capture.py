@@ -26,6 +26,8 @@ REQUIRED_TOOLS = ("sudo", "iw", "ip", "modprobe", "rmmod", "modinfo", "dmesg")
 NETWORKMANAGER_UNMANAGED_RULE = Path("/run/udev/rules.d/00-wifit3-capture-unmanaged.rules")
 FIRMWARE_ROOT = Path("/lib/firmware")
 FIRMWARE_SUFFIXES = ("", ".zst", ".xz")
+MODPROBE_CONFIG_DIRS = (Path("/etc/modprobe.d"), Path("/run/modprobe.d"),
+                        Path("/lib/modprobe.d"), Path("/usr/lib/modprobe.d"))
 CAPTURES_ROOT = Path(__file__).resolve().parent
 
 PLUG_IN_TIMEOUT_S = 60
@@ -348,6 +350,16 @@ def wait_for_unplug(port: str) -> None:
         devices = current
 
 
+def find_blacklist_file(module: str) -> Path | None:
+    """The modprobe.d file with a `blacklist <module>` line."""
+    blacklist_line = re.compile(rf"^\s*blacklist\s+{re.escape(module)}\s*$", re.MULTILINE)
+    for directory in MODPROBE_CONFIG_DIRS:
+        for path in sorted(directory.glob("*.conf")):
+            if blacklist_line.search(path.read_text(errors="ignore")):
+                return path
+    return None
+
+
 def diagnose_missing_interface(ports: list[str]) -> list[str]:
     """Why the USB devices at `ports` have no wireless interface, from sysfs and modprobe."""
     modules_alias = Path(f"/lib/modules/{os.uname().release}/modules.alias")
@@ -372,8 +384,16 @@ def diagnose_missing_interface(ports: list[str]) -> list[str]:
         elif not modules:
             reasons.append(f"{port}: no installed driver supports this device")
         elif blacklisted:
-            reasons.append(f"{port}: driver {', '.join(blacklisted)} is blacklisted in "
-                           "/etc/modprobe.d")
+            module = blacklisted[0]
+            blacklist_file = find_blacklist_file(module)
+            if blacklist_file is None:
+                undo = ""
+            elif blacklist_file.name.startswith("wifit3-"):
+                undo = f" in {blacklist_file}; uninstall it in wifit3"
+            else:
+                undo = f" in {blacklist_file}; delete it"
+            reasons.append(f"{port}: driver {module} is blacklisted{undo} or run "
+                           f"`sudo modprobe {module}`, then replug")
         else:
             reasons.append(f"{port}: driver {', '.join(modules)} is installed but did not load; "
                            "see dmesg")
