@@ -43,14 +43,18 @@ def test_same_phy_lookup_still_wins():
     assert baseline_linux.parse_monitor_iface(_IW_SAME_PHY, "wlan1") == "wlan1mon"
 
 
-def test_setup_monitor_returns_the_renamed_interface(monkeypatch):
+def test_setup_monitor_returns_and_brings_up_the_renamed_interface(monkeypatch):
     class _Run:
         def __init__(self, stdout=""):
             self.stdout, self.returncode = stdout, 0
 
+    calls = []
+
     def fake_run(cmd, **_kw):
+        calls.append(cmd)
         return _Run(_IW_RENAMED if cmd[:2] == ["iw", "dev"] else "")
 
     monkeypatch.setattr(baseline_linux.subprocess, "run", fake_run)
     monkeypatch.setattr(baseline_linux.time, "sleep", lambda _s: None)
     assert baseline_linux.setup_monitor("wlx020000000001") == "wlan0mon"
+    assert ["sudo", "ip", "link", "set", "wlan0mon", "up"] in calls

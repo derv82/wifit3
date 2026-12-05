@@ -153,6 +153,10 @@ def setup_monitor(base_iface: str) -> str:
     mon = (parse_monitor_iface(iw_out, base_iface) or parse_first_monitor(iw_out)
            or f"{base_iface}mon")
     print(f"[*] monitor interface: {mon}", file=sys.stderr)
+    # airmon-ng can leave the new monitor iface down, and iw then refuses every channel
+    # change with EBUSY.
+    subprocess.run(["sudo", "ip", "link", "set", mon, "up"],
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     # A freshly-airmon'd monitor iface isn't receiving the instant airmon returns, so the
     # FIRST channel's tcpdump can start before the RX path is live and capture nothing (an
     # empty pcap → 0 beacons on ch1, the busiest 2.4 GHz channel). Settle before the sweep.
