@@ -367,6 +367,76 @@ def test_appeared_iface_picks_the_new_one():
     assert sorted(after - {"wlan0"})[-1] == "wlan1"
 
 
+# --- firmware copy: plain, .zst and .xz blobs ---------------------------------
+
+def _fw_capture(tmp_path, name="rt2870.bin"):
+    (tmp_path / "tmp").mkdir()
+    cap = _capture(tmp_path / "tmp")
+    cap.firmware_files = [name]
+    fw_root = tmp_path / "lib-firmware"
+    fw_root.mkdir()
+    dest = tmp_path / "captures_x"
+    dest.mkdir()
+    return cap, fw_root, dest
+
+
+def test_firmware_source_prefers_plain_then_zst_then_xz(tmp_path):
+    for name in ("fw.bin.xz", "fw.bin.zst", "fw.bin"):
+        (tmp_path / name).write_bytes(b"x")
+        assert Capture.firmware_source(tmp_path, "fw.bin") == tmp_path / name
+
+
+def test_firmware_source_none_when_missing(tmp_path):
+    assert Capture.firmware_source(tmp_path, "fw.bin") is None
+
+
+def test_collect_copies_plain_firmware(tmp_path):
+    cap, fw_root, dest = _fw_capture(tmp_path)
+    (fw_root / "rt2870.bin").write_bytes(b"\x01\x02")
+    with patch.object(cap, '_dkms_source_dir', return_value=None):
+        cap.collect_driver_artifacts(dest, fw_root=fw_root)
+    assert (dest / "firmware" / "rt2870.bin").read_bytes() == b"\x01\x02"
+
+
+def test_collect_decompresses_xz_firmware(tmp_path):
+    import lzma
+    cap, fw_root, dest = _fw_capture(tmp_path)
+    (fw_root / "rt2870.bin.xz").write_bytes(lzma.compress(b"\xaa" * 64))
+    with patch.object(cap, '_dkms_source_dir', return_value=None):
+        cap.collect_driver_artifacts(dest, fw_root=fw_root)
+    assert (dest / "firmware" / "rt2870.bin").read_bytes() == b"\xaa" * 64
+
+
+def test_collect_decompresses_zst_firmware_with_zstd(tmp_path):
+    cap, fw_root, dest = _fw_capture(tmp_path)
+    src = fw_root / "rt2870.bin.zst"
+    src.write_bytes(b"zst")
+    with patch.object(cap, '_dkms_source_dir', return_value=None), \
+         patch('wifit3.scripts.capture.shutil.which', return_value="/usr/bin/zstd"), \
+         patch('wifit3.scripts.capture.subprocess.run') as mock_run:
+        cap.collect_driver_artifacts(dest, fw_root=fw_root)
+    mock_run.assert_called_once_with(
+        ["zstd", "-d", "-q", "-o", str(dest / "firmware" / "rt2870.bin"), str(src)], check=True)
+
+
+def test_collect_copies_zst_blob_as_is_without_zstd(tmp_path):
+    cap, fw_root, dest = _fw_capture(tmp_path)
+    (fw_root / "rt2870.bin.zst").write_bytes(b"zst")
+    with patch.object(cap, '_dkms_source_dir', return_value=None), \
+         patch('wifit3.scripts.capture.shutil.which', return_value=None):
+        cap.collect_driver_artifacts(dest, fw_root=fw_root)
+    assert (dest / "firmware" / "rt2870.bin.zst").read_bytes() == b"zst"
+    assert "zstd not installed" in (tmp_path / "tmp" / "main.log").read_text()
+
+
+def test_collect_logs_missing_firmware(tmp_path):
+    cap, fw_root, dest = _fw_capture(tmp_path)
+    with patch.object(cap, '_dkms_source_dir', return_value=None):
+        cap.collect_driver_artifacts(dest, fw_root=fw_root)
+    assert not (dest / "firmware").exists()
+    assert "Firmware declared but not on disk" in (tmp_path / "tmp" / "main.log").read_text()
+
+
 # --- plug-in wait: poll for the card's interface, settle past renames ---------
 
 class _FakeClock:
