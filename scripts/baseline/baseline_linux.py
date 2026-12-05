@@ -124,6 +124,20 @@ def parse_monitor_iface(iw_text: str, base_iface: str) -> str | None:
     return None
 
 
+def parse_first_monitor(iw_text: str) -> str | None:
+    """The first ``type monitor`` interface in ``iw dev``, whatever its name or phy: airmon-ng
+    renames a ``base_iface`` too long for ``<base>mon`` (``wlx…``) to ``wlanNmon`` and the base
+    interface disappears, so ``parse_monitor_iface`` finds no phy. Mirrors ``capture.py``."""
+    current_iface = None
+    for line in iw_text.splitlines():
+        s = line.strip()
+        if s.startswith("Interface "):
+            current_iface = s.split("Interface ", 1)[1].strip()
+        elif s == "type monitor" and current_iface:
+            return current_iface
+    return None
+
+
 def setup_monitor(base_iface: str) -> str:
     """Bring ``base_iface`` up in monitor mode with the SAME airmon-ng dance the
     capture pipeline uses [SRC] scripts/capture.py:634,679, so the kernel driver
@@ -136,7 +150,8 @@ def setup_monitor(base_iface: str) -> str:
     if subprocess.run(["sudo", "airmon-ng", "start", base_iface]).returncode != 0:
         raise SystemExit(f"[-] airmon-ng start {base_iface} failed")
     iw_out = subprocess.run(["iw", "dev"], capture_output=True, text=True).stdout
-    mon = parse_monitor_iface(iw_out, base_iface) or f"{base_iface}mon"
+    mon = (parse_monitor_iface(iw_out, base_iface) or parse_first_monitor(iw_out)
+           or f"{base_iface}mon")
     print(f"[*] monitor interface: {mon}", file=sys.stderr)
     # A freshly-airmon'd monitor iface isn't receiving the instant airmon returns, so the
     # FIRST channel's tcpdump can start before the RX path is live and capture nothing (an
