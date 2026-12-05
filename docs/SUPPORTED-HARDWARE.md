@@ -35,7 +35,7 @@ live in each chip's `<CHIP>.md` (linked under its table).
 | [RTL8822CU](#rtl8822cu) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | A |
 | [RT3070](#rt3070) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | A |
 | [RT5372](#rt5372) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | A |
-| [RT2870](#rt2870) | ✅ | ✅ | ⬜ | ✅ | ⬜ | ✅ | A (provisional) |
+| [RT2870](#rt2870) | ✅ | ✅ | ⬜ | ✅ | ✅ | ✅ | A (provisional) |
 | [RTL8188FTV](#rtl8188ftv) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | B |
 | [RT5370](#rt5370) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | B |
 | [RT5572](#rt5572) | ✅ | ⚠️ | ✅ | ✅ | ✅ | ✅ | B |
@@ -484,7 +484,7 @@ live in each chip's `<CHIP>.md` (linked under its table).
 
 | Capability | Status | Date | Notes |
 |---|:--:|---|---|
-| **Grade** | **A (provisional)** | 2026-12-04 | Linux-parity dual-band RX, deauth → handshake on both bands, PMKID, flat soak. Provisional: ACK lab, WEP and WPS not run yet. |
+| **Grade** | **A (provisional)** | 2026-12-05 | Linux-parity dual-band RX, deauth → handshake on both bands, PMKID, FakeAP on both bands, flat soak. Provisional: ACK lab, WEP and WPS not run yet. |
 | RX | ✅ | 2026-12-04 | Ref AP 9.2 vs 9.2/s (2.4 GHz), 9.7 vs 9.7/s (5 GHz); APs per band match Linux; RSSI median +0.0 dB (3 A/B pairs). |
 | TX | ✅ | 2026-12-04 | Directed probes 30/30 ACK'd with active monitor (CH1, CH112); 1 Mbps CCK on 2.4 GHz, 6 Mbps OFDM on 5 GHz. |
 | ACKs | ⬜ | 2026-12-04 | Lab not run (needs a second card). Active monitor on the card's own MAC: HW-ACKs the AP's replies, stops retrying on its ACK. |
@@ -493,7 +493,7 @@ live in each chip's `<CHIP>.md` (linked under its table).
 | PMKID | ✅ | 2026-12-04 | Active extract on 2.4 GHz in 1 s; no 5 GHz AP that sends one was available. |
 | WEP | ⬜ | 2026-12-04 | Not run: no WEP AP. |
 | WPS | ⬜ | 2026-12-04 | Not run: both test APs refuse WPS; the auth/assoc/EAP exchange completed. |
-| AP | ⬜ | | Not run. |
+| AP | ✅ | 2026-12-05 | beacons and completes auth/assoc/m2 (2G+5G) |
 | Stress | ✅ | 2026-12-04 | 20-min 38-ch soak, flat (trend 1.14). |
 
 → [RT2870.md](../src/wifit3/chips/rt2870/RT2870.md)
