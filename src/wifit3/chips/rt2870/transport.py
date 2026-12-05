@@ -1,0 +1,311 @@
+"""Chip-access transport for the Ralink RT2870 family (RT2860/RT2872 USB).
+
+Two layers, both ported line-by-line from the mainline kernel and confirmed
+against the cold-boot capture by ``scripts/porting/verify_pcap.py rt2870``:
+
+* the **rt2x00usb USB layer** [SRC rt2x00usb.c / rt2x00usb.h] — the vendor
+  control-transfer register access (``register_read``/``register_write`` and
+  their multi-byte / busy-poll / device-mode siblings); and
+* the **rt2800 indirect-register layer** [SRC rt2800lib.c] — BBP, RF2xxx serial (RF_CSR_CFG0)
+  and MCU access, and the small wait/disable helpers built on top of the USB layer.
+
+``dev`` is a ``usb.core.Device`` at runtime and a replay device under ``verify_pcap``.
+
+Wire format (rt2x00usb, NOT Realtek's bRequest 0x05): the register *address*
+rides in ``wIndex`` and ``wValue`` is 0; ``bRequest`` 6/7 = MULTI write/read,
+1 = DEVICE_MODE. A 4-byte register access is a single MULTI transfer; anything
+longer (the 4 KB firmware blob) is chunked to ``CSR_CACHE_SIZE`` bytes, exactly
+as ``rt2x00usb_vendor_request_buff`` does.
+"""
+from __future__ import annotations
+
+import errno
+import logging
+import os
+import sys
+import time
+
+import usb.core
+
+from wifit3.errors import is_device_gone
+
+from ..log_trace import TRACE
+from . import constants as C
+from .constants import get_field, set_field
+
+logger = logging.getLogger(__name__)
+
+_TRANSPORT_FILE = os.path.normcase(__file__)
+
+
+def _trace_caller() -> str:
+    """First stack frame outside this transport module — the meaningful caller
+    (``enable_radio_finish`` / ``config_channel`` / …) instead of an internal helper."""
+    f = sys._getframe(1)
+    while f is not None and os.path.normcase(f.f_code.co_filename) == _TRANSPORT_FILE:
+        f = f.f_back
+    return f.f_code.co_name if f is not None else "?"
+
+
+def _trace_xfer(request, requesttype, value, index, data, result) -> None:
+    """One TRACE line per USB control transfer: caller, op (R/W/DEV/EE), address, value.
+    ``WIFIT3_LOG=trace`` only — the per-transfer preamble for diagnosing a wedge."""
+    def _u32(b: bytes) -> str:
+        b = bytes(b)
+        return (f"=0x{int.from_bytes(b, 'little'):0{max(len(b) * 2, 2)}x}"
+                if 0 < len(b) <= 4 else f"<{len(b)}B>")
+
+    caller = _trace_caller()
+    if request in (C.USB_MULTI_READ, C.USB_SINGLE_READ):
+        logger.trace("[%-20s] R   0x%04x %s", caller, index, _u32(result))
+    elif request in (C.USB_MULTI_WRITE, C.USB_SINGLE_WRITE):
+        logger.trace("[%-20s] W   0x%04x %s", caller, index,
+                     _u32(data) if not isinstance(data, int) else "")
+    elif request == C.USB_DEVICE_MODE:
+        logger.trace("[%-20s] DEV val=0x%04x idx=0x%04x %s", caller, value, index,
+                     "(in)" if requesttype & 0x80 else "(out)")
+    elif request == C.USB_EEPROM_READ:
+        logger.trace("[%-20s] EEPROM <%dB>", caller, len(bytes(result)))
+
+
+class RT2870Transport:
+    def __init__(self, dev: usb.core.Device):
+        self.dev = dev
+        self.device_present = True   # DEVICE_STATE_PRESENT
+        self.device_started = False  # DEVICE_STATE_STARTED, set once bring-up is done
+        self.num_proto_errs = 0
+        self.rf = [0, 0, 0, 0]       # rt2x00_dev.rf: shadow of RF words 1-4
+
+    # =====================================================================
+    # rt2x00usb USB layer  [SRC rt2x00usb.c, rt2x00usb.h]
+    # =====================================================================
+    def rt2x00usb_check_usb_error(self, error: usb.core.USBError) -> bool:
+        """[SRC rt2x00usb.c:23-40]. libusb has no kernel -ENOENT (its NOT_FOUND is a transient
+        Windows stale handle) and reports -EPROTO as EIO."""
+        if is_device_gone(error):
+            return True
+        if not self.device_started:
+            return False
+        if getattr(error, "errno", None) in (errno.EIO, errno.ETIMEDOUT):
+            self.num_proto_errs += 1
+        else:
+            self.num_proto_errs = 0
+        return self.num_proto_errs > 3
+
+    def _vendor_request(self, requesttype, request, value, index, data_or_length,
+                        timeout_ms: int = C.REGISTER_TIMEOUT):
+        """rt2x00usb_vendor_request: retries until ``timeout_ms`` passes; a failure is logged and
+        returns None, or raises ENODEV once the device is gone. [SRC rt2x00usb.c:45-80]"""
+        if not self.device_present:
+            raise usb.core.USBError("device not present", errno=errno.ENODEV)
+        expire = time.monotonic() + timeout_ms / 1000
+        while True:
+            try:
+                result = self.dev.ctrl_transfer(requesttype, request, value, index,
+                                                data_or_length, timeout_ms // 2)
+            except usb.core.USBError as e:
+                error = e
+                if self.rt2x00usb_check_usb_error(e):
+                    self.device_present = False
+                    break
+            else:
+                if logger.isEnabledFor(TRACE):
+                    _trace_xfer(request, requesttype, value, index, data_or_length, result)
+                return result
+            if time.monotonic() >= expire:
+                break
+        logger.error("Vendor Request 0x%02x failed for offset 0x%04x with error %d",
+                     request, index, -(error.errno or errno.EIO))
+        if not self.device_present:
+            raise usb.core.USBError("device not present", errno=errno.ENODEV) from error
+        return None
+
+    def register_multiread(self, offset: int, length: int) -> bytes:
+        """MULTI_READ chunked to CSR_CACHE_SIZE [SRC rt2x00usb.c:114-143
+        rt2x00usb_vendor_request_buff]."""
+        out = bytearray()
+        off = offset
+        remaining = length
+        while remaining > 0:
+            bsize = min(C.CSR_CACHE_SIZE, remaining)
+            data = self._vendor_request(C.USB_VENDOR_REQUEST_IN, C.USB_MULTI_READ,
+                                        0, off, bsize)
+            if data is None:          # the C stops; register_read's reg stays 0 (rt2x00usb.c:107-108, rt2x00usb.h:189)
+                out += bytes(remaining)
+                break
+            out += bytes(data)
+            off += bsize
+            remaining -= bsize
+        return bytes(out)
+
+    def register_multiwrite(self, offset: int, data: bytes) -> None:
+        data = bytes(data)
+        off = offset
+        pos = 0
+        remaining = len(data)
+        while remaining > 0:
+            bsize = min(C.CSR_CACHE_SIZE, remaining)
+            if self._vendor_request(C.USB_VENDOR_REQUEST_OUT, C.USB_MULTI_WRITE,
+                                    0, off, data[pos:pos + bsize]) is None:
+                break
+            off += bsize
+            pos += bsize
+            remaining -= bsize
+
+    def register_read(self, offset: int) -> int:
+        """32-bit register read [SRC rt2x00usb.h:186-194 rt2x00usb_register_read]."""
+        return int.from_bytes(self.register_multiread(offset, 4), "little")
+
+    def register_write(self, offset: int, value: int) -> None:
+        """32-bit register write [SRC rt2x00usb.h:242-250 rt2x00usb_register_write]."""
+        self.register_multiwrite(offset, (value & 0xFFFFFFFF).to_bytes(4, "little"))
+
+    def regbusy_read(self, offset: int, field_mask: int,
+                     count: int = C.REGISTER_USB_BUSY_COUNT) -> tuple[bool, int]:
+        """Poll ``offset`` until ``field_mask`` clears [SRC rt2x00usb.c:145-168
+        rt2x00usb_regbusy_read]. Returns (not_busy, last_value)."""
+        reg = 0
+        for _ in range(count):
+            reg = self.register_read(offset)
+            if not get_field(reg, field_mask):
+                return True, reg
+            time.sleep(C.REGISTER_BUSY_DELAY / 1_000_000)   # udelay(us)
+        logger.error("Indirect register access failed: offset=0x%.08x, value=0x%.08x", offset, reg)
+        return False, 0xFFFFFFFF
+
+    def eeprom_read(self, length: int) -> bytes:
+        """One-shot EEPROM read (wValue=wIndex=0) [SRC rt2x00usb.h:170-176
+        rt2x00usb_eeprom_read]; the path an EEPROM (non-EFUSE) RT2870 card takes."""
+        data = self._vendor_request(C.USB_VENDOR_REQUEST_IN, C.USB_EEPROM_READ,
+                                    0, 0, length, C.EEPROM_TIMEOUT)
+        return bytes(length) if data is None else bytes(data)
+
+    def autorun_detect(self) -> int:
+        """1 if the NIC is in AutoRun mode (skip FW upload), else 0 [SRC
+        rt2800usb.c:176-203 rt2800usb_autorun_detect].
+
+        Uses USB_DEVICE_MODE with the magic USB_MODE_AUTORUN in wValue — a
+        different request than register_read, so it cannot be expressed through
+        it.
+        """
+        data = self._vendor_request(C.USB_VENDOR_REQUEST_IN, C.USB_DEVICE_MODE,
+                                    C.USB_MODE_AUTORUN, 0, 4, C.REGISTER_TIMEOUT_FIRMWARE)
+        if data is None:
+            raise IOError("rt2870: autorun detect failed")   # rt2800usb.c:196-197
+        fw_mode = int.from_bytes(bytes(data), "little")
+        return 1 if (fw_mode & 0x00000003) == 2 else 0
+
+    def device_mode_sw(self, value: int, offset: int = 0,
+                       timeout_ms: int = C.REGISTER_TIMEOUT) -> int | None:
+        """USB_DEVICE_MODE write with no data phase — the FW-load and reset
+        signals [SRC rt2x00usb.h:149-158 rt2x00usb_vendor_request_sw]."""
+        return self._vendor_request(C.USB_VENDOR_REQUEST_OUT, C.USB_DEVICE_MODE,
+                                    value, offset, b"", timeout_ms)
+
+    # =====================================================================
+    # rt2800 indirect-register layer  [SRC rt2800lib.c]
+    # =====================================================================
+    def bbp_write(self, word: int, value: int) -> None:
+        """[SRC rt2800lib.c:83-106 rt2800_bbp_write]"""
+        ok, reg = self.regbusy_read(C.BBP_CSR_CFG, C.BBP_CSR_CFG_BUSY)
+        if ok:
+            reg = 0
+            reg = set_field(reg, C.BBP_CSR_CFG_VALUE, value)
+            reg = set_field(reg, C.BBP_CSR_CFG_REGNUM, word)
+            reg = set_field(reg, C.BBP_CSR_CFG_BUSY, 1)
+            reg = set_field(reg, C.BBP_CSR_CFG_READ_CONTROL, 0)
+            reg = set_field(reg, C.BBP_CSR_CFG_BBP_RW_MODE, 1)
+            self.register_write(C.BBP_CSR_CFG, reg)
+
+    def bbp_read(self, word: int) -> int:
+        """[SRC rt2800lib.c:108-140 rt2800_bbp_read]"""
+        ok, reg = self.regbusy_read(C.BBP_CSR_CFG, C.BBP_CSR_CFG_BUSY)
+        if ok:
+            reg = 0
+            reg = set_field(reg, C.BBP_CSR_CFG_REGNUM, word)
+            reg = set_field(reg, C.BBP_CSR_CFG_BUSY, 1)
+            reg = set_field(reg, C.BBP_CSR_CFG_READ_CONTROL, 1)
+            reg = set_field(reg, C.BBP_CSR_CFG_BBP_RW_MODE, 1)
+            self.register_write(C.BBP_CSR_CFG, reg)
+            ok, reg = self.regbusy_read(C.BBP_CSR_CFG, C.BBP_CSR_CFG_BUSY)
+        return get_field(reg, C.BBP_CSR_CFG_VALUE)
+
+    def rf_write(self, word: int, value: int) -> None:
+        """[SRC rt2800lib.c:283-306 rt2800_rf_write] RF2xxx serial write; ``rf`` is the
+        rt2x00_rf_write shadow."""
+        ok, reg = self.regbusy_read(C.RF_CSR_CFG0, C.RF_CSR_CFG0_BUSY)
+        if ok:
+            reg = 0
+            reg = set_field(reg, C.RF_CSR_CFG0_REG_VALUE_BW, value)
+            reg = set_field(reg, C.RF_CSR_CFG0_STANDBYMODE, 0)
+            reg = set_field(reg, C.RF_CSR_CFG0_SEL, 0)
+            reg = set_field(reg, C.RF_CSR_CFG0_BUSY, 1)
+            self.register_write(C.RF_CSR_CFG0, reg)
+            self.rf[word - 1] = value
+
+    def mcu_request(self, command: int, token: int, arg0: int, arg1: int) -> None:
+        """Host->MCU mailbox command [SRC rt2800lib.c:515-546 rt2800_mcu_request].
+
+        Note the OWNER-clear poll's last value is carried into the mailbox
+        write (the kernel does not zero ``reg`` before setting the fields).
+        """
+        ok, reg = self.regbusy_read(C.H2M_MAILBOX_CSR, C.H2M_MAILBOX_CSR_OWNER)
+        if ok:
+            reg = set_field(reg, C.H2M_MAILBOX_CSR_OWNER, 1)
+            reg = set_field(reg, C.H2M_MAILBOX_CSR_CMD_TOKEN, token)
+            reg = set_field(reg, C.H2M_MAILBOX_CSR_ARG0, arg0)
+            reg = set_field(reg, C.H2M_MAILBOX_CSR_ARG1, arg1)
+            self.register_write(C.H2M_MAILBOX_CSR, reg)
+
+            reg = 0
+            reg = set_field(reg, C.HOST_CMD_CSR_HOST_COMMAND, command)
+            self.register_write(C.HOST_CMD_CSR, reg)
+
+    def wait_csr_ready(self) -> bool:
+        """Wait for stable MAC_CSR0 [SRC rt2800lib.c:549-563 rt2800_wait_csr_ready].
+        Returns True on ready (kernel returns 0)."""
+        for _ in range(C.REGISTER_BUSY_COUNT):
+            reg = self.register_read(C.MAC_CSR0)
+            if reg and reg != 0xFFFFFFFF:
+                return True
+        return False
+
+    def wait_wpdma_ready(self) -> bool:
+        """Wait for WPDMA TX/RX idle [SRC rt2800lib.c:566-587
+        rt2800_wait_wpdma_ready]. Returns True on ready."""
+        for _ in range(C.REGISTER_BUSY_COUNT):
+            reg = self.register_read(C.WPDMA_GLO_CFG)
+            if (not get_field(reg, C.WPDMA_GLO_CFG_TX_DMA_BUSY)
+                    and not get_field(reg, C.WPDMA_GLO_CFG_RX_DMA_BUSY)):
+                return True
+        return False
+
+    def wait_bbp_rf_ready(self) -> bool:
+        """Wait for BBP/RF not-busy in MAC_STATUS_CFG [SRC rt2800lib.c:2225-2241
+        rt2800_wait_bbp_rf_ready]. Returns True on ready."""
+        for _ in range(C.REGISTER_BUSY_COUNT):
+            reg = self.register_read(C.MAC_STATUS_CFG)
+            if not get_field(reg, C.MAC_STATUS_CFG_BBP_RF_BUSY):
+                return True
+        return False
+
+    def wait_bbp_ready(self) -> bool:
+        """Reactivate + wait for the BBP after FW load [SRC rt2800lib.c:2243-2265
+        rt2800_wait_bbp_ready]. Returns True once BBP0 reads a sane value."""
+        self.register_write(C.H2M_BBP_AGENT, 0)
+        self.register_write(C.H2M_MAILBOX_CSR, 0)
+        for _ in range(C.REGISTER_BUSY_COUNT):
+            value = self.bbp_read(0)
+            if value != 0xFF and value != 0x00:
+                return True
+        return False
+
+    def disable_wpdma(self) -> None:
+        """[SRC rt2800lib.c:589-600 rt2800_disable_wpdma]"""
+        reg = self.register_read(C.WPDMA_GLO_CFG)
+        reg = set_field(reg, C.WPDMA_GLO_CFG_ENABLE_TX_DMA, 0)
+        reg = set_field(reg, C.WPDMA_GLO_CFG_TX_DMA_BUSY, 0)
+        reg = set_field(reg, C.WPDMA_GLO_CFG_ENABLE_RX_DMA, 0)
+        reg = set_field(reg, C.WPDMA_GLO_CFG_RX_DMA_BUSY, 0)
+        reg = set_field(reg, C.WPDMA_GLO_CFG_TX_WRITEBACK_DONE, 1)
+        self.register_write(C.WPDMA_GLO_CFG, reg)

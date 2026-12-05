@@ -1,0 +1,264 @@
+"""RT2870Driver: Ralink RT2870 family (RT2860/RT2872 MAC + RF2720/RF2750/RF2820/RF2850) over
+USB, ported from the kernel's rt2800usb / rt2800lib (Linux v7.0).
+
+``connect()`` claims the interface and runs ``_bringup``: the rt2800_probe_hw + rt2x00lib_start
+cold sequence (probe → EEPROM → firmware → MAC/BBP init → radio on → monitor entry), or a warm
+reattach when a previous session left the chip running. It then tunes channel 1 and starts the
+bulk-IN reader. ``scripts/porting/verify_pcap.py rt2870`` replays the cold path, the channel
+hops and the TX descriptors against the capture.
+"""
+from __future__ import annotations
+
+import asyncio
+import errno
+import logging
+import threading
+from typing import Callable, ClassVar, List, Optional
+
+import usb.core
+import usb.util
+
+from wifit3.chips.driver import DeviceID, Driver, FakeMacSupport, ProgressCallback
+from wifit3.dot11.parser import WlanFrameParser
+from wifit3.errors import BringUpError, SetChannelError, is_device_gone
+
+from ..rx_reader import RxReaderThread
+from . import bbp, chan, eeprom, firmware, mac, monitor, tx
+from .rx import iter_frames, probe_endpoints, read_rx_burst
+from .transport import RT2870Transport
+
+logger = logging.getLogger(__name__)
+
+_SCAN_START_CHANNEL = 1
+# mac80211's power_level follows the channel's regulatory limit, which wifit3 doesn't track:
+# with power_level == max_power, rt2800_get_txpower_reg_delta is 0 and per-rate power is the
+# EEPROM's.
+_POWER_LEVEL = 20
+
+
+class RT2870Driver(Driver):
+    # rf_vals rows present in wifit3's channel lists (RF2750/RF2850; RF2720/RF2820 are 2.4 GHz
+    # only, enforced per card in set_channel). rf_vals has no channel 144.
+    SUPPORTED_CHANNELS: ClassVar[List[int]] = [
+        c for c in Driver.CHANNELS_2G + Driver.CHANNELS_5G + Driver.CHANNELS_DFS
+        if c in chan.supported_channels(chan.C.RF2750)]
+    FAKE_MAC = FakeMacSupport.SPOOFABLE
+    CONFLICTING_LINUX_MODULES: ClassVar[List[str]] = ["rt2800usb"]
+
+    def __init__(self, transport: RT2870Transport):
+        super().__init__()
+        self.transport = transport
+        self.mac_address: Optional[str] = None
+        self.is_warm: bool = False
+        self._chip = None
+        self._eeprom: Optional[eeprom.EepromValues] = None
+        self._conf = chan.ConfState()
+        self.power_level = _POWER_LEVEL   # mac80211 conf->power_level (== the channel max here)
+        self._card_channels: frozenset[int] = frozenset(self.SUPPORTED_CHANNELS)
+        self._channel: Optional[int] = None
+        self._lna_gain: int = 0
+        self._band_2ghz: bool = True
+        self._bulk_in_ep: Optional[int] = None
+        self._bulk_out_ep: Optional[int] = None
+        self._tx_seq: int = 0
+        self._rx_cb: Optional[Callable[[dict], None]] = None
+        self._on_lost: Optional[Callable[[Exception], None]] = None
+        self._reader: Optional[RxReaderThread] = None
+        self._io_lock = asyncio.Lock()
+        # A set_channel cancelled mid-run_in_executor releases _io_lock while its thread keeps
+        # tuning; _hw_lock keeps the next hardware op off the control pipe until it finishes.
+        self._hw_lock = threading.Lock()
+
+    @classmethod
+    def from_usb_device(cls, dev: usb.core.Device, id_entry: DeviceID) -> "RT2870Driver":
+        return cls(RT2870Transport(dev))
+
+    def register_rx_callback(self, cb: Callable[[dict], None]) -> None:
+        self._rx_cb = cb
+
+    def register_disconnect_callback(self, cb: Callable[[Exception], None]) -> None:
+        """Sink for a terminal RX-reader failure (unplug)."""
+        self._on_lost = cb
+
+    # ---- bring-up (blocking; run in an executor) --------------------------
+    def _bringup(self) -> None:
+        t = self.transport
+        try:
+            if t.dev.is_kernel_driver_active(0):
+                t.dev.detach_kernel_driver(0)
+                logger.info("rt2870: detached kernel driver from interface 0")
+        except (NotImplementedError, usb.core.USBError) as e:
+            logger.debug("rt2870: kernel-driver detach skipped: %s", e)
+
+        # rt2800_probe_hw [SRC rt2800lib.c:12033-12067]
+        chip = self._chip = mac.probe_rt(t)
+        buf = eeprom.validate_eeprom(eeprom.read_eeprom(t), chip)
+        ev = self._eeprom = eeprom.init_eeprom(buf, chip)
+        self.mac_address = ":".join(f"{b:02x}" for b in ev.mac)
+        self._card_channels = frozenset(c for c in self.SUPPORTED_CHANNELS
+                                        if c in chan.supported_channels(ev.rf))
+        logger.info("RT2870 config: silicon=0x%04x rev=0x%04x rf=%s %dT%dR freq_off=%d "
+                    "ext_lna_bg=%s ext_lna_a=%s ext_tx_alc=%s",
+                    chip.rt, chip.rev, eeprom.rf_name(ev.rf), ev.tx_chain_num, ev.rx_chain_num,
+                    ev.freq_offset, ev.external_lna_bg, ev.external_lna_a, ev.external_tx_alc)
+
+        if mac.is_chip_warm(t):
+            # The chip is still initialised and in monitor from a previous session (close()
+            # leaves the radio up): reassert the steady-state RX filter and RX enable only.
+            self.is_warm = True
+            mac.config_filter(t, monitor.MONITOR_FILTER, monitoring=True)
+            mac.start_queue_rx(t)
+            return
+        self.is_warm = False
+
+        mac.probe_hw_gpio(t)
+
+        # rt2x00lib_start → rt2x00lib_enable_radio → rt2800usb_set_device_state(RADIO_ON)
+        firmware.upload(t, firmware.load_firmware_blob(chip))
+        mac.set_radio_led(t, ev)
+        mac.wakeup(t)
+        mac.usb_enable_radio_dma(t)
+        if not t.wait_wpdma_ready():
+            raise IOError("rt2870: WPDMA busy before init_registers")
+        mac.init_registers(t, chip, ev)
+        mac.enable_radio_boot(t)
+        bbp.init_bbp(t, chip, ev)            # rt2800_init_rfcsr has no RT2860/RT2872 arm
+        mac.enable_radio_finish(t, chip, ev)
+        mac.set_radio_led(t, ev)
+        mac.start_queue_rx(t)
+
+        monitor.enable_monitor(t, chip, ev, self._conf, self.power_level, self.power_level)
+
+    def _tune(self, channel: int) -> None:
+        with self._hw_lock:
+            self._lna_gain = chan.set_channel(self.transport, self._chip, self._eeprom, self._conf,
+                                              channel, self.power_level, self.power_level)
+            self._band_2ghz = channel <= 14
+
+    async def connect(self, progress_cb: Optional[ProgressCallback] = None) -> bool:
+        loop = asyncio.get_running_loop()
+        if progress_cb:
+            progress_cb(0.1, "RT2870: probe + EEPROM + firmware + radio bring-up")
+        try:
+            # Hold interface 0 for the session: WinUSB otherwise claims and releases it around
+            # every EP0 transfer, which intermittently fails with "Entity not found".
+            await loop.run_in_executor(None, usb.util.claim_interface, self.transport.dev, 0)
+            await loop.run_in_executor(None, self._bringup)
+        except Exception as e:  # noqa: BLE001
+            raise BringUpError("bring-up", str(e)) from e
+
+        eps = probe_endpoints(self.transport.dev)
+        self._bulk_in_ep = eps.primary_bulk_in
+        # Management frames ride the first TX queue = the lowest bulk-OUT endpoint
+        # (rt2x00usb assigns endpoints to queues in descriptor order).
+        self._bulk_out_ep = min(eps.bulk_out) if eps.bulk_out else None
+        mode = "warm reattach" if self.is_warm else "cold bring-up"
+        logger.info("RT2870 %s: mac=%s rf=%s", mode, self.mac_address, eeprom.rf_name(self._eeprom.rf))
+
+        if progress_cb:
+            progress_cb(0.5, f"RT2870: {mode}")
+            progress_cb(0.9, f"Tuning to channel {_SCAN_START_CHANNEL}")
+        self.transport.device_started = True
+        await self.set_channel(_SCAN_START_CHANNEL)
+
+        self._reader = RxReaderThread(loop, self._read_once, self._dispatch, name="rt2870-rx",
+                                      on_fatal=lambda e: self._on_lost and self._on_lost(e))
+        self._reader.start()
+        if progress_cb:
+            progress_cb(1.0, f"RT2870 tuned to channel {_SCAN_START_CHANNEL} @ 20 MHz")
+        return True
+
+    def _read_once(self) -> Optional[bytes]:
+        return read_rx_burst(self.transport.dev, self._bulk_in_ep)
+
+    def _dispatch(self, buf: bytes) -> None:
+        cb = self._rx_cb
+        if cb is None and not self._ack_detect_on:
+            return
+        for frame, rssi in iter_frames(buf, self._eeprom, self._lna_gain, self._band_2ghz):
+            if len(frame) == 10 and frame[0] == 0xD4:     # ACK: tallied, never parsed
+                self.record_ack(frame)
+                continue
+            if cb is not None:
+                parsed = WlanFrameParser.parse_80211_frame(frame, rssi)
+                if parsed is not None:
+                    cb(parsed)
+
+    async def set_channel(self, channel: int, scan: bool = False) -> None:
+        if channel not in self._card_channels:
+            raise SetChannelError(f"rt2870: channel {channel} not supported")
+        loop = asyncio.get_running_loop()
+        async with self._io_lock:
+            await loop.run_in_executor(None, self._tune, channel)
+        self._channel = channel
+
+    async def _inject_frame(self, frame_bytes: bytes) -> None:
+        """One 802.11 frame on the management bulk-OUT pipe. ACK is requested for unicast, so
+        the chip retries up to TX_RTY_CFG's limit."""
+        if not frame_bytes:
+            return
+        if self._bulk_out_ep is None:
+            logger.error("RT2870 inject: no bulk-OUT endpoint")
+            return
+        loop = asyncio.get_running_loop()
+        async with self._io_lock:
+            await loop.run_in_executor(None, self._do_inject, frame_bytes)
+
+    async def _enable_rx_acks(self) -> None:
+        """No-op: the monitor RX filter (DROP_ACK and DROP_NOT_TO_ME clear) already admits ACKs."""
+        return
+
+    async def _disable_rx_acks(self) -> None:
+        return
+
+    def _do_inject(self, frame: bytes) -> None:
+        with self._hw_lock:
+            if not self.transport.device_present:   # rt2x00mac.c:104-105
+                raise usb.core.USBError("device not present", errno=errno.ENODEV)
+            try:
+                tx.send_frame(self.transport.dev, self._bulk_out_ep, frame,
+                              use_no_ack=bool(frame[4] & 0x01),
+                              phymode=tx.phymode_for(self._channel or _SCAN_START_CHANNEL))
+            except usb.core.USBError as error:
+                if is_device_gone(error):            # rt2x00usb.c:330-333
+                    self.transport.device_present = False
+                    raise
+                logger.debug("RT2870 inject: TX failed, frame dropped: %s", error)
+
+    def _stamp_tx_seq(self, frame: bytes) -> bytes:
+        """Stamp a running sequence number (TXWI NSEQ=0: the chip sends the frame's own seqctl)."""
+        if len(frame) < 24:
+            return frame
+        seq = self._tx_seq & 0xFFF
+        self._tx_seq = (self._tx_seq + 1) & 0xFFF
+        buf = bytearray(frame)
+        buf[22:24] = ((seq << 4) & 0xFFFF).to_bytes(2, "little")
+        return bytes(buf)
+
+    async def enter_active_monitor(self, mac: bytes, bssid: Optional[bytes] = None) -> bytes:
+        """Program ``mac`` as the self-MAC with UNICAST_TO_ME_MASK=0xff so the autoresponder
+        hardware-ACKs frames to it."""
+        loop = asyncio.get_running_loop()
+        async with self._io_lock:
+            await loop.run_in_executor(None, self._set_self_mac, bytes(mac), 0xFF)
+        return bytes(mac)
+
+    async def exit_active_monitor(self) -> None:
+        """Clear the self-MAC, as ``rt2800_config_intf`` writes a zero ``conf->mac`` (mask left 0):
+        the chip no longer ACKs or stops retrying on any address."""
+        loop = asyncio.get_running_loop()
+        async with self._io_lock:
+            await loop.run_in_executor(None, self._set_self_mac, bytes(6), 0x00)
+
+    def _set_self_mac(self, mac_bytes: bytes, u2me_mask: int) -> None:
+        with self._hw_lock:
+            mac.write_mac_address(self.transport, mac_bytes, u2me_mask=u2me_mask)
+
+    async def close(self) -> None:
+        if self._reader is not None:
+            await self._reader.stop()
+            self._reader = None
+        try:
+            usb.util.dispose_resources(self.transport.dev)
+        except Exception:  # noqa: BLE001
+            pass

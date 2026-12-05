@@ -38,6 +38,7 @@ _LABELS = {
     "awus036h":    "ALFA AWUS036H",
     "awus036nh":   "ALFA AWUS036NH",
     "awus036nha":  "ALFA AWUS036NHA",
+    "awus051nh":   "ALFA AWUS051NH v1",
     "awus036ach":  "ALFA AWUS036ACH",
     "awus036achm": "ALFA AWUS036ACHM",
     "awus036acm":  "ALFA AWUS036ACM",
