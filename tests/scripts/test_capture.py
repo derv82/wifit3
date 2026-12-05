@@ -79,10 +79,11 @@ def test_build_probe_request_5ghz_rate_and_addresses():
 
 
 def test_usb_changes_reports_plug_in_reenumeration_and_removal():
-    before = {"1-1": "0bda:1a2b Realtek DISK [mass storage]", "1-2": "046d:c52b Logitech"}
-    after = {"1-1": "2001:3329 D-Link"}
+    before = {"1-1": ("0bda:1a2b", "Realtek DISK [mass storage]"),
+              "1-2": ("046d:c52b", "Logitech")}
+    after = {"1-1": ("2001:3329", "D-Link")}
     assert usb_changes(before, after) == [
-        "[+] USB device: 2001:3329 D-Link (1-1)",
+        "[+] USB device found:   2001:3329 D-Link (1-1)",
         "[-] USB device removed: 046d:c52b Logitech (1-2)",
     ]
 
@@ -111,7 +112,7 @@ def test_anonymize_replaces_bulk_data_and_logs_but_not_control_transfers(tmp_pat
                                        make_usbmon_event(USB_TRANSFER_BULK, rx + DEVICE_MAC)]))
     log_dir = tmp_path / "logs"
     log_dir.mkdir()
-    (log_dir / "main.log").write_text("[+] 2.4 GHz ch6 02:00:00:00:00:01 'lab-ap': 9.0 beacons/s\n")
+    (log_dir / "main.log").write_text("    2.4 GHz ch6 lab-ap (02:00:00:00:00:01) 9.0 beacons/s\n")
 
     assert anonymize(pcap_path, log_dir) == 2
 
@@ -121,4 +122,5 @@ def test_anonymize_replaces_bulk_data_and_logs_but_not_control_transfers(tmp_pat
     assert pcap.count(first_ap) == 4 and pcap.count(second_ap) == 2
     assert b"lab-ap" not in pcap and pcap.count(b"\x00\x06s1____") == 3
     assert pcap.count(DEVICE_MAC) == 2         # the device MAC is kept
-    assert (log_dir / "main.log").read_text() == "[+] 2.4 GHz ch6 02:ff:06:01:00:00 's1____': 9.0 beacons/s\n"
+    anonymized_log = "    2.4 GHz ch6 s1____ (02:ff:06:01:00:00) 9.0 beacons/s\n"
+    assert (log_dir / "main.log").read_text() == anonymized_log

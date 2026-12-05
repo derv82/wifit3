@@ -72,6 +72,22 @@ FRAME_ACK = 0xD4
 FRAME_FLAG_RETRY = 0x08
 BEACON_PREFIX = b"\x80\x00\x00\x00\xff\xff\xff\xff\xff\xff"
 
+COLOR = sys.stdout.isatty()
+BOLD = "\033[1m" if COLOR else ""
+DIM = "\033[2m" if COLOR else ""
+ITALIC = "\033[3m" if COLOR else ""
+RED = "\033[31m" if COLOR else ""
+GREEN = "\033[32m" if COLOR else ""
+CYAN = "\033[36m" if COLOR else ""
+ORANGE = "\033[38;5;208m" if COLOR else ""
+RESET = "\033[0m" if COLOR else ""
+CLEAR_LINE = "\r\033[K" if COLOR else ""
+ANSI_ESCAPE = re.compile(r"\033\[[0-9;]*[mK]|\r")
+FOUND = f"{GREEN}[+]{RESET}"
+REMOVED = f"{RED}[-]{RESET}"
+FAILED = f"{RED}[!]{RESET}"
+LABEL_WIDTH = 20
+
 
 class CaptureError(Exception):
     """A required step failed; the capture stops there."""
@@ -85,27 +101,27 @@ class Beacon:
 
 
 class CaptureLog:
-    """main.log, plus one terminal status line that each status() call rewrites."""
+    """main.log (plain text), plus one terminal status line that each status() call rewrites."""
 
     def __init__(self, path: Path) -> None:
-        self.file = open(path, "w")
+        self.file = open(path, "w", encoding="utf-8")
         self.failed_commands: list[str] = []
 
     def write(self, message: str) -> None:
-        """Append `message` to main.log only."""
-        self.file.write(f"[{time.time():.3f}] {message}\n")
+        """Append `message` to main.log only, without its colors."""
+        self.file.write(f"[{time.time():.3f}] {ANSI_ESCAPE.sub('', message)}\n")
         self.file.flush()
 
     def status(self, message: str) -> None:
-        """Log `message` and show it on the status line."""
-        self.write(message)
-        width = shutil.get_terminal_size().columns - 1
-        print(f"\r\033[K{message[:width]}", end="", flush=True)
+        """Show `message` on the status line (terminal only, not logged)."""
+        if COLOR:
+            width = shutil.get_terminal_size().columns - 1
+            print(f"{CLEAR_LINE}{message[:width]}", end="", flush=True)
 
     def line(self, message: str) -> None:
         """Log `message` and print it as a permanent line."""
         self.write(message)
-        print(f"\r\033[K{message}", flush=True)
+        print(f"{CLEAR_LINE}{message}", flush=True)
 
     def close(self) -> None:
         self.file.close()
@@ -279,31 +295,32 @@ def read_sysfs(path: Path) -> str:
 
 
 def usb_devices() -> dict[str, str]:
-    """Each USB device's port (e.g. 1-1) -> "vid:pid Manufacturer Product [mass storage]"."""
+    """Each USB device's port (e.g. 1-1) -> ("vid:pid", "Manufacturer Product [mass storage]")."""
     devices = {}
     for path in Path("/sys/bus/usb/devices").iterdir():
         vendor_id = read_sysfs(path / "idVendor")
         if not vendor_id:
             continue
-        description = f"{vendor_id}:{read_sysfs(path / 'idProduct')}"
-        for name in (read_sysfs(path / "manufacturer"), read_sysfs(path / "product")):
-            if name:
-                description += f" {name}"
+        names = [read_sysfs(path / "manufacturer"), read_sysfs(path / "product")]
         if read_sysfs(path / f"{path.name}:1.0" / "bInterfaceClass") == USB_CLASS_MASS_STORAGE:
-            description += " [mass storage]"
-        devices[path.name] = description
+            names.append("[mass storage]")
+        usb_id = f"{vendor_id}:{read_sysfs(path / 'idProduct')}"
+        devices[path.name] = (usb_id, " ".join(name for name in names if name))
     return devices
 
 
-def usb_changes(before: dict[str, str], after: dict[str, str]) -> list[str]:
+def usb_changes(before: dict[str, tuple[str, str]],
+                after: dict[str, tuple[str, str]]) -> list[str]:
     """A line for each USB device plugged in or removed between two usb_devices() reads."""
     lines = []
-    for port, description in after.items():
-        if before.get(port) != description:
-            lines.append(f"[+] USB device: {description} ({port})")
-    for port, description in before.items():
+    for port, (usb_id, name) in after.items():
+        if before.get(port) != (usb_id, name):
+            device = f"{BOLD}{usb_id}{RESET} {ITALIC}{name}{RESET} {DIM}({port}){RESET}"
+            lines.append(f"{FOUND} {'USB device found:':<{LABEL_WIDTH}}{device}")
+    for port, (usb_id, name) in before.items():
         if port not in after:
-            lines.append(f"[-] USB device removed: {description} ({port})")
+            device = f"{BOLD}{usb_id}{RESET} {ITALIC}{name}{RESET} {DIM}({port}){RESET}"
+            lines.append(f"{REMOVED} {'USB device removed:':<{LABEL_WIDTH}}{device}")
     return lines
 
 
@@ -311,8 +328,8 @@ def wireless_interfaces() -> set[str]:
     return {path.parent.name for path in Path("/sys/class/net").glob("*/wireless")}
 
 
-def wait_for_interface(log: CaptureLog, usb_before: dict[str, str], interfaces_before: set[str],
-                       wait_for_plug_in: bool) -> str | None:
+def wait_for_interface(log: CaptureLog, usb_before: dict[str, tuple[str, str]],
+                       interfaces_before: set[str], wait_for_plug_in: bool) -> str | None:
     """A new wireless interface that keeps its name for INTERFACE_SETTLE_S, or None after
     PLUG_IN_TIMEOUT_S, counted from the first new USB device when `wait_for_plug_in`."""
     usb_baseline, interface_baseline = dict(usb_before), set(interfaces_before)
@@ -327,14 +344,14 @@ def wait_for_interface(log: CaptureLog, usb_before: dict[str, str], interfaces_b
         usb_baseline = {port: usb_baseline[port] for port in usb_baseline if port in current}
         if deadline is None and set(current) - set(usb_baseline):
             deadline = time.monotonic() + PLUG_IN_TIMEOUT_S
-            log.status(f"Waiting up to {PLUG_IN_TIMEOUT_S} s for the wireless interface...")
+            log.status(f"    Waiting up to {PLUG_IN_TIMEOUT_S} s for the wireless interface...")
         interfaces = wireless_interfaces()
         interface_baseline &= interfaces
         new_interfaces = sorted(interfaces - interface_baseline)
         if new_interfaces and new_interfaces[-1] != interface:
             interface, interface_since = new_interfaces[-1], time.monotonic()
         elif interface and time.monotonic() - interface_since >= INTERFACE_SETTLE_S:
-            log.line(f"[+] Interface: {interface}")
+            log.line(f"{FOUND} {'Interface found:':<{LABEL_WIDTH}}{BOLD}{CYAN}{interface}{RESET}")
             return interface
         time.sleep(POLL_INTERVAL_S)
     return None
@@ -379,23 +396,25 @@ def diagnose_missing_interface(ports: list[str]) -> list[str]:
                            "install usb_modeswitch or eject it")
         elif (usb_interface / "driver").exists():
             driver = Path(os.path.realpath(usb_interface / "driver")).name
-            reasons.append(f"{port}: driver {driver} is bound but made no wireless interface; "
-                           "see dmesg")
+            reasons.append(f"{port}: driver {BOLD}{GREEN}{driver}{RESET} is bound but made no "
+                           "wireless interface; see dmesg")
         elif not modules:
             reasons.append(f"{port}: no installed driver supports this device")
         elif blacklisted:
             module = blacklisted[0]
             blacklist_file = find_blacklist_file(module)
-            if blacklist_file is None:
-                undo = ""
-            elif blacklist_file.name.startswith("wifit3-"):
-                undo = f" in {blacklist_file}; uninstall it in wifit3"
-            else:
-                undo = f" in {blacklist_file}; delete it"
-            reasons.append(f"{port}: driver {module} is blacklisted{undo} or run "
-                           f"`sudo modprobe {module}`, then replug")
+            location = f" in {BOLD}{CYAN}{blacklist_file}{RESET}"
+            undo = ";"
+            if blacklist_file and blacklist_file.name.startswith("wifit3-"):
+                undo = f"{location}; uninstall it in {ITALIC}wifit3{RESET}"
+            elif blacklist_file:
+                undo = f"{location}; delete it"
+            reasons.append(f"{port}: driver {BOLD}{GREEN}{module}{RESET} is "
+                           f"{BOLD}blacklisted{RESET}{undo} or run "
+                           f"{BOLD}{CYAN}sudo modprobe {module}{RESET}, then replug")
         else:
-            reasons.append(f"{port}: driver {', '.join(modules)} is installed but did not load; "
+            driver_names = ", ".join(f"{BOLD}{GREEN}{module}{RESET}" for module in modules)
+            reasons.append(f"{port}: driver {driver_names} is installed but did not load; "
                            "see dmesg")
     return reasons
 
@@ -403,7 +422,8 @@ def diagnose_missing_interface(ports: list[str]) -> list[str]:
 def run_command(log: CaptureLog, *command: str, required: bool = False) -> str:
     """Run `command`, logged as `Running: ...` for pcap_slicer; a failure goes into
     log.failed_commands, and raises CaptureError when `required`."""
-    log.status("Running: " + " ".join(command))
+    log.write("Running: " + " ".join(command))
+    log.status(f"    Running: {CYAN}{' '.join(command)}{RESET}...")
     result = subprocess.run(command, capture_output=True, text=True)
     if result.returncode != 0:
         output = " ".join((result.stdout + result.stderr).split())
@@ -446,33 +466,35 @@ def probe_strongest_aps(log: CaptureLog, monitor_socket: MonitorSocket, interfac
         visible_aps = [(beacon.count, bssid) for bssid, beacon in beacons.items()
                        if beacon.channel in band_channels and beacon.ssid.strip(b"\0")]
         if not visible_aps:
-            log.line(f"[!] {band}: no AP heard")
+            log.line(f"{FAILED} {band}: no AP heard")
             continue
         bssid = max(visible_aps)[1]
         channel, ssid = beacons[bssid].channel, beacons[bssid].ssid.decode(errors="replace")
         run_command(log, "sudo", "iw", "dev", interface, "set", "channel", str(channel))
         heard = monitor_socket.beacons(BEACON_COUNT_S)
         beacons_per_s = heard[bssid].count / BEACON_COUNT_S if bssid in heard else 0.0
-        log.line(f"[+] {band} ch{channel} {bssid.hex(':')} '{ssid}': "
-                 f"{beacons_per_s:.1f} beacons/s")
+        log.line(f"    {BOLD}{band}{RESET} ch{channel} {CYAN}{ssid}{RESET} "
+                 f"{DIM}({bssid.hex(':')}){RESET} {beacons_per_s:.1f} beacons/s")
         spoofed_mac = b"\x02" + os.urandom(5)
-        for source, label in ((device_mac, "device MAC"), (spoofed_mac, "spoofed MAC")):
+        probe_sources = ((device_mac, "├─► silicon MAC"), (spoofed_mac, "└─► spoofed MAC"))
+        for source, label in probe_sources:
             for sequence in range(PROBE_COUNT):
                 monitor_socket.send(build_probe_request(bssid, source, channel > 14, sequence))
                 time.sleep(PROBE_INTERVAL_S)
             acks, probe_responses, retries = monitor_socket.replies(REPLY_WAIT_S, source, bssid)
-            log.line(f"    {label}: {PROBE_COUNT} probe requests -> {acks} ACKs, "
-                     f"{probe_responses} probe responses ({retries} retries)")
+            log.line(f"     {DIM}{label}:{RESET} {PROBE_COUNT} probe requests -> {acks:>2} ACKs, "
+                     f"{probe_responses:>2} responses ({retries} retries)")
 
 
 def restart_driver(log: CaptureLog, module: str) -> str | None:
     """rmmod and modprobe `module`, then monitor mode and a few tunes on its new interface."""
+    log.line(f"{ORANGE}[*] Restarting driver...{RESET}")
     run_command(log, "sudo", "rmmod", module, required=True)
     interfaces_before = wireless_interfaces()
     run_command(log, "sudo", "modprobe", module, required=True)
     interface = wait_for_interface(log, usb_devices(), interfaces_before, wait_for_plug_in=False)
     if interface is None:
-        log.line(f"[!] No wireless interface after modprobe {module}")
+        log.line(f"{FAILED} No wireless interface after modprobe {module}")
         return None
     enter_monitor_mode(log, interface)
     for channel in RESTART_CHANNELS:
@@ -483,9 +505,10 @@ def restart_driver(log: CaptureLog, module: str) -> str | None:
 
 def save_driver_info(log_dir: Path, interface: str | None, module: str,
                      start_uptime: float) -> None:
-    """driver.log: kernel, modinfo, the interface and phy, DKMS status, dmesg since plug-in."""
+    """driver.log: kernel, modinfo, regulatory domain, the interface and phy, DKMS status, and
+    dmesg since plug-in."""
     uname = os.uname()
-    commands = [["modinfo", module]]
+    commands = [["modinfo", module], ["iw", "reg", "get"]]
     if interface:
         phy = Path(os.path.realpath(f"/sys/class/net/{interface}/phy80211")).name
         commands += [["iw", "dev", interface, "info"], ["iw", "phy", phy, "info"]]
@@ -602,8 +625,11 @@ def anonymize(pcap_path: Path, log_dir: Path) -> int:
             bssid_text, placeholder_text = bssid.hex(":").encode(), placeholder.hex(":").encode()
             text = text.replace(bssid_text, placeholder_text)
             text = text.replace(bssid_text.upper(), placeholder_text.upper())
-        for ssid, placeholder in ssid_placeholders.items():
-            text = text.replace(b"'" + ssid + b"'", b"'" + placeholder + b"'")
+            ssid = beacons[bssid].ssid
+            if ssid in ssid_placeholders:   # main.log prints "<ssid> (<bssid>)"
+                bssid_suffix = b" (" + placeholder_text + b")"
+                text = text.replace(b" " + ssid + bssid_suffix,
+                                    b" " + ssid_placeholders[ssid] + bssid_suffix)
         log_path.write_bytes(text)
     return len(beacons)
 
@@ -614,13 +640,18 @@ def run_capture_steps(log: CaptureLog, log_dir: Path, interface: str, module: st
     enter_monitor_mode(log, interface)
     phy = Path(os.path.realpath(f"/sys/class/net/{interface}/phy80211")).name
     phy_info = subprocess.run(["iw", "phy", phy, "info"], capture_output=True, text=True).stdout
-    five_ghz = "5180" in phy_info
+    phy_channels = {int(channel) for channel in re.findall(r"MHz \[(\d+)\]", phy_info)}
     disabled_channels = {int(channel)
                          for channel in re.findall(r"\[(\d+)\] \(disabled\)", phy_info)}
-    supported_channels = CHANNELS_2G + (CHANNELS_5G if five_ghz else [])
+    five_ghz = bool(phy_channels & set(CHANNELS_5G))
+    supported_channels = [channel for channel in CHANNELS_2G + CHANNELS_5G
+                          if channel in phy_channels]
     channels = [channel for channel in supported_channels if channel not in disabled_channels]
-    log.line(f"[+] 5 GHz: {'yes' if five_ghz else 'no'}; hopping {len(channels)} channels "
-             f"({len(supported_channels) - len(channels)} disabled by the regulatory domain)")
+    disabled_count = len(supported_channels) - len(channels)
+    disabled_note = ""
+    if disabled_count:
+        disabled_note = f" {BOLD}{ORANGE}({disabled_count} disabled by regulatory domain){RESET}"
+    log.line(f"    Hopping {BOLD}{len(channels)}{RESET} channels{disabled_note}")
     device_mac = bytes.fromhex(read_sysfs(Path(f"/sys/class/net/{interface}/address"))
                                .replace(":", ""))
     monitor_socket = MonitorSocket(interface)
@@ -634,7 +665,7 @@ def run_capture_steps(log: CaptureLog, log_dir: Path, interface: str, module: st
     run_command(log, "sudo", "rmmod", module)
     time.sleep(UNLOAD_SETTLE_S)
     if log.failed_commands:
-        log.line(f"[!] {len(log.failed_commands)} commands failed:")
+        log.line(f"{FAILED} {len(log.failed_commands)} commands failed:")
         for failure in log.failed_commands:
             log.line(f"    {failure}")
 
@@ -654,11 +685,12 @@ def save_capture(temp_dir: Path, module: str, event_count: int, dropped: int) ->
     dkms_source = find_dkms_source(module)
     if dkms_source and not (captures_dir / "driver-source").exists():
         shutil.copytree(dkms_source, captures_dir / "driver-source", symlinks=True)
-    print(f"\r\033[K[+] {event_count} USB events ({dropped} dropped), "
-          f"{ap_count} APs anonymized -> {pcap_path}")
+    dropped_note = f" {BOLD}{ORANGE}({dropped} dropped){RESET}" if dropped else ""
+    print(f"{CLEAR_LINE}{FOUND} {CYAN}{event_count}{RESET} USB events{dropped_note}, "
+          f"{CYAN}{ap_count}{RESET} APs anonymized -> {GREEN}{BOLD}{pcap_path}{RESET}")
 
 
-def make_capture(usb_before: dict[str, str]) -> str | None:
+def make_capture(usb_before: dict[str, tuple[str, str]]) -> str | None:
     """Record one plug-in of the wireless device and save it; returns the device's USB port."""
     temp_dir = Path(tempfile.mkdtemp(prefix="wifit3_capture_"))
     (temp_dir / "logs").mkdir()
@@ -674,19 +706,19 @@ def make_capture(usb_before: dict[str, str]) -> str | None:
         new_ports = sorted(set(usb_devices()) - set(usb_before))
         port = new_ports[-1] if new_ports else None
         if interface is None:
-            log.line("[!] No wireless interface appeared:")
+            log.line(f"{FAILED} No wireless interface appeared:")
             for reason in diagnose_missing_interface(new_ports):
                 log.line(f"    {reason}")
             return port
         device_path = Path(os.path.realpath(f"/sys/class/net/{interface}/device"))
         port = device_path.name.split(":")[0]
         module = Path(os.path.realpath(device_path / "driver" / "module")).name
-        log.line(f"[+] Driver: {module}")
+        log.line(f"{FOUND} {'Driver module:':<{LABEL_WIDTH}}{BOLD}{GREEN}{module}{RESET}")
         run_capture_steps(log, temp_dir / "logs", interface, module, start_uptime)
     finally:
         dropped = writer.stop()
         if writer.error:
-            log.line(f"[!] usbmon: {writer.error}")
+            log.line(f"{FAILED} usbmon: {writer.error}")
         log.close()
         if module:
             save_capture(temp_dir, module, writer.event_count, dropped)
@@ -708,24 +740,25 @@ def precheck() -> None:
 
 
 def zip_captures() -> None:
-    """Zip each captures_* directory next to this script, owned by the sudo user."""
+    """Zip each captures_* directory next to this script (timestamped, owned by the sudo user),
+    then delete the directory."""
     sudo_user = os.environ.get("SUDO_USER")
     captures_dirs = [path for path in sorted(CAPTURES_ROOT.glob("captures_*")) if path.is_dir()]
+    timestamp = time.strftime("%Y%m%d-%H%M%S")
     for captures_dir in captures_dirs:
-        # Recreated, not overwritten: in a sticky /tmp root can't reopen the sudo user's old zip.
-        Path(f"{captures_dir}.zip").unlink(missing_ok=True)
         try:
-            zip_path = shutil.make_archive(str(captures_dir), "zip", root_dir=CAPTURES_ROOT,
-                                           base_dir=captures_dir.name)
+            zip_path = shutil.make_archive(f"{captures_dir}-{timestamp}", "zip",
+                                           root_dir=CAPTURES_ROOT, base_dir=captures_dir.name)
         except OSError as error:
-            print(f"[!] Zip of {captures_dir} failed: {error}")
+            print(f"{FAILED} Zip of {captures_dir} failed: {error}")
             continue
+        shutil.rmtree(captures_dir)
         if sudo_user:
-            subprocess.run(["chown", "-R", f"{sudo_user}:", str(captures_dir), zip_path])
-        print(f"[+] {zip_path}")
+            subprocess.run(["chown", f"{sudo_user}:", zip_path])
+        print(f"{FOUND} Saved: {GREEN}{BOLD}{zip_path}{RESET}")
     if captures_dirs:
-        print("Warning: the captures and logs may still contain identifying information; "
-              "share at your own risk.")
+        print(f"{BOLD}{ORANGE}Warning:{RESET} the captures may contain identifying information. "
+              f"{ITALIC}Share at your own risk.{RESET}")
 
 
 def main() -> None:
@@ -736,19 +769,20 @@ def main() -> None:
         'ACTION=="add", SUBSYSTEM=="net", ENV{DEVTYPE}=="wlan", ENV{NM_UNMANAGED}="1"\n')
     if shutil.which("udevadm"):
         subprocess.run(["udevadm", "control", "--reload"])
-    print("Plug in the wireless device (replug it if it's already plugged in); "
-          "Ctrl+C quits at any time.")
+    print(f"--> {BOLD}Plug in the wireless device{RESET} {DIM}(replug if needed){RESET} "
+          "Ctrl+C to exit")
     try:
         while True:
             port = make_capture(usb_devices())
-            print("You can unplug the wireless device now; Ctrl+C quits.")
+            print(f"--> {BOLD}Unplug the wireless device{RESET} {DIM}(Ctrl+C to exit){RESET}")
             if port:
                 wait_for_unplug(port)
-            print("Replug it to make another capture (3 are recommended).")
+            print(f"--> {BOLD}Replug to save another capture{RESET} "
+                  f"{ITALIC}(3 are recommended){RESET}")
     except KeyboardInterrupt:
         print()
     except CaptureError as error:
-        print(f"\n[!] {error}")
+        print(f"\n{FAILED} {error}")
     finally:
         NETWORKMANAGER_UNMANAGED_RULE.unlink(missing_ok=True)
         if shutil.which("udevadm"):
