@@ -574,9 +574,6 @@ class RT3572Driver(Driver):
         """Build TXINFO + TXWI (TXWI ACK bit ON for a unicast addr1 so the chip retries up to the
         global TX_RTY_CFG SHORT_RTY_LIMIT, 7 from connect()'s config_retry_limit) and
         bulk-OUT ``frame_bytes`` once. The seq is already stamped by the base."""
-        if self.chip_id is None:
-            logger.error("inject_frame: connect() must run first")
-            return
         txwi_sz = txwi_size_for_silicon(self.chip_id.silicon_id)
         # 5 GHz has no CCK modulation, so a CCK-tagged frame is armed but never
         # emitted; 5 GHz TX must be OFDM (MCS 0 = 6 Mbps OFDM).
@@ -597,9 +594,11 @@ class RT3572Driver(Driver):
             logger.warning("rt3572 inject_frame bad frame: %s", e)
             return
         except usb.core.USBError as e:
-            if is_device_gone(e):              # rt2x00usb.c:330-333
+            # A sync bulk-OUT error is a URB completion status: the C only flags the entry
+            # (rt2x00usb.c:278-279); a missing device or endpoint is gone (rt2x00usb.c:25-26).
+            if is_device_gone(e) or e.errno == errno.ENOENT:
                 self.transport.device_present = False
-                raise
+                raise usb.core.USBError("device not present", errno=errno.ENODEV) from e
             logger.debug("rt3572 inject_frame USBError: %s", e)
             return
         logger.trace("inject_frame: ch=%d len=%d txwi=%dB phymode=%d bulk-OUT accepted %d bytes",
