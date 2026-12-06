@@ -550,11 +550,22 @@ QID_AC_BK = 3
 
 # include/linux/ieee80211.h
 IEEE80211_FCTL_FTYPE = 0x000c
+IEEE80211_FCTL_STYPE = 0x00f0
 IEEE80211_FCTL_TODS = 0x0100
 IEEE80211_FCTL_FROMDS = 0x0200
+IEEE80211_FCTL_MOREFRAGS = 0x0400
+IEEE80211_FCTL_ORDER = 0x8000
+IEEE80211_FTYPE_MGMT = 0x0000
+IEEE80211_FTYPE_CTL = 0x0004
 IEEE80211_FTYPE_DATA = 0x0008
+IEEE80211_FTYPE_EXT = 0x000c
+IEEE80211_STYPE_RTS = 0x00B0
+IEEE80211_STYPE_CTS = 0x00C0
 IEEE80211_STYPE_QOS_DATA = 0x0080
+IEEE80211_QOS_CTL_LEN = 2
 IEEE80211_QOS_CTL_TAG1D_MASK = 0x0007
+IEEE80211_QOS_CTL_ACK_POLICY_NOACK = 0x0020
+IEEE80211_HT_CTL_LEN = 4             # ieee80211-ht.h in v6.19 (not in driver_sources; v6.18.12 ieee80211.h:307)
 
 # ----------------------------------------------------------------------
 # TX_BAND_CFG + TX_PIN_CFG (used by config_channel_rf3052 + rf53xx).
@@ -614,19 +625,13 @@ TXINFO_W0_USB_DMA_TX_BURST = 0x80000000
 
 # TXWI_W0 fields
 TXWI_W0_FRAG = 0x00000001
-TXWI_W0_TX_OP = 0x00000300            # 0=HT_TXOP_RTS, 1=PIFS, 2=SIFS, 3=NONE
+TXWI_W0_TX_OP = 0x00000300
 TXWI_W0_MCS = 0x007F0000
 TXWI_W0_BW = 0x00800000
 TXWI_W0_PHYMODE = 0xC0000000          # 0 = CCK, 1 = OFDM, 2 = HT/MM, 3 = HT/GF
 
-# Kernel uses HT_TXOP_NONE (3) for mgmt frames — chip skips RTS/CTS
-# handshake. With our default 0 (HT_TXOP_RTS), chip tries to acquire
-# TXOP via RTS first; for spoofed-srcMAC mgmt frames the RTS handshake
-# fails silently and the actual data frame never goes on air, even
-# though TX_STA_FIFO reports TX_SUCCESS=1 for the queue dequeue.
-# Diagnosed 2026-05-22 by comparing kernel pcap aireplay-ng deauth TXWI
-# against ours. [SRC] rt2x00reg.h:78 (HT_TXOP_NONE=3)
-TXWI_TX_OP_NONE = 3
+# enum txop (rt2x00reg.h:90-95)
+TXOP_BACKOFF = 3
 
 TXWI_PHYMODE_CCK = 0
 TXWI_PHYMODE_OFDM = 1

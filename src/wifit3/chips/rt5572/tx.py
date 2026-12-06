@@ -38,10 +38,20 @@ from wifit3.chips import log_trace
 from .constants import (
     IEEE80211_FCTL_FROMDS,
     IEEE80211_FCTL_FTYPE,
+    IEEE80211_FCTL_MOREFRAGS,
+    IEEE80211_FCTL_ORDER,
+    IEEE80211_FCTL_STYPE,
     IEEE80211_FCTL_TODS,
+    IEEE80211_FTYPE_CTL,
     IEEE80211_FTYPE_DATA,
+    IEEE80211_FTYPE_EXT,
+    IEEE80211_FTYPE_MGMT,
+    IEEE80211_HT_CTL_LEN,
+    IEEE80211_QOS_CTL_LEN,
     IEEE80211_QOS_CTL_TAG1D_MASK,
+    IEEE80211_STYPE_CTS,
     IEEE80211_STYPE_QOS_DATA,
+    IEEE80211_STYPE_RTS,
     QID_AC_BE,
     QID_AC_BK,
     QID_AC_VI,
@@ -54,8 +64,9 @@ from .constants import (
     TXINFO_W0_WIV,
     TXWI_DESC_SIZE_4WORDS,
     TXWI_DESC_SIZE_5WORDS,
+    TXOP_BACKOFF,
     TXWI_PHYMODE_CCK,
-    TXWI_TX_OP_NONE,
+    TXWI_W0_FRAG,
     TXWI_W0_MCS,
     TXWI_W0_PHYMODE,
     TXWI_W0_TX_OP,
@@ -74,19 +85,57 @@ ieee802_1d_to_ac = (QID_AC_BE, QID_AC_BK, QID_AC_BK, QID_AC_BE,
                     QID_AC_VI, QID_AC_VI, QID_AC_VO, QID_AC_VO)
 
 
+def ieee80211_has_a4(fc: int) -> bool:
+    a4 = IEEE80211_FCTL_TODS | IEEE80211_FCTL_FROMDS
+    return (fc & a4) == a4
+
+
+def ieee80211_is_data_qos(fc: int) -> bool:
+    return (fc & (IEEE80211_FCTL_FTYPE | IEEE80211_STYPE_QOS_DATA)
+            == IEEE80211_FTYPE_DATA | IEEE80211_STYPE_QOS_DATA)
+
+
+def ieee80211_get_qos_ctl(frame: bytes) -> int:
+    """The QoS control byte ieee80211_get_qos_ctl points at (ieee80211.h:2287-2299)."""
+    fc = int.from_bytes(frame[0:2], "little")
+    return frame[30] if ieee80211_has_a4(fc) else frame[24]
+
+
+def ieee80211_hdrlen(fc: int) -> int:
+    """net/wireless/util.c:430-474."""
+    hdrlen = 24
+    if (fc & IEEE80211_FCTL_FTYPE) == IEEE80211_FTYPE_EXT:
+        return 4
+    if (fc & IEEE80211_FCTL_FTYPE) == IEEE80211_FTYPE_DATA:
+        if ieee80211_has_a4(fc):
+            hdrlen = 30
+        if ieee80211_is_data_qos(fc):
+            hdrlen += IEEE80211_QOS_CTL_LEN
+            if fc & IEEE80211_FCTL_ORDER:
+                hdrlen += IEEE80211_HT_CTL_LEN
+        return hdrlen
+    if (fc & IEEE80211_FCTL_FTYPE) == IEEE80211_FTYPE_MGMT:
+        if fc & IEEE80211_FCTL_ORDER:
+            hdrlen += IEEE80211_HT_CTL_LEN
+        return hdrlen
+    if (fc & IEEE80211_FCTL_FTYPE) == IEEE80211_FTYPE_CTL:
+        if (fc & 0x00E0) == 0x00C0:
+            hdrlen = 10
+        else:
+            hdrlen = 16
+    return hdrlen
+
+
 def ieee80211_select_queue_80211(frame: bytes) -> int:
     """skb->priority as wme.c:132-144 sets it for a monitor vif (no wmm_acm, no sta), then
     the queue mapping ieee80211_ac_from_tid(skb->priority) (tx.c:2443-2444)."""
     fc = int.from_bytes(frame[0:2], "little")
     if (fc & IEEE80211_FCTL_FTYPE) != IEEE80211_FTYPE_DATA:
         priority = 7
-    elif (fc & (IEEE80211_FCTL_FTYPE | IEEE80211_STYPE_QOS_DATA)
-          != IEEE80211_FTYPE_DATA | IEEE80211_STYPE_QOS_DATA):
+    elif not ieee80211_is_data_qos(fc):
         priority = 0
     else:
-        a4 = IEEE80211_FCTL_TODS | IEEE80211_FCTL_FROMDS
-        qos_ctrl = 30 if (fc & a4) == a4 else 24        # ieee80211_get_qos_ctl
-        priority = frame[qos_ctrl] & IEEE80211_QOS_CTL_TAG1D_MASK
+        priority = ieee80211_get_qos_ctl(frame) & IEEE80211_QOS_CTL_TAG1D_MASK
     return ieee802_1d_to_ac[priority & 7]
 
 
@@ -104,48 +153,37 @@ def _set_field32(reg: int, mask: int, value: int) -> int:
 
 
 def build_tx_descriptors(
-    frame_len: int,
+    length: int,
+    skb_len: int,
     txwi_size: int,
     *,
     use_no_ack: bool = True,
+    burst: bool,
+    more_frag: bool,
     mcs: int = 0,
     phymode: int = TXWI_PHYMODE_CCK,
     qid: int,
     entry_idx: int,
-    next_valid: int = 0,
-    tx_burst: int = 0,
 ) -> bytes:
-    """Build the TXINFO + TXWI prefix for an 802.11 frame.
-
-    Returns ``TXINFO_DESC_SIZE + txwi_size`` bytes ready to be
-    concatenated with the 802.11 frame and written to bulk-OUT.
-    """
-    # 4-byte align the frame length for the pkt_len calculation.
-    aligned_frame_len = (frame_len + 3) & ~3
-    pkt_len = txwi_size + aligned_frame_len
+    """TXINFO + TXWI for a frame of txdesc->length ``length`` that is ``skb_len`` bytes after
+    the L2 pad (rt2800usb_write_tx_desc, rt2800_write_tx_data)."""
+    pkt_len = txwi_size + ((skb_len + 3) & ~3)      # roundup(skb->len, 4) - TXINFO_DESC_SIZE
 
     # TXINFO_W0
     txinfo_w0 = 0
     txinfo_w0 = _set_field32(txinfo_w0, TXINFO_W0_USB_DMA_TX_PKT_LEN, pkt_len)
     txinfo_w0 = _set_field32(txinfo_w0, TXINFO_W0_WIV, 1)
     txinfo_w0 = _set_field32(txinfo_w0, TXINFO_W0_QSEL, 2)
-    # USB-DMA burst flags. Both 0 for a single-frame inject; the kernel sets
-    # TX_BURST on frames it aggregates back-to-back in one USB submission, and
-    # NEXT_VALID when another frame follows in the same submission.
-    txinfo_w0 = _set_field32(txinfo_w0, TXINFO_W0_USB_DMA_NEXT_VALID, next_valid)
-    txinfo_w0 = _set_field32(txinfo_w0, TXINFO_W0_USB_DMA_TX_BURST, tx_burst)
+    txinfo_w0 = _set_field32(txinfo_w0, TXINFO_W0_USB_DMA_NEXT_VALID, 0)
+    txinfo_w0 = _set_field32(txinfo_w0, TXINFO_W0_USB_DMA_TX_BURST, burst)
 
-    # TXWI_W0 — rate + PHY mode + TX_OP
-    # Kernel uses HT_TXOP_NONE (3) for mgmt: chip skips RTS/CTS handshake.
-    # With TX_OP=0 (HT_TXOP_RTS, the default field value), chip tries to
-    # acquire TXOP via RTS first; for spoofed-srcMAC mgmt frames the RTS
-    # round-trip fails and the actual data frame never goes on air, even
-    # though TX_STA_FIFO flags TX_SUCCESS=1.
+    # TXWI_W0: CONFIG_HT_DISABLED and IEEE80211_TX_CTL_FIRST_FRAGMENT (tx.c:1295) pick
+    # TXOP_BACKOFF (rt2x00queue.c:329-335)
     txwi_w0 = 0
+    txwi_w0 = _set_field32(txwi_w0, TXWI_W0_FRAG, more_frag)
+    txwi_w0 = _set_field32(txwi_w0, TXWI_W0_TX_OP, TXOP_BACKOFF)
     txwi_w0 = _set_field32(txwi_w0, TXWI_W0_MCS, mcs)
     txwi_w0 = _set_field32(txwi_w0, TXWI_W0_PHYMODE, phymode)
-    txwi_w0 = _set_field32(txwi_w0, TXWI_W0_TX_OP, TXWI_TX_OP_NONE)
-    # MIMO_PS/AMPDU/BW/SHORT_GI/STBC/IFS/FRAG/CF_ACK/TS = 0
 
     # TXWI_W1 — ACK / WCID / length / packet id
     # Field choices below mirror kernel rt2800usb aireplay-ng deauth TXWI
@@ -156,7 +194,7 @@ def build_tx_descriptors(
     txwi_w1 = _set_field32(txwi_w1, TXWI_W1_ACK, 0 if use_no_ack else 1)
     txwi_w1 = _set_field32(txwi_w1, TXWI_W1_NSEQ, 0)              # use seqctl from frame
     txwi_w1 = _set_field32(txwi_w1, TXWI_W1_WIRELESS_CLI_ID, 0)   # broadcast/unassoc
-    txwi_w1 = _set_field32(txwi_w1, TXWI_W1_MPDU_TOTAL_BYTE_COUNT, frame_len)
+    txwi_w1 = _set_field32(txwi_w1, TXWI_W1_MPDU_TOTAL_BYTE_COUNT, length)
     txwi_w1 = _set_field32(txwi_w1, TXWI_W1_PACKETID_QUEUE, qid)
     txwi_w1 = _set_field32(txwi_w1, TXWI_W1_PACKETID_ENTRY, (entry_idx % 3) + 1)
 
@@ -178,14 +216,13 @@ def inject_frame(
     use_no_ack: bool = True,
     mcs: int = 0,
     phymode: int = TXWI_PHYMODE_CCK,
-    timeout_ms: int = 1000,
 ) -> int:
     """Build TX descriptors + pad-align frame + bulk-OUT write.
 
     Wire layout (kernel rt2800usb_get_tx_data_len, rt2800usb.c:440-451):
 
-        [TXINFO 4B] [TXWI 16/20B] [802.11 frame] [4-byte align pad]
-        [4-byte USB end pad]
+        [TXINFO 4B] [TXWI 16/20B] [802.11 header] [L2 pad] [payload]
+        [4-byte align pad] [4-byte USB end pad]
 
     The trailing 4-byte USB end pad is mandatory — kernel comment:
     "USB end pad(4 bytes) is needed at each USB bulk out packet end."
@@ -195,14 +232,24 @@ def inject_frame(
     Returns bytes accepted by the controller. Raises USBError on
     transport failure.
     """
-    if not frame:
-        raise ValueError("frame is empty")
-    if len(frame) > 0x0FFF:
-        raise ValueError(f"frame too long for TXWI MPDU field ({len(frame)} > 4095)")
+    # rt2x00queue_create_tx_descriptor (rt2x00queue.c:400-433); ieee80211_get_hdrlen_from_skb
+    # is ieee80211_hdrlen here: the caller dropped frames under 10 B or under their header.
+    fc = int.from_bytes(frame[0:2], "little")
+    length = len(frame)
+    header_length = ieee80211_hdrlen(fc)
+    burst = (fc & (IEEE80211_FCTL_FTYPE | IEEE80211_FCTL_STYPE)
+             in (IEEE80211_FTYPE_CTL | IEEE80211_STYPE_RTS, IEEE80211_FTYPE_CTL | IEEE80211_STYPE_CTS))
+    more_frag = bool(fc & IEEE80211_FCTL_MOREFRAGS)
+    if more_frag:
+        burst = True
+
+    # rt2x00queue_insert_l2pad (rt2x00queue.c:154-163), REQUIRE_L2PAD (rt2800lib.c:12082)
+    l2pad = (-header_length & 3) if length > header_length else 0
+    frame = frame[:header_length] + bytes(l2pad) + frame[header_length:]
 
     prefix = build_tx_descriptors(
-        len(frame), txwi_size,
-        use_no_ack=use_no_ack, mcs=mcs, phymode=phymode,
+        length, len(frame), txwi_size,
+        use_no_ack=use_no_ack, burst=burst, more_frag=more_frag, mcs=mcs, phymode=phymode,
         qid=qid, entry_idx=entry_idx,
     )
 
@@ -213,7 +260,7 @@ def inject_frame(
 
     if logger.isEnabledFor(log_trace.TRACE):
         logger.trace("bulk-OUT EP 0x%02x (%dB): %s", ep, len(payload), payload.hex())
-    sent = dev.write(ep, payload, timeout_ms)
+    sent = dev.write(ep, payload, 0)     # the URB has no timeout (rt2x00usb.c:325-330); 0 is libusb's none
     if sent != len(payload):
         logger.warning(
             "bulk-OUT short write: sent=%d expected=%d", sent, len(payload)

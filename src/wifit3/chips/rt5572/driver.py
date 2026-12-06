@@ -20,6 +20,7 @@ from wifit3.chips.driver import DeviceID, Driver, FakeMacSupport, ProgressCallba
 from wifit3.errors import BringUpError, SetChannelError, is_device_gone
 
 from .constants import (
+    IEEE80211_QOS_CTL_ACK_POLICY_NOACK,
     QID_AC_BK,
     RT_RT5592,
     TXWI_PHYMODE_CCK,
@@ -43,7 +44,10 @@ from .rx import (
 )
 from ..rx_reader import RxReaderThread
 from .transport import RT5572Transport, find_endpoints
-from .tx import ieee80211_select_queue_80211, inject_frame as _tx_inject_frame, txwi_size_for_silicon
+from .tx import (
+    ieee80211_get_qos_ctl, ieee80211_hdrlen, ieee80211_is_data_qos, ieee80211_select_queue_80211,
+    inject_frame as _tx_inject_frame, txwi_size_for_silicon,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -443,7 +447,20 @@ class RT5572Driver(Driver):
         # 5 GHz has no CCK modulation, so a CCK-tagged frame is armed but never
         # emitted; 5 GHz TX must be OFDM (MCS 0 = 6 Mbps OFDM).
         phymode = TXWI_PHYMODE_OFDM if self.current_channel > 14 else TXWI_PHYMODE_CCK
+        if len(frame_bytes) < 2:                         # tx.c:2346-2347
+            return
+        fc = int.from_bytes(frame_bytes[0:2], "little")
+        if len(frame_bytes) < ieee80211_hdrlen(fc):      # tx.c:2349-2353
+            return
         qid = ieee80211_select_queue_80211(frame_bytes)   # skb_get_queue_mapping (rt2x00mac.c:95)
+        no_ack = False
+        # ieee80211_set_qos_hdr keeps an injected frame's QoS field but takes its Ack Policy (wme.c:202-211)
+        if ieee80211_is_data_qos(fc) and ieee80211_get_qos_ctl(frame_bytes) & IEEE80211_QOS_CTL_ACK_POLICY_NOACK:
+            no_ack = True
+        if len(frame_bytes) < 10:                        # tx.c:1945-1948
+            return
+        if frame_bytes[4] & 0x01:                        # is_multicast_ether_addr (tx.c:1275-1277)
+            no_ack = True
         if not self.transport.device_present:   # rt2x00mac.c:104-105
             raise usb.core.USBError("device not present", errno=errno.ENODEV)
         loop = asyncio.get_event_loop()
@@ -459,13 +476,10 @@ class RT5572Driver(Driver):
                     lambda: _tx_inject_frame(
                         self.dev, frame_bytes, qid=qid, entry_idx=entry_idx,
                         ep=self._tx_usb_endpoint[qid],
-                        txwi_size=txwi_sz, use_no_ack=bool(frame_bytes[4] & 0x01),
+                        txwi_size=txwi_sz, use_no_ack=no_ack,
                         phymode=phymode,
                     ),
                 )
-        except ValueError as e:
-            logger.warning("rt5572 inject_frame bad frame: %s", e)
-            return
         except usb.core.USBError as e:
             # A sync bulk-OUT error is a URB completion status: the C only flags the entry
             # (rt2x00usb.c:278-279); a missing device or endpoint is gone (rt2x00usb.c:25-26).
