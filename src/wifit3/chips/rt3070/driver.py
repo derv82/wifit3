@@ -92,7 +92,7 @@ class RT3070Driver(Driver):
         except (NotImplementedError, usb.core.USBError) as e:
             logger.debug("rt3070: kernel-driver detach skipped: %s", e)
         self._chip = mac.probe_rt(t)                              # MAC_CSR0 id/rev
-        buf = eeprom.read_eeprom_efuse(t)                        # autorun + EFUSE (word offset)
+        buf = eeprom.usb_read_eeprom(t)
         buf = eeprom.validate_eeprom(buf)                        # blank-field fix-up (no-op here)
         self._eeprom = eeprom.parse_eeprom(buf)
         self.mac_address = ":".join(f"{b:02x}" for b in self._eeprom.mac)
