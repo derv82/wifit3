@@ -243,8 +243,6 @@ class RT5370Driver(Driver):
         SHORT_RTY_LIMIT (mac80211 default 7, set at monitor entry). The seq is
         already stamped by the base. Explicit-action only — nothing on the scan/connect path
         calls this [[passive_by_default]]. Serialized via ``_io_lock`` so it never races a retune."""
-        if not frame_bytes:
-            return
         loop = asyncio.get_running_loop()
         async with self._io_lock:
             await loop.run_in_executor(None, self._do_inject, frame_bytes)
@@ -262,10 +260,22 @@ class RT5370Driver(Driver):
 
     def _do_inject(self, frame: bytes) -> None:
         # Executor thread; share _hw_lock with _tune so an inject can never collide with
-        # an in-flight (or cancelled-but-draining) channel tune on the USB device. ACK bit ON
-        # for a unicast addr1 so the chip requests the AP's ACK + retries un-ACKed frames.
+        # an in-flight (or cancelled-but-draining) channel tune on the USB device.
         with self._hw_lock:
+            if len(frame) < 2:                             # tx.c:2346-2347
+                return
+            fc = int.from_bytes(frame[0:2], "little")
+            if len(frame) < tx.ieee80211_hdrlen(fc):       # tx.c:2349-2353
+                return
             qid = tx.ieee80211_select_queue_80211(frame)   # skb_get_queue_mapping (rt2x00mac.c:94)
+            no_ack = False
+            # ieee80211_set_qos_hdr keeps an injected frame's QoS field but takes its Ack Policy (wme.c:202-211)
+            if tx.ieee80211_is_data_qos(fc) and tx.ieee80211_get_qos_ctl(frame) & C.IEEE80211_QOS_CTL_ACK_POLICY_NOACK:
+                no_ack = True
+            if len(frame) < 10:                            # tx.c:1945-1948
+                return
+            if frame[4] & 0x01:                            # is_multicast_ether_addr (tx.c:1275-1277)
+                no_ack = True
             if not self.transport.device_present:   # rt2x00mac.c:104-105
                 raise usb.core.USBError("device not present", errno=errno.ENODEV)
             entry_idx = self._q_index[qid]                 # rt2x00queue_get_entry(queue, Q_INDEX)
@@ -275,7 +285,7 @@ class RT5370Driver(Driver):
                 self._q_index[qid] = 0
             try:
                 tx.send_frame(self.transport.dev, self._tx_usb_endpoint[qid], frame, qid, entry_idx,
-                              use_no_ack=bool(frame[4] & 0x01))
+                              use_no_ack=no_ack)
             except usb.core.USBError as error:
                 if is_device_gone(error):            # rt2x00usb.c:330-333
                     self.transport.device_present = False
