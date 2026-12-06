@@ -111,6 +111,8 @@ RT5572 row re-run 2026-12-06 (ch1, ch149; prober MT7925AU): the prober retries e
 
 RT3572 row re-run 2026-12-06 (ch1, ch149; prober MT7925AU), counted the same way. Own silicon MAC is 0 for the same reason (was 2G 102; spoofed AM on was 2G 103).
 
+RT5370 rows (both tables) date from 2026-07 and were not re-run after the 2026-12-06 driver fixes. Bring-up no longer programs a MAC address, so its own-silicon-MAC figure (2G 100) predates that change.
+
 No card ACKs a MAC it has only transmitted from, outside active monitor, whether probed by a stranger or by the frame's old recipient (`rx_autoack.py` step 0: 35 cards, 22 drivers, 2G, 0/100 each, 2026-11-13).
 
 `FAKE_MAC` flags reconciled against this bench:
