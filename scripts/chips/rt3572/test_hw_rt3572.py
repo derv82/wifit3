@@ -806,7 +806,7 @@ def phase_rx(
     import time as _t
     deadline = _t.perf_counter() + 10.0
     while _t.perf_counter() < deadline:
-        buf = read_rx_burst(dev, ep, timeout_ms=100)
+        buf = read_rx_burst(dev, ep, rxwi_size, timeout_ms=100)
         if buf is None:
             continue
         n_urbs += 1

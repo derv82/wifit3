@@ -641,8 +641,8 @@ def _build_rt2800_rx_urb(frame_body: bytes, *, rssi_byte: int = 40, crc_error: b
       [RXINFO 4B] [RXWI 16B] [802.11 frame] [RXD 4B]
 
     Kernel docs say MPDU byte count includes a trailing 4-byte FCS, but
-    live RT5572 / RT5372 diagnostics (see chips/rt3572/rx.py:168-181)
-    showed the chip pre-strips FCS before the URB lands. Verified on
+    live RT5572 / RT5372 diagnostics showed the chip pre-strips FCS
+    before the URB lands. Verified on
     PAU09 + PAU05 via PMKID harvest landing a clean 16-byte hash; the
     older `[:-4]` strip was clipping real EAPOL M1 payload. So this
     helper feeds frame_body as-is with no synthetic FCS appended — that's
@@ -702,7 +702,7 @@ def test_parse_rx_urb_handles_signed_rssi_byte():
 def test_parse_rx_urb_returns_none_on_short_buffer():
     from wifit3.chips.rt3572.rx import parse_rx_urb
     assert parse_rx_urb(b"") is None
-    assert parse_rx_urb(b"\x00" * 23) is None   # 1 short of 4+16+4 min
+    assert parse_rx_urb(b"\x00" * 23) is None   # rx_pkt_len 0 (rt2800usb.c:513-514)
 
 
 def test_parse_rx_urb_flags_crc_error():

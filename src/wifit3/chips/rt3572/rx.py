@@ -1,35 +1,8 @@
-"""rt3572 RX path: bulk-IN URB → 802.11 MPDU + RSSI.
+"""rt3572 RX path: bulk-IN URB -> 802.11 MPDU + RSSI.
 
-URB layout (rt2800usb.c:481-518, rt2800lib.c:900-942):
-
-    [RXINFO (4B)] [RXWI (16B for RT539x, 24B for RT5592)]
-    [802.11 frame (MPDU_TOTAL_BYTE_COUNT bytes, possibly L2-padded)]
-    [pad] [RXD (4B)] [USB pad]
-
-Where:
-  * RXINFO_W0[15:0] = rx_pkt_len  (RXWI + frame + L2 pad + frame pad)
-  * RXWI_W0[27:16] = MPDU_TOTAL_BYTE_COUNT  (the actual 802.11 frame length)
-  * RXWI_W2[7:0]   = signed RSSI byte for path 0   (per-path 0/1/2)
-  * RXD_W0 bit 8   = CRC_ERROR
-
-RSSI formula (rt2800lib.c:856-898):
-    rssi = base_val - eeprom_offset - lna_gain - rssi_raw_byte
-    base_val = -12 (everything except RT6352)
-
-We defer the EEPROM-driven offset + lna_gain (per
-[[feedback_defer_efuse_on_bring_up]]) and use:
-    rssi = -12 - max(rssi_raw_byte_path0, ...)
-which is a slight over-estimate of signal strength but in the right
-ballpark.  EEPROM-aware RSSI lands in M4 alongside the per-channel TX
-power tables (both come from the same EEPROM bytes).
-
-L2 padding: the chip inserts 2 padding bytes between the MAC header and
-the payload when the header length isn't a multiple of 4 -- every
-QoS-Data frame (the carrier for EAPOL; beacons have a 4-aligned 24-byte
-header and aren't padded).  RXD_W0_L2PAD flags it, and parse_rx_urb
-removes the pad before trimming to MPDU_TOTAL_BYTE_COUNT -- otherwise the
-last 2 body bytes (an EAPOL M2's key_data tail) fall outside the window
-and the handshake is clipped.
+URB layout (rt2800usb.c:497-499):
+    | RXINFO | RXWI | header | L2 pad | payload | pad | RXD | USB pad |
+             |<------------ rx_pkt_len -------------->|
 """
 from __future__ import annotations
 
@@ -44,20 +17,29 @@ if TYPE_CHECKING:
 import usb.core
 
 from .constants import (
+    AGGREGATION_SIZE,
+    RATE_MODE_CCK,
     RT_RT5592,
-    RXD_DESC_SIZE,
+    RXD_W0_CIPHER_ERROR,
     RXD_W0_CRC_ERROR,
+    RXD_W0_DECRYPTED,
     RXD_W0_L2PAD,
+    RXD_W0_MY_BSS,
     RXINFO_DESC_SIZE,
     RXINFO_W0_USB_DMA_RX_PKT_LEN,
     RXWI_DESC_SIZE_4WORDS,
     RXWI_DESC_SIZE_6WORDS,
     RXWI_W0_MPDU_TOTAL_BYTE_COUNT,
+    RXWI_W0_UDF,
+    RXWI_W1_BW,
     RXWI_W1_MCS,
+    RXWI_W1_PHYMODE,
+    RXWI_W1_SHORT_GI,
     RXWI_W2_RSSI0,
     RXWI_W2_RSSI1,
     RXWI_W2_RSSI2,
 )
+from .tx import ieee80211_hdrlen
 
 logger = logging.getLogger(__name__)
 
@@ -71,6 +53,13 @@ class RxFrame:
     rssi_dbm: int
     mcs: int
     has_fcs_error: bool
+    cipher: int
+    cipher_status: int
+    decrypted: bool
+    my_bss: bool
+    short_gi: bool
+    bw: bool
+    rate_mode: int
 
 
 def rxwi_size_for_silicon(silicon_id: int) -> int:
@@ -117,121 +106,112 @@ def rssi_cal_for_channel(eeprom: "EepromValues", channel: int) -> RssiCal:
 
 
 def _agc_to_rssi(rxwi_w2: int, cal: RssiCal) -> int:
-    """dBm from the strongest RX path — kernel rt2800_agc_to_rssi:
-    rssiN = base_val - offsetN - lna_gain - rawN (signed byte), else -128."""
-    def _signed8(byte_val: int) -> int:
-        return byte_val - 256 if byte_val >= 128 else byte_val
+    """rt2800_agc_to_rssi: rssiN is s8, so the subtraction wraps (rt2800lib.c:858-860, 886-888)."""
+    def _s8(value: int) -> int:
+        value &= 0xFF
+        return value - 256 if value >= 128 else value
 
-    raw0 = rxwi_w2 & RXWI_W2_RSSI0
-    raw1 = (rxwi_w2 & RXWI_W2_RSSI1) >> 8
-    raw2 = (rxwi_w2 & RXWI_W2_RSSI2) >> 16
+    rssi0 = _s8(rxwi_w2 & RXWI_W2_RSSI0)
+    rssi1 = _s8((rxwi_w2 & RXWI_W2_RSSI1) >> 8)
+    rssi2 = _s8((rxwi_w2 & RXWI_W2_RSSI2) >> 16)
+    base_val = _RSSI_BASE_VAL
 
-    base = _RSSI_BASE_VAL
-    rssi0 = base - cal.offset0 - cal.lna_gain - _signed8(raw0) if raw0 else -128
-    rssi1 = base - cal.offset1 - cal.lna_gain - _signed8(raw1) if raw1 else -128
-    rssi2 = base - cal.offset2 - cal.lna_gain - _signed8(raw2) if raw2 else -128
+    rssi0 = _s8(base_val - cal.offset0 - cal.lna_gain - rssi0) if rssi0 else -128
+    rssi1 = _s8(base_val - cal.offset1 - cal.lna_gain - rssi1) if rssi1 else -128
+    rssi2 = _s8(base_val - cal.offset2 - cal.lna_gain - rssi2) if rssi2 else -128
 
-    return max(rssi0, rssi1, rssi2)
-
-
-def _ieee80211_hdrlen(fc0: int, fc1: int) -> int:
-    """802.11 header length from the first two frame-control bytes:
-    24 base, +6 for WDS (to_ds & from_ds), +2 for QoS-Data; control
-    frames are header-only. Mirrors ieee80211_hdrlen."""
-    ftype = (fc0 & 0x0C) >> 2
-    subtype = (fc0 & 0xF0) >> 4
-    if ftype == 1:  # CTRL
-        return 10
-    base = 24
-    if (fc1 & 0x03) == 0x03:  # to_ds & from_ds -> 4-address (WDS)
-        base = 30
-    if ftype == 2 and (subtype & 0x08):  # QoS-Data
-        base += 2
-    return base
+    rssi0 = max(rssi0, rssi1)
+    return max(rssi0, rssi2)
 
 
 def parse_rx_urb(
     buf: bytes, *, rxwi_size: int = RXWI_DESC_SIZE_4WORDS, rssi_cal: "RssiCal | None" = None,
 ) -> Optional[RxFrame]:
-    """Decode one bulk-IN URB → RxFrame, or None if malformed.
-
-    Returns None when:
-      * URB shorter than RXINFO + RXWI + RXD
-      * rx_pkt_len from RXINFO is 0 or exceeds the URB
-      * MPDU byte count from RXWI is < 4 (can't even have an FCS to strip)
-    """
-    min_len = RXINFO_DESC_SIZE + rxwi_size + RXD_DESC_SIZE
-    if len(buf) < min_len:
+    """One bulk-IN URB through rt2x00usb_interrupt_rxdone, rt2800usb_fill_rxdone,
+    rt2800_process_rxwi and rt2x00lib_rxdone; None where the C drops it."""
+    if len(buf) < RXINFO_DESC_SIZE:                  # rt2x00usb.c:385
         return None
 
-    # RXINFO_W0
-    rxinfo_w0 = struct.unpack_from("<I", buf, 0)[0]
+    # The skb is frame_size long whatever the URB's actual_length (rt2x00queue.c:37, 68).
+    skb = bytes(buf).ljust(AGGREGATION_SIZE + RXINFO_DESC_SIZE + rxwi_size, b"\0")
+
+    rxinfo_w0 = struct.unpack_from("<I", skb, 0)[0]
     rx_pkt_len = rxinfo_w0 & RXINFO_W0_USB_DMA_RX_PKT_LEN
-    if rx_pkt_len == 0 or rx_pkt_len + RXINFO_DESC_SIZE > len(buf):
+    skb = skb[RXINFO_DESC_SIZE:]
+    if rx_pkt_len == 0 or rx_pkt_len > AGGREGATION_SIZE:
+        logger.error("Bad frame size %d, forcing to 0", rx_pkt_len)
+        logger.error("Wrong frame size %d max %d", 0, AGGREGATION_SIZE)   # rt2x00dev.c:776-779
         return None
 
-    # RXWI: 3 words we care about (W0, W1, W2)
-    rxwi_off = RXINFO_DESC_SIZE
-    rxwi_w0 = struct.unpack_from("<I", buf, rxwi_off + 0)[0]
-    rxwi_w1 = struct.unpack_from("<I", buf, rxwi_off + 4)[0]
-    rxwi_w2 = struct.unpack_from("<I", buf, rxwi_off + 8)[0]
-
-    mpdu_len = (rxwi_w0 & RXWI_W0_MPDU_TOTAL_BYTE_COUNT) >> 16
-    if mpdu_len < 4:
-        return None
-
-    mcs = (rxwi_w1 & RXWI_W1_MCS) >> 16
-
-    # RXD trails after rx_pkt_len bytes (counted from start of RXWI).
-    rxd_off = RXINFO_DESC_SIZE + rx_pkt_len
-    if rxd_off + RXD_DESC_SIZE > len(buf):
-        return None
-    rxd_w0 = struct.unpack_from("<I", buf, rxd_off)[0]
+    rxd_w0 = struct.unpack_from("<I", skb, rx_pkt_len)[0]
     crc_error = bool(rxd_w0 & RXD_W0_CRC_ERROR)
+    cipher_status = (rxd_w0 & RXD_W0_CIPHER_ERROR) >> 9
+    decrypted = bool(rxd_w0 & RXD_W0_DECRYPTED)
+    my_bss = bool(rxd_w0 & RXD_W0_MY_BSS)
     l2pad = bool(rxd_w0 & RXD_W0_L2PAD)
 
-    # 802.11 frame starts right after RXWI. Two layout quirks:
-    #
-    #  * L2 pad: the hw inserts 2 alignment bytes between the MAC header
-    #    and the body when the header length isn't 4-aligned -- every
-    #    QoS-Data frame (26-byte header), which is what EAPOL rides on.
-    #    RXD_W0_L2PAD flags it. MPDU_TOTAL_BYTE_COUNT counts the de-padded
-    #    MPDU, so the pad must come out BEFORE trimming to mpdu_len:
-    #    trimming first pushes the last 2 body bytes (an EAPOL M2's
-    #    key_data tail) out of the window and clips the handshake.
-    #    [SRC] rt2800usb.c:565, rt2x00queue.c rt2x00queue_remove_l2pad.
-    #  * FCS: the chip already strips it for these frames, so mpdu_len is
-    #    the full header+body with no trailing CRC to remove.
-    frame_start = RXINFO_DESC_SIZE + rxwi_size
-    body = buf[frame_start:]
-    if l2pad and len(body) >= 2:
-        hdrlen = _ieee80211_hdrlen(body[0], body[1])
-        if 0 < hdrlen <= len(body) - 2:
-            body = body[:hdrlen] + body[hdrlen + 2:]
-    if len(body) < mpdu_len:
-        return None
-    mpdu = bytes(body[:mpdu_len])
+    # rt2800_process_rxwi reads the RXWI words from the buffer, past a shorter trimmed skb.
+    rxwi_w0, rxwi_w1, rxwi_w2 = struct.unpack_from("<3I", skb, 0)
+    skb = skb[:rx_pkt_len]
 
+    cipher = (rxwi_w0 & RXWI_W0_UDF) >> 13
+    size = (rxwi_w0 & RXWI_W0_MPDU_TOTAL_BYTE_COUNT) >> 16
+    short_gi = bool(rxwi_w1 & RXWI_W1_SHORT_GI)
+    bw = bool(rxwi_w1 & RXWI_W1_BW)
+    signal = (rxwi_w1 & RXWI_W1_MCS) >> 16
+    rate_mode = (rxwi_w1 & RXWI_W1_PHYMODE) >> 30
+    if rate_mode == RATE_MODE_CCK:
+        signal &= ~0x8
     rssi = _agc_to_rssi(rxwi_w2, rssi_cal or _DEFAULT_RSSI_CAL)
+
+    # skb_pull pulls nothing when the skb is shorter than the RXWI.
+    if len(skb) >= rxwi_size:
+        skb = skb[rxwi_size:]
+
+    if size == 0 or size > AGGREGATION_SIZE:
+        logger.error("Wrong frame size %d max %d", size, AGGREGATION_SIZE)
+        return None
+
+    # ieee80211_get_hdrlen_from_skb (net/wireless/util.c:476-487)
+    header_length = 0
+    if len(skb) >= 10:
+        header_length = ieee80211_hdrlen(int.from_bytes(skb[0:2], "little"))
+        if header_length > len(skb):
+            header_length = 0
+
+    if header_length and size > header_length and l2pad:
+        # rt2x00queue_remove_l2pad (rt2x00queue.c:165-174)
+        l2pad_size = (-header_length & 3) if len(skb) > header_length else 0
+        skb = skb[:header_length] + skb[header_length + l2pad_size:]
+
+    mpdu = skb[:size]
 
     return RxFrame(
         mpdu=mpdu,
         rssi_dbm=rssi,
-        mcs=mcs,
+        mcs=signal,
         has_fcs_error=crc_error,
+        cipher=cipher,
+        cipher_status=cipher_status,
+        decrypted=decrypted,
+        my_bss=my_bss,
+        short_gi=short_gi,
+        bw=bw,
+        rate_mode=rate_mode,
     )
 
 
 def read_rx_burst(
     dev: usb.core.Device,
     ep: int,
+    rxwi_size: int,
     *,
-    max_size: int = 16384,
     timeout_ms: int = 100,
 ) -> Optional[bytes]:
-    """One bulk-IN read.  Returns None on timeout, bytes on success."""
+    """One bulk-IN read of the RX skb's frame_size (rt2x00queue.c:37, rt2800usb.c:727-730).
+    Returns None on timeout, bytes on success."""
     try:
-        data = dev.read(ep, max_size, timeout_ms)
+        data = dev.read(ep, AGGREGATION_SIZE + RXINFO_DESC_SIZE + rxwi_size, timeout_ms)
         return bytes(data)
     except usb.core.USBError as e:
         err = getattr(e, "errno", None)
