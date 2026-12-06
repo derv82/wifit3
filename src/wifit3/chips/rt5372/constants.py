@@ -49,6 +49,9 @@ MAC_CSR0_CHIPSET = 0xFFFF0000
 # This card reports rt=RT5392 (the silicon id); the 148f:5372 USB PID is the
 # marketing SKU. RT5390 is the 1T1R sibling that shares init_bbp_53xx /
 # init_rfcsr (the rfcsr table + RFCSR50 differ) / config_channel_rf53xx.
+RT2860 = 0x2860   # rt2x00.h:149-152
+RT2872 = 0x2872
+RT3070 = 0x3070
 RT5390 = 0x5390
 RT5392 = 0x5392
 # rt2800_probe_rt's switch (rt2800lib.c:12001-12024) narrowed to the one chipset this port carries.
@@ -146,6 +149,10 @@ GPIO_CTRL_DIR6 = 0x00004000
 
 # --- firmware / MCU mailbox [SRC rt2800usb.h:25, rt2800.h:2112-2143,575] ----
 FIRMWARE_IMAGE_BASE = 0x3000
+FW_OK = 0           # enum firmware_errors, rt2x00reg.h:134-139
+FW_BAD_CRC = 1
+FW_BAD_LENGTH = 2
+FW_BAD_VERSION = 3
 AUTOWAKEUP_CFG = 0x1208
 HOST_CMD_CSR = 0x0404
 HOST_CMD_CSR_HOST_COMMAND = 0x000000FF
@@ -238,6 +245,8 @@ EEPROM_NIC_CONF1_DAC_TEST = 0x8000          # [SRC rt2800.h:2720]
 EEPROM_FREQ_OFFSET = 0x00FF
 EEPROM_FREQ_LED_MODE = 0x7F00
 EEPROM_FREQ_LED_POLARITY = 0x1000
+LED_TYPE_RADIO = 0    # enum led_type, rt2x00leds.h:16-21
+LED_TYPE_ASSOC = 1
 EEPROM_TXMIXER_GAIN_BG = 0x0024             # overlaps RSSI_BG2 [SRC rt2800lib.c:324]
 EEPROM_TXMIXER_GAIN_BG_VAL = 0x0007         # FIELD16 [SRC rt2800.h:2785]
 
