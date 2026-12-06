@@ -64,8 +64,9 @@ A row with only a 2G figure is a 2.4 GHz-only radio.
 | RTL8187L   | only its own silicon MAC | silicon 1, spoofed 5-6 | N/A (no AM) | ~6 |
 | RT2500USB | yes, keyed on self-MAC | 2G 1/~15 (ack=off/on) | 2G 1 | 2G 1/~15 (ack=off/on) |
 
-RT3572 (rt3572) is omitted from this table: its unburned-EFUSE TX is too weak to elicit AP ACKs, so
-its retry behaviour is unmeasured. Its auto-ACK still confirmed it SPOOFABLE (see below).
+RT3572 (rt3572) is omitted from this table: its retry behaviour is unmeasured. An earlier run got no AP
+ACKs back on any scenario; `tx_retries.py` wasn't re-run after the 2026-12-06 driver fixes. Its auto-ACK
+confirmed it SPOOFABLE (see below).
 
 The stop-on-ACK match splits by chip vendor. Realtek (8812 / 8821 / 8821cu / 8822 / 8814 / 8188eus) and
 Atheros (AR9271) key on the frame's own Addr2, so they stop without active monitor: both columns are ~1
@@ -102,11 +103,13 @@ Does the card's hardware answer a frame addressed to it with an ACK? Numbers are
 | RT5370     | yes (2G 102)           | 0   | yes (2G 100)         | 0 |
 | RT5372     | yes (2G 100)           | 0   | yes (2G 101)         | 0 |
 | RT5572     | yes (2G 1059, 5G 1418) | 0   | no (2G 0, 5G 0)      | 0 |
-| RT3572     | yes (2G 103)           | 0   | yes (2G 102)         | 0 |
+| RT3572     | yes (2G 594, 5G 1499)  | 0   | no (2G 0, 5G 0)      | 0 |
 | RTL8187L   | n/a (no active monitor) | n/a | yes (2G 111)        | 0 |
 | RT2500USB  | n/a (no active monitor) | n/a | no (2G 0)           | 0 |
 
 RT5572 row re-run 2026-12-06 (ch1, ch149; prober MT7925AU): the prober retries each frame, so the AM-on count is ACKs per copy sent. Own silicon MAC is 0: bring-up no longer programs a MAC address, as the C programs none for a monitor interface (was 2G 101, 5G 100 on 2026-07-16).
+
+RT3572 row re-run 2026-12-06 (ch1, ch149; prober MT7925AU), counted the same way. Own silicon MAC is 0 for the same reason (was 2G 102; spoofed AM on was 2G 103).
 
 No card ACKs a MAC it has only transmitted from, outside active monitor, whether probed by a stranger or by the frame's old recipient (`rx_autoack.py` step 0: 35 cards, 22 drivers, 2G, 0/100 each, 2026-11-13).
 
@@ -126,10 +129,10 @@ No card ACKs a MAC it has only transmitted from, outside active monitor, whether
   Ralink rt30xx / rt53xx / rt5572 need active monitor). Two notes: the missing-seq-stamp bug (every
   inject left seq 0, folding the retry histogram into one bucket) hit mt76x2u, mt76x0u, rt5572 and
   rt3572, each now fixed to stamp an incrementing seqctl.
-- **RT3572 (rt3572 driver)** auto-ACKs a spoofed MAC and its own silicon MAC (103 / 102 per 100), so
-  `SPOOFABLE` is confirmed. The one test unit has an unburned EFUSE, so its injected TX is too weak to
-  reach the AP (0 ACKs back on every scenario): its retry family is unmeasured, not inferred. Its inject
-  carried the same missing-seq-stamp bug, now fixed.
+- **RT3572 (rt3572 driver)** auto-ACKs a spoofed MAC via active monitor on 2G and 5G, so `SPOOFABLE` is
+  confirmed; its own silicon MAC is not ACKed since the 2026-12-06 fixes (no MAC programmed in monitor
+  mode, as in rt2800usb). An earlier run got no AP ACKs back on any scenario: its retry family is
+  unmeasured, not inferred. Its inject carried the same missing-seq-stamp bug, now fixed.
 - **RT2500USB** stays `NONE` on the auto-ACK (emit) axis, confirmed and root-caused 2026-07-19: it does
   not auto-ACK even its own silicon MAC (0/100), and re-testing with MAC_CSR2/3/4 programmed still gave
   0. Root cause: the RT2570 has no `AUTO_RSP_CFG` (autoresponder enable) and no `UNICAST_TO_ME_MASK`.

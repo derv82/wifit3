@@ -569,10 +569,23 @@ Excellent 2.4 GHz front-end (external LNA): strong range, signal, and TX rate.
 
 ## Unsupported
 
-### RT3572 (ALFA AWUS051NH v2): untested
+### RT3572
+*ALFA AWUS051NH v2 · 2.4 / 5 GHz · 1T1R (EFUSE NIC_CONF0)*
 
-Our only unit (bought 2015) has a blank EFUSE (no factory RF calibration), so it can't
-validate the chip.
+> **2.4 GHz TX loss**: on ch1 a sniffer hears about a fifth of the broadcast frames; 5 GHz TX lands.
+
+| Capability | Status | Date | Notes |
+|---|:--:|---|---|
+| **Grade** | — | 2026-12-06 | Not graded: no Linux / wifit3 baseline, TX attacks or 20-min soak yet. |
+| RX | ⬜ | 2026-12-06 | No baseline. Reference-AP beacons: ch1 9.5/s, ch149 9.7/s; 2-min soak over 23 channels: 23 APs active. |
+| TX | ⚠️ | 2026-12-06 | tx_lab, MT7925AU sniffer. ch1: broadcast 22/100, flood 101/500, beacons 49/281. ch149: broadcast 98/100, flood 499/500, beacons 269/280. Not re-run after the later TX descriptor fixes. |
+| Port | ⬜ | | No baseline_linux / baseline_wifit3 / baseline_diff run. verify_pcap passes 3 Linux captures byte-for-byte to rmmod. |
+| Handshake | ⬜ | | Not run. |
+| PMKID | ⬜ | | Not run. |
+| WEP | ⬜ | | Not run. |
+| WPS | ⬜ | | Not run. |
+| ACKs | ✅ | 2026-12-06 | Auto-ACK forged MAC via active monitor, 2G + 5G. Own silicon MAC not ACKed: no MAC is programmed in monitor mode, as in rt2800usb. |
+| Stress | ⬜ | | 2-min soaks only; the 20-min soak not run. |
 
 → [RT3572.md](../src/wifit3/chips/rt3572/RT3572.md)
 
