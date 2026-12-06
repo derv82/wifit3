@@ -2,12 +2,9 @@
 
 Ported from:
 
-    driver_sources/rt2x00-source-v6.18/rt2x00.h        (chipset IDs)
-    driver_sources/rt2x00-source-v6.18/rt2x00usb.h     (vendor request codes)
-    driver_sources/rt2x00-source-v6.18/rt2800.h        (register addresses)
-
-This module starts small (just what M1 needs to identify the chip) and
-grows as later milestones land — same shape as rtl8187's constants.py.
+    driver_sources/rt2x00-source-v6.19.14/rt2x00.h        (chipset IDs)
+    driver_sources/rt2x00-source-v6.19.14/rt2x00usb.h     (vendor request codes)
+    driver_sources/rt2x00-source-v6.19.14/rt2800.h        (register addresses)
 """
 from __future__ import annotations
 
@@ -18,8 +15,6 @@ from __future__ import annotations
 # ----------------------------------------------------------------------
 USB_VID_RALINK = 0x148F
 USB_PID_RT3572 = 0x3572  # ALFA AWUS051NH v2          (silicon: RT3572)
-USB_PID_RT5372 = 0x5372  # Panda PAU05/PAU06          (silicon: RT5392)
-USB_PID_RT5572 = 0x5572  # Panda PAU09 N600           (silicon: RT5592)
 
 # ----------------------------------------------------------------------
 # Vendor control transfer.  [SRC] rt2x00usb.h:42-44, 49-58
@@ -53,12 +48,6 @@ EEPROM_TIMEOUT_MS = 2000
 
 # ----------------------------------------------------------------------
 # rt2800 silicon IDs returned by MAC_CSR0[31:16].  [SRC] rt2x00.h:149-165
-#
-# IMPORTANT: these are SILICON IDs, NOT USB PIDs. The marketing name of
-# the dongle (RT5572) is often different from the chip ID readback:
-#   USB PID 0x5372 → silicon ID 0x5390 (RT5390 family covers 5370/5372)
-#   USB PID 0x5572 → silicon ID 0x5592 (RT5572's silicon is RT5592)
-#   USB PID 0x3572 → silicon ID 0x3572 (matches)
 # ----------------------------------------------------------------------
 RT_RT2860 = 0x2860
 RT_RT2872 = 0x2872  # WSOC
@@ -97,19 +86,11 @@ RT_NAMES = {
     RT_RT6352: "RT6352",
 }
 
-# Chips currently driven by wifit3. Anything outside this set is read but
-# rejected with a clear "M-future" message at connect() time.
-#
-# RT5392 is included alongside RT5390 because the RT5372 chip family
-# ships with both silicon revisions (the user's Panda PAU05 reports
-# 0x5392 rev 0x0223, not 0x5390 as you might guess from the marketing
-# name). Kernel `rt2800_probe_rt` treats them both as valid and the
-# RF init dispatches to rt2800_init_bbp_5390 for RT5390 and
-# rt2800_init_bbp_5392 for RT5392 — same family, different RF init.
-RT_SUPPORTED = (RT_RT3572, RT_RT5390, RT_RT5392, RT_RT5592)
+# The silicon this driver runs; connect() rejects any other MAC_CSR0 chipset.
+RT_SUPPORTED = (RT_RT3572,)
 
 # ----------------------------------------------------------------------
-# Register addresses (subset for M1).  [SRC] rt2800.h
+# Register addresses.  [SRC] rt2800.h
 # ----------------------------------------------------------------------
 WLAN_FUN_CTRL = 0x0080
 WLAN_FUN_CTRL_WLAN_EN = 1 << 0
@@ -168,8 +149,6 @@ MAC_ADDR_DW0 = 0x1008               # bytes 0..3 of permanent MAC
 MAC_ADDR_DW1 = 0x100C               # bytes 4..5 of permanent MAC
 MAC_ADDR_DW1_UNICAST_TO_ME_MASK = 0x00FF0000
 
-# Used by M2 (FW upload, MAC init) — declared here so transport can build
-# helpers around them without a forward import.
 H2M_MAILBOX_CSR = 0x7010
 H2M_MAILBOX_CID = 0x7014
 H2M_INT_SRC = 0x7024
@@ -238,7 +217,7 @@ EEPROM_NIC_CONF1_INTERNAL_TX_ALC = 0x2000
 EEPROM_NIC_CONF1_BT_COEXIST = 0x4000
 EEPROM_NIC_CONF1_DAC_TEST = 0x8000
 
-# MAC_SYS_CTRL bit-fields (used in M2b)
+# MAC_SYS_CTRL bit-fields
 MAC_SYS_CTRL_RESET_CSR = 1 << 0
 MAC_SYS_CTRL_RESET_BBP = 1 << 1
 MAC_SYS_CTRL_ENABLE_TX = 1 << 2
@@ -247,11 +226,9 @@ MAC_SYS_CTRL_ENABLE_RX = 1 << 3
 # rt2x00.h:1041-1043. rt2x00usb_regbusy_read polls REGISTER_USB_BUSY_COUNT times.
 REGISTER_BUSY_COUNT = 100
 REGISTER_USB_BUSY_COUNT = 20
-REGISTER_BUSY_DELAY = 100       # us
 
 # ----------------------------------------------------------------------
-# Register addresses used by M2b-2 (rt2800_init_registers).  All from
-# rt2800.h.
+# Register addresses used by rt2800_init_registers.  All from rt2800.h.
 # ----------------------------------------------------------------------
 US_CYC_CNT = 0x02A4
 PBF_CFG = 0x0408
@@ -314,8 +291,8 @@ AGGREGATION_SIZE = 3840                 # rt2x00queue.h
 USB_MAX_PSDU = 3                        # USB-specific max_psdu from drv_data
 
 # ----------------------------------------------------------------------
-# WPDMA_GLO_CFG extra bit-fields (M2b-2 uses these on top of the basic
-# ones already defined above for M2a's disable_wpdma).
+# WPDMA_GLO_CFG extra bit-fields (init_registers, on top of the basic
+# ones above).
 # ----------------------------------------------------------------------
 WPDMA_GLO_CFG_BIG_ENDIAN = 1 << 7
 WPDMA_GLO_CFG_RX_HDR_SCATTER = 0xFF << 8
@@ -342,9 +319,7 @@ BBP1_TX_ANTENNA = 0x18       # bits[4:3] — TX chain select
 BBP3_RX_ADC = 0x03           # bits[1:0]
 BBP3_RX_ANTENNA = 0x18       # bits[4:3] — RX chain select
 
-# BBP4 bit-fields. MAC_IF_CTRL set by rt2800_bbp4_mac_if_ctrl;
-# BANDWIDTH used by RX filter calibration. [SRC] rt2800.h:2241-2242
-BBP4_MAC_IF_CTRL = 0x40
+# BBP4 BANDWIDTH, used by RX filter calibration. [SRC] rt2800.h:2241
 BBP4_BANDWIDTH = 0x18           # bits[4:3]
 
 # Channel-activity counters cleared at the end of every channel tune
@@ -358,24 +333,8 @@ CH_BUSY_STA_SEC = 0x1138
 # walk a write across each RX path's per-chain register. [SRC] rt2800.h:2246
 BBP27_RX_CHAIN_SEL = 0x60
 
-# BBP152 bit-field for RX antenna default (used by init_bbp_53xx,
-# deferred since it needs EEPROM antenna-diversity reading).
-BBP152_RX_DEFAULT_ANT = 0x80
-
-# RT5592-only BBP fields. [SRC] rt2800.h:2272, 2301
-BBP105_MLD = 0x04           # bit 2 — set when rx_chain_num == 2
-BBP254_BIT7 = 0x80          # set by init_bbp_5592 only on REV_RT5592C+
-
-# Chip revision constants used by RT5592 rev-gating.  [SRC] rt2800.h:90
-REV_RT5592C = 0x0221
-
-# RT5592 TX power bounds — applied to RFCSR49/50.TX_POWER ceiling.
-# [SRC] rt2800lib.c:3299-3300
-POWER_BOUND = 0x27          # 2.4 GHz
-POWER_BOUND_5G = 0x2b       # 5 GHz
-
 # ----------------------------------------------------------------------
-# RF_CSR_CFG indirect access (M2c).  [SRC] rt2800.h:626-632
+# RF_CSR_CFG indirect access.  [SRC] rt2800.h:626-632
 # Different bit layout from BBP_CSR_CFG — DATA in low byte, REGNUM in
 # bits[13:8] (only 6 bits since RF has 64 registers), WRITE in bit 16,
 # BUSY in bit 17.
@@ -416,41 +375,16 @@ ANTENNA_B = 2
 NL80211_BAND_2GHZ = 0
 NL80211_BAND_5GHZ = 1
 
-# MAC_DEBUG_INDEX — RT5592 xtal-clock detection. The XTAL bit indicates
-# 40 MHz crystal (1) vs 20 MHz crystal (0); this selects which of the two
-# RF channel tables (xtal20 vs xtal40) the driver consults. RF5592 is the
-# only chip in the rt2800 family that surfaces this via a register —
-# other chips do it through EEPROM_NIC_CONF2 instead.
-# [SRC] rt2800.h:709-710, rt2800lib.c:11844-11852
-MAC_DEBUG_INDEX = 0x05E8
-MAC_DEBUG_INDEX_XTAL = 0x80000000
-
-# EEPROM_NIC_CONF1.ANT_DIVERSITY — bits[12:11]. 3 = aux antenna,
-# anything else = main antenna. Used by init_bbp_5592 to pick
-# BBP152.RX_DEFAULT_ANT. [SRC] rt2800.h:2717
+# EEPROM_NIC_CONF1.ANT_DIVERSITY — bits[12:11]. [SRC] rt2800.h:2717
 EEPROM_NIC_CONF1_ANT_DIVERSITY_MASK = 0x1800
-EEPROM_NIC_CONF1_ANT_DIVERSITY_SHIFT = 11
 
-# RFCSR bit-fields used by M2c.
-RFCSR30_RF_CALIBRATION = 0x80
-RFCSR30_RX_VCM = 0x18         # bits[4:3], value 2 = 0x10
-RFCSR30_TX_H20M = 0x02
-RFCSR30_RX_H20M = 0x04
-RFCSR38_RX_LO1_EN = 0x20
-RFCSR39_RX_LO2_EN = 0x80
-
-# RFCSR1 (used by config_channel_rf53xx + config_channel_rf3052)
-RFCSR1_RF_BLOCK_EN = 0x01
-RFCSR1_PLL_PD = 0x02
+# RFCSR1 (used by config_channel_rf3052)
 RFCSR1_RX0_PD = 0x04
 RFCSR1_TX0_PD = 0x08
 RFCSR1_RX1_PD = 0x10
 RFCSR1_TX1_PD = 0x20
 RFCSR1_RX2_PD = 0x40           # [SRC] rt2800.h:2317 — needed for 2T2R RT3572
 RFCSR1_TX2_PD = 0x80           # [SRC] rt2800.h:2318
-
-# RFCSR3 VCO cal enable (kicked at end of config_channel for RF53xx).
-RFCSR3_VCOCAL_EN = 0x80
 
 # RFCSR5_R1 — bits[3:2] of RFCSR5. Used by config_channel_rf3052
 # (1 for 2.4 GHz, 2 for 5 GHz). [SRC] rt2800.h:2354
@@ -471,18 +405,6 @@ RFCSR7_BIT2 = 0x04
 RFCSR7_BIT3 = 0x08
 RFCSR7_BIT4 = 0x10
 RFCSR7_BITS67 = 0xC0
-
-# RFCSR9 field packing for RF5592 synthesizer (5-field rf_channel
-# {N,K,mod,R} → split into RFCSR8/9/11). [SRC] rt2800.h:2379-2382
-RFCSR9_K = 0x0F                 # bits[3:0] — K
-RFCSR9_N = 0x10                 # bit 4 — high bit of N (low 8 bits go in RFCSR8)
-RFCSR9_MOD = 0x80               # bit 7 — high bit of (mod - 8)
-
-# RFCSR11 — R field (bits[1:0]) for the synthesizer divider.
-RFCSR11_R = 0x03
-# RFCSR11_MOD — bits[7:6], low two bits of (mod - 8) on RF5592.
-# [SRC] rt2800.h:2389
-RFCSR11_MOD = 0xC0
 
 # RFCSR12/13 — TX_POWER + DR0 fields (used by config_channel_rf3052).
 # [SRC] rt2800.h:2398-2405
@@ -514,40 +436,15 @@ RFCSR23_FREQ_OFFSET = 0x7F
 # [SRC] rt2800.h:2501
 RFCSR31_RX_H20M = 0x20
 
-# RFCSR49/50 TX power (low 6 bits) — referenced by config_channel_rf53xx
-# but we leave these alone in our M4 minimal port (no EEPROM TX power yet).
-RFCSR49_TX = 0x3F
-RFCSR50_TX = 0x3F
-
-# RFCSR49/50_EP — bits[7:6]. Set by config_channel_rf55xx only when
-# is_type_ep is true (we keep is_type_ep=False, matching the kernel's
-# constant default since type_ep isn't surfaced through EEPROM yet).
-# [SRC] rt2800.h:2544, 2555
-RFCSR49_EP = 0xC0
-RFCSR50_EP = 0xC0
-
-# RFCSR17 freq-offset code field — used by freq_cal_mode1 to clamp
-# the freq trim. [SRC] rt2800.h:2426
-RFCSR17_CODE = 0x7F
-FREQ_OFFSET_BOUND = 0x5F        # rt2800lib.c:2445
-
 # ----------------------------------------------------------------------
-# RX descriptor sizes (M3).  [SRC] rt2800usb.h:61 + rt2800.h
+# RX descriptor sizes.  [SRC] rt2800usb.h:61 + rt2800.h
 #
 # RX URB layout (rt2800usb_fill_rxdone at rt2800usb.c:481-518):
-#     [RXINFO (4B)] [RXWI (16/24B)] [hdr] [L2 pad] [payload] [pad] [RXD (4B)] [USB pad]
+#     [RXINFO (4B)] [RXWI (16B)] [hdr] [L2 pad] [payload] [pad] [RXD (4B)] [USB pad]
 #                   |<------------ rx_pkt_len ---------------->|
-#
-# RXWI size:
-#   * 4 words (16 B) for RT3572/RT5390/RT5392 — most rt2800usb chips
-#   * 6 words (24 B) for RT5592 — RT5572 hw
-#
-# RXD trails after the payload (its own 4 B word with CRC_ERROR etc).
 # ----------------------------------------------------------------------
 RXINFO_DESC_SIZE = 4
 RXWI_DESC_SIZE_4WORDS = 16
-RXWI_DESC_SIZE_6WORDS = 24
-RXD_DESC_SIZE = 4
 
 # RXINFO_W0 bit-fields
 RXINFO_W0_USB_DMA_RX_PKT_LEN = 0x0000FFFF
@@ -602,10 +499,7 @@ IEEE80211_QOS_CTL_ACK_POLICY_NOACK = 0x0020
 IEEE80211_HT_CTL_LEN = 4             # ieee80211-ht.h in v6.19 (not in driver_sources; v6.18.12 ieee80211.h:307)
 
 # ----------------------------------------------------------------------
-# TX_BAND_CFG + TX_PIN_CFG (used by config_channel_rf3052 + rf53xx).
-# Shared between RT5392 and RT3572 — the dispatcher in chan.py writes
-# the same register, but RT3572 sets bit A for 5 GHz routing on top of
-# the existing BG bit. [SRC] rt2800.h:1241-1280
+# TX_BAND_CFG + TX_PIN_CFG (used by config_channel). [SRC] rt2800.h:1241-1280
 # ----------------------------------------------------------------------
 TX_BAND_CFG_REG = 0x132C
 TX_BAND_CFG_HT40_MINUS = 0x00000001
@@ -640,11 +534,10 @@ TX_PIN_CFG_LNA_PE_A2_EN = 0x10000000
 TX_PIN_CFG_LNA_PE_G2_EN = 0x20000000
 
 # ----------------------------------------------------------------------
-# TX descriptor sizes + bit-fields (M5).  [SRC] rt2800.h + rt2800usb.h
+# TX descriptor sizes + bit-fields.  [SRC] rt2800.h + rt2800usb.h
 # ----------------------------------------------------------------------
 TXINFO_DESC_SIZE = 4
 TXWI_DESC_SIZE_4WORDS = 16
-TXWI_DESC_SIZE_5WORDS = 20    # RT5592
 
 # TXINFO_W0 fields
 TXINFO_W0_USB_DMA_TX_PKT_LEN = 0x0000FFFF

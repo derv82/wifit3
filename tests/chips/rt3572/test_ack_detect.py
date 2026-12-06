@@ -89,11 +89,11 @@ def test_stamp_tx_seq_increments_and_copies():
 
 async def test_inject_sets_ack_bit_and_stamps_seq(monkeypatch):
     d = drv.RT3572Driver(MagicMock())
-    d.chip_id = SimpleNamespace(silicon_id=0x5390)
+    d.chip_id = SimpleNamespace(silicon_id=0x3572)
     sent: list = []
     monkeypatch.setattr(
         drv, "_tx_inject_frame",
-        lambda dev, frame, *, qid, entry_idx, ep, txwi_size, use_no_ack, phymode: sent.append((frame, use_no_ack)) or 0,
+        lambda dev, frame, *, qid, entry_idx, ep, use_no_ack, phymode: sent.append((frame, use_no_ack)) or 0,
     )
     await d.inject_frame(_mgmt_frame())   # base -> _stamp_tx_seq -> _inject_frame
     assert len(sent) == 1

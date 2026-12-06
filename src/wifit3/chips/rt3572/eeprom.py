@@ -100,10 +100,9 @@ EEPROM_OFFSET_TXMIXER_GAIN_A = 0x26
 EEPROM_TXMIXER_GAIN_VAL = 0x0007
 
 # Per-channel + per-rate TX-power word offsets (kernel rt2800_eeprom_map,
-# non-ext format — RT3572/RT5572 are not RT3593/RT3883). Each array is
+# non-ext format — RT3572 is not RT3593/RT3883). Each array is
 # indexed by BYTE (kernel `s8 *default_power1; default_power1[i]`), so the
 # byte offset into the EFUSE dump is (word << 1). [SRC] rt2800lib.c:308-347
-EEPROM_OFFSET_EIRP_MAX_TX_POWER = 0x27
 EEPROM_OFFSET_TXPOWER_DELTA = 0x28
 EEPROM_OFFSET_TXPOWER_BG1 = 0x29     # byte 0x52: 2.4 GHz chain-0 power, ch1..14
 EEPROM_OFFSET_TXPOWER_BG2 = 0x30     # byte 0x60: 2.4 GHz chain-1 power, ch1..14
@@ -150,41 +149,11 @@ EEPROM_BBP_SIZE = 16
 EEPROM_BBP_VALUE = 0x00FF
 EEPROM_BBP_REG_ID = 0xFF00
 
-# txpower_to_dev clamp bounds [SRC] rt2800.h:3171-3174 + POWER_BOUND clamp in
-# the RF55xx/RF53xx config (rt2800lib.c:3299) applied at write time in chan.py.
+# txpower_to_dev clamp bounds [SRC] rt2800.h:3171-3174
 MIN_G_TXPOWER = 0
 MAX_G_TXPOWER = 31
 MIN_A_TXPOWER = -7
 MAX_A_TXPOWER = 15
-
-# EIRP power-limit gate [SRC] rt2800lib.c:11318-11322 rt2800_init_eeprom:
-# CAPABILITY_POWER_LIMIT is set when EEPROM_EIRP_MAX_TX_POWER_2GHZ < 0x50.
-EEPROM_EIRP_MAX_TX_POWER_2GHZ = 0x00FF   # low byte of the EIRP_MAX word
-EEPROM_EIRP_MAX_TX_POWER_5GHZ = 0xFF00   # high byte
-EIRP_MAX_TX_POWER_LIMIT = 0x50
-EEPROM_TXPOWER_BYRATE_RATE = tuple(0x000F << (4 * n) for n in range(4))  # nibble RATE0..3
-
-# RT5592 IQ calibration byte offsets — kernel uses rt2x00_eeprom_byte()
-# directly, so these are BYTE offsets into the EFUSE dump, not word
-# offsets. [SRC] rt2800.h:2963-2988
-EEPROM_BYTE_IQ_GAIN_CAL_TX0_2G              = 0x130
-EEPROM_BYTE_IQ_PHASE_CAL_TX0_2G             = 0x131
-EEPROM_BYTE_IQ_GAIN_CAL_TX1_2G              = 0x133
-EEPROM_BYTE_IQ_PHASE_CAL_TX1_2G             = 0x134
-EEPROM_BYTE_RF_IQ_COMPENSATION_CONTROL      = 0x13C
-EEPROM_BYTE_RF_IQ_IMBALANCE_COMPENSATION    = 0x13D
-EEPROM_BYTE_IQ_GAIN_CAL_TX0_CH36_TO_CH64_5G  = 0x144
-EEPROM_BYTE_IQ_PHASE_CAL_TX0_CH36_TO_CH64_5G = 0x145
-EEPROM_BYTE_IQ_GAIN_CAL_TX0_CH100_TO_CH138_5G  = 0x146
-EEPROM_BYTE_IQ_PHASE_CAL_TX0_CH100_TO_CH138_5G = 0x147
-EEPROM_BYTE_IQ_GAIN_CAL_TX0_CH140_TO_CH165_5G  = 0x148
-EEPROM_BYTE_IQ_PHASE_CAL_TX0_CH140_TO_CH165_5G = 0x149
-EEPROM_BYTE_IQ_GAIN_CAL_TX1_CH36_TO_CH64_5G  = 0x14A
-EEPROM_BYTE_IQ_PHASE_CAL_TX1_CH36_TO_CH64_5G = 0x14B
-EEPROM_BYTE_IQ_GAIN_CAL_TX1_CH100_TO_CH138_5G  = 0x14C
-EEPROM_BYTE_IQ_PHASE_CAL_TX1_CH100_TO_CH138_5G = 0x14D
-EEPROM_BYTE_IQ_GAIN_CAL_TX1_CH140_TO_CH165_5G  = 0x14E
-EEPROM_BYTE_IQ_PHASE_CAL_TX1_CH140_TO_CH165_5G = 0x14F
 
 
 def _set_field32(reg: int, mask: int, value: int) -> int:
@@ -259,118 +228,6 @@ def rt2800usb_read_eeprom(t: RT3572Transport) -> bytes:
 
 
 # ----------------------------------------------------------------------
-# RT5592 IQ calibration — kernel rt2800_iq_calibrate (rt2800lib.c:4026-4110)
-# reads 6 bytes per tune from the EEPROM dump: 2 each (gain, phase) for
-# TX0 and TX1, plus 2 global IQ compensation/imbalance bytes. The 2 G/
-# 5 G byte addresses differ per band, hence the helper that maps a
-# channel to the right offsets.
-#
-# Kernel convention: 0xFF means "unprogrammed" → use 0 instead. We
-# materialise that here so the channel-tune code path stays simple.
-# ----------------------------------------------------------------------
-@dataclass(frozen=True)
-class IqCalibration:
-    """Per-band IQ cal bytes pulled from the EFUSE dump at parse time."""
-    # 2.4 GHz pair (TX0 + TX1, gain + phase each).
-    tx0_gain_2g: int
-    tx0_phase_2g: int
-    tx1_gain_2g: int
-    tx1_phase_2g: int
-    # 5 GHz UNII-1/2 (ch 36-64).
-    tx0_gain_5g_lo: int
-    tx0_phase_5g_lo: int
-    tx1_gain_5g_lo: int
-    tx1_phase_5g_lo: int
-    # 5 GHz UNII-2-ext (ch 100-138).
-    tx0_gain_5g_mid: int
-    tx0_phase_5g_mid: int
-    tx1_gain_5g_mid: int
-    tx1_phase_5g_mid: int
-    # 5 GHz UNII-3 (ch 140-165).
-    tx0_gain_5g_hi: int
-    tx0_phase_5g_hi: int
-    tx1_gain_5g_hi: int
-    tx1_phase_5g_hi: int
-    # Global RF IQ compensation + imbalance.
-    rf_iq_comp: int
-    rf_iq_imbal: int
-
-    def for_channel(self, channel: int) -> "IqCalChannel":
-        """Pick the band-specific cal bytes for `channel`."""
-        if channel <= 14:
-            return IqCalChannel(
-                tx0_gain=self.tx0_gain_2g,
-                tx0_phase=self.tx0_phase_2g,
-                tx1_gain=self.tx1_gain_2g,
-                tx1_phase=self.tx1_phase_2g,
-                rf_iq_comp=self.rf_iq_comp,
-                rf_iq_imbal=self.rf_iq_imbal,
-            )
-        if 36 <= channel <= 64:
-            return IqCalChannel(
-                tx0_gain=self.tx0_gain_5g_lo,
-                tx0_phase=self.tx0_phase_5g_lo,
-                tx1_gain=self.tx1_gain_5g_lo,
-                tx1_phase=self.tx1_phase_5g_lo,
-                rf_iq_comp=self.rf_iq_comp,
-                rf_iq_imbal=self.rf_iq_imbal,
-            )
-        if 100 <= channel <= 138:
-            return IqCalChannel(
-                tx0_gain=self.tx0_gain_5g_mid,
-                tx0_phase=self.tx0_phase_5g_mid,
-                tx1_gain=self.tx1_gain_5g_mid,
-                tx1_phase=self.tx1_phase_5g_mid,
-                rf_iq_comp=self.rf_iq_comp,
-                rf_iq_imbal=self.rf_iq_imbal,
-            )
-        if 140 <= channel <= 165:
-            return IqCalChannel(
-                tx0_gain=self.tx0_gain_5g_hi,
-                tx0_phase=self.tx0_phase_5g_hi,
-                tx1_gain=self.tx1_gain_5g_hi,
-                tx1_phase=self.tx1_phase_5g_hi,
-                rf_iq_comp=self.rf_iq_comp,
-                rf_iq_imbal=self.rf_iq_imbal,
-            )
-        # Channels outside the kernel's known sub-bands — kernel falls
-        # through to `cal = 0` in this case.
-        return IqCalChannel(
-            tx0_gain=0, tx0_phase=0, tx1_gain=0, tx1_phase=0,
-            rf_iq_comp=self.rf_iq_comp,
-            rf_iq_imbal=self.rf_iq_imbal,
-        )
-
-
-@dataclass(frozen=True)
-class IqCalChannel:
-    """Resolved-for-this-channel IQ cal bytes (kernel rt2x00_eeprom_byte
-    on the per-band offset). All bytes have already been mapped through
-    the kernel's `0xFF → 0` unprogrammed-fallback convention."""
-    tx0_gain: int
-    tx0_phase: int
-    tx1_gain: int
-    tx1_phase: int
-    rf_iq_comp: int
-    rf_iq_imbal: int
-
-
-def _eeprom_byte_raw(buf: bytes, offset: int) -> int:
-    """rt2x00_eeprom_byte — the raw EEPROM byte, no fallback. The kernel writes
-    the TX0/TX1 IQ gain/phase cal bytes verbatim (BBP159), even 0xFF."""
-    return buf[offset] if offset < len(buf) else 0xFF
-
-
-def _eeprom_byte_or_zero(buf: bytes, offset: int) -> int:
-    """rt2x00_eeprom_byte with the kernel's 0xFF → 0 fallback. ONLY the two
-    global IQ comp/imbalance control bytes get this (rt2800lib.c:4103, 4109
-    `cal != 0xff ? cal : 0`); the per-band TX0/TX1 gain/phase bytes do NOT —
-    use _eeprom_byte_raw for those."""
-    b = buf[offset] if offset < len(buf) else 0xFF
-    return b if b != 0xFF else 0
-
-
-# ----------------------------------------------------------------------
 # Parsers for the EEPROM byte buffer
 # ----------------------------------------------------------------------
 @dataclass(frozen=True)
@@ -389,7 +246,6 @@ class EepromValues:
     rssi_a_offset2: int = 0
     lna_gain_a1: int = 0      # 5 GHz ch 65–128 LNA (RSSI_BG2 high byte)
     lna_gain_a2: int = 0      # 5 GHz ch > 128 LNA (RSSI_A2 high byte)
-    iq_cal: "IqCalibration | None" = None    # RT5592-only; None for other chips
     raw: bytes = b""          # full 512-byte EFUSE dump, for TX-power byte/word access
 
     # NIC_CONF1 capability bits — kernel `rt2x00_has_cap_*`, set from the
@@ -453,27 +309,12 @@ class EepromValues:
         return self._txmixer_gain(EEPROM_OFFSET_TXMIXER_GAIN_A)
 
     @property
-    def power_limit(self) -> bool:
-        """CAPABILITY_POWER_LIMIT — set when the burned EIRP max is below the
-        regulatory limit, which switches on the per-rate EIRP compensation.
-        [SRC] rt2800lib.c:11318-11322 rt2800_init_eeprom."""
-        eirp = self.word(EEPROM_OFFSET_EIRP_MAX_TX_POWER) & EEPROM_EIRP_MAX_TX_POWER_2GHZ
-        return eirp < EIRP_MAX_TX_POWER_LIMIT
-
-    @property
     def rf_type(self) -> int:
         """RF companion-chip id from NIC_CONF0.RF_TYPE (bits[11:8]) — kernel
         EEPROM_NIC_CONF0_RF_TYPE = FIELD16(0x0f00). This is how RT28xx/RT30xx
         (incl. RT3572) encode which RF chip is fitted, distinct from the RT MAC
         silicon read from MAC_CSR0. [SRC] rt2800.h:2683, rt2800lib.c:11201."""
         return (self.nic_conf0 & EEPROM_NIC_CONF0_RF_TYPE) >> 8
-
-    @property
-    def chip_id_word(self) -> int:
-        """EEPROM word 0 = EEPROM_CHIP_ID — the RF id source for RT5390/RT5392/
-        RT3290/RT6352 silicon (those read EEPROM_CHIP_ID, not NIC_CONF0.RF_TYPE).
-        [SRC] rt2800lib.c:11187-11191, rt2800_eeprom_map[EEPROM_CHIP_ID]=0x0000."""
-        return self.word(0)
 
 
 def _word(eeprom: bytes, word_offset: int) -> int:
@@ -494,7 +335,7 @@ def _sanitize_lna(raw: int, default: int) -> int:
 
 def txpower_to_dev(channel: int, txpower: int) -> int:
     """Clamp a per-channel EEPROM TX-power byte to the chip's device range
-    [SRC rt2800lib.c:4112-4129 rt2800_txpower_to_dev]. RT3572/RT5572 are not
+    [SRC rt2800lib.c:4112-4129 rt2800_txpower_to_dev]. RT3572 is not
     RT3593/RT3883, so the EEPROM_TXPOWER_ALC field + the _3593 bounds don't
     apply."""
     if channel <= 14:
@@ -576,29 +417,6 @@ def parse_eeprom(eeprom: bytes) -> EepromValues:
     rssi_a = _word(eeprom, EEPROM_OFFSET_RSSI_A)
     rssi_a2 = _word(eeprom, EEPROM_OFFSET_RSSI_A2)
 
-    # RT5592 IQ cal bytes. Always parsed (only RT5572 uses them; other
-    # chips just get an unused IqCalibration struct full of zeros).
-    iq_cal = IqCalibration(
-        tx0_gain_2g=_eeprom_byte_raw(eeprom, EEPROM_BYTE_IQ_GAIN_CAL_TX0_2G),
-        tx0_phase_2g=_eeprom_byte_raw(eeprom, EEPROM_BYTE_IQ_PHASE_CAL_TX0_2G),
-        tx1_gain_2g=_eeprom_byte_raw(eeprom, EEPROM_BYTE_IQ_GAIN_CAL_TX1_2G),
-        tx1_phase_2g=_eeprom_byte_raw(eeprom, EEPROM_BYTE_IQ_PHASE_CAL_TX1_2G),
-        tx0_gain_5g_lo=_eeprom_byte_raw(eeprom, EEPROM_BYTE_IQ_GAIN_CAL_TX0_CH36_TO_CH64_5G),
-        tx0_phase_5g_lo=_eeprom_byte_raw(eeprom, EEPROM_BYTE_IQ_PHASE_CAL_TX0_CH36_TO_CH64_5G),
-        tx1_gain_5g_lo=_eeprom_byte_raw(eeprom, EEPROM_BYTE_IQ_GAIN_CAL_TX1_CH36_TO_CH64_5G),
-        tx1_phase_5g_lo=_eeprom_byte_raw(eeprom, EEPROM_BYTE_IQ_PHASE_CAL_TX1_CH36_TO_CH64_5G),
-        tx0_gain_5g_mid=_eeprom_byte_raw(eeprom, EEPROM_BYTE_IQ_GAIN_CAL_TX0_CH100_TO_CH138_5G),
-        tx0_phase_5g_mid=_eeprom_byte_raw(eeprom, EEPROM_BYTE_IQ_PHASE_CAL_TX0_CH100_TO_CH138_5G),
-        tx1_gain_5g_mid=_eeprom_byte_raw(eeprom, EEPROM_BYTE_IQ_GAIN_CAL_TX1_CH100_TO_CH138_5G),
-        tx1_phase_5g_mid=_eeprom_byte_raw(eeprom, EEPROM_BYTE_IQ_PHASE_CAL_TX1_CH100_TO_CH138_5G),
-        tx0_gain_5g_hi=_eeprom_byte_raw(eeprom, EEPROM_BYTE_IQ_GAIN_CAL_TX0_CH140_TO_CH165_5G),
-        tx0_phase_5g_hi=_eeprom_byte_raw(eeprom, EEPROM_BYTE_IQ_PHASE_CAL_TX0_CH140_TO_CH165_5G),
-        tx1_gain_5g_hi=_eeprom_byte_raw(eeprom, EEPROM_BYTE_IQ_GAIN_CAL_TX1_CH140_TO_CH165_5G),
-        tx1_phase_5g_hi=_eeprom_byte_raw(eeprom, EEPROM_BYTE_IQ_PHASE_CAL_TX1_CH140_TO_CH165_5G),
-        rf_iq_comp=_eeprom_byte_or_zero(eeprom, EEPROM_BYTE_RF_IQ_COMPENSATION_CONTROL),
-        rf_iq_imbal=_eeprom_byte_or_zero(eeprom, EEPROM_BYTE_RF_IQ_IMBALANCE_COMPENSATION),
-    )
-
     return EepromValues(
         mac_address=mac,
         nic_conf0=nic0,
@@ -614,7 +432,6 @@ def parse_eeprom(eeprom: bytes) -> EepromValues:
         rssi_a_offset0=_sanitize_rssi_offset(rssi_a & 0xFF),
         rssi_a_offset1=_sanitize_rssi_offset((rssi_a >> 8) & 0xFF),
         rssi_a_offset2=_sanitize_rssi_offset(rssi_a2 & 0xFF),
-        iq_cal=iq_cal,
         raw=bytes(eeprom),
     )
 
@@ -648,25 +465,10 @@ RF5592 = 0x000F
 RF7620 = 0x7620
 
 
-def resolve_rf_chip(silicon_id: int, ev: EepromValues) -> int:
-    """The RF identification of rt2800_init_eeprom (rt2800lib.c:11182-11235); an unknown RF
-    fails the probe (-ENODEV)."""
-    from .constants import (
-        RT_RT3290, RT_RT3352, RT_RT3883, RT_RT5350, RT_RT5390, RT_RT5392,
-        RT_RT5592, RT_RT6352,
-    )
-    if silicon_id in (RT_RT5390, RT_RT5392, RT_RT3290, RT_RT6352):
-        rf = ev.chip_id_word
-    elif silicon_id == RT_RT3352:
-        rf = RF3322
-    elif silicon_id == RT_RT3883:
-        rf = RF3853
-    elif silicon_id == RT_RT5350:
-        rf = RF5350
-    elif silicon_id == RT_RT5592:
-        rf = RF5592
-    else:
-        rf = ev.rf_type
+def resolve_rf_chip(ev: EepromValues) -> int:
+    """The RF identification of rt2800_init_eeprom (rt2800lib.c:11182-11235): RT3572 takes
+    NIC_CONF0 RF_TYPE (11200-11201); an unknown RF fails the probe (-ENODEV)."""
+    rf = ev.rf_type
 
     if rf not in (RF2820, RF2850, RF2720, RF2750, RF3020, RF2020, RF3021, RF3022, RF3052, RF3053,
                   RF3070, RF3290, RF3320, RF3322, RF3853, RF5350, RF5360, RF5362, RF5370, RF5372,

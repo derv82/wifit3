@@ -1,4 +1,4 @@
-"""RFCSR (RF chip serial register) indirect access + RT5392 RF init.
+"""RFCSR (RF chip serial register) indirect access + RT3572 RF init.
 
 RF registers are accessed through RF_CSR_CFG at 0x0500 — same shape as
 the BBP protocol but different bit layout (REGNUM in bits[13:8],
@@ -7,8 +7,7 @@ WRITE in bit 16, BUSY in bit 17, DATA in bits[7:0]).
 [SRC] rt2800lib.c:142-181 (rt2800_rfcsr_write)
       rt2800lib.c:223-280 (rt2800_rfcsr_read)
       rt2800lib.c:7385-7396 (rt2800_rf_init_calibration)
-      rt2800lib.c:8394-8460 (rt2800_init_rfcsr_5392)
-      rt2800lib.c:7551-7578 (rt2800_normal_mode_setup_5xxx)
+      rt2800lib.c:7900-7956 (rt2800_init_rfcsr_3572)
 """
 from __future__ import annotations
 
@@ -17,40 +16,28 @@ import time
 
 from dataclasses import dataclass
 
-from .bbp import bbp4_mac_if_ctrl, bbp_read, bbp_write
+from .bbp import bbp_read, bbp_write
 from .constants import (
     BBP4_BANDWIDTH,
-    FREQ_OFFSET_BOUND,
     LDO_CFG0,
     LDO_CFG0_BGSEL,
     LDO_CFG0_LDO_CORE_VLEVEL,
     OPT_14_CSR,
     OPT_14_CSR_BIT0,
     REGISTER_USB_BUSY_COUNT,
-    REV_RT5592C,
     RF_CSR_CFG,
     RF_CSR_CFG_BUSY,
     RF_CSR_CFG_DATA,
     RF_CSR_CFG_REGNUM,
     RF_CSR_CFG_WRITE,
     RFCSR6_R2,
-    RFCSR17_CODE,
     RFCSR17_TX_LO1_EN,
     RFCSR17_TXMIXER_GAIN,
     RFCSR22_BASEBAND_LOOPBACK,
-    RFCSR30_RX_VCM,
     RFCSR31_RX_H20M,
-    RFCSR38_RX_LO1_EN,
-    RFCSR39_RX_LO2_EN,
     RT_RT3572,
-    RT_RT5390,
-    RT_RT5392,
-    RT_RT5592,
 )
 from .transport import RT3572Transport
-
-# MCU command for freq offset update on USB.  [SRC] rt2800.h
-MCU_FREQ_OFFSET = 0x74
 
 logger = logging.getLogger(__name__)
 
@@ -103,36 +90,6 @@ def rfcsr_read(t: RT3572Transport, word: int) -> int:
 
 
 # ----------------------------------------------------------------------
-# rt2800_freq_cal_mode1 (USB branch) — clamp freq_offset to
-# FREQ_OFFSET_BOUND and push it to RFCSR17.CODE via the MCU_FREQ_OFFSET
-# request. Used both by init_rfcsr_5xxx (after the bulk RFCSR table) and
-# by every channel tune on RF53xx / RF55xx silicon.
-# [SRC] rt2800lib.c:2447-2480
-# ----------------------------------------------------------------------
-def freq_cal_mode1_usb(t: RT3572Transport, freq_offset: int = 0) -> None:
-    """USB version of freq_cal_mode1: clamp + MCU_FREQ_OFFSET.
-
-    For non-USB the kernel walks the freq trim incrementally; on USB the
-    MCU does the walk for us via the MCU_FREQ_OFFSET command.
-    """
-    from .firmware import mcu_request
-
-    code = min(freq_offset & RFCSR17_CODE, FREQ_OFFSET_BOUND)
-    rfcsr17 = rfcsr_read(t, 17)
-    # Kernel short-circuit: if RFCSR17.CODE is already at the target, return
-    # without issuing MCU_FREQ_OFFSET. Without it the port fires a redundant MCU
-    # request every tune once RFCSR17 is programmed — a divergence from the
-    # cold-boot capture, which reads RFCSR17 and moves straight on.
-    # [SRC] rt2800lib.c:2457-2461 rt2800_freq_cal_mode1.
-    if ((rfcsr17 & ~RFCSR17_CODE) | (code & RFCSR17_CODE)) == rfcsr17:
-        return
-    mcu_request(
-        t, MCU_FREQ_OFFSET,
-        token=0xFF, arg0=code & 0xFF, arg1=rfcsr17 & 0xFF,
-    )
-
-
-# ----------------------------------------------------------------------
 # rt2800_rf_init_calibration — toggle RFCSR.BIT(7) with a 1ms pause.
 # [SRC] rt2800lib.c:7385-7396
 # ----------------------------------------------------------------------
@@ -154,90 +111,6 @@ def led_open_drain_enable(t: RT3572Transport) -> None:
     reg = t.read32(OPT_14_CSR)
     reg |= OPT_14_CSR_BIT0
     t.write32(OPT_14_CSR, reg & 0xFFFFFFFF)
-
-
-# ----------------------------------------------------------------------
-# rt2800_normal_mode_setup_5xxx — post-RF-init tweaks (RX_LO disables,
-# BBP4 MAC_IF_CTRL, RFCSR30 RX_VCM=2).  [SRC] rt2800lib.c:7551-7578
-#
-# The DAC1/ADC1 power-down at the top reads EEPROM_NIC_CONF0 — we
-# defer that (per [[feedback_defer_efuse_on_bring_up]]) so we just
-# do the RX_LO + bbp4 + RX_VCM tail.
-# ----------------------------------------------------------------------
-def normal_mode_setup_5xxx(t: RT3572Transport, txpath: int = 2, rxpath: int = 2) -> None:
-    # BBP138 RX_ADC1 / TX_DAC1: on a single-chain config, power down the unused
-    # ADC/DAC. For 2T2R (RT5592) neither branch fires, so this is an unchanged RMW —
-    # but the kernel still reads+writes BBP138 here. [SRC] rt2800_normal_mode_setup_5xxx.
-    reg138 = bbp_read(t, 138)
-    if rxpath == 1:
-        reg138 &= ~0x02 & 0xFF      # BBP138_RX_ADC1 = 0
-    if txpath == 1:
-        reg138 |= 0x20              # BBP138_TX_DAC1 = 1
-    bbp_write(t, 138, reg138 & 0xFF)
-
-    # Disable RX_LO1.
-    rfcsr = rfcsr_read(t, 38)
-    rfcsr &= ~RFCSR38_RX_LO1_EN & 0xFF
-    rfcsr_write(t, 38, rfcsr)
-
-    # Disable RX_LO2.
-    rfcsr = rfcsr_read(t, 39)
-    rfcsr &= ~RFCSR39_RX_LO2_EN & 0xFF
-    rfcsr_write(t, 39, rfcsr)
-
-    # Set BBP4 MAC_IF_CTRL (kernel re-asserts this here even though
-    # init_bbp_53xx also does it).
-    bbp4_mac_if_ctrl(t)
-
-    # RFCSR30 RX_VCM = 2  (bits[4:3] of RFCSR30)
-    rfcsr = rfcsr_read(t, 30)
-    rfcsr = (rfcsr & ~RFCSR30_RX_VCM) | ((2 << 3) & RFCSR30_RX_VCM)
-    rfcsr_write(t, 30, rfcsr & 0xFF)
-
-
-# ----------------------------------------------------------------------
-# rt2800_init_rfcsr_5392 — full RT5392 RF init.
-# [SRC] rt2800lib.c:8394-8460
-# ----------------------------------------------------------------------
-_RT5392_RFCSR_INIT_TABLE = (
-    # (rfcsr_index, value)
-    (1, 0x17),  (3, 0x88),  (5, 0x10),  (6, 0xe0),
-    (7, 0x00),  (10, 0x53), (11, 0x4a), (12, 0x46),
-    (13, 0x9f), (14, 0x00), (15, 0x00), (16, 0x00),
-    (18, 0x03), (19, 0x4d), (20, 0x00), (21, 0x8d),
-    (22, 0x20), (23, 0x0b), (24, 0x44), (25, 0x80),
-    (26, 0x82), (27, 0x09), (28, 0x00), (29, 0x10),
-    (30, 0x10), (31, 0x80), (32, 0x20), (33, 0xC0),
-    (34, 0x07), (35, 0x12), (36, 0x00), (37, 0x08),
-    (38, 0x89), (39, 0x1b), (40, 0x0f), (41, 0xbb),
-    (42, 0xd5), (43, 0x9b), (44, 0x0e), (45, 0xa2),
-    (46, 0x73), (47, 0x0c), (48, 0x10), (49, 0x94),
-    (50, 0x94), (51, 0x3a), (52, 0x48), (53, 0x44),
-    (54, 0x38), (55, 0x43), (56, 0xa1), (57, 0x00),
-    (58, 0x39), (59, 0x07), (60, 0x45), (61, 0x91),
-    (62, 0x39), (63, 0x07),
-)
-
-
-def init_rfcsr_5392(t: RT3572Transport) -> None:
-    """Port of rt2800_init_rfcsr_5392 (rt2800lib.c:8394-8460).
-
-    Runs:
-      * rf_init_calibration(RFCSR2)
-      * 56-entry RT5392-specific RFCSR table
-      * normal_mode_setup_5xxx (RX_LO disables + bbp4 + RX_VCM)
-      * led_open_drain_enable
-    """
-    # Trigger RF calibration on RFCSR2 (the magic "cal kick" reg for 5xxx).
-    rf_init_calibration(t, 2)
-
-    # Bulk RFCSR write table.
-    for word, value in _RT5392_RFCSR_INIT_TABLE:
-        rfcsr_write(t, word, value)
-
-    normal_mode_setup_5xxx(t)
-
-    led_open_drain_enable(t)
 
 
 # ----------------------------------------------------------------------
@@ -473,107 +346,13 @@ def init_rfcsr_3572(
     return cal
 
 
-# ----------------------------------------------------------------------
-# rt2800_init_rfcsr_5592 — RF5592 (RT5572) RF chain init.
-# [SRC] rt2800lib.c:8462-8503
-#
-# Shape mirrors init_rfcsr_5392 but with the 5592-specific 21-write
-# table + RFCSR2=0x80 cal kick + freq_cal_mode1 + rev-gated extras.
-# normal_mode_setup_5xxx and led_open_drain_enable are reused as-is
-# (they're already silicon-agnostic helpers).
-#
-# Rev gating:
-#   * chip_rev >= REV_RT5592C → BBP103 = 0xc0    (DC filter enable)
-#   * chip_rev <  REV_RT5592C → RFCSR27 = 0x03
-# Exactly one fires (REV_RT5592C is the boundary). Both are safe no-ops
-# if we pass chip_rev=0 — we'd skip the BBP103 write (matching the
-# "rev unknown, don't touch" stance from init_bbp_5592) and apply the
-# RFCSR27=0x03 write. Hw test will pin down the rev and we can refine.
-# ----------------------------------------------------------------------
-_RT5592_RFCSR_INIT_TABLE = (
-    # [SRC] rt2800lib.c:8466-8486
-    (1, 0x3F),  (3, 0x08),  (5, 0x10),  (6, 0xE4),
-    (7, 0x00),  (14, 0x00), (15, 0x00), (16, 0x00),
-    (18, 0x03), (19, 0x4D), (20, 0x10), (21, 0x8D),
-    (26, 0x82), (28, 0x00), (29, 0x10), (33, 0xC0),
-    (34, 0x07), (35, 0x12), (47, 0x0C), (53, 0x22),
-    (63, 0x07),
-)
-
-
-def init_rfcsr_5592(
-    t: RT3572Transport,
-    *,
-    freq_offset: int = 0,
-    chip_rev: int = 0,
-    txpath: int = 2,
-    rxpath: int = 2,
-) -> None:
-    """Port of rt2800_init_rfcsr_5592 (rt2800lib.c:8462-8503).
-
-    Runs:
-      * rf_init_calibration(RFCSR30)
-      * 21-entry RT5592 RFCSR table
-      * RFCSR2 = 0x80 (cal kick) + 1ms sleep
-      * freq_cal_mode1_usb(freq_offset)
-      * REV_RT5592C+: BBP103 = 0xc0  (DC filter enable)
-      * normal_mode_setup_5xxx
-      * < REV_RT5592C: RFCSR27 = 0x03
-      * led_open_drain_enable
-    """
-    rf_init_calibration(t, 30)
-
-    for word, value in _RT5592_RFCSR_INIT_TABLE:
-        rfcsr_write(t, word, value)
-
-    rfcsr_write(t, 2, 0x80)
-    time.sleep(0.001)
-
-    freq_cal_mode1_usb(t, freq_offset=freq_offset)
-
-    if chip_rev >= REV_RT5592C:
-        bbp_write(t, 103, 0xC0)
-
-    normal_mode_setup_5xxx(t, txpath=txpath, rxpath=rxpath)
-
-    if chip_rev < REV_RT5592C:
-        rfcsr_write(t, 27, 0x03)
-
-    led_open_drain_enable(t)
-
-
-# Public dispatcher — picks the right RF init for the silicon.
 def init_rfcsr(
     t: RT3572Transport,
     silicon_id: int,
     *,
     txmixer_gain_24g: int = 0,
-    freq_offset: int = 0,
-    chip_rev: int = 0,
-    txpath: int = 2,
-    rxpath: int = 2,
-):
-    """Initialise the RF chain for the given silicon.
-
-    Returns RfFilterCal for chips that produce one (RT3572 via
-    _rx_filter_calibration); None for chips that don't need
-    runtime-captured calibration values (RT5390/RT5392/RT5592).
-    """
-    if silicon_id == RT_RT5392:
-        init_rfcsr_5392(t)
-        return None
+) -> RfFilterCal | None:
+    """rt2800_init_rfcsr (rt2800lib.c:10740-10787); RT3572 is the case this port runs."""
     if silicon_id == RT_RT3572:
         return init_rfcsr_3572(t, txmixer_gain_24g=txmixer_gain_24g)
-    if silicon_id == RT_RT5592:
-        init_rfcsr_5592(t, freq_offset=freq_offset, chip_rev=chip_rev,
-                        txpath=txpath, rxpath=rxpath)
-        return None
-    if silicon_id == RT_RT5390:
-        raise NotImplementedError(
-            "rt2800_init_rfcsr_5390 not yet ported — user's hw is RT5392, "
-            "RT5390 path is a follow-on milestone if a different dongle "
-            "shows up that uses the older silicon."
-        )
-    raise NotImplementedError(
-        f"RF init for silicon 0x{silicon_id:04x} not yet ported"
-    )
+    return None

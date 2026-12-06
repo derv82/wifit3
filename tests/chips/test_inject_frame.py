@@ -40,7 +40,7 @@ from wifit3.chips.mt7925au.constants import MT_TXD3_NO_ACK as MT7925AU_TXD3_NO_A
 from wifit3.chips.mt7925au.driver import MT7925AUDriver
 from wifit3.chips.rt2500usb.constants import TXD_W0_NEW_SEQ as RT2500USB_TXD_W0_NEW_SEQ
 from wifit3.chips.rt2500usb.driver import RT2500USBDriver
-from wifit3.chips.rt3572.constants import RT_RT5390 as RT3572_RT5390
+from wifit3.chips.rt3572.constants import RT_RT3572
 from wifit3.chips.rt3572.constants import TXWI_W1_ACK as RT3572_TXWI_W1_ACK
 from wifit3.chips.rt3572.driver import RT3572Driver
 from wifit3.chips.rt3572.mac import ChipId as RT3572ChipId
@@ -183,8 +183,8 @@ def build_rt2500usb(dev: RecordingUsbDevice) -> Driver:
 
 def build_rt3572(dev: RecordingUsbDevice) -> Driver:
     driver = RT3572Driver.from_usb_device(dev, first_id(rt3572.SUPPORTED_IDS))
-    driver.chip_id = RT3572ChipId(raw=RT3572_RT5390 << 16, silicon_id=RT3572_RT5390,
-                                     revision=0, name="RT5390", is_supported=True)
+    driver.chip_id = RT3572ChipId(raw=RT_RT3572 << 16, silicon_id=RT_RT3572,
+                                     revision=0, name="RT3572", is_supported=True)
     return driver
 
 

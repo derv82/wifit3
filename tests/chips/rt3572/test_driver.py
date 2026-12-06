@@ -1,8 +1,4 @@
-"""Unit tests for rt3572 — chip-ID probe + warm detection.
-
-Uses a tiny dict-backed mock transport so we can assert MAC_CSR0 / MAC
-/ warm-bit decoding without touching hardware.
-"""
+"""Unit tests for rt3572 with a dict-backed fake transport."""
 from __future__ import annotations
 
 import threading
@@ -11,26 +7,15 @@ from typing import Sequence
 import pytest
 
 from wifit3.chips.rt3572.constants import (
-    MAC_ADDR_DW0,
-    MAC_ADDR_DW1,
     MAC_CSR0,
     NL80211_BAND_2GHZ,
-    PBF_SYS_CTRL,
-    PBF_SYS_CTRL_READY,
     RT_RT3572,
-    RT_RT5390,
-    RT_RT5392,
-    RT_RT5592,
     USB_PID_RT3572,
     USB_VID_RALINK,
 )
 from wifit3.chips.rt3572 import SUPPORTED_IDS
 from wifit3.chips.rt3572.driver import RT3572Driver
-from wifit3.chips.rt3572.mac import (
-    is_chip_warm,
-    read_chip_id,
-    read_perm_mac,
-)
+from wifit3.chips.rt3572.mac import read_chip_id
 
 
 class FakeTransport:
@@ -45,7 +30,7 @@ class FakeTransport:
         self.csr_mutex = threading.Lock()
         # MAC_CSR0 (0x1000) must read non-zero so usb_init_registers' wait_csr_ready
         # passes — it is nested inside init_registers (matching rt2800_init_registers).
-        self.write32(0x1000, 0x55920222)
+        self.write32(0x1000, 0x35720222)
 
     def set_device_mode(self, offset: int, value: int, timeout_ms: int = 0) -> int:
         """usb_init_registers' USB_MODE_RESET (no data phase)."""
@@ -105,39 +90,6 @@ def _set_mac_csr0(t: FakeTransport, silicon: int, revision: int) -> None:
     ])
 
 
-def test_read_chip_id_decodes_rt5390_for_panda_pau05():
-    """USB PID 0x5372 reports silicon 0x5390 OR 0x5392 (the RT539x
-    family covers RT5370/RT5372 across silicon revisions). Make sure
-    the decoder doesn't trip on the mismatch between marketing name
-    (RT5372) and silicon ID (RT5390/RT5392)."""
-    t = FakeTransport()
-    _set_mac_csr0(t, silicon=RT_RT5390, revision=0x0223)
-    chip = read_chip_id(t)
-    assert chip.silicon_id == 0x5390
-    assert chip.name == "RT5390"
-    assert chip.is_supported is True
-
-
-def test_read_chip_id_decodes_rt5392_real_panda_pau05_hw():
-    """User's actual Panda PAU05 reports 0x5392 rev 0x0223 (not 0x5390
-    as the marketing name 'RT5372' would suggest). [WIRE M1]"""
-    t = FakeTransport()
-    _set_mac_csr0(t, silicon=RT_RT5392, revision=0x0223)
-    chip = read_chip_id(t)
-    assert chip.silicon_id == 0x5392
-    assert chip.name == "RT5392"
-    assert chip.is_supported is True
-
-
-def test_read_chip_id_decodes_rt5592_for_panda_pau09():
-    t = FakeTransport()
-    _set_mac_csr0(t, silicon=RT_RT5592, revision=0x0222)
-    chip = read_chip_id(t)
-    assert chip.silicon_id == 0x5592
-    assert chip.name == "RT5592"
-    assert chip.is_supported is True
-
-
 def test_read_chip_id_decodes_rt3572():
     t = FakeTransport()
     _set_mac_csr0(t, silicon=RT_RT3572, revision=0x0101)
@@ -155,14 +107,6 @@ def test_read_chip_id_unknown_silicon_marked_unsupported():
     assert chip.is_supported is False
     # Falls back to the hex representation when the silicon name isn't known
     assert chip.name == "0xaa55"
-
-
-def test_read_perm_mac_assembles_dw0_dw1():
-    t = FakeTransport()
-    # DW0 = bytes 0..3, DW1 = bytes 4..5 (only low 16 bits of DW1 used)
-    t.write_bytes(MAC_ADDR_DW0, [0x12, 0x34, 0x56, 0x78])
-    t.write_bytes(MAC_ADDR_DW1, [0x9A, 0xBC, 0x00, 0x00])
-    assert read_perm_mac(t) == bytes.fromhex("123456789abc")
 
 
 # ----------------------------------------------------------------------
@@ -227,15 +171,14 @@ def test_init_registers_writes_basic_rates(monkeypatch):
     """Smoke test: a known-good RecordingTransport sequence ends with
     LEGACY_BASIC_RATE = 0x13F and HT_BASIC_RATE = 0x8003 latched."""
     from wifit3.chips.rt3572.constants import (
-        HT_BASIC_RATE, LEGACY_BASIC_RATE, RT_RT5392,
-        WPDMA_GLO_CFG,
+        HT_BASIC_RATE, LEGACY_BASIC_RATE, WPDMA_GLO_CFG,
     )
     from wifit3.chips.rt3572.reg_init import init_registers
 
     t = RecordingTransport()
     # Avoid the disable_wpdma read returning 0 forever; preseed something.
     t.write_bytes(WPDMA_GLO_CFG, [0, 0, 0, 0])
-    init_registers(t, silicon_id=RT_RT5392)
+    init_registers(t, silicon_id=RT_RT3572)
 
     # LEGACY_BASIC_RATE and HT_BASIC_RATE are direct writes (no R-M-W),
     # so they should land exactly as written.
@@ -256,37 +199,6 @@ def test_init_registers_usb_wpdma_glo_cfg_clears_all_fields_but_burst_size():
     init_registers(t, silicon_id=RT_RT3572)
 
     assert t.read32(WPDMA_GLO_CFG) == 0x00000030
-
-
-def test_init_registers_writes_tx_sw_cfg_for_rt5392(monkeypatch):
-    """RT5392 path writes TX_SW_CFG0/1/2 = 0x404 / 0x080606 / 0."""
-    from wifit3.chips.rt3572.constants import (
-        RT_RT5392, TX_SW_CFG0, TX_SW_CFG1, TX_SW_CFG2, WPDMA_GLO_CFG,
-    )
-    from wifit3.chips.rt3572.reg_init import init_registers
-
-    t = RecordingTransport()
-    t.write_bytes(WPDMA_GLO_CFG, [0, 0, 0, 0])
-    init_registers(t, silicon_id=RT_RT5392)
-
-    assert t._load(TX_SW_CFG0, 4) == 0x00000404
-    assert t._load(TX_SW_CFG1, 4) == 0x00080606
-    assert t._load(TX_SW_CFG2, 4) == 0x00000000
-
-
-def test_init_registers_picks_txop_hldr_et_per_chip(monkeypatch):
-    """TXOP_HLDR_ET = 0x82 for RT5592, 0x02 for everything else."""
-    from wifit3.chips.rt3572.constants import (
-        RT_RT5392, RT_RT5592, TXOP_HLDR_ET, WPDMA_GLO_CFG,
-    )
-    from wifit3.chips.rt3572.reg_init import init_registers
-
-    for silicon, expected in ((RT_RT5392, 0x02), (RT_RT5592, 0x82)):
-        t = RecordingTransport()
-        t.write_bytes(WPDMA_GLO_CFG, [0, 0, 0, 0])
-        init_registers(t, silicon_id=silicon)
-        assert t._load(TXOP_HLDR_ET, 4) == expected, \
-            f"silicon=0x{silicon:04x}: TXOP_HLDR_ET = 0x{t._load(TXOP_HLDR_ET, 4):08x}"
 
 
 # ----------------------------------------------------------------------
@@ -348,61 +260,6 @@ def test_bbp_write_then_read_roundtrip():
     assert bbp_read(t, 106) == 0x12
 
 
-def test_bbp4_mac_if_ctrl_sets_bit_0x40():
-    from wifit3.chips.rt3572.bbp import bbp4_mac_if_ctrl, bbp_read, bbp_write
-    t = BbpFakeTransport()
-    # Pre-seed BBP[4] with some other bits to verify R-M-W preserves them.
-    bbp_write(t, 4, 0x12)
-    bbp4_mac_if_ctrl(t)
-    assert bbp_read(t, 4) == 0x52  # 0x12 | 0x40
-
-
-def test_init_bbp_53xx_rt5392_path():
-    """Verify the RT5392-specific BBP writes land (88, 95, 98, 134, 135)
-    that the RT5390 path skips."""
-    from wifit3.chips.rt3572.bbp import bbp_read, init_bbp_53xx
-    from wifit3.chips.rt3572.constants import RT_RT5392
-    t = BbpFakeTransport()
-    init_bbp_53xx(t, silicon_id=RT_RT5392)
-    # Common writes (both RT5390 and RT5392)
-    assert bbp_read(t, 31) == 0x08
-    assert bbp_read(t, 65) == 0x2C
-    assert bbp_read(t, 66) == 0x38
-    # RT5392-specific
-    assert bbp_read(t, 88) == 0x90
-    assert bbp_read(t, 95) == 0x9A
-    assert bbp_read(t, 98) == 0x12
-    assert bbp_read(t, 134) == 0xD0
-    assert bbp_read(t, 135) == 0xF6
-    # BBP[106] = 0x12 for RT5392 (vs 0x03 for RT5390)
-    assert bbp_read(t, 106) == 0x12
-    # Freq calibration
-    assert bbp_read(t, 142) == 1
-    assert bbp_read(t, 143) == 57
-
-
-def test_init_bbp_53xx_rt5390_path_uses_different_106():
-    from wifit3.chips.rt3572.bbp import bbp_read, init_bbp_53xx
-    from wifit3.chips.rt3572.constants import RT_RT5390
-    t = BbpFakeTransport()
-    init_bbp_53xx(t, silicon_id=RT_RT5390)
-    # RT5390 writes 0x03 to BBP[106]; RT5392 writes 0x12
-    assert bbp_read(t, 106) == 0x03
-    # RT5390 should NOT have written the RT5392-specific BBPs (88, 95, 98, 134, 135)
-    assert bbp_read(t, 88) == 0
-    assert bbp_read(t, 95) == 0
-    assert bbp_read(t, 98) == 0
-
-
-def test_init_bbp_53xx_rejects_unsupported_silicon():
-    import pytest
-    from wifit3.chips.rt3572.bbp import init_bbp_53xx
-    from wifit3.chips.rt3572.constants import RT_RT3572
-    t = BbpFakeTransport()
-    with pytest.raises(ValueError, match="unsupported silicon"):
-        init_bbp_53xx(t, silicon_id=RT_RT3572)
-
-
 def test_init_bbp_3572_lays_down_kernel_table():
     """Spot-check the init_bbp_3572 writes against the kernel table
     [SRC rt2800lib.c:6764-6798]."""
@@ -418,24 +275,6 @@ def test_init_bbp_3572_lays_down_kernel_table():
     for word, value in expected.items():
         assert bbp_read(t, word) == value, \
             f"BBP[{word}] = 0x{bbp_read(t, word):02x}, expected 0x{value:02x}"
-
-
-def test_init_bbp_dispatcher_routes_by_silicon():
-    """init_bbp(silicon=RT5392) should hit the 53xx path; init_bbp(silicon=RT3572)
-    should hit the 3572 path. Easy discriminator: BBP[106] is 0x12 for RT5392,
-    0x35 for RT3572 — different bytes per kernel table."""
-    from wifit3.chips.rt3572.bbp import bbp_read, init_bbp
-    from wifit3.chips.rt3572.constants import RT_RT3572, RT_RT5392
-    from wifit3.chips.rt3572.eeprom import parse_eeprom
-
-    ev = parse_eeprom(bytes(0x200))
-    t_5392 = BbpFakeTransport()
-    init_bbp(t_5392, RT_RT5392, ev, txpath=1, rxpath=1)
-    assert bbp_read(t_5392, 106) == 0x12
-
-    t_3572 = BbpFakeTransport()
-    init_bbp(t_3572, RT_RT3572, ev, txpath=2, rxpath=2)
-    assert bbp_read(t_3572, 106) == 0x35
 
 
 def test_init_bbp_3572_eeprom_bbp_overrides():
@@ -521,56 +360,6 @@ def test_rfcsr_write_then_read_roundtrip():
     assert rfcsr_read(t, 56) == 0xA1
 
 
-def test_init_rfcsr_5392_writes_full_table(monkeypatch):
-    """Spot-check a representative sample of the 56-entry RT5392 RF
-    init table landed."""
-    import wifit3.chips.rt3572.rfcsr as rfm
-    monkeypatch.setattr(rfm.time, "sleep", lambda *_a, **_kw: None)
-
-    from wifit3.chips.rt3572.constants import RT_RT5392
-    from wifit3.chips.rt3572.rfcsr import init_rfcsr, rfcsr_read
-
-    t = RfcsrFakeTransport()
-    init_rfcsr(t, RT_RT5392)
-    spot_checks = {
-        1: 0x17, 3: 0x88, 6: 0xE0, 10: 0x53, 33: 0xC0,
-        47: 0x0C, 56: 0xA1, 63: 0x07,
-    }
-    for word, expected in spot_checks.items():
-        assert rfcsr_read(t, word) == expected, \
-            f"RFCSR[{word}] = 0x{rfcsr_read(t, word):02x}, expected 0x{expected:02x}"
-
-
-def test_init_rfcsr_5392_runs_normal_mode_setup(monkeypatch):
-    """After init_rfcsr_5392 finishes, RFCSR38.RX_LO1_EN should be
-    cleared and RFCSR30 should have RX_VCM = 2 (bits[4:3] = 0b10)."""
-    import wifit3.chips.rt3572.rfcsr as rfm
-    monkeypatch.setattr(rfm.time, "sleep", lambda *_a, **_kw: None)
-
-    from wifit3.chips.rt3572.constants import RT_RT5392
-    from wifit3.chips.rt3572.rfcsr import init_rfcsr, rfcsr_read
-
-    t = RfcsrFakeTransport()
-    init_rfcsr(t, RT_RT5392)
-    rfcsr38 = rfcsr_read(t, 38)
-    rfcsr30 = rfcsr_read(t, 30)
-    assert not (rfcsr38 & 0x20), f"RFCSR38 RX_LO1_EN still set: 0x{rfcsr38:02x}"
-    rx_vcm = (rfcsr30 & 0x18) >> 3
-    assert rx_vcm == 2, f"RFCSR30 RX_VCM = {rx_vcm}, expected 2 (reg = 0x{rfcsr30:02x})"
-
-
-def test_init_rfcsr_rejects_unsupported_silicon():
-    import pytest
-    from wifit3.chips.rt3572.constants import RT_RT5390
-    from wifit3.chips.rt3572.rfcsr import init_rfcsr
-    t = RfcsrFakeTransport()
-    # RT5390 path isn't ported yet (NotImplementedError).
-    # RT5592 was ported in M-B1; its routing is exercised by
-    # test_init_rfcsr_dispatcher_routes_5592.
-    with pytest.raises(NotImplementedError):
-        init_rfcsr(t, RT_RT5390)
-
-
 def test_init_rfcsr_3572_lays_down_kernel_table(monkeypatch):
     """Spot-check the RT3572 RFCSR init table [SRC rt2800lib.c:7907-7937]."""
     import wifit3.chips.rt3572.rfcsr as rfm
@@ -594,10 +383,6 @@ def test_init_rfcsr_3572_lays_down_kernel_table(monkeypatch):
             f"RFCSR[{word}] = 0x{actual:02x}, expected 0x{value:02x}"
     # RfFilterCal must be populated (init_rfcsr_3572 returns it).
     assert cal is not None
-    # RT5392 path returns None to distinguish.
-    from wifit3.chips.rt3572.constants import RT_RT5392
-    t2 = RfcsrFakeTransport()
-    assert init_rfcsr(t2, RT_RT5392) is None
 
 
 def test_init_rfcsr_3572_sets_rfcsr6_r2_bit(monkeypatch):
@@ -713,28 +498,14 @@ def test_parse_rx_urb_flags_crc_error():
     assert rx.has_fcs_error is True
 
 
-def test_rxwi_size_for_silicon():
-    from wifit3.chips.rt3572.constants import (
-        RT_RT3572, RT_RT5390, RT_RT5392, RT_RT5592,
-    )
-    from wifit3.chips.rt3572.rx import rxwi_size_for_silicon
-    assert rxwi_size_for_silicon(RT_RT5392) == 16
-    assert rxwi_size_for_silicon(RT_RT5390) == 16
-    assert rxwi_size_for_silicon(RT_RT3572) == 16
-    assert rxwi_size_for_silicon(RT_RT5592) == 24   # 6-word RXWI
-
-
 # ----------------------------------------------------------------------
 # M4 set_channel tests
 # ----------------------------------------------------------------------
 def test_set_channel_rejects_out_of_range(monkeypatch):
-    """Channels outside the rf_vals_3x table raise ValueError. 36 used
-    to be rejected; M-A2 added it. Use channels that aren't in either
-    band's kernel table (15, 50, 99, 142 — half-channels exist there
-    so we pick truly unused numbers)."""
+    """Channels outside the rf_vals_3x table raise ValueError."""
     import pytest
     import wifit3.chips.rt3572.chan as chan_mod
-    from wifit3.chips.rt3572.constants import RT_RT3572, RT_RT5392
+    from wifit3.chips.rt3572.constants import RT_RT3572
     from wifit3.chips.rt3572.rfcsr import RfFilterCal
     monkeypatch.setattr(chan_mod.time, "sleep", lambda *_a, **_kw: None)
     cal = RfFilterCal(calibration_bw20=0x10, calibration_bw40=0x15,
@@ -743,9 +514,6 @@ def test_set_channel_rejects_out_of_range(monkeypatch):
     for bad in (0, 15, 30, 99, 200, -1):
         with pytest.raises(ValueError):
             chan_mod.set_channel(t, RT_RT3572, bad, cal_result=cal)
-    # RT5392 silicon rejects ANY 5 GHz channel (even table-valid ones).
-    with pytest.raises(ValueError, match="2.4 GHz only"):
-        chan_mod.set_channel(t, RT_RT5392, 36)
 
 
 def test_set_channel_3572_5g_synth_table_channel_36(monkeypatch):
@@ -1199,24 +967,7 @@ def test_resolve_rf_chip_rt3572_reads_rf_type():
     buf = bytearray(0x200)
     buf[0x34] = 0x22   # 2T2R
     buf[0x35] = 0x09   # RF3052
-    assert resolve_rf_chip(RT_RT3572, parse_eeprom(bytes(buf))) == RF3052
-
-
-def test_resolve_rf_chip_rt5392_reads_chip_id_word():
-    """RT5390/RT5392 silicon take the RF id from EEPROM_CHIP_ID (word 0), not
-    NIC_CONF0.RF_TYPE. [SRC] rt2800lib.c:11187-11191."""
-    from wifit3.chips.rt3572.eeprom import RF5392, parse_eeprom, resolve_rf_chip
-    buf = bytearray(0x200)
-    buf[0x00] = 0x92   # EEPROM_CHIP_ID = 0x5392 (RF5392)
-    buf[0x01] = 0x53
-    assert resolve_rf_chip(RT_RT5392, parse_eeprom(bytes(buf))) == RF5392
-
-
-def test_resolve_rf_chip_rt5592_hardcoded_rf5592():
-    """RT5592 silicon hardcodes RF5592 regardless of EEPROM contents.
-    [SRC] rt2800lib.c:11198-11199."""
-    from wifit3.chips.rt3572.eeprom import RF5592, parse_eeprom, resolve_rf_chip
-    assert resolve_rf_chip(RT_RT5592, parse_eeprom(bytes(0x200))) == RF5592
+    assert resolve_rf_chip(parse_eeprom(bytes(buf))) == RF3052
 
 
 @pytest.mark.parametrize("rf_type", [0x00, 0x0A])   # 0x0A = RF2853, not in the switch
@@ -1228,7 +979,7 @@ def test_resolve_rf_chip_unknown_rf_fails_probe(rf_type):
     buf[0x34] = 0x22
     buf[0x35] = rf_type
     with pytest.raises(BringUpError, match=f"Invalid RF chipset 0x{rf_type:04x} detected"):
-        resolve_rf_chip(RT_RT3572, parse_eeprom(bytes(buf)))
+        resolve_rf_chip(parse_eeprom(bytes(buf)))
 
 
 def test_eeprom_exposes_lna_gain_a_and_capabilities():
@@ -1339,17 +1090,6 @@ def test_set_channel_3572_5g_rfcsr16_honors_txmixer_gain(monkeypatch):
     assert rfcsr_read(t, 16) == 0x7A
 
 
-def test_set_channel_rejects_unsupported_silicon(monkeypatch):
-    """An unknown silicon ID raises NotImplementedError. (RT5592 was
-    ported in M-B1 — exercised by test_set_channel_5592_2g_* below.)"""
-    import pytest
-    import wifit3.chips.rt3572.chan as chan_mod
-    monkeypatch.setattr(chan_mod.time, "sleep", lambda *_a, **_kw: None)
-    t = RfcsrFakeTransport()
-    with pytest.raises(NotImplementedError):
-        chan_mod.set_channel(t, 0xDEAD, 1)
-
-
 def test_set_channel_3572_writes_rfcsr2_for_channel_1(monkeypatch):
     """RT3572 uses RFCSR2 (not RFCSR8) for the synthesizer N value;
     channel 1 → rf1=241 → RFCSR2 = 241."""
@@ -1373,58 +1113,19 @@ def test_set_channel_3572_writes_rfcsr2_for_channel_1(monkeypatch):
     assert rfcsr_read(t, 31) == 0x10
 
 
-def test_set_channel_writes_rfcsr8_for_channel_1(monkeypatch):
-    """Channel 1 → rf1=241 → RFCSR8 = 241."""
-    import wifit3.chips.rt3572.chan as chan_mod
-    from wifit3.chips.rt3572.constants import RT_RT5392
-    from wifit3.chips.rt3572.rfcsr import rfcsr_read
-    monkeypatch.setattr(chan_mod.time, "sleep", lambda *_a, **_kw: None)
-    # Skip the MCU freq cal request (needs H2M_MAILBOX_CSR plumbing).
-    monkeypatch.setattr(chan_mod, "freq_cal_mode1_usb", lambda *_a, **_kw: None)
-
-    t = RfcsrFakeTransport()
-    chan_mod.set_channel(t, RT_RT5392, 1)
-    assert rfcsr_read(t, 8) == 241
-
-
-def test_set_channel_writes_correct_synth_for_each_2g_channel(monkeypatch):
-    """Spot-check rf1/rf2/rf3 values from the rf_vals_3x table land in
-    RFCSR 8/9/11."""
-    import wifit3.chips.rt3572.chan as chan_mod
-    from wifit3.chips.rt3572.constants import RT_RT5392
-    from wifit3.chips.rt3572.rfcsr import rfcsr_read
-    monkeypatch.setattr(chan_mod.time, "sleep", lambda *_a, **_kw: None)
-    monkeypatch.setattr(chan_mod, "freq_cal_mode1_usb", lambda *_a, **_kw: None)
-
-    # (channel, expected_rf1, expected_rf2, expected_rf3)
-    cases = [
-        (1, 241, 2, 2),
-        (6, 243, 2, 7),
-        (11, 246, 2, 2),
-        (13, 247, 2, 2),
-        (14, 248, 2, 4),
-    ]
-    for ch, rf1, rf2, rf3 in cases:
-        t = RfcsrFakeTransport()
-        chan_mod.set_channel(t, RT_RT5392, ch)
-        assert rfcsr_read(t, 8) == rf1, f"ch={ch}: RFCSR8 = 0x{rfcsr_read(t, 8):02x}"
-        assert rfcsr_read(t, 9) == rf3, f"ch={ch}: RFCSR9 = 0x{rfcsr_read(t, 9):02x}"
-        assert (rfcsr_read(t, 11) & 0x03) == rf2, f"ch={ch}: RFCSR11.R wrong"
-
-
 # ----------------------------------------------------------------------
 # M5 TX inject tests
 # ----------------------------------------------------------------------
 def test_build_tx_descriptors_default_shape():
-    """For a 26-byte deauth + use_no_ack=True + MCS=0/CCK, the descriptors
-    mirror kernel rt2800usb aireplay-ng deauth TXWI (verified against
-    driver_captures/captures_rt2800usb_rt3572/capture-1.pcap frame 43087):
+    """A 26-byte frame with no ACK at 1 Mbps CCK (rt2800usb.c:400-430, rt2800lib.c:795-853):
     MPDU byte count = 26, ACK = 0, NSEQ = 0, WCID = 0, WIV = 1,
     QSEL = EDCA (2), TX_OP = TXOP_BACKOFF (3), PACKETID_QUEUE = qid 0,
     PACKETID_ENTRY = (entry_idx 1 % 3) + 1 = 2."""
     import struct
+    from wifit3.chips.rt3572.constants import TXWI_PHYMODE_CCK
     from wifit3.chips.rt3572.tx import build_tx_descriptors
-    desc = build_tx_descriptors(26, 26, txwi_size=16, use_no_ack=True, qid=0, entry_idx=1, burst=False, more_frag=False)
+    desc = build_tx_descriptors(26, 26, use_no_ack=True, phymode=TXWI_PHYMODE_CCK, qid=0, entry_idx=1,
+                                burst=False, more_frag=False)
     assert len(desc) == 4 + 16  # TXINFO + TXWI
 
     txinfo_w0, txwi_w0, txwi_w1, txwi_w2, txwi_w3 = struct.unpack("<5I", desc)
@@ -1451,801 +1152,30 @@ def test_build_tx_descriptors_default_shape():
 
 def test_build_tx_descriptors_use_ack_sets_ack_bit():
     import struct
+    from wifit3.chips.rt3572.constants import TXWI_PHYMODE_CCK
     from wifit3.chips.rt3572.tx import build_tx_descriptors
-    desc = build_tx_descriptors(26, 26, txwi_size=16, use_no_ack=False, qid=0, entry_idx=1, burst=False, more_frag=False)
+    desc = build_tx_descriptors(26, 26, use_no_ack=False, phymode=TXWI_PHYMODE_CCK, qid=0, entry_idx=1,
+                                burst=False, more_frag=False)
     _, _, txwi_w1, _, _ = struct.unpack("<5I", desc)
     assert (txwi_w1 & 1) == 1, "ACK should be set when use_no_ack=False"
 
 
-def test_build_tx_descriptors_rt5592_uses_5word_txwi():
-    """RT5592 silicon needs a 5-word (20-byte) TXWI; total prefix = 24 B."""
-    from wifit3.chips.rt3572.tx import build_tx_descriptors
-    desc = build_tx_descriptors(26, 26, txwi_size=20, qid=0, entry_idx=1, burst=False, more_frag=False)
-    assert len(desc) == 4 + 20
-
-
-def test_build_tx_descriptors_phymode_matches_rt5572_capture():
+def test_build_tx_descriptors_phymode_by_band():
     """5 GHz TX is OFDM, 2.4 GHz is CCK — the only TXWI byte that differs by band
-    is W0[30:31] PHYMODE. Prefixes are byte-exact vs the kernel rt2800usb RT5572
-    deauth (ch1 CCK, ch149 OFDM)."""
+    is W0[31:30] PHYMODE (rt2800lib.c:824)."""
     from wifit3.chips.rt3572.constants import TXWI_PHYMODE_CCK, TXWI_PHYMODE_OFDM
     from wifit3.chips.rt3572.tx import build_tx_descriptors
-    cck = build_tx_descriptors(26, 26, txwi_size=20, use_no_ack=True, mcs=0, phymode=TXWI_PHYMODE_CCK,
+    cck = build_tx_descriptors(26, 26, use_no_ack=True, phymode=TXWI_PHYMODE_CCK,
                                qid=0, entry_idx=1, burst=False, more_frag=False)
-    ofdm = build_tx_descriptors(26, 26, txwi_size=20, use_no_ack=True, mcs=0, phymode=TXWI_PHYMODE_OFDM,
+    ofdm = build_tx_descriptors(26, 26, use_no_ack=True, phymode=TXWI_PHYMODE_OFDM,
                                 qid=0, entry_idx=1, burst=False, more_frag=False)
-    assert cck.hex() == "300000050003000000001a80000000000000000000000000"
-    assert ofdm.hex() == "300000050003004000001a80000000000000000000000000"
-
-
-def test_txwi_size_for_silicon():
-    from wifit3.chips.rt3572.constants import RT_RT3572, RT_RT5392, RT_RT5592
-    from wifit3.chips.rt3572.tx import txwi_size_for_silicon
-    assert txwi_size_for_silicon(RT_RT5392) == 16
-    assert txwi_size_for_silicon(RT_RT3572) == 16
-    assert txwi_size_for_silicon(RT_RT5592) == 20
-
-
-def test_build_deauth_structure():
-    from wifit3.chips.rt3572.tx import BROADCAST_MAC, build_deauth
-    bssid = bytes.fromhex("aabbccddeeff")
-    f = build_deauth(BROADCAST_MAC, bssid)
-    assert len(f) == 26
-    assert f[0] == 0xC0  # mgmt, deauth
-    assert f[4:10] == BROADCAST_MAC
-    assert f[10:16] == bssid
-    assert f[16:22] == bssid
-    assert f[24] == 7   # CLASS3 reason
+    assert cck.hex() == "2c0000050003000000001a800000000000000000"
+    assert ofdm.hex() == "2c0000050003004000001a800000000000000000"
 
 
 # ----------------------------------------------------------------------
-# M-B1 RT5572 / RF5592 tests — init_bbp_5592, init_rfcsr_5592,
-# _set_channel_5592_2g, dispatcher routing, xtal selection.
-# ----------------------------------------------------------------------
-def test_init_bbp_dispatcher_routes_5592(monkeypatch):
-    """RT5592 routes to init_bbp_5592 — discriminator: BBP[20]=0x06
-    (only init_bbp_5592 writes this) and BBP[68]=0xDD (vs init_bbp_3572's
-    0x0B from init_bbp_early — overwritten by 5592 body)."""
-    import wifit3.chips.rt3572.bbp as bbp_mod
-    monkeypatch.setattr(bbp_mod.time, "sleep", lambda *_a, **_kw: None)
-
-    from wifit3.chips.rt3572.eeprom import parse_eeprom
-    t = BbpFakeTransport()
-    bbp_mod.init_bbp(t, RT_RT5592, parse_eeprom(bytes(0x200)), txpath=2, rxpath=2)
-    assert bbp_mod.bbp_read(t, 20) == 0x06
-    assert bbp_mod.bbp_read(t, 68) == 0xDD
-    # BBP[84] final = 0x19, not the 0x9a intermediate
-    assert bbp_mod.bbp_read(t, 84) == 0x19
-
-
-def test_init_bbp_5592_writes_full_table(monkeypatch):
-    """Spot-check the kernel init_bbp_5592 table writes land (using the
-    final-value rule for registers the kernel writes more than once).
-    [SRC] rt2800lib.c:6967-7039."""
-    import wifit3.chips.rt3572.bbp as bbp_mod
-    monkeypatch.setattr(bbp_mod.time, "sleep", lambda *_a, **_kw: None)
-
-    t = BbpFakeTransport()
-    bbp_mod.init_bbp_5592(t, rxpath=2, ant_diversity=0, chip_rev=0)
-    expected = {
-        20: 0x06, 31: 0x08,
-        65: 0x2C, 68: 0xDD, 69: 0x1A, 70: 0x05, 73: 0x13,
-        74: 0x0F, 75: 0x4F, 76: 0x28, 77: 0x59,
-        # 84 written twice: 0x9A then 0x19 at the end → 0x19 wins.
-        84: 0x19,
-        86: 0x38, 88: 0x90, 91: 0x04, 92: 0x02, 95: 0x9A,
-        98: 0x12, 103: 0xC0, 104: 0x92,
-        # 105 written twice: MLD R-M-W (~0x04 set), then 0x3C → 0x3C wins.
-        105: 0x3C,
-        106: 0x35, 128: 0x12, 134: 0xD0, 135: 0xF6, 137: 0x0F,
-    }
-    for word, value in expected.items():
-        got = bbp_mod.bbp_read(t, word)
-        assert got == value, f"BBP[{word}] = 0x{got:02x}, expected 0x{value:02x}"
-    # BBP[4].MAC_IF_CTRL set (called twice in init_bbp_5592 — same effect).
-    assert (bbp_mod.bbp_read(t, 4) & 0x40) == 0x40
-
-
-def test_init_bbp_5592_glrt_table_replay(monkeypatch):
-    """The 70-byte GLRT table writes BBP195=offset + BBP196=value pairs
-    for offsets 128..211. After init_bbp_5592 finishes, the BBP195/196
-    indirect pair holds the LAST written entry: offset=211, value=0x6e."""
-    import wifit3.chips.rt3572.bbp as bbp_mod
-    monkeypatch.setattr(bbp_mod.time, "sleep", lambda *_a, **_kw: None)
-
-    t = BbpFakeTransport()
-    bbp_mod.init_bbp_5592_glrt(t)
-    # Last entry in _RT5592_GLRT_TABLE is 0x6e at offset 211.
-    assert bbp_mod.bbp_read(t, 195) == 211
-    assert bbp_mod.bbp_read(t, 196) == 0x6E
-
-
-def test_init_bbp_5592_main_antenna_default():
-    """ant_diversity != 3 (kernel default-path) → BBP152 bit 7 SET."""
-    import wifit3.chips.rt3572.bbp as bbp_mod
-    t = BbpFakeTransport()
-    bbp_mod.init_bbp_5592(t, rxpath=2, ant_diversity=0, chip_rev=0)
-    assert (bbp_mod.bbp_read(t, 152) & 0x80) == 0x80
-
-
-def test_init_bbp_5592_aux_antenna_when_div_3():
-    """ant_diversity == 3 → BBP152 bit 7 CLEAR (aux antenna)."""
-    import wifit3.chips.rt3572.bbp as bbp_mod
-    t = BbpFakeTransport()
-    bbp_mod.init_bbp_5592(t, rxpath=2, ant_diversity=3, chip_rev=0)
-    assert (bbp_mod.bbp_read(t, 152) & 0x80) == 0x00
-
-
-def test_init_bbp_5592_rev_5592c_extra_writes(monkeypatch):
-    """chip_rev >= REV_RT5592C (0x0221) triggers BBP254 bit 7 + BBP103=0xC0."""
-    import wifit3.chips.rt3572.bbp as bbp_mod
-    from wifit3.chips.rt3572.constants import REV_RT5592C
-    monkeypatch.setattr(bbp_mod.time, "sleep", lambda *_a, **_kw: None)
-
-    t = BbpFakeTransport()
-    bbp_mod.init_bbp_5592(t, rxpath=2, ant_diversity=0, chip_rev=REV_RT5592C)
-    assert (bbp_mod.bbp_read(t, 254) & 0x80) == 0x80
-    # BBP103 written twice on REV_RT5592C+: first 0xC0 from the main
-    # body, then 0xC0 again at the end of init_bbp_5592 (the rev-gated
-    # tail). Either way final = 0xC0.
-    assert bbp_mod.bbp_read(t, 103) == 0xC0
-
-
-def test_init_bbp_5592_pre_rev_5592c_no_bbp254(monkeypatch):
-    """chip_rev < REV_RT5592C → BBP254 untouched (left at 0)."""
-    import wifit3.chips.rt3572.bbp as bbp_mod
-    monkeypatch.setattr(bbp_mod.time, "sleep", lambda *_a, **_kw: None)
-
-    t = BbpFakeTransport()
-    bbp_mod.init_bbp_5592(t, rxpath=2, ant_diversity=0, chip_rev=0x0200)
-    assert bbp_mod.bbp_read(t, 254) == 0x00
-
-
-def test_init_rfcsr_dispatcher_routes_5592(monkeypatch):
-    """RT5592 routes to init_rfcsr_5592 — discriminator: RFCSR1 = 0x3F
-    (RT5392 writes 0x17 here; RT3572 writes 0x81)."""
-    import wifit3.chips.rt3572.rfcsr as rfm
-    monkeypatch.setattr(rfm.time, "sleep", lambda *_a, **_kw: None)
-    monkeypatch.setattr(rfm, "freq_cal_mode1_usb", lambda *_a, **_kw: None)
-
-    t = RfcsrFakeTransport()
-    result = rfm.init_rfcsr(t, RT_RT5592, freq_offset=0, chip_rev=0)
-    assert result is None
-    assert rfm.rfcsr_read(t, 1) == 0x3F
-
-
-def test_init_rfcsr_5592_writes_full_table(monkeypatch):
-    """Spot-check the 21-entry RT5592 RFCSR table.
-    [SRC] rt2800lib.c:8466-8486."""
-    import wifit3.chips.rt3572.rfcsr as rfm
-    monkeypatch.setattr(rfm.time, "sleep", lambda *_a, **_kw: None)
-    monkeypatch.setattr(rfm, "freq_cal_mode1_usb", lambda *_a, **_kw: None)
-
-    t = RfcsrFakeTransport()
-    rfm.init_rfcsr_5592(t, freq_offset=0, chip_rev=0)
-    expected = {
-        1: 0x3F, 3: 0x08, 5: 0x10, 6: 0xE4, 7: 0x00,
-        14: 0x00, 15: 0x00, 16: 0x00, 18: 0x03, 19: 0x4D,
-        20: 0x10, 21: 0x8D, 26: 0x82, 28: 0x00, 29: 0x10,
-        33: 0xC0, 34: 0x07, 35: 0x12, 47: 0x0C, 53: 0x22, 63: 0x07,
-    }
-    for word, value in expected.items():
-        got = rfm.rfcsr_read(t, word)
-        assert got == value, f"RFCSR[{word}] = 0x{got:02x}, expected 0x{value:02x}"
-
-
-def test_init_rfcsr_5592_kicks_rfcsr2(monkeypatch):
-    """RFCSR2 = 0x80 (cal kick) fires after the bulk table write."""
-    import wifit3.chips.rt3572.rfcsr as rfm
-    monkeypatch.setattr(rfm.time, "sleep", lambda *_a, **_kw: None)
-    monkeypatch.setattr(rfm, "freq_cal_mode1_usb", lambda *_a, **_kw: None)
-
-    t = RfcsrFakeTransport()
-    rfm.init_rfcsr_5592(t, freq_offset=0, chip_rev=0)
-    assert rfm.rfcsr_read(t, 2) == 0x80
-
-
-def test_init_rfcsr_5592_rev_gate_pre_5592c_writes_rfcsr27(monkeypatch):
-    """chip_rev < REV_RT5592C → RFCSR27 = 0x03; BBP103 untouched."""
-    import wifit3.chips.rt3572.bbp as bbp_mod
-    import wifit3.chips.rt3572.rfcsr as rfm
-    monkeypatch.setattr(rfm.time, "sleep", lambda *_a, **_kw: None)
-    monkeypatch.setattr(rfm, "freq_cal_mode1_usb", lambda *_a, **_kw: None)
-
-    t = RfcsrFakeTransport()
-    rfm.init_rfcsr_5592(t, freq_offset=0, chip_rev=0x0200)
-    assert rfm.rfcsr_read(t, 27) == 0x03
-    assert bbp_mod.bbp_read(t, 103) == 0x00
-
-
-def test_init_rfcsr_5592_rev_gate_5592c_writes_bbp103(monkeypatch):
-    """chip_rev >= REV_RT5592C → BBP103 = 0xC0; RFCSR27 untouched."""
-    import wifit3.chips.rt3572.bbp as bbp_mod
-    import wifit3.chips.rt3572.rfcsr as rfm
-    from wifit3.chips.rt3572.constants import REV_RT5592C
-    monkeypatch.setattr(rfm.time, "sleep", lambda *_a, **_kw: None)
-    monkeypatch.setattr(rfm, "freq_cal_mode1_usb", lambda *_a, **_kw: None)
-
-    t = RfcsrFakeTransport()
-    rfm.init_rfcsr_5592(t, freq_offset=0, chip_rev=REV_RT5592C)
-    assert bbp_mod.bbp_read(t, 103) == 0xC0
-    assert rfm.rfcsr_read(t, 27) == 0x00
-
-
-def test_set_channel_5592_rejects_channel_not_in_table(monkeypatch):
-    """A non-table channel (e.g. ch 2.4 GHz 15) raises ValueError."""
-    import pytest
-    import wifit3.chips.rt3572.chan as chan_mod
-    monkeypatch.setattr(chan_mod.time, "sleep", lambda *_a, **_kw: None)
-
-    t = RfcsrFakeTransport()
-    with pytest.raises(ValueError, match="not in rf_vals_5592"):
-        chan_mod.set_channel(t, RT_RT5592, 15, xtal_40mhz=True)
-
-
-def test_set_channel_5592_2g_xtal40_writes_rfcsr8_for_ch1(monkeypatch):
-    """xtal40 ch 1 → N=241, RFCSR8 = 0xF1."""
-    import wifit3.chips.rt3572.chan as chan_mod
-    from wifit3.chips.rt3572.rfcsr import rfcsr_read
-    monkeypatch.setattr(chan_mod.time, "sleep", lambda *_a, **_kw: None)
-    monkeypatch.setattr(chan_mod, "freq_cal_mode1_usb", lambda *_a, **_kw: None)
-
-    t = RfcsrFakeTransport()
-    chan_mod.set_channel(
-        t, RT_RT5592, 1,
-        xtal_40mhz=True, tx_chain_num=2, rx_chain_num=2,
-    )
-    assert rfcsr_read(t, 8) == 0xF1
-
-
-def test_set_channel_5592_2g_xtal20_writes_rfcsr8_for_ch1(monkeypatch):
-    """xtal20 ch 1 → N=482, RFCSR8 = 482 & 0xff = 0xE2."""
-    import wifit3.chips.rt3572.chan as chan_mod
-    from wifit3.chips.rt3572.rfcsr import rfcsr_read
-    monkeypatch.setattr(chan_mod.time, "sleep", lambda *_a, **_kw: None)
-    monkeypatch.setattr(chan_mod, "freq_cal_mode1_usb", lambda *_a, **_kw: None)
-
-    t = RfcsrFakeTransport()
-    chan_mod.set_channel(
-        t, RT_RT5592, 1,
-        xtal_40mhz=False, tx_chain_num=2, rx_chain_num=2,
-    )
-    assert rfcsr_read(t, 8) == 0xE2
-
-
-def test_set_channel_5592_2g_synth_pack_for_each_channel(monkeypatch):
-    """Spot-check RFCSR8 against the xtal40 N column for several
-    channels. RFCSR9 is hard to verify directly (kernel R-M-W from
-    prior state) so we just nail RFCSR8 — RFCSR9/11 packing math is
-    covered by the unit test on _RF_VALS_5592_XTAL40_2G content."""
-    import wifit3.chips.rt3572.chan as chan_mod
-    from wifit3.chips.rt3572.rfcsr import rfcsr_read
-    monkeypatch.setattr(chan_mod.time, "sleep", lambda *_a, **_kw: None)
-    monkeypatch.setattr(chan_mod, "freq_cal_mode1_usb", lambda *_a, **_kw: None)
-
-    cases = [
-        (1, 241), (6, 243), (11, 246), (13, 247), (14, 248),
-    ]
-    for ch, expected_n in cases:
-        t = RfcsrFakeTransport()
-        chan_mod.set_channel(
-            t, RT_RT5592, ch,
-            xtal_40mhz=True, tx_chain_num=2, rx_chain_num=2,
-        )
-        assert rfcsr_read(t, 8) == expected_n & 0xFF, \
-            f"ch={ch}: RFCSR8 = 0x{rfcsr_read(t, 8):02x}, expected 0x{expected_n & 0xFF:02x}"
-
-
-def test_set_channel_5592_2g_ch_edge_rfcsr23_low(monkeypatch):
-    """ch 1-10 → RFCSR23 = RFCSR59 = 0x07."""
-    import wifit3.chips.rt3572.chan as chan_mod
-    from wifit3.chips.rt3572.rfcsr import rfcsr_read
-    monkeypatch.setattr(chan_mod.time, "sleep", lambda *_a, **_kw: None)
-    monkeypatch.setattr(chan_mod, "freq_cal_mode1_usb", lambda *_a, **_kw: None)
-
-    t = RfcsrFakeTransport()
-    chan_mod.set_channel(
-        t, RT_RT5592, 6,
-        xtal_40mhz=True, tx_chain_num=2, rx_chain_num=2,
-    )
-    assert rfcsr_read(t, 23) == 0x07
-    assert rfcsr_read(t, 59) == 0x07
-
-
-def test_set_channel_5592_2g_ch_edge_rfcsr23_high(monkeypatch):
-    """ch 11-14 → RFCSR23 = RFCSR59 = 0x06."""
-    import wifit3.chips.rt3572.chan as chan_mod
-    from wifit3.chips.rt3572.rfcsr import rfcsr_read
-    monkeypatch.setattr(chan_mod.time, "sleep", lambda *_a, **_kw: None)
-    monkeypatch.setattr(chan_mod, "freq_cal_mode1_usb", lambda *_a, **_kw: None)
-
-    t = RfcsrFakeTransport()
-    chan_mod.set_channel(
-        t, RT_RT5592, 11,
-        xtal_40mhz=True, tx_chain_num=2, rx_chain_num=2,
-    )
-    assert rfcsr_read(t, 23) == 0x06
-    assert rfcsr_read(t, 59) == 0x06
-
-
-def test_set_channel_5592_2g_writes_bbp82_0x84_final(monkeypatch):
-    """The post-RF tail overwrites the rt2800_config_channel_rf55xx-
-    written BBP82 (0x62) with 0x84 (no ext_lna_bg default branch)."""
-    import wifit3.chips.rt3572.chan as chan_mod
-    from wifit3.chips.rt3572.bbp import bbp_read
-    monkeypatch.setattr(chan_mod.time, "sleep", lambda *_a, **_kw: None)
-    monkeypatch.setattr(chan_mod, "freq_cal_mode1_usb", lambda *_a, **_kw: None)
-
-    t = RfcsrFakeTransport()
-    chan_mod.set_channel(
-        t, RT_RT5592, 1,
-        xtal_40mhz=True, tx_chain_num=2, rx_chain_num=2,
-    )
-    assert bbp_read(t, 82) == 0x84
-    assert bbp_read(t, 75) == 0x50
-
-
-def test_set_channel_5592_2g_writes_bbp141_glrt_0x1a(monkeypatch):
-    """RT5592-only block (rt2800lib.c:4485-4493): BBP141 GLRT = 0x1a
-    for HT20. Writes go through the BBP195/196 indirect pair."""
-    import wifit3.chips.rt3572.chan as chan_mod
-    from wifit3.chips.rt3572.bbp import bbp_read
-    monkeypatch.setattr(chan_mod.time, "sleep", lambda *_a, **_kw: None)
-    monkeypatch.setattr(chan_mod, "freq_cal_mode1_usb", lambda *_a, **_kw: None)
-
-    t = RfcsrFakeTransport()
-    chan_mod.set_channel(
-        t, RT_RT5592, 1,
-        xtal_40mhz=True, tx_chain_num=2, rx_chain_num=2,
-    )
-    # After set_channel, BBP66 fan-out via bbp_write_with_rx_chain
-    # leaves BBP195/27 in a final state — but BBP141 went through
-    # bbp_glrt_write (BBP195=141, BBP196=0x1a). The last GLRT write
-    # was BBP141, AFTER BBP195/196 settled on 211/0x6e during init.
-    # So BBP195 should now be 141 and BBP196 should be 0x1A.
-    assert bbp_read(t, 195) == 141
-    assert bbp_read(t, 196) == 0x1A
-
-
-def test_set_channel_5592_2g_bbp66_agc_formula(monkeypatch):
-    """BBP66 AGC for 2.4 GHz: (0x1c + 2 * lna_gain) fanned across
-    rx_chain_num chains. Verify final BBP66 (last chain written wins)."""
-    import wifit3.chips.rt3572.chan as chan_mod
-    from wifit3.chips.rt3572.bbp import bbp_read
-    monkeypatch.setattr(chan_mod.time, "sleep", lambda *_a, **_kw: None)
-    monkeypatch.setattr(chan_mod, "freq_cal_mode1_usb", lambda *_a, **_kw: None)
-
-    t = RfcsrFakeTransport()
-    chan_mod.set_channel(
-        t, RT_RT5592, 1,
-        xtal_40mhz=True, tx_chain_num=2, rx_chain_num=2,
-        lna_gain=4,
-    )
-    assert bbp_read(t, 66) == (0x1C + 2 * 4) & 0xFF   # 0x24
-
-
-def test_is_xtal_40mhz_reads_mac_debug_index_bit():
-    """is_xtal_40mhz returns True iff MAC_DEBUG_INDEX bit 31 is set."""
-    from wifit3.chips.rt3572.chan import is_xtal_40mhz
-    from wifit3.chips.rt3572.constants import MAC_DEBUG_INDEX
-
-    t = FakeTransport()
-    t.write32(MAC_DEBUG_INDEX, 0x00000000)
-    assert is_xtal_40mhz(t) is False
-    t.write32(MAC_DEBUG_INDEX, 0x80000000)
-    assert is_xtal_40mhz(t) is True
-    # Other bits set but not bit 31 — still 20 MHz.
-    t.write32(MAC_DEBUG_INDEX, 0x7FFFFFFF)
-    assert is_xtal_40mhz(t) is False
-
-
-# ----------------------------------------------------------------------
-# M-B2 RT5572 5 GHz tests — _set_channel_5592_5g + IQ cal.
-# ----------------------------------------------------------------------
-def test_iq_calibration_struct_ff_only_globals_map_to_zero():
-    """kernel rt2800_iq_calibrate: the per-band TX0/TX1 gain/phase cal bytes are
-    written to BBP159 VERBATIM (rt2x00_eeprom_byte, no fallback), even 0xFF —
-    only the two global RF-IQ comp/imbalance bytes get the 0xFF → 0 fallback
-    (rt2800lib.c:4103, 4109). The old port applied 0xFF → 0 to all of them,
-    diverging from a burned-EEPROM 5 GHz tune."""
-    from wifit3.chips.rt3572.eeprom import parse_eeprom
-    buf = bytearray(0x200)
-    # All-FF EFUSE bytes — typical for an unprogrammed dongle.
-    for i in range(len(buf)):
-        buf[i] = 0xFF
-    # FREQ word must NOT be 0xFFFF for the default-injection path to skip;
-    # set it to a normal value (just for this test).
-    buf[0x3A] = 0x35
-    buf[0x3B] = 0x00
-    ee = parse_eeprom(bytes(buf))
-    assert ee.iq_cal is not None
-    # Per-band TX cal bytes: raw (0xFF preserved).
-    assert ee.iq_cal.tx0_gain_2g == 0xFF
-    assert ee.iq_cal.tx0_phase_2g == 0xFF
-    assert ee.iq_cal.tx1_gain_5g_hi == 0xFF
-    # Global comp/imbalance controls: 0xFF → 0.
-    assert ee.iq_cal.rf_iq_comp == 0
-    assert ee.iq_cal.rf_iq_imbal == 0
-
-
-def test_iq_calibration_picks_correct_band_for_channel():
-    """for_channel(N) selects the right per-band byte tuple."""
-    from wifit3.chips.rt3572.eeprom import IqCalibration
-    iq = IqCalibration(
-        tx0_gain_2g=0x10, tx0_phase_2g=0x11, tx1_gain_2g=0x12, tx1_phase_2g=0x13,
-        tx0_gain_5g_lo=0x20, tx0_phase_5g_lo=0x21, tx1_gain_5g_lo=0x22, tx1_phase_5g_lo=0x23,
-        tx0_gain_5g_mid=0x30, tx0_phase_5g_mid=0x31, tx1_gain_5g_mid=0x32, tx1_phase_5g_mid=0x33,
-        tx0_gain_5g_hi=0x40, tx0_phase_5g_hi=0x41, tx1_gain_5g_hi=0x42, tx1_phase_5g_hi=0x43,
-        rf_iq_comp=0xAA, rf_iq_imbal=0xBB,
-    )
-    # 2.4 GHz
-    c = iq.for_channel(6)
-    assert c.tx0_gain == 0x10 and c.tx1_phase == 0x13 and c.rf_iq_comp == 0xAA
-    # UNII-1/2
-    c = iq.for_channel(36)
-    assert c.tx0_gain == 0x20 and c.tx1_phase == 0x23
-    c = iq.for_channel(64)
-    assert c.tx0_gain == 0x20
-    # UNII-2-ext
-    c = iq.for_channel(100)
-    assert c.tx0_gain == 0x30 and c.tx1_phase == 0x33
-    c = iq.for_channel(138)
-    assert c.tx0_gain == 0x30
-    # UNII-3
-    c = iq.for_channel(140)
-    assert c.tx0_gain == 0x40 and c.tx1_phase == 0x43
-    c = iq.for_channel(165)
-    assert c.tx0_gain == 0x40
-    # Channels outside known sub-bands fall through to cal=0.
-    c = iq.for_channel(170)
-    assert c.tx0_gain == 0 and c.tx0_phase == 0
-    # Global IQ comp/imbal still carried through.
-    assert c.rf_iq_comp == 0xAA
-    assert c.rf_iq_imbal == 0xBB
-
-
-def test_iq_calibrate_writes_bbp158_159_pairs():
-    """iq_calibrate writes 6 BBP158/159 index/data pairs (TX0/TX1
-    gain/phase + global RF IQ compensation + imbalance)."""
-    import wifit3.chips.rt3572.bbp as bbp_mod
-    from wifit3.chips.rt3572.chan import iq_calibrate
-    from wifit3.chips.rt3572.eeprom import IqCalChannel
-
-    iq = IqCalChannel(
-        tx0_gain=0x11, tx0_phase=0x22,
-        tx1_gain=0x33, tx1_phase=0x44,
-        rf_iq_comp=0x55, rf_iq_imbal=0x66,
-    )
-    t = BbpFakeTransport()
-    iq_calibrate(t, 6, iq)
-    # After the sequence, BBP158/159 hold the LAST pair's values:
-    # BBP158=0x03 (imbal indirect), BBP159=0x66 (imbal value).
-    assert bbp_mod.bbp_read(t, 158) == 0x03
-    assert bbp_mod.bbp_read(t, 159) == 0x66
-
-
-def test_set_channel_5592_5g_unii1_writes_rfcsr10_0x97(monkeypatch):
-    """5 GHz fixed-block first write — RFCSR10 = 0x97 (vs 2.4G's 0x90)."""
-    import wifit3.chips.rt3572.chan as chan_mod
-    from wifit3.chips.rt3572.rfcsr import rfcsr_read
-    monkeypatch.setattr(chan_mod.time, "sleep", lambda *_a, **_kw: None)
-    monkeypatch.setattr(chan_mod, "freq_cal_mode1_usb", lambda *_a, **_kw: None)
-
-    t = RfcsrFakeTransport()
-    chan_mod.set_channel(
-        t, RT_RT5592, 36,
-        xtal_40mhz=True, tx_chain_num=2, rx_chain_num=2,
-    )
-    assert rfcsr_read(t, 10) == 0x97
-
-
-def test_set_channel_5592_5g_synth_pack_xtal40(monkeypatch):
-    """xtal40 ch 36 → N=86 → RFCSR8 = 0x56. Spot-check across UNII bands."""
-    import wifit3.chips.rt3572.chan as chan_mod
-    from wifit3.chips.rt3572.rfcsr import rfcsr_read
-    monkeypatch.setattr(chan_mod.time, "sleep", lambda *_a, **_kw: None)
-    monkeypatch.setattr(chan_mod, "freq_cal_mode1_usb", lambda *_a, **_kw: None)
-
-    # ch 36 → N=86, ch 100 → N=91, ch 149 → N=95, ch 165 → N=97 (xtal40)
-    cases = [(36, 86), (100, 91), (149, 95), (165, 97)]
-    for ch, expected_n in cases:
-        t = RfcsrFakeTransport()
-        chan_mod.set_channel(
-            t, RT_RT5592, ch,
-            xtal_40mhz=True, tx_chain_num=2, rx_chain_num=2,
-        )
-        assert rfcsr_read(t, 8) == expected_n & 0xFF, (
-            f"ch={ch}: RFCSR8 = 0x{rfcsr_read(t, 8):02x}, expected 0x{expected_n & 0xFF:02x}"
-        )
-
-
-def test_set_channel_5592_5g_unii1_ch36_uses_rfcsr24_0x09(monkeypatch):
-    """ch <= 50 in UNII-1/2 → RFCSR24 = 0x09."""
-    import wifit3.chips.rt3572.chan as chan_mod
-    from wifit3.chips.rt3572.rfcsr import rfcsr_read
-    monkeypatch.setattr(chan_mod.time, "sleep", lambda *_a, **_kw: None)
-    monkeypatch.setattr(chan_mod, "freq_cal_mode1_usb", lambda *_a, **_kw: None)
-
-    t = RfcsrFakeTransport()
-    chan_mod.set_channel(
-        t, RT_RT5592, 36,
-        xtal_40mhz=True, tx_chain_num=2, rx_chain_num=2,
-    )
-    assert rfcsr_read(t, 24) == 0x09
-
-
-def test_set_channel_5592_5g_unii1_ch52_uses_rfcsr24_0x07(monkeypatch):
-    """ch >= 52 in UNII-1/2 → RFCSR24 = 0x07 + RFCSR55 = 0x04 + RFCSR56 = 0xBB."""
-    import wifit3.chips.rt3572.chan as chan_mod
-    from wifit3.chips.rt3572.rfcsr import rfcsr_read
-    monkeypatch.setattr(chan_mod.time, "sleep", lambda *_a, **_kw: None)
-    monkeypatch.setattr(chan_mod, "freq_cal_mode1_usb", lambda *_a, **_kw: None)
-
-    t = RfcsrFakeTransport()
-    chan_mod.set_channel(
-        t, RT_RT5592, 52,
-        xtal_40mhz=True, tx_chain_num=2, rx_chain_num=2,
-    )
-    assert rfcsr_read(t, 24) == 0x07
-    assert rfcsr_read(t, 55) == 0x04
-    assert rfcsr_read(t, 56) == 0xBB
-
-
-def test_set_channel_5592_5g_unii3_ch153_uses_rfcsr23_0x3c(monkeypatch):
-    """ch <= 153 in UNII-2-ext/UNII-3 block → RFCSR23 = 0x3C, RFCSR24 = 0x06."""
-    import wifit3.chips.rt3572.chan as chan_mod
-    from wifit3.chips.rt3572.rfcsr import rfcsr_read
-    monkeypatch.setattr(chan_mod.time, "sleep", lambda *_a, **_kw: None)
-    monkeypatch.setattr(chan_mod, "freq_cal_mode1_usb", lambda *_a, **_kw: None)
-
-    t = RfcsrFakeTransport()
-    chan_mod.set_channel(
-        t, RT_RT5592, 153,
-        xtal_40mhz=True, tx_chain_num=2, rx_chain_num=2,
-    )
-    assert rfcsr_read(t, 23) == 0x3C
-    assert rfcsr_read(t, 24) == 0x06
-
-
-def test_set_channel_5592_5g_unii3_ch157_uses_rfcsr23_0x38(monkeypatch):
-    """ch >= 155 in UNII-3 → RFCSR23 = 0x38, RFCSR24 = 0x05."""
-    import wifit3.chips.rt3572.chan as chan_mod
-    from wifit3.chips.rt3572.rfcsr import rfcsr_read
-    monkeypatch.setattr(chan_mod.time, "sleep", lambda *_a, **_kw: None)
-    monkeypatch.setattr(chan_mod, "freq_cal_mode1_usb", lambda *_a, **_kw: None)
-
-    t = RfcsrFakeTransport()
-    chan_mod.set_channel(
-        t, RT_RT5592, 157,
-        xtal_40mhz=True, tx_chain_num=2, rx_chain_num=2,
-    )
-    assert rfcsr_read(t, 23) == 0x38
-    assert rfcsr_read(t, 24) == 0x05
-
-
-def test_set_channel_5592_5g_unii2ext_ch100_breakpoints(monkeypatch):
-    """ch <= 138 in 100-165 block uses the 'low' tuple for RFCSR39/43/44/46."""
-    import wifit3.chips.rt3572.chan as chan_mod
-    from wifit3.chips.rt3572.rfcsr import rfcsr_read
-    monkeypatch.setattr(chan_mod.time, "sleep", lambda *_a, **_kw: None)
-    monkeypatch.setattr(chan_mod, "freq_cal_mode1_usb", lambda *_a, **_kw: None)
-
-    t = RfcsrFakeTransport()
-    chan_mod.set_channel(
-        t, RT_RT5592, 100,
-        xtal_40mhz=True, tx_chain_num=2, rx_chain_num=2,
-    )
-    assert rfcsr_read(t, 39) == 0x1A
-    assert rfcsr_read(t, 43) == 0x3B
-    assert rfcsr_read(t, 44) == 0x20
-    assert rfcsr_read(t, 46) == 0x18
-
-
-def test_set_channel_5592_5g_unii2ext_ch140_breakpoints(monkeypatch):
-    """ch >= 140 in 100-165 block uses the 'high' tuple for RFCSR39/43/44/46."""
-    import wifit3.chips.rt3572.chan as chan_mod
-    from wifit3.chips.rt3572.rfcsr import rfcsr_read
-    monkeypatch.setattr(chan_mod.time, "sleep", lambda *_a, **_kw: None)
-    monkeypatch.setattr(chan_mod, "freq_cal_mode1_usb", lambda *_a, **_kw: None)
-
-    t = RfcsrFakeTransport()
-    chan_mod.set_channel(
-        t, RT_RT5592, 149,
-        xtal_40mhz=True, tx_chain_num=2, rx_chain_num=2,
-    )
-    assert rfcsr_read(t, 39) == 0x18
-    assert rfcsr_read(t, 43) == 0x1B
-    assert rfcsr_read(t, 44) == 0x10
-    assert rfcsr_read(t, 46) == 0x08
-
-
-def test_set_channel_5592_5g_writes_bbp82_0xf2(monkeypatch):
-    """5 GHz post-RF tail overwrites BBP82 with 0xF2 (vs 2.4G's 0x84)."""
-    import wifit3.chips.rt3572.chan as chan_mod
-    from wifit3.chips.rt3572.bbp import bbp_read
-    monkeypatch.setattr(chan_mod.time, "sleep", lambda *_a, **_kw: None)
-    monkeypatch.setattr(chan_mod, "freq_cal_mode1_usb", lambda *_a, **_kw: None)
-
-    t = RfcsrFakeTransport()
-    chan_mod.set_channel(
-        t, RT_RT5592, 36,
-        xtal_40mhz=True, tx_chain_num=2, rx_chain_num=2,
-    )
-    assert bbp_read(t, 82) == 0xF2
-
-
-def test_set_channel_5592_5g_bbp75_with_ext_lna_a(monkeypatch):
-    """has_cap_external_lna_a=True → BBP75 = 0x46 (vs default 0x50)."""
-    import wifit3.chips.rt3572.chan as chan_mod
-    from wifit3.chips.rt3572.bbp import bbp_read
-    monkeypatch.setattr(chan_mod.time, "sleep", lambda *_a, **_kw: None)
-    monkeypatch.setattr(chan_mod, "freq_cal_mode1_usb", lambda *_a, **_kw: None)
-
-    t = RfcsrFakeTransport()
-    chan_mod.set_channel(
-        t, RT_RT5592, 36,
-        xtal_40mhz=True, tx_chain_num=2, rx_chain_num=2,
-        has_cap_external_lna_a=True,
-    )
-    assert bbp_read(t, 75) == 0x46
-
-    t2 = RfcsrFakeTransport()
-    chan_mod.set_channel(
-        t2, RT_RT5592, 36,
-        xtal_40mhz=True, tx_chain_num=2, rx_chain_num=2,
-        has_cap_external_lna_a=False,
-    )
-    assert bbp_read(t2, 75) == 0x50
-
-
-def test_set_channel_5592_5g_tx_band_cfg_a_bit(monkeypatch):
-    """5 GHz → TX_BAND_CFG.A = 1, .BG = 0."""
-    import wifit3.chips.rt3572.chan as chan_mod
-    from wifit3.chips.rt3572.constants import (
-        TX_BAND_CFG_A, TX_BAND_CFG_BG_BIT, TX_BAND_CFG_REG,
-    )
-    monkeypatch.setattr(chan_mod.time, "sleep", lambda *_a, **_kw: None)
-    monkeypatch.setattr(chan_mod, "freq_cal_mode1_usb", lambda *_a, **_kw: None)
-
-    t = RfcsrFakeTransport()
-    chan_mod.set_channel(
-        t, RT_RT5592, 36,
-        xtal_40mhz=True, tx_chain_num=2, rx_chain_num=2,
-    )
-    reg = t.read32(TX_BAND_CFG_REG)
-    assert reg & TX_BAND_CFG_A, "A bit must be set for 5 GHz"
-    assert not (reg & TX_BAND_CFG_BG_BIT), "BG bit must be clear for 5 GHz"
-
-
-def test_set_channel_5592_5g_tx_pin_cfg_uses_a_side_pas(monkeypatch):
-    """5 GHz TX_PIN_CFG: A-side PAs (A0+A1), LNAs on both A+G sides per
-    active chain. G-side PAs must be clear."""
-    import wifit3.chips.rt3572.chan as chan_mod
-    from wifit3.chips.rt3572.constants import (
-        TX_PIN_CFG_LNA_PE_A0_EN_BIT, TX_PIN_CFG_LNA_PE_A1_EN,
-        TX_PIN_CFG_LNA_PE_G0_EN_BIT, TX_PIN_CFG_LNA_PE_G1_EN,
-        TX_PIN_CFG_PA_PE_A0_EN_BIT, TX_PIN_CFG_PA_PE_A1_EN,
-        TX_PIN_CFG_PA_PE_G0_EN_BIT, TX_PIN_CFG_PA_PE_G1_EN,
-        TX_PIN_CFG_REG,
-    )
-    monkeypatch.setattr(chan_mod.time, "sleep", lambda *_a, **_kw: None)
-    monkeypatch.setattr(chan_mod, "freq_cal_mode1_usb", lambda *_a, **_kw: None)
-
-    t = RfcsrFakeTransport()
-    chan_mod.set_channel(
-        t, RT_RT5592, 36,
-        xtal_40mhz=True, tx_chain_num=2, rx_chain_num=2,
-    )
-    tx_pin = t.read32(TX_PIN_CFG_REG)
-    # PA: A0 + A1 set; G0/G1 cleared.
-    assert tx_pin & TX_PIN_CFG_PA_PE_A0_EN_BIT
-    assert tx_pin & TX_PIN_CFG_PA_PE_A1_EN
-    assert not (tx_pin & TX_PIN_CFG_PA_PE_G0_EN_BIT)
-    assert not (tx_pin & TX_PIN_CFG_PA_PE_G1_EN)
-    # LNAs: BOTH A- and G-side enables for every active chain.
-    assert tx_pin & TX_PIN_CFG_LNA_PE_A0_EN_BIT
-    assert tx_pin & TX_PIN_CFG_LNA_PE_A1_EN
-    assert tx_pin & TX_PIN_CFG_LNA_PE_G0_EN_BIT
-    assert tx_pin & TX_PIN_CFG_LNA_PE_G1_EN
-
-
-def test_set_channel_5592_5g_bbp66_agc_formula(monkeypatch):
-    """5 GHz BBP66 AGC = 0x24 + 2*lna_gain (vs 0x1c for 2.4G)."""
-    import wifit3.chips.rt3572.chan as chan_mod
-    from wifit3.chips.rt3572.bbp import bbp_read
-    monkeypatch.setattr(chan_mod.time, "sleep", lambda *_a, **_kw: None)
-    monkeypatch.setattr(chan_mod, "freq_cal_mode1_usb", lambda *_a, **_kw: None)
-
-    t = RfcsrFakeTransport()
-    chan_mod.set_channel(
-        t, RT_RT5592, 36,
-        xtal_40mhz=True, tx_chain_num=2, rx_chain_num=2,
-        lna_gain=4,
-    )
-    assert bbp_read(t, 66) == (0x24 + 2 * 4) & 0xFF   # 0x2C
-
-
-def test_set_channel_5592_5g_iq_cal_runs_per_tune(monkeypatch):
-    """When iq_cal is plumbed in, the BBP158/159 last-pair leaves
-    BBP158=0x03 (RF IQ imbalance index) + BBP159=<imbal byte>."""
-    import wifit3.chips.rt3572.chan as chan_mod
-    from wifit3.chips.rt3572.bbp import bbp_read
-    from wifit3.chips.rt3572.eeprom import IqCalibration
-    monkeypatch.setattr(chan_mod.time, "sleep", lambda *_a, **_kw: None)
-    monkeypatch.setattr(chan_mod, "freq_cal_mode1_usb", lambda *_a, **_kw: None)
-
-    iq = IqCalibration(
-        tx0_gain_2g=0, tx0_phase_2g=0, tx1_gain_2g=0, tx1_phase_2g=0,
-        tx0_gain_5g_lo=0x10, tx0_phase_5g_lo=0x11,
-        tx1_gain_5g_lo=0x12, tx1_phase_5g_lo=0x13,
-        tx0_gain_5g_mid=0, tx0_phase_5g_mid=0, tx1_gain_5g_mid=0, tx1_phase_5g_mid=0,
-        tx0_gain_5g_hi=0, tx0_phase_5g_hi=0, tx1_gain_5g_hi=0, tx1_phase_5g_hi=0,
-        rf_iq_comp=0x77, rf_iq_imbal=0x88,
-    )
-    t = RfcsrFakeTransport()
-    chan_mod.set_channel(
-        t, RT_RT5592, 36,
-        xtal_40mhz=True, tx_chain_num=2, rx_chain_num=2,
-        iq_cal=iq,
-    )
-    # Final BBP158/159 pair is the RF IQ imbalance indirect write.
-    assert bbp_read(t, 158) == 0x03
-    assert bbp_read(t, 159) == 0x88
-
-
-def test_set_channel_5592_2g_iq_cal_still_runs(monkeypatch):
-    """2 GHz path now also calls iq_calibrate (was deferred in M-B1).
-    Final BBP158/159 = 0x03 / rf_iq_imbal."""
-    import wifit3.chips.rt3572.chan as chan_mod
-    from wifit3.chips.rt3572.bbp import bbp_read
-    from wifit3.chips.rt3572.eeprom import IqCalibration
-    monkeypatch.setattr(chan_mod.time, "sleep", lambda *_a, **_kw: None)
-    monkeypatch.setattr(chan_mod, "freq_cal_mode1_usb", lambda *_a, **_kw: None)
-
-    iq = IqCalibration(
-        tx0_gain_2g=0x21, tx0_phase_2g=0x22, tx1_gain_2g=0, tx1_phase_2g=0,
-        tx0_gain_5g_lo=0, tx0_phase_5g_lo=0, tx1_gain_5g_lo=0, tx1_phase_5g_lo=0,
-        tx0_gain_5g_mid=0, tx0_phase_5g_mid=0, tx1_gain_5g_mid=0, tx1_phase_5g_mid=0,
-        tx0_gain_5g_hi=0, tx0_phase_5g_hi=0, tx1_gain_5g_hi=0, tx1_phase_5g_hi=0,
-        rf_iq_comp=0, rf_iq_imbal=0x99,
-    )
-    t = RfcsrFakeTransport()
-    chan_mod.set_channel(
-        t, RT_RT5592, 1,
-        xtal_40mhz=True, tx_chain_num=2, rx_chain_num=2,
-        iq_cal=iq,
-    )
-    assert bbp_read(t, 158) == 0x03
-    assert bbp_read(t, 159) == 0x99
-
-
-def test_is_chip_warm_distinguishes_cold_pre_init_from_warm():
-    """[WIRE M1] freshly-plugged PAU05 reads PBF_SYS_CTRL=0x00002080
-    (READY bit 7 set + 'pre-init' bit 13 set). Kernel
-    `rt2800usb_init_registers` clears bit 13 as part of init. So:
-
-        cold = bit 13 set
-        warm = bit 13 cleared AND bit 7 set
-    """
-    t = FakeTransport()
-
-    # Fresh-plug pattern: READY + pre-init both set → COLD
-    t.write_bytes(PBF_SYS_CTRL, [PBF_SYS_CTRL_READY, 0x20, 0, 0])
-    assert is_chip_warm(t) is False
-
-    # Post-init (FW running, init_registers cleared bit 13) → WARM
-    t.write_bytes(PBF_SYS_CTRL, [PBF_SYS_CTRL_READY, 0, 0, 0])
-    assert is_chip_warm(t) is True
-
-    # Truly cold (no FW boot) → not warm
-    t.write_bytes(PBF_SYS_CTRL, [0, 0, 0, 0])
-    assert is_chip_warm(t) is False
-
-
-# ----------------------------------------------------------------------
-# EEPROM-derived TX power (M-B TX-power fix): the RF55xx analog PA
-# (RFCSR49/50) + per-rate TX_PWR_CFG are decoded from the burned EEPROM's
-# TXPOWER_BG/A + BYRATE tables and clamped — not hardcoded / left at 0.
+# EEPROM-derived TX power: RFCSR12/13 and the per-rate TX_PWR_CFG from the
+# EEPROM's TXPOWER_BG/A + BYRATE tables.
 # ----------------------------------------------------------------------
 def _burned_eeprom(byte_overrides=None):
     """Build an EepromValues from a synthetic BURNED EFUSE dump."""
@@ -2253,7 +1183,6 @@ def _burned_eeprom(byte_overrides=None):
     buf = bytearray(0x200)
     buf[0x34] = 0x22          # NIC_CONF0 (word 0x1a): txpath=2 rxpath=2 -> burned
     buf[0x3a] = 0x11          # FREQ (word 0x1d) non-FF so the unburned default is skipped
-    buf[0x4e] = 0x50          # EIRP_MAX 2GHz low byte >= 0x50 -> power_limit False
     for off, val in (byte_overrides or {}).items():
         buf[off] = val
     return parse_eeprom(bytes(buf))
@@ -2265,7 +1194,7 @@ def test_txpower_to_dev_clamps_per_band():
     assert txpower_to_dev(1, 17) == 17
     assert txpower_to_dev(1, 40) == 31       # over MAX_G -> 31
     assert txpower_to_dev(1, -1) == 0        # unburned 0xFF(-1) -> 0, NOT a fallback value
-    assert txpower_to_dev(36, 23) == 15      # over MAX_A -> 15 (the RT5572 5 GHz case)
+    assert txpower_to_dev(36, 23) == 15      # over MAX_A -> 15
     assert txpower_to_dev(36, 8) == 8
     assert txpower_to_dev(36, -20) == -7     # under MIN_A -> -7
 
@@ -2274,30 +1203,28 @@ def test_default_power_2g_from_bg_tables():
     """2.4 GHz (power1, power2) = TXPOWER_BG1/BG2[ch-1], clamped."""
     import wifit3.chips.rt3572.chan as chan
     ev = _burned_eeprom({0x52: 17, 0x57: 13, 0x60: 15})  # BG1 ch1/ch6, BG2 ch1
-    assert chan.default_power(ev, RT_RT5592, 1) == (17, 15)
-    assert chan.default_power(ev, RT_RT5592, 6)[0] == 13
+    assert chan.default_power(ev, 1) == (17, 15)
+    assert chan.default_power(ev, 6)[0] == 13
 
 
-def test_default_power_5g_index_is_per_silicon():
-    """5 GHz uses TXPOWER_A1/A2 indexed by the channel's position in THIS
-    silicon's RF table — RF5592 and RF3052 give different indices."""
+def test_default_power_5g_from_a_tables():
+    """5 GHz uses TXPOWER_A1/A2 indexed by the channel's position after the 2.4 GHz rows of
+    rf_vals_3x (rt2800lib.c:11435-11494, 11952-11957)."""
     import wifit3.chips.rt3572.chan as chan
-    from wifit3.chips.rt3572.constants import RT_RT3572
     ev = _burned_eeprom({0x78: 23})        # A1[0] -> ch36 -> clamp 23 to 15
-    assert chan.default_power(ev, RT_RT5592, 36, xtal_40mhz=True)[0] == 15
-    assert chan.txpower_5g_index(RT_RT5592, 149) != chan.txpower_5g_index(RT_RT3572, 149)
+    assert chan.default_power(ev, 36)[0] == 15
+    assert chan.txpower_5g_index(149) == 28
 
 
 def test_config_txpower_byrate_min_0xc():
-    """config_txpower (RF55xx, delta=0): each TX_PWR_CFG rate nibble = min(BYRATE, 0xC)."""
+    """config_txpower with no EXTERNAL_TX_ALC (delta=0): each TX_PWR_CFG rate nibble = min(BYRATE, 0xC)."""
     import wifit3.chips.rt3572.chan as chan
     from wifit3.chips.rt3572.bbp import bbp_read
     from wifit3.chips.rt3572.constants import TX_PWR_CFG_0
     # BYRATE word0 (0xde) = 0x6666 -> rate0..3 = 6; word1 (0xe0) = 0xaaaa -> 0xa.
     ev = _burned_eeprom({0xde: 0x66, 0xdf: 0x66, 0xe0: 0xaa, 0xe1: 0xaa})
-    assert ev.power_limit is False
     t = RfcsrFakeTransport()
-    chan.config_txpower(t, RT_RT5592, ev, NL80211_BAND_2GHZ)
+    chan.config_txpower(t, RT_RT3572, ev, NL80211_BAND_2GHZ)
     assert t.read32(TX_PWR_CFG_0) == 0xAAAA6666   # low4=6, high4=0xa
     assert (bbp_read(t, 1) & 0x03) == 0            # BBP1.TX_POWER_CTRL = 0 (no backoff)
 

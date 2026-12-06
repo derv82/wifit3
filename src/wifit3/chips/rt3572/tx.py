@@ -1,31 +1,5 @@
-"""rt3572 TX path: build TXINFO + TXWI + bulk-OUT inject.
-
-Ported from rt2800_write_tx_data (rt2800lib.c:795-853) +
-rt2800usb_kick_tx_queue / rt2x00usb tx submit (USB transport bits).
-
-Wire layout for an injected frame:
-
-    [TXINFO (4B)] [TXWI (16B for RT539x, 20B for RT5592)]
-    [802.11 frame] [pad to 4-byte alignment]
-
-TXINFO_W0.USB_DMA_TX_PKT_LEN counts TXWI + frame + alignment pad
-(but NOT TXINFO itself).
-
-Defaults used by inject_frame:
-  * MCS = 0, PHYMODE = CCK   (1 Mbps — robust broadcast rate)
-  * QSEL = 2                 (rt2800usb.c:422)
-  * WIV = 1                  (no HW crypto, use IV from descriptor zeros)
-  * NSEQ = 1                 (let HW assign sequence number — kernel does
-                              this when ENTRY_TXD_GENERATE_SEQ is set)
-  * WCID = 0xFF              (no associated station — broadcast/inject)
-  * PACKETID = QUEUE qid + ENTRY (entry_idx % 3) + 1
-  * ACK = 0  when use_no_ack=True  (matches our spoofed-deauth use case)
-  * ACK = 1  when use_no_ack=False (normal unicast — chip will retry)
-
-For unicast frames where you actually want delivery, set
-``use_no_ack=False`` (this is what the driver's inject_frame already
-does based on the WlanInterface flag).
-"""
+"""rt2800usb TX path: TXINFO (rt2800usb_write_tx_desc, rt2800usb.c:400-430), TXWI
+(rt2800_write_tx_data, rt2800lib.c:795-853), then the bulk-OUT (rt2x00usb_kick_tx_entry)."""
 from __future__ import annotations
 
 import logging
@@ -56,16 +30,13 @@ from .constants import (
     QID_AC_BK,
     QID_AC_VI,
     QID_AC_VO,
-    RT_RT5592,
     TXINFO_W0_QSEL,
     TXINFO_W0_USB_DMA_NEXT_VALID,
     TXINFO_W0_USB_DMA_TX_BURST,
     TXINFO_W0_USB_DMA_TX_PKT_LEN,
     TXINFO_W0_WIV,
     TXWI_DESC_SIZE_4WORDS,
-    TXWI_DESC_SIZE_5WORDS,
     TXOP_BACKOFF,
-    TXWI_PHYMODE_CCK,
     TXWI_W0_FRAG,
     TXWI_W0_MCS,
     TXWI_W0_PHYMODE,
@@ -141,13 +112,6 @@ def ieee80211_select_queue_80211(frame: bytes) -> int:
     return ieee802_1d_to_ac[priority & 7]
 
 
-def txwi_size_for_silicon(silicon_id: int) -> int:
-    """RT5592 uses 5-word TXWI (20 B); everything else uses 4-word (16 B)."""
-    if silicon_id == RT_RT5592:
-        return TXWI_DESC_SIZE_5WORDS
-    return TXWI_DESC_SIZE_4WORDS
-
-
 def _set_field32(reg: int, mask: int, value: int) -> int:
     """Mirror of kernel rt2x00_set_field32 — see reg_init._set_field32."""
     shift = (mask & -mask).bit_length() - 1
@@ -157,18 +121,18 @@ def _set_field32(reg: int, mask: int, value: int) -> int:
 def build_tx_descriptors(
     length: int,
     skb_len: int,
-    txwi_size: int,
     *,
-    use_no_ack: bool = True,
+    use_no_ack: bool,
     burst: bool,
     more_frag: bool,
-    mcs: int = 0,
-    phymode: int = TXWI_PHYMODE_CCK,
+    phymode: int,
     qid: int,
     entry_idx: int,
 ) -> bytes:
     """TXINFO + TXWI for a frame of txdesc->length ``length`` that is ``skb_len`` bytes after
     the L2 pad (rt2800usb_write_tx_desc, rt2800_write_tx_data)."""
+    # queue->winfo_size: rt2800_get_txwi_rxwi_size's default case (rt2800lib.c:620-623, rt2800usb.c:723)
+    txwi_size = TXWI_DESC_SIZE_4WORDS
     pkt_len = txwi_size + ((skb_len + 3) & ~3)      # roundup(skb->len, 4) - TXINFO_DESC_SIZE
 
     # TXINFO_W0
@@ -184,18 +148,17 @@ def build_tx_descriptors(
     txwi_w0 = 0
     txwi_w0 = _set_field32(txwi_w0, TXWI_W0_FRAG, more_frag)
     txwi_w0 = _set_field32(txwi_w0, TXWI_W0_TX_OP, TXOP_BACKOFF)
-    txwi_w0 = _set_field32(txwi_w0, TXWI_W0_MCS, mcs)
+    # u.ht.mcs = rt2x00_get_rate_mcs(hwrate->mcs): 0 for 1 Mbps CCK and 6 Mbps OFDM
+    # (rt2x00queue.c:324, rt2x00dev.c:885, 913)
+    txwi_w0 = _set_field32(txwi_w0, TXWI_W0_MCS, 0)
     txwi_w0 = _set_field32(txwi_w0, TXWI_W0_PHYMODE, phymode)
 
-    # TXWI_W1 — ACK / WCID / length / packet id
-    # Field choices below mirror kernel rt2800usb aireplay-ng deauth TXWI
-    # (verified against capture-1.pcap frame 43087): WCID=0, NSEQ=0. Earlier
-    # choices (WCID=0xFF, NSEQ=1, PACKETID_QUEUE=2, PACKETID_ENTRY=1) were producing
-    # TX_SUCCESS=1 but no on-air emission on RT3572.
+    # TXWI_W1: a monitor vif has no IEEE80211_TX_CTL_ASSIGN_SEQ, so no ENTRY_TXD_GENERATE_SEQ
+    # (rt2x00queue.c:184-187); no sta leaves u.ht.wcid 0 (rt2x00queue.c:303-305)
     txwi_w1 = 0
     txwi_w1 = _set_field32(txwi_w1, TXWI_W1_ACK, 0 if use_no_ack else 1)
-    txwi_w1 = _set_field32(txwi_w1, TXWI_W1_NSEQ, 0)              # use seqctl from frame
-    txwi_w1 = _set_field32(txwi_w1, TXWI_W1_WIRELESS_CLI_ID, 0)   # broadcast/unassoc
+    txwi_w1 = _set_field32(txwi_w1, TXWI_W1_NSEQ, 0)
+    txwi_w1 = _set_field32(txwi_w1, TXWI_W1_WIRELESS_CLI_ID, 0)
     txwi_w1 = _set_field32(txwi_w1, TXWI_W1_MPDU_TOTAL_BYTE_COUNT, length)
     txwi_w1 = _set_field32(txwi_w1, TXWI_W1_PACKETID_QUEUE, qid)
     txwi_w1 = _set_field32(txwi_w1, TXWI_W1_PACKETID_ENTRY, (entry_idx % 3) + 1)
@@ -214,22 +177,15 @@ def inject_frame(
     qid: int,
     entry_idx: int,
     ep: int,
-    txwi_size: int = TXWI_DESC_SIZE_4WORDS,
-    use_no_ack: bool = True,
-    mcs: int = 0,
-    phymode: int = TXWI_PHYMODE_CCK,
+    use_no_ack: bool,
+    phymode: int,
 ) -> int:
     """Build TX descriptors + pad-align frame + bulk-OUT write.
 
     Wire layout (kernel rt2800usb_get_tx_data_len, rt2800usb.c:440-451):
 
-        [TXINFO 4B] [TXWI 16/20B] [802.11 header] [L2 pad] [payload]
+        [TXINFO 4B] [TXWI 16B] [802.11 header] [L2 pad] [payload]
         [4-byte align pad] [4-byte USB end pad]
-
-    The trailing 4-byte USB end pad is mandatory — kernel comment:
-    "USB end pad(4 bytes) is needed at each USB bulk out packet end."
-    Without it the chip silently drops bulk-OUT writes (Errno 10060
-    timeout — controller forwards bytes, chip never accepts).
 
     Returns bytes accepted by the controller. Raises USBError on
     transport failure.
@@ -250,8 +206,8 @@ def inject_frame(
     frame = frame[:header_length] + frame[header_length - l2pad:header_length] + frame[header_length:]
 
     prefix = build_tx_descriptors(
-        length, len(frame), txwi_size,
-        use_no_ack=use_no_ack, burst=burst, more_frag=more_frag, mcs=mcs, phymode=phymode,
+        length, len(frame),
+        use_no_ack=use_no_ack, burst=burst, more_frag=more_frag, phymode=phymode,
         qid=qid, entry_idx=entry_idx,
     )
 
@@ -265,32 +221,3 @@ def inject_frame(
     # The URB has no timeout (rt2x00usb.c:325-330), 0 is libusb's none; only urb->status is
     # checked (rt2x00usb.c:278-279)
     return dev.write(ep, payload, 0)
-
-
-# Convenience: reuse the rtl8187 deauth-building helper since the
-# 802.11 frame format is identical across chips. We define a local
-# copy here so M5 has zero cross-chip imports.
-BROADCAST_MAC = bytes.fromhex("ffffffffffff")
-DEAUTH_REASON_CLASS3 = 7
-
-
-def build_deauth(
-    target_mac: bytes,
-    bssid: bytes,
-    *,
-    src_mac: bytes | None = None,
-    reason: int = DEAUTH_REASON_CLASS3,
-) -> bytes:
-    """Construct a 26-byte 802.11 deauth frame (same layout as rtl8187)."""
-    if len(target_mac) != 6 or len(bssid) != 6:
-        raise ValueError("MAC addresses must be 6 bytes")
-    if src_mac is None:
-        src_mac = bssid
-    if len(src_mac) != 6:
-        raise ValueError("src_mac must be 6 bytes")
-
-    fc = bytes([0xC0, 0x00])
-    duration = bytes([0x00, 0x00])
-    seq_ctrl = bytes([0x00, 0x00])
-    reason_bytes = struct.pack("<H", reason)
-    return fc + duration + target_mac + src_mac + bssid + seq_ctrl + reason_bytes

@@ -1,43 +1,24 @@
-"""rt3572 driver — ALFA AWUS051NH v2 (RT3572), 2.4 + 5 GHz, 2T2R.
+"""rt3572 driver — ALFA AWUS051NH v2 (RT3572, RF3052), 2.4 + 5 GHz.
 
-Family-shared infrastructure (transport, FW upload, MAC config, RX/TX
-descriptor builders, USB end-pad / QSEL=2, EFUSE bring-up,
-warm reattach) is silicon-agnostic. Per-silicon code lives in
-``init_bbp_*`` / ``init_rfcsr_*`` / ``_set_channel_*`` functions,
-dispatched at runtime by ``silicon_id``.
-
-Bring-up flow (mirrors ``rt2800_probe_hw`` from
-driver_sources/rt2x00-source-v6.18/rt2800lib.c, with the rt2x00 framework
-+ rt2x00usb layers flattened into wifit3's per-chip module shape):
+Bring-up follows rt2x00usb_probe and rt2x00lib_start from
+driver_sources/rt2x00-source-v6.19.14, with the rt2x00 framework
+and rt2x00usb layers flattened into this module:
 
     connect()
       ├─ claim USB interface
-      ├─ read_chip_id              MAC_CSR0 → silicon ID + revision      [M1]
+      ├─ read_chip_id              MAC_CSR0 (rt2800_probe_rt)
       ├─ rt2800usb_read_eeprom     autorun_detect, EFUSE_CTRL, EFUSE loop or USB_EEPROM_READ
       ├─ validate_eeprom           rt2800_validate_eeprom
       ├─ resolve_rf_chip           rt2800_init_eeprom
       ├─ probe_hw_gpio             GPIO_CTRL DIR2
-      ├─ cold_bring_up
-      │   ├─ rt2x00usb_load_firmware                                     [M2a]
-      │   ├─ rt2x00usb_initialize      rt2x00usb_find_endpoints
-      │   ├─ rt2x00queue_init_queues   RX loop                           [M3]
-      │   └─ rt2800usb_set_device_state(STATE_RADIO_ON)
-      │       ├─ MCU_WAKEUP, msleep(1), rt2800usb_enable_radio (USB_DMA_CFG)
-      │       └─ rt2800_enable_radio: init_registers, init_bbp, init_rfcsr
-      └─ set_channel(default)                                            [M4]
-
-Milestone status:
-  * M1:  chip-id probe + warm detection.                              [DONE]
-  * M2a:  rt2870.bin firmware upload + MCU boot.                       [DONE]
-  * M2b-1: rt2800usb_init_registers — USB-side bootstrap.            [DONE]
-  * M2b-2: rt2800_init_registers — big MAC config.                   [DONE]
-  * M2b-3: rt2800_init_bbp_53xx — baseband init.                     [DONE]
-  * M2c: rt2800_init_rfcsr_5392 — RF chain init.                     [DONE]
-  * M3:  RX desc decode + RX loop.                                   [DONE]
-  * M4: set_channel for 2.4 GHz (1..14).                             [DONE]
-  * M5 (current): inject_frame builds TXINFO + TXWI + bulk-OUT on the
-    frame's AC queue endpoint. 1 Mbps CCK + WCID broadcast + sequence-generated.
-  * M6: see top-level NEXT-STEPS.md.
+      ├─ load_firmware             rt2x00lib_load_firmware, then led_assoc(false)
+      ├─ rt2x00usb_find_endpoints  rt2x00usb_initialize
+      ├─ RX reader                 rt2x00queue_init_queues
+      ├─ rt2800usb_set_device_state(STATE_RADIO_ON)
+      │   ├─ MCU_WAKEUP, msleep(1), rt2800usb_enable_radio (USB_DMA_CFG)
+      │   └─ rt2800_enable_radio: init_registers, init_bbp, init_rfcsr, MAC/WPDMA enable
+      ├─ ieee80211_do_open: configure_filter, hw_conf_init
+      └─ rt2x00mac_config          channel 1
 """
 from __future__ import annotations
 
@@ -55,8 +36,6 @@ from wifit3.chips.driver import DeviceID, Driver, FakeMacSupport, ProgressCallba
 from wifit3.errors import BringUpError, SetChannelError, is_device_gone
 
 from .constants import (
-    EEPROM_NIC_CONF1_ANT_DIVERSITY_MASK,
-    EEPROM_NIC_CONF1_ANT_DIVERSITY_SHIFT,
     FIF_ALLMULTI,
     FIF_CONTROL,
     FIF_PSPOLL,
@@ -65,7 +44,7 @@ from .constants import (
     NL80211_BAND_2GHZ,
     NL80211_BAND_5GHZ,
     QID_AC_BK,
-    RT_RT5592,
+    RXWI_DESC_SIZE_4WORDS,
     TXWI_PHYMODE_CCK,
     TXWI_PHYMODE_OFDM,
 )
@@ -73,7 +52,7 @@ from wifit3.dot11.parser import WlanFrameParser
 
 from .bbp import init_bbp, prepare_bbp
 from .chan import (
-    config_ant, config_txpower, default_power as _default_power, is_xtal_40mhz, set_channel,
+    config_ant, config_txpower, default_power as _default_power, set_channel,
 )
 from .eeprom import (
     EEPROM_OFFSET_FREQ, parse_eeprom, resolve_rf_chip, rt2800usb_read_eeprom, validate_eeprom,
@@ -87,27 +66,19 @@ from .mac import (
 )
 from .reg_init import init_registers
 from .rfcsr import RfFilterCal, init_rfcsr
-from .rx import (
-    RssiCal, parse_rx_urb, read_rx_burst, rssi_cal_for_channel,
-    rxwi_size_for_silicon,
-)
+from .rx import RssiCal, parse_rx_urb, read_rx_burst, rssi_cal_for_channel
 from ..rx_reader import RxReaderThread
 from .transport import RT3572Transport, rt2x00usb_find_endpoints
 from .tx import (
     ieee80211_get_qos_ctl, ieee80211_hdrlen, ieee80211_is_data_qos, ieee80211_select_queue_80211,
-    inject_frame as _tx_inject_frame, txwi_size_for_silicon,
+    inject_frame as _tx_inject_frame,
 )
 
 logger = logging.getLogger(__name__)
 
 
 class RT3572Driver(Driver):
-    """Driver for the ALFA AWUS051NH v2 (RT3572).
-
-    Per-variant differences (RX/TX desc size, RF init, 5 GHz support)
-    are dispatched at runtime via the silicon ID read from MAC_CSR0 at
-    connect() time.
-    """
+    """Driver for the ALFA AWUS051NH v2 (RT3572)."""
 
     # rf_vals_3x 20 MHz-grid rows; no ch144 row (rt2800lib.c:11435-11494)
     SUPPORTED_CHANNELS = (Driver.CHANNELS_2G + Driver.CHANNELS_5G
@@ -128,7 +99,8 @@ class RT3572Driver(Driver):
         self._rx_usb_endpoint = 0
         self._tx_usb_endpoint: list[int] = [0] * (QID_AC_BK + 1)   # queue->usb_endpoint by TX qid
         self._conf_lock = asyncio.Lock()   # conf_mutex around rt2x00mac_config
-        self._rxwi_size: int = 16          # set at connect-time from silicon_id
+        # queue->winfo_size: rt2800_get_txwi_rxwi_size's default case (rt2800lib.c:620-623)
+        self._rxwi_size: int = RXWI_DESC_SIZE_4WORDS
         self._claimed = False
         self._eeprom = None                 # EepromValues post-EFUSE-read
         # RT3572-only: filter calibration values + saved BBP25/26 from
@@ -141,10 +113,6 @@ class RT3572Driver(Driver):
         self.current_channel: int = 1
         self._rssi_cal = RssiCal()   # rt2x00dev->lna_gain + curr_band's offsets
         self.chip_id: Optional[ChipId] = None
-        # RT5592-only: probed at connect() time from MAC_DEBUG_INDEX.XTAL.
-        # Picks which of rf_vals_5592_xtal20 / xtal40 the channel tune
-        # consults (PAU09 N600's actual xtal isn't documented).
-        self._xtal_40mhz: bool = False
         self._tx_seq: int = 0            # running 802.11 seq stamped into injected frames
         self._q_index: list[int] = [0] * (QID_AC_BK + 1)   # queue->index[Q_INDEX] by TX qid
 
@@ -185,10 +153,7 @@ class RT3572Driver(Driver):
 
     # ---- connect --------------------------------------------------------
     async def connect(self, progress_cb: Optional[ProgressCallback] = None) -> bool:
-        """M1 connect: claim → identify → exit.
-
-        M2 will wire in the real cold_bring_up.
-        """
+        """Claim the USB interface, then _bringup()."""
         loop = asyncio.get_event_loop()
 
         def _progress(pct: float, msg: str) -> None:
@@ -224,8 +189,7 @@ class RT3572Driver(Driver):
         if not self.chip_id.is_supported:
             raise BringUpError(
                 "chip-id",
-                f"silicon ID 0x{self.chip_id.silicon_id:04x} not in the supported set "
-                f"(RT3572, RT5390, RT5592)",
+                f"silicon ID 0x{self.chip_id.silicon_id:04x} is not RT3572",
             )
 
         progress(0.30, "Reading EEPROM (MAC + LNA + freq calibration)")
@@ -247,7 +211,7 @@ class RT3572Driver(Driver):
         except (IOError, usb.core.USBError) as e:
             raise BringUpError("eeprom", str(e)) from e
 
-        resolve_rf_chip(self.chip_id.silicon_id, self._eeprom)
+        resolve_rf_chip(self._eeprom)
         logger.info(
             "detected config: silicon=%s antenna=%dT%dR freq_off=%d "
             "ext_lna(bg/a)=%s/%s bt_coex=%s",
@@ -287,7 +251,6 @@ class RT3572Driver(Driver):
         # rt2x00lib_enable_radio: rt2x00queue_init_queues submits the RX bulk-IN reads (rt2x00dev.c:57,
         # rt2x00usb.c:570-576)
         self._q_index = [0] * (QID_AC_BK + 1)   # rt2x00queue_reset
-        self._rxwi_size = rxwi_size_for_silicon(self.chip_id.silicon_id)
         self._rx_reader = RxReaderThread(
             loop, self._rx_read_once, self._rx_dispatch, name="rt3572-rx",
             on_fatal=lambda e: self._on_lost and self._on_lost(e))
@@ -308,7 +271,7 @@ class RT3572Driver(Driver):
         except (IOError, usb.core.USBError) as e:
             raise BringUpError("enable_radio", str(e)) from e
 
-        progress(0.96, "Running rt2800_init_registers (M2b-2 MAC config)")
+        progress(0.96, "Running rt2800_init_registers")
         try:
             await loop.run_in_executor(
                 None,
@@ -323,48 +286,29 @@ class RT3572Driver(Driver):
         except (IOError, usb.core.USBError) as e:
             raise BringUpError("prepare_bbp", str(e)) from e
 
-        # rt2800_disable_unused_dac_adc reads the validated NIC_CONF0 TXPATH/RXPATH (rt2800lib.c:6440-6444)
-        txpath = self._eeprom.txpath if self._eeprom else 1
-        rxpath = self._eeprom.rxpath if self._eeprom else 1
-        # RT5592 needs ANT_DIVERSITY from NIC_CONF1 to pick BBP152
-        # (main vs aux antenna). Kernel default-path: ant=0 (main)
-        # when NIC_CONF1.ANT_DIVERSITY != 3.
-        ant_diversity = 0
-        if self._eeprom is not None:
-            ant_diversity = (
-                (self._eeprom.nic_conf1 & EEPROM_NIC_CONF1_ANT_DIVERSITY_MASK)
-                >> EEPROM_NIC_CONF1_ANT_DIVERSITY_SHIFT
-            )
-        chip_rev = self.chip_id.revision
-
-        progress(0.97, "Running init_bbp (M2b-3 baseband init)")
+        progress(0.97, "Running init_bbp")
         try:
+            # rt2800_disable_unused_dac_adc reads the validated NIC_CONF0 TXPATH/RXPATH (rt2800lib.c:6440-6444)
             await loop.run_in_executor(
                 None,
                 lambda: init_bbp(
                     self.transport, self.chip_id.silicon_id, self._eeprom,
-                    txpath=txpath, rxpath=rxpath,
-                    ant_diversity=ant_diversity,
-                    chip_rev=chip_rev,
+                    txpath=self._eeprom.txpath, rxpath=self._eeprom.rxpath,
                 ),
             )
-        except (IOError, usb.core.USBError, ValueError, NotImplementedError) as e:
+        except (IOError, usb.core.USBError) as e:
             raise BringUpError("init_bbp", str(e)) from e
 
-        progress(0.98, "Running init_rfcsr (M2c RF init)")
+        progress(0.98, "Running init_rfcsr")
         try:
             self._rf_cal = await loop.run_in_executor(
                 None,
                 lambda: init_rfcsr(
                     self.transport, self.chip_id.silicon_id,
                     txmixer_gain_24g=self._eeprom.txmixer_gain_bg,
-                    freq_offset=self._eeprom.freq_offset if self._eeprom else 0,
-                    chip_rev=chip_rev,
-                    txpath=self._eeprom.txpath if self._eeprom else 2,
-                    rxpath=self._eeprom.rxpath if self._eeprom else 2,
                 ),
             )
-        except (IOError, usb.core.USBError, NotImplementedError) as e:
+        except (IOError, usb.core.USBError) as e:
             raise BringUpError("init_rfcsr", str(e)) from e
         if self._rf_cal is not None:
             logger.debug(
@@ -386,18 +330,6 @@ class RT3572Driver(Driver):
         # rt2x00lib_enable_radio: rt2x00queue_start_queues, only QID_RX writes (rt2x00dev.c:77,
         # rt2x00queue.c:1031-1034, rt2800usb.c:51-55)
         await loop.run_in_executor(None, toggle_rx, self.transport, True)
-
-        # Probe xtal for RT5592 (RF5592 has dual xtal-20/40 channel
-        # tables; the silicon surfaces which crystal is fitted via
-        # MAC_DEBUG_INDEX.XTAL — NOT EEPROM).
-        if self.chip_id.silicon_id == RT_RT5592:
-            self._xtal_40mhz = await loop.run_in_executor(
-                None, is_xtal_40mhz, self.transport
-            )
-            logger.debug(
-                "RT5592 xtal: %s MHz (MAC_DEBUG_INDEX.XTAL=%d)",
-                "40" if self._xtal_40mhz else "20", int(self._xtal_40mhz),
-            )
 
         self.transport.device_started = True   # rt2x00lib_start, before mac80211's first config
 
@@ -432,14 +364,14 @@ class RT3572Driver(Driver):
             self._eeprom.txpath, self._eeprom.rxpath)
         await loop.run_in_executor(
             None, lambda: set_vgc(self.transport, silicon_id, vgc,
-                                  rx_chain_num=self._eeprom.rxpath, rssi=0))
+                                  rx_chain_num=self._eeprom.rxpath))
         await loop.run_in_executor(None, toggle_rx, self.transport, True)
 
         # set_multicast_list -> ieee80211_reconfig_filter, CONFIG_MONITORING now set (main.c:87-93)
         await loop.run_in_executor(
             None, lambda: config_filter(self.transport, filter_flags, monitoring=True))
 
-        progress(0.99, "Tuning to default channel 1 (M4)")
+        progress(0.99, "Tuning to default channel 1")
         await loop.run_in_executor(None, self._rt2x00mac_config, 1, self._channel_kwargs(1))
         self.current_channel = 1
 
@@ -468,69 +400,30 @@ class RT3572Driver(Driver):
             except Exception as e:
                 logger.exception("rx_callback raised: %s", e)
 
-    # ---- channel tune (M4) ----------------------------------------------
+    # ---- channel tune ---------------------------------------------------
     def _channel_kwargs(self, channel: int = 1) -> dict:
-        """Bundle the per-silicon kwargs that set_channel needs.
-
-        RT5392 just wants freq_offset + lna_gain. RT3572 also needs
-        the filter calibration + chain counts + per-band LNA gain +
-        external-LNA flags from NIC_CONF1. RT5592 needs chain counts +
-        BT-coex + xtal selection (but NOT cal_result — RF5592 has no
-        rt2800_rx_filter_calibration step). The ``channel`` arg lets us
-        pick the right per-band fields (LNA_BG, LNA_A0/A1/A2).
-        """
-        if self._eeprom is None:
-            return {"lna_gain": 0, "freq_offset": 0}
-        kwargs = {
+        """set_channel's EEPROM and calibration inputs for ``channel``."""
+        # RFCSR12/13 TX_POWER from TXPOWER_BG1/BG2/A1/A2 through txpower_to_dev
+        # (rt2800lib.c:11923-11957, 4170-4173)
+        default_power1, default_power2 = _default_power(self._eeprom, channel)
+        return {
             "lna_gain": rssi_cal_for_channel(self._eeprom, channel).lna_gain,
             "freq_offset": self._eeprom.freq_offset,
-        }
-        if self.chip_id is not None and self.chip_id.silicon_id == 0x3572:
-            # RFCSR12/13 TX_POWER from TXPOWER_BG1/BG2/A1/A2 through txpower_to_dev
-            # (rt2800lib.c:11923-11957, 4170-4173)
-            txpath = self._eeprom.txpath
-            default_power1, default_power2 = _default_power(
-                self._eeprom, 0x3572, channel
-            )
+            "cal_result": self._rf_cal,
+            "tx_chain_num": self._eeprom.txpath,
+            "rx_chain_num": self._eeprom.rxpath,
+            "has_cap_bt_coexist": self._eeprom.has_cap_bt_coexist,
+            "has_cap_external_lna_a": self._eeprom.has_cap_external_lna_a,
+            "has_cap_external_lna_bg": self._eeprom.has_cap_external_lna_bg,
             # TXMIXER_GAIN for RFCSR16 in the RF3052 tune (rt2800lib.c:2739-2742, 2761-2764)
-            kwargs.update(
-                cal_result=self._rf_cal,
-                tx_chain_num=txpath,
-                rx_chain_num=self._eeprom.rxpath,
-                has_cap_bt_coexist=self._eeprom.has_cap_bt_coexist,
-                has_cap_external_lna_a=self._eeprom.has_cap_external_lna_a,
-                has_cap_external_lna_bg=self._eeprom.has_cap_external_lna_bg,
-                txmixer_gain_24g=self._eeprom.txmixer_gain_bg,
-                txmixer_gain_5g=self._eeprom.txmixer_gain_a,
-                default_power1=default_power1,
-                default_power2=default_power2,
-                eeprom=self._eeprom,
-                # curr_band is set after rt2800_config, so it is the previous channel's (rt2x00config.c:252)
-                curr_band=NL80211_BAND_2GHZ if self.current_channel <= 14 else NL80211_BAND_5GHZ,
-            )
-        elif self.chip_id is not None and self.chip_id.silicon_id == RT_RT5592:
-            # RF55xx analog PA gain (RFCSR49/50) comes from the per-channel EEPROM
-            # TXPOWER_BG1/BG2 (2.4 GHz) / A1/A2 (5 GHz), clamped to the device
-            # range. The PAU09's EFUSE is always burned; if a future unburned
-            # RF55xx unit appears this decodes to ~0 (the pre-fix behaviour) and
-            # would need its own wire-derived fallback. Passing ``eeprom`` also
-            # arms the per-rate config_txpower (TX_PWR_CFG_0..4) in set_channel.
-            default_power1, default_power2 = _default_power(
-                self._eeprom, RT_RT5592, channel, self._xtal_40mhz
-            )
-            kwargs.update(
-                tx_chain_num=self._eeprom.txpath,
-                rx_chain_num=self._eeprom.rxpath,
-                has_cap_bt_coexist=self._eeprom.has_cap_bt_coexist,
-                has_cap_external_lna_a=self._eeprom.has_cap_external_lna_a,
-                has_cap_external_lna_bg=self._eeprom.has_cap_external_lna_bg,
-                xtal_40mhz=self._xtal_40mhz,
-                iq_cal=self._eeprom.iq_cal,
-                default_power1=default_power1,
-                default_power2=default_power2,
-                eeprom=self._eeprom,
-            )
-        return kwargs
+            "txmixer_gain_24g": self._eeprom.txmixer_gain_bg,
+            "txmixer_gain_5g": self._eeprom.txmixer_gain_a,
+            "default_power1": default_power1,
+            "default_power2": default_power2,
+            "eeprom": self._eeprom,
+            # curr_band is set after rt2800_config, so it is the previous channel's (rt2x00config.c:252)
+            "curr_band": NL80211_BAND_2GHZ if self.current_channel <= 14 else NL80211_BAND_5GHZ,
+        }
 
     def _rt2x00mac_config(self, channel: int, kwargs: dict) -> None:
         """Channel change with RX stopped (rt2x00mac.c:326-349): rt2800_config (config_lna_gain,
@@ -546,10 +439,10 @@ class RT3572Driver(Driver):
             self._rssi_cal = rssi_cal
             # rt2800_get_default_vgc reads curr_band, now the new channel's (rt2x00config.c:252, 262-263)
             vgc = get_default_vgc(silicon_id, channel, self._rssi_cal.lna_gain)
-            set_vgc(self.transport, silicon_id, vgc, rx_chain_num=self._eeprom.rxpath, rssi=0)
+            set_vgc(self.transport, silicon_id, vgc, rx_chain_num=self._eeprom.rxpath)
             config_ant(self.transport, silicon_id, self._eeprom, is_2g,
                        self._eeprom.txpath, self._eeprom.rxpath)
-            set_vgc(self.transport, silicon_id, vgc, rx_chain_num=self._eeprom.rxpath, rssi=0)
+            set_vgc(self.transport, silicon_id, vgc, rx_chain_num=self._eeprom.rxpath)
         finally:
             toggle_rx(self.transport, True)
 
@@ -558,15 +451,15 @@ class RT3572Driver(Driver):
             raise SetChannelError(f"rt3572 set_channel({channel}): connect() must run first")
         if channel not in self.SUPPORTED_CHANNELS:
             raise SetChannelError(f"rt3572: channel {channel} not supported")
-        kwargs = self._channel_kwargs(channel)
         async with self._conf_lock:
             if channel == self.current_channel:   # mac80211 cfg.c:1068-1070
                 return
+            kwargs = self._channel_kwargs(channel)
             await asyncio.get_event_loop().run_in_executor(
                 None, self._rt2x00mac_config, channel, kwargs)
             self.current_channel = channel
 
-    # ---- TX inject (M5) -------------------------------------------------
+    # ---- TX inject ------------------------------------------------------
     def _stamp_tx_seq(self, frame: bytes) -> bytes:
         """Stamp the next running sequence number into the frame's seqctl (bytes 22-23,
         ``seqnum << 4`` little-endian). The TXWI sets NSEQ=0, so the chip transmits the
@@ -585,7 +478,6 @@ class RT3572Driver(Driver):
         """Build TXINFO + TXWI (TXWI ACK bit ON for a unicast addr1 with no QoS NoAck policy, so the
         chip retries up to the global TX_RTY_CFG SHORT_RTY_LIMIT, 7 from connect()'s config_retry_limit)
         and bulk-OUT ``frame_bytes`` once. The seq is already stamped by the base."""
-        txwi_sz = txwi_size_for_silicon(self.chip_id.silicon_id)
         # 5 GHz has no CCK modulation, so a CCK-tagged frame is armed but never
         # emitted; 5 GHz TX must be OFDM (MCS 0 = 6 Mbps OFDM).
         phymode = TXWI_PHYMODE_OFDM if self.current_channel > 14 else TXWI_PHYMODE_CCK
@@ -617,8 +509,7 @@ class RT3572Driver(Driver):
                 lambda: _tx_inject_frame(
                     self.dev, frame_bytes, qid=qid, entry_idx=entry_idx,
                     ep=self._tx_usb_endpoint[qid],
-                    txwi_size=txwi_sz, use_no_ack=no_ack,
-                    phymode=phymode,
+                    use_no_ack=no_ack, phymode=phymode,
                 ),
             )
         except usb.core.USBError as e:
@@ -629,8 +520,8 @@ class RT3572Driver(Driver):
                 raise usb.core.USBError("device not present", errno=errno.ENODEV) from e
             logger.debug("rt3572 inject_frame USBError: %s", e)
             return
-        logger.trace("inject_frame: ch=%d len=%d txwi=%dB phymode=%d bulk-OUT accepted %d bytes",
-                     self.current_channel, len(frame_bytes), txwi_sz, phymode, sent)
+        logger.trace("inject_frame: ch=%d len=%d phymode=%d bulk-OUT accepted %d bytes",
+                     self.current_channel, len(frame_bytes), phymode, sent)
 
     async def _enable_rx_acks(self) -> None:
         """No-op: the Ralink monitor RX filter (RX_FILTER_CFG DROP_ACK + DROP_NOT_TO_ME clear)

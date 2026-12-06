@@ -19,7 +19,6 @@ import usb.core
 from .constants import (
     AGGREGATION_SIZE,
     RATE_MODE_CCK,
-    RT_RT5592,
     RXD_W0_CIPHER_ERROR,
     RXD_W0_CRC_ERROR,
     RXD_W0_DECRYPTED,
@@ -28,7 +27,6 @@ from .constants import (
     RXINFO_DESC_SIZE,
     RXINFO_W0_USB_DMA_RX_PKT_LEN,
     RXWI_DESC_SIZE_4WORDS,
-    RXWI_DESC_SIZE_6WORDS,
     RXWI_W0_MPDU_TOTAL_BYTE_COUNT,
     RXWI_W0_UDF,
     RXWI_W1_BW,
@@ -60,14 +58,6 @@ class RxFrame:
     short_gi: bool
     bw: bool
     rate_mode: int
-
-
-def rxwi_size_for_silicon(silicon_id: int) -> int:
-    """RT5592 uses 6-word RXWI (24 B); everything else in our supported
-    set uses 4-word (16 B). [SRC] rt2800lib.c:603-625 rt2800_get_txwi_rxwi_size."""
-    if silicon_id == RT_RT5592:
-        return RXWI_DESC_SIZE_6WORDS
-    return RXWI_DESC_SIZE_4WORDS
 
 
 # base_val is -12 for every silicon this driver supports (-2 only on RT6352,

@@ -48,8 +48,6 @@ from .constants import (
     USB_EEPROM_READ,
     USB_MULTI_READ,
     USB_MULTI_WRITE,
-    USB_SINGLE_READ,
-    USB_SINGLE_WRITE,
     USB_VENDOR_REQUEST_IN,
     USB_VENDOR_REQUEST_OUT,
 )
@@ -190,17 +188,7 @@ class RT3572Transport:
                 pos += bsize
                 remaining -= bsize
 
-    # ---- 1-byte register access (USB_SINGLE_*) --------------------------
-    def read8(self, addr: int) -> int:
-        data = self._vendor_request(USB_VENDOR_REQUEST_IN, USB_SINGLE_READ, 0, addr, 1)
-        if data is None:
-            return 0
-        return int.from_bytes(bytes(data), "little")
-
-    def write8(self, addr: int, val: int) -> None:
-        self._vendor_request(USB_VENDOR_REQUEST_OUT, USB_SINGLE_WRITE, 0, addr, [val & 0xFF])
-
-    # ---- EEPROM (93C66 on older chips, EFUSE-shadowed on RT5390/5592) --
+    # ---- EEPROM (no EFUSE: USB_EEPROM_READ) ----------------------------
     def read_eeprom(self, length: int) -> bytes:
         """rt2x00usb_eeprom_read (rt2x00usb.h:170-176): one transfer from byte 0. A short read leaves the
         kzalloc'd tail zero (rt2x00usb.c:779); a failure fails the probe (rt2800lib.c:11037-11039)."""
@@ -233,19 +221,3 @@ class RT3572Transport:
         """
         return self._vendor_request(USB_VENDOR_REQUEST_OUT, USB_DEVICE_MODE,
                                     value, offset, b"", timeout_ms)
-
-    # ---- read/modify/write convenience ----------------------------------
-    def write32_set(self, addr: int, mask: int) -> None:
-        self.write32(addr, self.read32(addr) | mask)
-
-    def write32_clr(self, addr: int, mask: int) -> None:
-        self.write32(addr, self.read32(addr) & (~mask & 0xFFFFFFFF))
-
-    def write32_mask(self, addr: int, mask: int, value: int) -> None:
-        """Set the bits in ``mask`` of ``addr`` to the corresponding
-        bits of ``value`` (shifted to land in ``mask``).  Mirrors the
-        kernel ``rt2x00_set_field32`` helper."""
-        cur = self.read32(addr)
-        shift = (mask & -mask).bit_length() - 1
-        new = (cur & ~mask) | ((value << shift) & mask)
-        self.write32(addr, new & 0xFFFFFFFF)
