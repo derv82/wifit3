@@ -89,7 +89,8 @@ async def run(args) -> int:
     driver = RT5372Driver.from_usb_device(dev, entry)
     loop = asyncio.get_running_loop()
     print("[*] cold bring-up...")
-    await loop.run_in_executor(None, driver._bringup)
+    await loop.run_in_executor(None, driver._bringup, loop)
+    await driver._reader.stop()                 # this script reads bulk-IN itself
     eps = probe_endpoints(driver.transport.dev)
     bulk_in = eps.primary_bulk_in
     await loop.run_in_executor(None, driver._tune, args.channel)
