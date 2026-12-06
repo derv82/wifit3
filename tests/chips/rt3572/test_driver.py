@@ -1420,11 +1420,11 @@ def test_build_tx_descriptors_default_shape():
     mirror kernel rt2800usb aireplay-ng deauth TXWI (verified against
     driver_captures/captures_rt2800usb_rt3572/capture-1.pcap frame 43087):
     MPDU byte count = 26, ACK = 0, NSEQ = 0, WCID = 0, WIV = 1,
-    QSEL = EDCA (2), TX_OP = HT_TXOP_NONE (3), PACKETID_QUEUE = qid 0,
+    QSEL = EDCA (2), TX_OP = TXOP_BACKOFF (3), PACKETID_QUEUE = qid 0,
     PACKETID_ENTRY = (entry_idx 1 % 3) + 1 = 2."""
     import struct
     from wifit3.chips.rt3572.tx import build_tx_descriptors
-    desc = build_tx_descriptors(26, txwi_size=16, use_no_ack=True, qid=0, entry_idx=1)
+    desc = build_tx_descriptors(26, 26, txwi_size=16, use_no_ack=True, qid=0, entry_idx=1, burst=False, more_frag=False)
     assert len(desc) == 4 + 16  # TXINFO + TXWI
 
     txinfo_w0, txwi_w0, txwi_w1, txwi_w2, txwi_w3 = struct.unpack("<5I", desc)
@@ -1433,8 +1433,8 @@ def test_build_tx_descriptors_default_shape():
     assert txinfo_w0 & (1 << 24), "WIV should be set"
     # EDCA qsel = 2 → bits[26:25] = 2
     assert ((txinfo_w0 >> 25) & 0x3) == 2
-    # TXWI_W0: MCS=0, PHYMODE=CCK(0), TX_OP=HT_TXOP_NONE(3) — bits[9:8] = 3
-    assert ((txwi_w0 >> 8) & 0x3) == 3, "TX_OP should be HT_TXOP_NONE"
+    # TXWI_W0: MCS=0, PHYMODE=CCK(0), TX_OP=TXOP_BACKOFF(3) — bits[9:8] = 3
+    assert ((txwi_w0 >> 8) & 0x3) == 3, "TX_OP should be TXOP_BACKOFF"
     assert ((txwi_w0 >> 16) & 0x7F) == 0, "MCS should be 0"
     assert ((txwi_w0 >> 30) & 0x3) == 0, "PHYMODE should be CCK"
     # TXWI_W1: ACK=0, NSEQ=0, WCID=0, MPDU=26, QID=0, ENTRY=2 — matches kernel
@@ -1452,7 +1452,7 @@ def test_build_tx_descriptors_default_shape():
 def test_build_tx_descriptors_use_ack_sets_ack_bit():
     import struct
     from wifit3.chips.rt3572.tx import build_tx_descriptors
-    desc = build_tx_descriptors(26, txwi_size=16, use_no_ack=False, qid=0, entry_idx=1)
+    desc = build_tx_descriptors(26, 26, txwi_size=16, use_no_ack=False, qid=0, entry_idx=1, burst=False, more_frag=False)
     _, _, txwi_w1, _, _ = struct.unpack("<5I", desc)
     assert (txwi_w1 & 1) == 1, "ACK should be set when use_no_ack=False"
 
@@ -1460,7 +1460,7 @@ def test_build_tx_descriptors_use_ack_sets_ack_bit():
 def test_build_tx_descriptors_rt5592_uses_5word_txwi():
     """RT5592 silicon needs a 5-word (20-byte) TXWI; total prefix = 24 B."""
     from wifit3.chips.rt3572.tx import build_tx_descriptors
-    desc = build_tx_descriptors(26, txwi_size=20, qid=0, entry_idx=1)
+    desc = build_tx_descriptors(26, 26, txwi_size=20, qid=0, entry_idx=1, burst=False, more_frag=False)
     assert len(desc) == 4 + 20
 
 
@@ -1470,10 +1470,10 @@ def test_build_tx_descriptors_phymode_matches_rt5572_capture():
     deauth (ch1 CCK, ch149 OFDM)."""
     from wifit3.chips.rt3572.constants import TXWI_PHYMODE_CCK, TXWI_PHYMODE_OFDM
     from wifit3.chips.rt3572.tx import build_tx_descriptors
-    cck = build_tx_descriptors(26, txwi_size=20, use_no_ack=True, mcs=0, phymode=TXWI_PHYMODE_CCK,
-                               qid=0, entry_idx=1)
-    ofdm = build_tx_descriptors(26, txwi_size=20, use_no_ack=True, mcs=0, phymode=TXWI_PHYMODE_OFDM,
-                                qid=0, entry_idx=1)
+    cck = build_tx_descriptors(26, 26, txwi_size=20, use_no_ack=True, mcs=0, phymode=TXWI_PHYMODE_CCK,
+                               qid=0, entry_idx=1, burst=False, more_frag=False)
+    ofdm = build_tx_descriptors(26, 26, txwi_size=20, use_no_ack=True, mcs=0, phymode=TXWI_PHYMODE_OFDM,
+                                qid=0, entry_idx=1, burst=False, more_frag=False)
     assert cck.hex() == "300000050003000000001a80000000000000000000000000"
     assert ofdm.hex() == "300000050003004000001a80000000000000000000000000"
 
