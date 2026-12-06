@@ -103,7 +103,9 @@ class RT3572Driver(Driver):
     connect() time.
     """
 
-    SUPPORTED_CHANNELS = Driver.CHANNELS_2G + Driver.CHANNELS_5G
+    # rf_vals_3x 20 MHz-grid rows; no ch144 row (rt2800lib.c:11435-11494)
+    SUPPORTED_CHANNELS = (Driver.CHANNELS_2G + Driver.CHANNELS_5G
+                          + [c for c in Driver.CHANNELS_DFS if c != 144] + [169, 173])
     FAKE_MAC = FakeMacSupport.SPOOFABLE
 
     @classmethod
@@ -500,10 +502,7 @@ class RT3572Driver(Driver):
         self._link_tuner.end_interval()
         channel = self.current_channel
         silicon = self.chip_id.silicon_id
-        lna_gain = (
-            self._eeprom.lna_gain_bg if channel <= 14 else self._eeprom.lna_gain_a
-        )
-        vgc = compute_link_vgc(silicon, channel, lna_gain, rssi)
+        vgc = compute_link_vgc(silicon, channel, self._rssi_cal.lna_gain, rssi)
         if vgc == self._link_tuner.vgc_level:
             return
         async with self._conf_lock:
@@ -529,14 +528,12 @@ class RT3572Driver(Driver):
         external-LNA flags from NIC_CONF1. RT5592 needs chain counts +
         BT-coex + xtal selection (but NOT cal_result — RF5592 has no
         rt2800_rx_filter_calibration step). The ``channel`` arg lets us
-        pick the right per-band fields (lna_a vs lna_bg).
+        pick the right per-band fields (LNA_BG, LNA_A0/A1/A2).
         """
         if self._eeprom is None:
             return {"lna_gain": 0, "freq_offset": 0}
-        is_2g = channel <= 14
-        lna_gain = self._eeprom.lna_gain_bg if is_2g else self._eeprom.lna_gain_a
         kwargs = {
-            "lna_gain": lna_gain,
+            "lna_gain": rssi_cal_for_channel(self._eeprom, channel).lna_gain,
             "freq_offset": self._eeprom.freq_offset,
         }
         if self.chip_id is not None and self.chip_id.silicon_id == 0x3572:

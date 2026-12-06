@@ -34,5 +34,5 @@ async def test_set_channel_rejects_an_unsupported_channel_before_any_write(monke
     monkeypatch.setattr(drv, "set_channel", lambda *a, **kw: tuned.append(a))
     d = _connected_driver(monkeypatch)
     with pytest.raises(SetChannelError):
-        await d.set_channel(52)
+        await d.set_channel(144)
     assert tuned == []

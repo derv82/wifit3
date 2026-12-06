@@ -84,14 +84,10 @@ def test_supported_ids_cover_all_variants():
     assert all(entry.vid == USB_VID_RALINK for entry in SUPPORTED_IDS)
 
 
-def test_supported_channels_covers_2g_plus_5g_non_dfs():
-    """2.4 GHz plus the 5 GHz non-DFS channels."""
-    from wifit3.chips.rt3572.chan import CHANNELS_5G_NON_DFS
-    expected = list(range(1, 15)) + list(CHANNELS_5G_NON_DFS)
-    assert RT3572Driver.SUPPORTED_CHANNELS == expected
-    # Spot-check that the canonical non-DFS UNII channels are all present.
-    for ch in (36, 40, 44, 48, 149, 153, 157, 161, 165):
-        assert ch in RT3572Driver.SUPPORTED_CHANNELS
+def test_supported_channels_are_the_rf_vals_3x_20mhz_grid_rows():
+    """rf_vals_3x rows on the 20 MHz grid (rt2800lib.c:11435-11494)."""
+    expected = list(range(1, 15)) + list(range(36, 65, 4)) + list(range(100, 141, 4)) + list(range(149, 174, 4))
+    assert sorted(RT3572Driver.SUPPORTED_CHANNELS) == expected
 
 
 def _set_mac_csr0(t: FakeTransport, silicon: int, revision: int) -> None:
