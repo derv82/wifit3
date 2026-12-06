@@ -26,7 +26,6 @@ sys.path.insert(0, str(REPO / "scripts" / "porting"))
 
 import rt2x00_pcap_replay as rp
 from pcap_slicer import parse_log
-from wifit3.chips.rt5572 import constants as C
 from wifit3.chips.rt5572 import driver as driver_module
 from wifit3.chips.rt5572.driver import RT5572Driver
 
@@ -46,12 +45,6 @@ CONNECT_TUNE_WAIVER = (
     "mac80211 main.c:1269); its first tune is the first iw set channel's release to "
     "dflt_chandef (main.c:126-150). connect()'s channel-1 tune is byte-diffed against that "
     "tune, so that step drives set_channel(N) only.")
-INJECTOR_NOACK_WAIVER = (
-    "TXWI ACK of an injector NOACK frame",
-    "wont-fix.md \"No per-frame no-ACK\". The injector's radiotap TX_FLAGS NOACK sets "
-    "IEEE80211_TX_CTL_NO_ACK (mac80211 tx.c:2157-2158), so the C leaves ENTRY_TXD_ACK clear "
-    "(rt2x00queue.c:406-407) and writes TXWI_W1_ACK 0 (rt2800lib.c:828-829); the port sets ACK "
-    "for a unicast addr1. Accepted only as that bit: wire ACK 0, port ACK 1, unicast addr1.")
 
 
 def _absorb(ops: list[dict], i: int) -> tuple[str, int] | None:
@@ -60,50 +53,6 @@ def _absorb(ops: list[dict], i: int) -> tuple[str, int] | None:
         if n:
             return w.name, n
     return None
-
-
-class _RxReaderStub:
-    """The RX reader thread would race the cursor; captured bulk-IN is not served to it."""
-
-    def __init__(self, *args, **kwargs):
-        pass
-
-    def start(self) -> None:
-        pass
-
-    async def stop(self) -> None:
-        pass
-
-
-def _captured_mpdu(urb: dict) -> bytes:
-    """The 802.11 frame in a captured TX URB: TXINFO pkt_len minus the padded MPDU is the TXWI."""
-    d = urb["data"]
-    pkt_len = int.from_bytes(d[0:4], "little") & C.TXINFO_W0_USB_DMA_TX_PKT_LEN
-    mpdu_len = (int.from_bytes(d[8:12], "little") & C.TXWI_W1_MPDU_TOTAL_BYTE_COUNT) >> 16
-    start = 4 + pkt_len - ((mpdu_len + 3) & ~3)
-    return d[start:start + mpdu_len]
-
-
-class _ReplayDevice(rp.ReplayDevice):
-    """Clears the port's TXWI_W1_ACK where INJECTOR_NOACK_WAIVER applies, then byte-diffs."""
-
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
-        self.injector_noack_waived = 0
-
-    def write(self, endpoint, data, timeout=None):
-        payload = bytes(data)
-        if self.divergence is None and self.tx_i < len(self.tx_urbs):
-            urb = self.tx_urbs[self.tx_i]
-            port_w1 = int.from_bytes(payload[8:12], "little")
-            wire_w1 = int.from_bytes(urb["data"][8:12], "little")
-            addr1 = _captured_mpdu(urb)[4:10]
-            if (port_w1 & C.TXWI_W1_ACK and not wire_w1 & C.TXWI_W1_ACK
-                    and len(addr1) == 6 and not addr1[0] & 0x01):
-                payload = (payload[:8] + (port_w1 & ~C.TXWI_W1_ACK).to_bytes(4, "little")
-                           + payload[12:])
-                self.injector_noack_waived += 1
-        return super().write(endpoint, payload, timeout)
 
 
 class Walk:
@@ -143,7 +92,7 @@ async def _run_step(w: Walk, cmd: str, urbs: list[dict]) -> bool:
     elif not NO_DRIVER_CALL.search(cmd):
         raise LookupError(f"no driver call for main.log step: {cmd}")
     for urb in urbs:
-        await w.driver._inject_frame(_captured_mpdu(urb))
+        await w.driver._inject_frame(rp.captured_mpdu(urb))
     return True
 
 
@@ -181,12 +130,12 @@ def _verify(pcap: Path) -> int:
 
     bulk_eps = {int(r[0], 0) for r in rp._tshark(
         pcap, f"usb.device_address=={card} && usb.transfer_type==0x03", ["usb.endpoint_address"])}
-    dev = _ReplayDevice(ops, absorb=_absorb, tx_urbs=tx_urbs)
+    dev = rp.Rt2800ReplayDevice(ops, absorb=_absorb, tx_urbs=tx_urbs)
     dev.get_active_configuration = lambda: {(0, 0): [
         SimpleNamespace(bEndpointAddress=ep, bmAttributes=0x02) for ep in sorted(bulk_eps)]}
     w = Walk(dev)
     real_rx_reader = driver_module.RxReaderThread
-    driver_module.RxReaderThread = _RxReaderStub
+    driver_module.RxReaderThread = rp.RxReaderStub
     error = None
     try:
         asyncio.run(_walk(w, steps, urbs_per_step))
@@ -230,8 +179,8 @@ def _verify(pcap: Path) -> int:
         print(f"  {wv.name}: {dev.waived_hits[wv.name]} hits, {dev.waived_ops[wv.name]} ops. "
               f"{wv.reason}")
     print(f"  {CONNECT_TUNE_WAIVER[0]}: {w.connect_tune_waived}. {CONNECT_TUNE_WAIVER[1]}")
-    print(f"  {INJECTOR_NOACK_WAIVER[0]}: {dev.injector_noack_waived} TX URBs. "
-          f"{INJECTOR_NOACK_WAIVER[1]}")
+    print(f"  {rp.INJECTOR_NOACK_WAIVER[0]}: {dev.injector_noack_waived} TX URBs. "
+          f"{rp.INJECTOR_NOACK_WAIVER[1]}")
     if not audit_ok:
         print("FAIL: the coverage audit found a blind spot")
         return 1
