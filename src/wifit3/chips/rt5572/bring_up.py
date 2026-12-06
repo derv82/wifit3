@@ -17,6 +17,7 @@ rt2800_probe_hw → rt2x00lib_start → rt2800usb_enable_radio.
 """
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass
 from typing import Callable, Optional
 
@@ -86,8 +87,10 @@ def bring_up(t: RT5572Transport, *, progress: ProgressCb = None) -> BringUpState
     # rt2x00lib_enable_radio → set_device_state(RADIO_ON) → rt2800usb_enable_radio.
     set_radio_led(t, ev.word(EEPROM_OFFSET_FREQ))          # leds-class radio LED on
     mcu_request(t, MCU_WAKEUP, token=0xFF, arg0=0, arg1=2)  # STATE_AWAKE
+    time.sleep(0.001)
     usb_enable_radio_dma(t)                                 # USB_DMA_CFG bulk agg
-    wait_wpdma_ready(t)                                    # rt2800_enable_radio prologue
+    if not wait_wpdma_ready(t):                            # rt2800_enable_radio prologue
+        raise IOError("WPDMA TX/RX busy")
 
     init_registers(t, sil)                                 # MAC config block
     _p(0.80, "init_registers")
