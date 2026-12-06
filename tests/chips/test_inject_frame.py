@@ -209,7 +209,7 @@ def build_rt5372(dev: RecordingUsbDevice) -> Driver:
 def build_rt5572(dev: RecordingUsbDevice) -> Driver:
     driver = RT5572Driver.from_usb_device(dev, first_id(rt5572.SUPPORTED_IDS))
     driver.chip_id = RT5572ChipId(raw=RT5572_RT5592 << 16, silicon_id=RT5572_RT5592,
-                                  revision=0, name="RT5592", is_supported=True)
+                                  revision=0, name="RT5592")
     return driver
 
 

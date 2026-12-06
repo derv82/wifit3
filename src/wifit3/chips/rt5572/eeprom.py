@@ -48,6 +48,7 @@ from dataclasses import dataclass
 
 from .constants import REGISTER_BUSY_DELAY, REGISTER_USB_BUSY_COUNT
 from .transport import RT5572Transport
+from wifit3.errors import BringUpError
 
 logger = logging.getLogger(__name__)
 
@@ -564,29 +565,20 @@ def parse_eeprom(eeprom: bytes) -> EepromValues:
     )
 
 
-# ----------------------------------------------------------------------
-# RF companion-chip identification — the Ralink discriminator.
-#
-# The rt2800 family separates two ids: the RT *MAC silicon* (read from
-# MAC_CSR0, drives rt2800_init_bbp / rt2800_init_rfcsr) and the *RF chip*
-# (encoded in the EEPROM, drives rt2800_config_channel). For most RT28xx/
-# RT30xx the RF chip is NIC_CONF0.RF_TYPE; RT5390/RT5392/RT3290/RT6352 read
-# EEPROM_CHIP_ID; RT5350/RT5592/RT3352/RT3883 hardcode their sole RF. This
-# driver's only SUPPORTED_ID (148f:5572) reports RT5592 silicon, which
-# hardcodes RF5592 — so for every card this driver admits the RF chip is
-# fixed, not EEPROM-derived. resolve_rf_chip makes that decode EXPLICIT
-# (byte-faithful to the kernel) rather than inferring it from the silicon.
-#
-# RF chip ids [SRC] rt2800.h:49-73.
-# ----------------------------------------------------------------------
+# RF chipset ids. [SRC] rt2800.h:49-73
+RF2820 = 0x0001
+RF2850 = 0x0002
+RF2720 = 0x0003
+RF2750 = 0x0004
 RF3020 = 0x0005
+RF2020 = 0x0006
 RF3021 = 0x0007
 RF3022 = 0x0008
 RF3052 = 0x0009
-RF3053 = 0x000D
-RF5592 = 0x000F
 RF3320 = 0x000B
 RF3322 = 0x000C
+RF3053 = 0x000D
+RF5592 = 0x000F
 RF3070 = 0x3070
 RF3290 = 0x3290
 RF3853 = 0x3853
@@ -597,50 +589,17 @@ RF5370 = 0x5370
 RF5372 = 0x5372
 RF5390 = 0x5390
 RF5392 = 0x5392
-
-RF_NAMES = {
-    RF3020: "RF3020", RF3021: "RF3021", RF3022: "RF3022", RF3052: "RF3052",
-    RF3053: "RF3053", RF5592: "RF5592", RF3320: "RF3320", RF3322: "RF3322",
-    RF3070: "RF3070", RF3290: "RF3290", RF3853: "RF3853", RF5350: "RF5350",
-    RF5360: "RF5360", RF5362: "RF5362", RF5370: "RF5370", RF5372: "RF5372",
-    RF5390: "RF5390", RF5392: "RF5392",
-}
-
-# RF chips this port has a config_channel path for. The 148f:5572 card this
-# driver claims only ever reaches RF5592 (RT5592 silicon); the RF3052/RF5390/
-# RF5392 entries cover the RT3572/RT5392 config_channel branches inherited from
-# the rt2800usb parent (dead for this PID, retained for now). [SRC] chan.py
-# set_channel (RF3052→_set_channel_3572, RF539x→_set_channel_5392,
-# RF5592→_set_channel_5592) + rt2800lib.c:4185-4220.
-_PORTED_RF_CHIPS = frozenset({RF3052, RF5390, RF5392, RF5592})
+RF7620 = 0x7620
 
 
-@dataclass(frozen=True)
-class RfChip:
-    """RF companion chip resolved from the runtime EEPROM.
-
-    ``rf_id`` is the raw kernel RF constant (0 when the EEPROM read is
-    unburned/unreadable). ``ported`` says whether this driver has a
-    config_channel path for it. An unrecognised/unburned read is NOT ported
-    but is still run on the silicon's default tune (the kernel -ENODEVs on an
-    unknown RF; we do not, so an odd/erased-EEPROM card still comes up)."""
-    rf_id: int
-    name: str
-    ported: bool
-
-
-def resolve_rf_chip(silicon_id: int, ev: EepromValues) -> RfChip:
-    """1:1 port of the RF-chipset identification block of rt2800_init_eeprom
-    (rt2800lib.c:11182-11235): RT5390/RT5392/RT3290/RT6352 take the RF id from
-    EEPROM_CHIP_ID; RT3352/RT3883/RT5350/RT5592 hardcode their sole RF; all
-    others (incl. RT3572) read NIC_CONF0.RF_TYPE. For this driver the reachable
-    case is RT5592 → hardcoded RF5592. Unlike the kernel this does NOT fail on
-    an unknown RF — the caller runs it on the silicon default."""
+def resolve_rf_chip(silicon_id: int, ev: EepromValues) -> int:
+    """The RF identification of rt2800_init_eeprom (rt2800lib.c:11179-11235); an unknown RF
+    fails the probe (-ENODEV)."""
     from .constants import (
         RT_RT3290, RT_RT3352, RT_RT3883, RT_RT5350, RT_RT5390, RT_RT5392,
         RT_RT5592, RT_RT6352,
     )
-    if silicon_id in (RT_RT5390, RT_RT5392, RT_RT3290, RT_RT6352):
+    if silicon_id in (RT_RT3290, RT_RT5390, RT_RT5392, RT_RT6352):
         rf = ev.chip_id_word
     elif silicon_id == RT_RT3352:
         rf = RF3322
@@ -652,4 +611,10 @@ def resolve_rf_chip(silicon_id: int, ev: EepromValues) -> RfChip:
         rf = RF5592
     else:
         rf = ev.rf_type
-    return RfChip(rf_id=rf, name=RF_NAMES.get(rf, f"0x{rf:04x}"), ported=rf in _PORTED_RF_CHIPS)
+
+    if rf not in (RF2820, RF2850, RF2720, RF2750, RF3020, RF2020, RF3021, RF3022, RF3052,
+                  RF3053, RF3070, RF3290, RF3320, RF3322, RF3853, RF5350, RF5360, RF5362,
+                  RF5370, RF5372, RF5390, RF5392, RF5592, RF7620):
+        raise BringUpError("probe", f"Invalid RF chipset 0x{rf:04x} detected")
+
+    return rf

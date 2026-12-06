@@ -28,7 +28,9 @@ from .constants import (
     MCU_WAKEUP,
     RT_RT5592,
 )
-from .eeprom import EEPROM_OFFSET_FREQ, EepromValues, parse_eeprom, read_eeprom_efuse
+from .eeprom import (
+    EEPROM_OFFSET_FREQ, EepromValues, parse_eeprom, read_eeprom_efuse, resolve_rf_chip,
+)
 from .firmware import load_firmware, load_firmware_blob, mcu_request
 from .mac import (
     ChipId,
@@ -52,6 +54,7 @@ class BringUpState:
 
     chip: ChipId
     eeprom: EepromValues
+    rf: int
     rf_cal: object
     xtal_40mhz: bool
 
@@ -71,6 +74,7 @@ def bring_up(t: RT5572Transport, *, progress: ProgressCb = None) -> BringUpState
     _p(0.10, "probe (MAC_CSR0)")
 
     ev = parse_eeprom(read_eeprom_efuse(t))                 # EFUSE — read at PROBE time
+    rf = resolve_rf_chip(sil, ev)
     _p(0.30, "EFUSE (MAC + LNA + freq cal)")
 
     probe_hw_gpio(t)                                        # rfkill GPIO dir (last probe-hw op)
@@ -99,4 +103,4 @@ def bring_up(t: RT5572Transport, *, progress: ProgressCb = None) -> BringUpState
     enable_radio_finish(t, ev)                             # MAC/WPDMA enable + LED
     _p(1.00, "radio enabled")
 
-    return BringUpState(chip=chip, eeprom=ev, rf_cal=rf_cal, xtal_40mhz=xtal)
+    return BringUpState(chip=chip, eeprom=ev, rf=rf, rf_cal=rf_cal, xtal_40mhz=xtal)

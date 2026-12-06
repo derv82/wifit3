@@ -62,6 +62,7 @@ EEPROM_TIMEOUT_MS = 2000
 # ----------------------------------------------------------------------
 RT_RT2860 = 0x2860
 RT_RT2872 = 0x2872  # WSOC
+RT_RT2883 = 0x2883  # WSOC
 RT_RT3070 = 0x3070
 RT_RT3071 = 0x3071
 RT_RT3090 = 0x3090
@@ -97,16 +98,6 @@ RT_NAMES = {
     RT_RT6352: "RT6352",
 }
 
-# Chips currently driven by wifit3. Anything outside this set is read but
-# rejected with a clear "M-future" message at connect() time.
-#
-# RT5392 is included alongside RT5390 because the RT5372 chip family
-# ships with both silicon revisions (the user's Panda PAU05 reports
-# 0x5392 rev 0x0223, not 0x5390 as you might guess from the marketing
-# name). Kernel `rt2800_probe_rt` treats them both as valid and the
-# RF init dispatches to rt2800_init_bbp_5390 for RT5390 and
-# rt2800_init_bbp_5392 for RT5392 — same family, different RF init.
-RT_SUPPORTED = (RT_RT3572, RT_RT5390, RT_RT5392, RT_RT5592)
 
 # ----------------------------------------------------------------------
 # Register addresses (subset for M1).  [SRC] rt2800.h

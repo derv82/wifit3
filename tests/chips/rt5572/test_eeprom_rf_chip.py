@@ -1,17 +1,18 @@
-"""RF companion-chip identification for the standalone rt5572 driver.
-
-Ported 1:1 from the rt2800usb parent's rt2800_init_eeprom decode (see
-git ce8f3ef). The 148f:5572 card this driver claims reports RT5592 silicon,
-which HARDCODES RF5592 — so for every admitted card the RF chip is fixed, not
-EEPROM-derived. These tests pin that plus the inherited RT3572/RT5392 branches.
-[SRC] driver_sources/rt2x00-source-v6.18/rt2800lib.c:11182-11235.
-"""
+"""Chipset and RF identification at probe: rt2800_probe_rt and rt2800_init_eeprom
+(rt2800lib.c:11987-12024, 11179-11235)."""
 from __future__ import annotations
 
+from unittest.mock import MagicMock
+
+import pytest
+
+from wifit3.chips.rt5572.bring_up import bring_up
 from wifit3.chips.rt5572.constants import RT_RT3572, RT_RT5392, RT_RT5592
 from wifit3.chips.rt5572.eeprom import (
     RF3022, RF3052, RF5392, RF5592, parse_eeprom, resolve_rf_chip,
 )
+from wifit3.chips.rt5572.transport import RT5572Transport
+from wifit3.errors import BringUpError
 
 
 def test_rf_type_decodes_nic_conf0_bits_11_8():
@@ -33,68 +34,45 @@ def test_chip_id_word_is_eeprom_word0():
     assert parse_eeprom(bytes(buf)).chip_id_word == 0x5392
 
 
-def test_resolve_rf_chip_rt5592_hardcoded_rf5592_reference():
-    """The reference PAU09 (148f:5572 → RT5592 silicon) hardcodes RF5592
-    regardless of EEPROM contents — the whole point of the generalization is
-    that this decode is fixed for every card the driver admits.
-    [SRC] rt2800lib.c:11198-11199."""
-    rf = resolve_rf_chip(RT_RT5592, parse_eeprom(bytes(0x200)))
-    assert rf.rf_id == RF5592
-    assert rf.name == "RF5592"
-    assert rf.ported is True
+def test_unknown_chipset_fails_probe_before_the_eeprom_read():
+    dev = MagicMock()
+    dev.ctrl_transfer.return_value = (0x12340001).to_bytes(4, "little")
+    with pytest.raises(BringUpError, match="Invalid RT chipset 0x1234, rev 0001 detected"):
+        bring_up(RT5572Transport(dev))
+    assert dev.ctrl_transfer.call_count == 1
 
 
-def test_resolve_rf_chip_rt5592_ignores_burned_chip_id_word():
-    """RT5592 must NOT read EEPROM_CHIP_ID — even a card whose word0 claims a
-    different RF still resolves to the hardcoded RF5592."""
+def test_resolve_rf_chip_rt5592_is_rf5592():
+    assert resolve_rf_chip(RT_RT5592, parse_eeprom(bytes(0x200))) == RF5592
+
+
+def test_resolve_rf_chip_rt5592_ignores_chip_id_word():
     buf = bytearray(0x200)
-    buf[0x00] = 0x92   # word0 = 0x5392, a red herring for RT5592 silicon
+    buf[0x00] = 0x92
     buf[0x01] = 0x53
-    rf = resolve_rf_chip(RT_RT5592, parse_eeprom(bytes(buf)))
-    assert rf.rf_id == RF5592
-    assert rf.ported is True
+    assert resolve_rf_chip(RT_RT5592, parse_eeprom(bytes(buf))) == RF5592
 
 
 def test_resolve_rf_chip_rt5392_reads_chip_id_word():
-    """RT5390/RT5392 silicon take the RF id from EEPROM_CHIP_ID (word 0), not
-    NIC_CONF0.RF_TYPE. [SRC] rt2800lib.c:11187-11191."""
     buf = bytearray(0x200)
-    buf[0x00] = 0x92   # EEPROM_CHIP_ID = 0x5392 (RF5392)
+    buf[0x00] = 0x92   # EEPROM_CHIP_ID = 0x5392
     buf[0x01] = 0x53
-    rf = resolve_rf_chip(RT_RT5392, parse_eeprom(bytes(buf)))
-    assert rf.rf_id == RF5392
-    assert rf.ported is True
+    assert resolve_rf_chip(RT_RT5392, parse_eeprom(bytes(buf))) == RF5392
 
 
-def test_resolve_rf_chip_rt3572_burned_is_rf3052_ported():
-    """Inherited branch: a burned RT3572 EEPROM reads RF3052 from RF_TYPE."""
+def test_resolve_rf_chip_rt3572_reads_rf_type():
     buf = bytearray(0x200)
-    buf[0x34] = 0x22   # 2T2R
-    buf[0x35] = 0x09   # RF3052
-    rf = resolve_rf_chip(RT_RT3572, parse_eeprom(bytes(buf)))
-    assert rf.rf_id == RF3052
-    assert rf.name == "RF3052"
-    assert rf.ported is True
+    buf[0x34] = 0x22
+    buf[0x35] = 0x09   # RF_TYPE = RF3052
+    assert resolve_rf_chip(RT_RT3572, parse_eeprom(bytes(buf))) == RF3052
+    buf[0x35] = 0x08   # RF_TYPE = RF3022
+    assert resolve_rf_chip(RT_RT3572, parse_eeprom(bytes(buf))) == RF3022
 
 
-def test_resolve_rf_chip_unburned_gives_zero_not_fail():
-    """An unburned NIC_CONF0=0x0000 → RF_TYPE 0. The kernel would -ENODEV; we
-    return rf_id=0 (ported=False, name '0x0000') and the caller runs the silicon
-    default so an erased-EEPROM card still comes up."""
-    rf = resolve_rf_chip(RT_RT3572, parse_eeprom(bytes(0x200)))
-    assert rf.rf_id == 0
-    assert rf.ported is False
-    assert rf.name == "0x0000"
-
-
-def test_resolve_rf_chip_unknown_rf_marked_unported():
-    """A burned EEPROM claiming an RF the port has no tune path for (RF3022 =
-    0x8) is flagged unported, not crashed — the driver still runs the silicon
-    default and logs an 'untested variant' warning."""
+@pytest.mark.parametrize("rf_type", [0x00, 0x0A])   # 0x0A = RF2853, not in the switch
+def test_resolve_rf_chip_unknown_rf_fails_probe(rf_type):
     buf = bytearray(0x200)
-    buf[0x34] = 0x22   # 2T2R
-    buf[0x35] = 0x08   # RF3022 nibble — not a ported path
-    rf = resolve_rf_chip(RT_RT3572, parse_eeprom(bytes(buf)))
-    assert rf.rf_id == RF3022
-    assert rf.name == "RF3022"
-    assert rf.ported is False
+    buf[0x34] = 0x22
+    buf[0x35] = rf_type
+    with pytest.raises(BringUpError, match=f"Invalid RF chipset 0x{rf_type:04x} detected"):
+        resolve_rf_chip(RT_RT3572, parse_eeprom(bytes(buf)))

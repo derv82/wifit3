@@ -27,10 +27,26 @@ from .constants import (
     PBF_SYS_CTRL,
     PBF_SYS_CTRL_READY,
     RT_NAMES,
-    RT_SUPPORTED,
+    RT_RT2860,
+    RT_RT2872,
+    RT_RT2883,
+    RT_RT3070,
+    RT_RT3071,
+    RT_RT3090,
+    RT_RT3290,
+    RT_RT3352,
+    RT_RT3390,
+    RT_RT3572,
+    RT_RT3593,
+    RT_RT3883,
+    RT_RT5350,
+    RT_RT5390,
+    RT_RT5392,
+    RT_RT5592,
     USB_MODE_RESET,
 )
 from .transport import RT5572Transport
+from wifit3.errors import BringUpError
 
 logger = logging.getLogger(__name__)
 
@@ -42,24 +58,24 @@ class ChipId:
     silicon_id: int         # [31:16] = chipset family (RT5390 / RT5592 / RT3572 / ...)
     revision: int           # [15:0]  = revision (e.g. 0x0223 = REV_RT5592C)
     name: str               # human-readable, e.g. "RT5390" or "0x4567"
-    is_supported: bool
 
 
 def read_chip_id(t: RT5572Transport) -> ChipId:
-    """Read MAC_CSR0 and decode the kernel-style chipset + revision.
-
-    Mirrors ``rt2800_probe_rt`` (rt2800lib.c:11987-12031).
-    """
+    """rt2800_probe_rt: read MAC_CSR0; an unknown chipset fails the probe (-ENODEV)."""
     reg = t.read32(MAC_CSR0)
-    silicon = (reg & MAC_CSR0_CHIPSET_MASK) >> MAC_CSR0_CHIPSET_SHIFT
-    revision = reg & MAC_CSR0_REVISION_MASK
-    name = RT_NAMES.get(silicon, f"0x{silicon:04x}")
+    rt = (reg & MAC_CSR0_CHIPSET_MASK) >> MAC_CSR0_CHIPSET_SHIFT
+    rev = reg & MAC_CSR0_REVISION_MASK
+
+    if rt not in (RT_RT2860, RT_RT2872, RT_RT2883, RT_RT3070, RT_RT3071, RT_RT3090,
+                  RT_RT3290, RT_RT3352, RT_RT3390, RT_RT3572, RT_RT3593, RT_RT3883,
+                  RT_RT5350, RT_RT5390, RT_RT5392, RT_RT5592):
+        raise BringUpError("probe", f"Invalid RT chipset 0x{rt:04x}, rev {rev:04x} detected")
+
     return ChipId(
         raw=reg,
-        silicon_id=silicon,
-        revision=revision,
-        name=name,
-        is_supported=silicon in RT_SUPPORTED,
+        silicon_id=rt,
+        revision=rev,
+        name=RT_NAMES.get(rt, f"0x{rt:04x}"),
     )
 
 
