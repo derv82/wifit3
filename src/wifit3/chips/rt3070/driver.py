@@ -17,7 +17,9 @@ from __future__ import annotations
 import asyncio
 import errno
 import logging
+import os
 import threading
+import time
 from typing import Callable, ClassVar, List, Optional
 
 import usb.core
@@ -108,8 +110,10 @@ class RT3070Driver(Driver):
         finally:
             mac.brightness_set(t, ev, C.LED_TYPE_ASSOC, False)
         mac.wakeup(t)                                            # STATE_AWAKE
+        time.sleep(0.001)
         mac.usb_enable_radio_dma(t)                              # USB DMA aggregation
-        t.wait_wpdma_ready()                                     # enable_radio prologue
+        if not t.wait_wpdma_ready():                             # enable_radio prologue
+            raise IOError(errno.EIO, os.strerror(errno.EIO))
         mac.init_registers(t, chip, ev)                         # MAC config block
         mac.enable_radio_boot(t)                                # BBP/RF ready + boot signal
         bbp.init_bbp(t, chip, ev)                              # BBP init (30xx + EEPROM)
