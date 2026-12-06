@@ -1,4 +1,4 @@
-"""EFUSE-backed EEPROM reader for rt2800usb.
+"""EEPROM reader for rt2800usb: EFUSE, else USB_EEPROM_READ (rt2800usb.c:594-608).
 
 The rt2800 chips store per-unit calibration data (MAC address, RF cal,
 LNA gain, TX power per channel, antenna config, etc.) in an embedded
@@ -177,23 +177,35 @@ def _efuse_read_chunk(t: RT5572Transport, byte_offset: int) -> bytes:
 
 
 def read_eeprom_efuse(t: RT5572Transport) -> bytes:
-    """Dump all 512 bytes of EFUSE-backed EEPROM.
-
-    Wire order mirrors rt2800usb_read_eeprom (rt2800usb.c:594-608): autorun_detect
-    (skips FW/EEPROM read in AutoRun mode) → efuse_detect → the 32-block loop. The
-    autorun probe is the first vendor op after the MAC_CSR0 chip-id read."""
-    retval = t.autorun_detect()
-    if retval is None:
-        raise IOError("rt5572: autorun detect failed")   # rt2800usb.c:587-589
-    if retval:
-        raise NotImplementedError(
-            "NIC reported AutoRun mode — no wire path validated on this card")
-    if not efuse_detect(t):
-        raise IOError("EFUSE_CTRL.PRESENT bit not set — no EFUSE on this chip")
+    """rt2800_read_eeprom_efuse (rt2800lib.c:10955-10963): all 512 bytes, 16 per EFUSE read."""
     buf = bytearray(EEPROM_SIZE)
     for offset in range(0, EEPROM_SIZE, EFUSE_READ_CHUNK):
         buf[offset: offset + EFUSE_READ_CHUNK] = _efuse_read_chunk(t, offset)
     return bytes(buf)
+
+
+def usb_efuse_detect(t: RT5572Transport) -> int | None:
+    """rt2800usb_efuse_detect (rt2800usb.c:582-592): AutoRun counts as EFUSE present.
+    None where the C returns retval < 0."""
+    retval = t.autorun_detect()
+    if retval is None:
+        return None
+    if retval:
+        return 1
+    return int(efuse_detect(t))
+
+
+def usb_read_eeprom(t: RT5572Transport) -> bytes:
+    """rt2800usb_read_eeprom (rt2800usb.c:594-608): EFUSE, else USB_EEPROM_READ."""
+    retval = usb_efuse_detect(t)
+    if retval is None:
+        raise IOError("rt5572: autorun detect failed")
+    if retval:
+        return read_eeprom_efuse(t)
+    eeprom = t.read_eeprom(EEPROM_SIZE)
+    if eeprom is None:
+        raise IOError("rt5572: USB_EEPROM_READ failed")
+    return eeprom
 
 
 # ----------------------------------------------------------------------

@@ -30,7 +30,7 @@ from .constants import (
     RT_RT5592,
 )
 from .eeprom import (
-    EEPROM_OFFSET_FREQ, EepromValues, parse_eeprom, read_eeprom_efuse, resolve_rf_chip,
+    EEPROM_OFFSET_FREQ, EepromValues, parse_eeprom, resolve_rf_chip, usb_read_eeprom,
 )
 from .firmware import load_firmware, load_firmware_blob, mcu_request
 from .mac import (
@@ -74,9 +74,9 @@ def bring_up(t: RT5572Transport, init_queues: Callable[[ChipId], None], *,
     sil = chip.silicon_id
     _p(0.10, "probe (MAC_CSR0)")
 
-    ev = parse_eeprom(read_eeprom_efuse(t))                 # EFUSE — read at PROBE time
+    ev = parse_eeprom(usb_read_eeprom(t))                   # rt2800usb_read_eeprom at probe time
     rf = resolve_rf_chip(sil, ev)
-    _p(0.30, "EFUSE (MAC + LNA + freq cal)")
+    _p(0.30, "EEPROM (MAC + LNA + freq cal)")
 
     probe_hw_gpio(t)                                        # rfkill GPIO dir (last probe-hw op)
     xtal = is_xtal_40mhz(t) if sil == RT_RT5592 else False  # probe_hw_mode: which crystal

@@ -158,17 +158,14 @@ class RT5572Transport:
         self._vendor_request(USB_VENDOR_REQUEST_OUT, USB_SINGLE_WRITE, 0, addr, [val & 0xFF])
 
     # ---- EEPROM (93C66 on older chips, EFUSE-shadowed on RT5390/5592) --
-    def read_eeprom(self, length: int) -> bytes:
-        """Read ``length`` bytes from the EEPROM in one shot.
-
-        Kernel `rt2x00usb_eeprom_read` (rt2x00usb.h:170-176) always
-        issues a single transfer with ``wValue=0, wIndex=0`` and
-        ``wLength=length`` — the chip streams the whole EEPROM
-        contents from byte 0. There's no per-word addressing.
-        """
+    def read_eeprom(self, length: int) -> bytes | None:
+        """rt2x00usb_eeprom_read (rt2x00usb.h:170-176): one transfer from byte 0, None where the C returns
+        status < 0. A short read leaves the kzalloc'd tail zero (rt2x00usb.c:779)."""
         data = self._vendor_request(USB_VENDOR_REQUEST_IN, USB_EEPROM_READ,
                                     0, 0, length, EEPROM_TIMEOUT_MS)
-        return bytes(length) if data is None else bytes(data)
+        if data is None:
+            return None
+        return bytes(data).ljust(length, b"\x00")
 
     # ---- USB_DEVICE_MODE (FW boot signal + USB resets) ------------------
     def autorun_detect(self) -> int | None:
