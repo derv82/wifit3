@@ -16,6 +16,8 @@ inherits a correct port.
 """
 from __future__ import annotations
 
+import time
+
 from . import constants as C
 from .constants import ChipInfo, get_field, set_field
 from .eeprom import EepromValues
@@ -28,7 +30,7 @@ def rf_init_calibration(t: RT3070Transport, rf_reg: int) -> None:
     rfcsr = t.rfcsr_read(rf_reg)
     rfcsr |= 0x80
     t.rfcsr_write(rf_reg, rfcsr)
-    # kernel msleep(1)
+    time.sleep(0.001)
     rfcsr &= ~0x80
     t.rfcsr_write(rf_reg, rfcsr)
 
@@ -57,7 +59,7 @@ def init_rx_filter(t: RT3070Transport, bw40: bool, filter_target: int) -> int:
     passband = 0
     for _ in range(100):
         t.bbp_write(25, 0x90)
-        # kernel msleep(1)
+        time.sleep(0.001)
         passband = t.bbp_read(55)
         if passband:
             break
@@ -67,7 +69,7 @@ def init_rx_filter(t: RT3070Transport, bw40: bool, filter_target: int) -> int:
     overtuned = 0
     for _ in range(100):
         t.bbp_write(25, 0x90)
-        # kernel msleep(1)
+        time.sleep(0.001)
         stopband = t.bbp_read(55)
         if (passband - stopband) <= filter_target:
             rfcsr24 += 1

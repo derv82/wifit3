@@ -22,6 +22,8 @@ this driver does not claim, so — like ``mac.init_registers`` — only the reac
 """
 from __future__ import annotations
 
+import time
+
 from . import constants as C
 from . import mac
 from .constants import ChipInfo, get_field, set_field
@@ -227,7 +229,7 @@ def config_channel_rf3xxx(t: RT3070Transport, ev: EepromValues, drv: DrvData,
     rfcsr = t.rfcsr_read(30)
     rfcsr = set_field(rfcsr, C.RFCSR30_RF_CALIBRATION, 1)
     t.rfcsr_write(30, rfcsr)
-    # kernel usleep_range(1000, 1500)
+    time.sleep(0.001)
     rfcsr = set_field(rfcsr, C.RFCSR30_RF_CALIBRATION, 0)
     t.rfcsr_write(30, rfcsr)
 
@@ -285,7 +287,7 @@ def config_channel(t: RT3070Transport, chip: ChipInfo, ev: EepromValues,
     bbp = set_field(bbp, C.BBP3_HT40_MINUS, 0)
     t.bbp_write(3, bbp)
     # RT2860 rev-C BBP69/70/73 tweak [SRC 4534-4544] is not this silicon.
-    # kernel usleep_range(1000, 1500)
+    time.sleep(0.001)
 
     # Clear channel-statistic counters [SRC 4548-4553].
     t.register_read(C.CH_IDLE_STA)

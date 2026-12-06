@@ -11,6 +11,7 @@ from __future__ import annotations
 import errno
 import logging
 import os
+import time
 
 from wifit3.errors import BringUpError
 
@@ -147,7 +148,7 @@ def enable_radio_boot(t: RT3070Transport) -> None:
     t.register_write(C.H2M_MAILBOX_CSR, 0)
     t.register_write(C.H2M_INT_SRC, 0)
     t.mcu_request(C.MCU_BOOT_SIGNAL, 0, 0, 0)
-    # kernel msleep(1)
+    time.sleep(0.001)
     if not t.wait_bbp_ready():
         raise IOError(errno.EIO, os.strerror(errno.EIO))
 
