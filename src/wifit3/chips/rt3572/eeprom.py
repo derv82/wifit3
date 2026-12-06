@@ -1,4 +1,4 @@
-"""EFUSE-backed EEPROM reader for rt3572.
+"""EEPROM reader for rt3572: EFUSE, else USB_EEPROM_READ (rt2800usb.c:582-608).
 
 The rt2800 chips store per-unit calibration data (MAC address, RF cal,
 LNA gain, TX power per channel, antenna config, etc.) in an embedded
@@ -45,6 +45,8 @@ import logging
 import struct
 import time
 from dataclasses import dataclass
+
+from wifit3.errors import BringUpError
 
 from .constants import REGISTER_BUSY_DELAY, REGISTER_USB_BUSY_COUNT
 from .transport import RT3572Transport
@@ -184,20 +186,25 @@ def _efuse_read_chunk(t: RT3572Transport, byte_offset: int) -> bytes:
 
 
 def read_eeprom_efuse(t: RT3572Transport) -> bytes:
-    """Dump all 512 bytes of EFUSE-backed EEPROM.
-
-    Wire order mirrors rt2800usb_read_eeprom (rt2800usb.c:594-608): autorun_detect
-    (skips FW/EEPROM read in AutoRun mode) → efuse_detect → the 32-block loop. The
-    autorun probe is the first vendor op after the MAC_CSR0 chip-id read."""
-    if t.autorun_detect():
-        raise NotImplementedError(
-            "NIC reported AutoRun mode — no wire path validated on this card")
-    if not efuse_detect(t):
-        raise IOError("EFUSE_CTRL.PRESENT bit not set — no EFUSE on this chip")
+    """rt2800_read_eeprom_efuse (rt2800lib.c:10955-10963): all 512 bytes, 16 per EFUSE read."""
     buf = bytearray(EEPROM_SIZE)
     for offset in range(0, EEPROM_SIZE, EFUSE_READ_CHUNK):
         buf[offset: offset + EFUSE_READ_CHUNK] = _efuse_read_chunk(t, offset)
     return bytes(buf)
+
+
+def rt2800usb_efuse_detect(t: RT3572Transport) -> bool:
+    """AutoRun counts as EFUSE present. autorun_detect raises where the C returns retval < 0."""
+    if t.autorun_detect():
+        return True
+    return efuse_detect(t)
+
+
+def rt2800usb_read_eeprom(t: RT3572Transport) -> bytes:
+    """EFUSE, else USB_EEPROM_READ."""
+    if rt2800usb_efuse_detect(t):
+        return read_eeprom_efuse(t)
+    return t.read_eeprom(EEPROM_SIZE)
 
 
 # ----------------------------------------------------------------------
@@ -600,29 +607,22 @@ def parse_eeprom(eeprom: bytes) -> EepromValues:
 
 
 # ----------------------------------------------------------------------
-# RF companion-chip identification — the Ralink discriminator.
-#
-# The rt2800 family separates two ids: the RT *MAC silicon* (read from
-# MAC_CSR0, drives rt2800_init_bbp / rt2800_init_rfcsr) and the *RF chip*
-# (encoded in the EEPROM, drives rt2800_config_channel). For most RT28xx/
-# RT30xx the RF chip is NIC_CONF0.RF_TYPE; RT5390/RT5392/RT3290/RT6352 read
-# EEPROM_CHIP_ID; RT5350/RT5592/RT3352/RT3883 hardcode their sole RF. The
-# same silicon can therefore pair with different RF chips (e.g. RT3070 →
-# RF3020/RF3021/RF3022/RF3070), so the RF chip — not the silicon — is the
-# real config_channel discriminator.
-#
-# RF chip ids [SRC] rt2800.h:49-73.
+# RF chip ids [SRC] rt2800.h:49-73, in rt2800_init_eeprom's switch order (rt2800lib.c:11203-11233).
 # ----------------------------------------------------------------------
+RF2820 = 0x0001
+RF2850 = 0x0002
+RF2720 = 0x0003
+RF2750 = 0x0004
 RF3020 = 0x0005
+RF2020 = 0x0006
 RF3021 = 0x0007
 RF3022 = 0x0008
 RF3052 = 0x0009
 RF3053 = 0x000D
-RF5592 = 0x000F
-RF3320 = 0x000B
-RF3322 = 0x000C
 RF3070 = 0x3070
 RF3290 = 0x3290
+RF3320 = 0x000B
+RF3322 = 0x000C
 RF3853 = 0x3853
 RF5350 = 0x5350
 RF5360 = 0x5360
@@ -631,43 +631,13 @@ RF5370 = 0x5370
 RF5372 = 0x5372
 RF5390 = 0x5390
 RF5392 = 0x5392
-
-RF_NAMES = {
-    RF3020: "RF3020", RF3021: "RF3021", RF3022: "RF3022", RF3052: "RF3052",
-    RF3053: "RF3053", RF5592: "RF5592", RF3320: "RF3320", RF3322: "RF3322",
-    RF3070: "RF3070", RF3290: "RF3290", RF3853: "RF3853", RF5350: "RF5350",
-    RF5360: "RF5360", RF5362: "RF5362", RF5370: "RF5370", RF5372: "RF5372",
-    RF5390: "RF5390", RF5392: "RF5392",
-}
-
-# RF chips this port has a config_channel path for. RT3572 only ever reaches
-# RF3052; the RF5390/5392/5592 entries cover the family-shared tune code
-# retained from before the per-chip driver split. [SRC] rt2800lib.c:4185-4220
-# (rt2800_config_channel RF switch: RF3052→rf3052, RF539x→rf53xx, RF5592→rf55xx).
-_PORTED_RF_CHIPS = frozenset({RF3052, RF5390, RF5392, RF5592})
+RF5592 = 0x000F
+RF7620 = 0x7620
 
 
-@dataclass(frozen=True)
-class RfChip:
-    """RF companion chip resolved from the runtime EEPROM.
-
-    ``rf_id`` is the raw kernel RF constant (0 when the EEPROM read is
-    unburned/unreadable). ``ported`` says whether this driver has a
-    config_channel path for it. An unrecognised/unburned read is NOT ported
-    but is still run on the silicon's default tune (the kernel -ENODEVs on an
-    unknown RF; we do not, so an erased-EEPROM retail dongle still comes up)."""
-    rf_id: int
-    name: str
-    ported: bool
-
-
-def resolve_rf_chip(silicon_id: int, ev: EepromValues) -> RfChip:
-    """1:1 port of the RF-chipset identification block of rt2800_init_eeprom
-    (rt2800lib.c:11182-11235): RT5390/RT5392/RT3290/RT6352 take the RF id from
-    EEPROM_CHIP_ID; RT3352/RT3883/RT5350/RT5592 hardcode their sole RF; all
-    others (incl. RT3572) read NIC_CONF0.RF_TYPE. Unlike the kernel this does
-    NOT fail on an unknown RF — an unburned EEPROM (RF_TYPE==0) is expected on
-    retail RT3572 dongles, and the caller runs it on the silicon default."""
+def resolve_rf_chip(silicon_id: int, ev: EepromValues) -> int:
+    """The RF identification of rt2800_init_eeprom (rt2800lib.c:11182-11235); an unknown RF
+    fails the probe (-ENODEV)."""
     from .constants import (
         RT_RT3290, RT_RT3352, RT_RT3883, RT_RT5350, RT_RT5390, RT_RT5392,
         RT_RT5592, RT_RT6352,
@@ -684,4 +654,11 @@ def resolve_rf_chip(silicon_id: int, ev: EepromValues) -> RfChip:
         rf = RF5592
     else:
         rf = ev.rf_type
-    return RfChip(rf_id=rf, name=RF_NAMES.get(rf, f"0x{rf:04x}"), ported=rf in _PORTED_RF_CHIPS)
+
+    if rf not in (RF2820, RF2850, RF2720, RF2750, RF3020, RF2020, RF3021, RF3022, RF3052, RF3053,
+                  RF3070, RF3290, RF3320, RF3322, RF3853, RF5350, RF5360, RF5362, RF5370, RF5372,
+                  RF5390, RF5392, RF5592, RF7620):
+        raise BringUpError("init_eeprom", f"Invalid RF chipset 0x{rf:04x} detected")
+
+    logger.info("RF chipset %04x detected", rf)   # rt2x00_set_rf (rt2x00.h:1115-1121)
+    return rf

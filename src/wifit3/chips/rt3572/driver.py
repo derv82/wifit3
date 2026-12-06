@@ -13,7 +13,7 @@ driver_sources/rt2x00-source-v6.18/rt2800lib.c, with the rt2x00 framework
     connect()
       ├─ claim USB interface
       ├─ read_chip_id              MAC_CSR0 → silicon ID + revision      [M1]
-      ├─ read_eeprom_efuse         autorun_detect, EFUSE_CTRL, EFUSE loop
+      ├─ rt2800usb_read_eeprom     autorun_detect, EFUSE_CTRL, EFUSE loop or USB_EEPROM_READ
       ├─ resolve_rf_chip           rt2800_init_eeprom
       ├─ probe_hw_gpio             GPIO_CTRL DIR2
       ├─ cold_bring_up
@@ -64,7 +64,7 @@ from .bbp import init_bbp, prepare_bbp
 from .chan import (
     default_power as _default_power, hop_channel, is_xtal_40mhz,
 )
-from .eeprom import parse_eeprom, read_eeprom_efuse, resolve_rf_chip
+from .eeprom import parse_eeprom, resolve_rf_chip, rt2800usb_read_eeprom
 from .firmware import load_firmware, load_firmware_blob
 from .link_tuner import LINK_TUNE_SECONDS, LinkTuner, compute_link_vgc, set_vgc
 from .mac import (
@@ -232,40 +232,30 @@ class RT3572Driver(Driver):
                 f"(RT3572, RT5390, RT5592)",
             )
 
-        progress(0.30, "Reading EFUSE (MAC + LNA + freq calibration)")
+        progress(0.30, "Reading EEPROM (MAC + LNA + freq calibration)")
         try:
-            eeprom_buf = await loop.run_in_executor(None, read_eeprom_efuse, self.transport)
+            eeprom_buf = await loop.run_in_executor(None, rt2800usb_read_eeprom, self.transport)
             self._eeprom = parse_eeprom(eeprom_buf)
             self.mac_address = ":".join(f"{b:02x}" for b in self._eeprom.mac_address)
             logger.debug(
-                "EFUSE: MAC=%s, lna_gain_bg=%d, freq_offset=%d, "
+                "EEPROM: MAC=%s, lna_gain_bg=%d, freq_offset=%d, "
                 "nic_conf0=0x%04x, nic_conf1=0x%04x",
                 self.mac_address, self._eeprom.lna_gain_bg,
                 self._eeprom.freq_offset, self._eeprom.nic_conf0,
                 self._eeprom.nic_conf1,
             )
         except (IOError, usb.core.USBError) as e:
-            raise BringUpError("efuse", str(e)) from e
+            raise BringUpError("eeprom", str(e)) from e
 
-        # Kernel rt2800_init_eeprom RF-chip + antenna identification, ported
-        # so this driver runs on ANY card with its PID regardless of the
-        # EEPROM's RF variant / antenna config. [SRC] rt2800lib.c:11182-11243.
-        rf = resolve_rf_chip(self.chip_id.silicon_id, self._eeprom)
+        resolve_rf_chip(self.chip_id.silicon_id, self._eeprom)
         logger.info(
-            "detected config: silicon=%s rf=%s antenna=%dT%dR freq_off=%d "
+            "detected config: silicon=%s antenna=%dT%dR freq_off=%d "
             "ext_lna(bg/a)=%s/%s bt_coex=%s eeprom=%s",
-            self.chip_id.name, rf.name, self._eeprom.txpath, self._eeprom.rxpath,
+            self.chip_id.name, self._eeprom.txpath, self._eeprom.rxpath,
             self._eeprom.freq_offset, self._eeprom.has_cap_external_lna_bg,
             self._eeprom.has_cap_external_lna_a, self._eeprom.has_cap_bt_coexist,
             "unburned" if self._eeprom.looks_unburned else "burned",
         )
-        if not rf.ported and rf.rf_id != 0:
-            logger.warning(
-                "untested variant: EEPROM RF chip %s on %s silicon has no "
-                "ported config_channel path — running the silicon default "
-                "tune (kernel would too)", rf.name, self.chip_id.name,
-            )
-
         await loop.run_in_executor(None, probe_hw_gpio, self.transport)
 
         progress(0.40, "Uploading rt2870.bin firmware + MCU boot")

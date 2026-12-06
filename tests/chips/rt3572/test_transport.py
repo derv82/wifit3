@@ -121,3 +121,46 @@ def test_a_stuck_efuse_kick_is_polled_20_times_then_logged_and_the_data_read_any
     assert sleeps == [C.REGISTER_BUSY_DELAY / 1_000_000] * C.REGISTER_USB_BUSY_COUNT
     assert [r.levelno for r in caplog.records] == [logging.ERROR]
     assert caplog.records[0].getMessage() == "Indirect register access failed: offset=0x00000580, value=0x40000000"
+
+
+def _eeprom_device(fw_mode: int, eeprom_read):
+    """fw_mode answers the AutoRun probe; EFUSE_CTRL.PRESENT reads clear; eeprom_read answers USB_EEPROM_READ."""
+    def ctrl_transfer(requesttype, request, value, index, data_or_length, timeout):
+        if requesttype == C.USB_VENDOR_REQUEST_OUT:
+            return len(data_or_length)
+        if request == C.USB_DEVICE_MODE and value == C.USB_MODE_AUTORUN:
+            return fw_mode.to_bytes(4, "little")
+        if request == C.USB_EEPROM_READ:
+            if isinstance(eeprom_read, Exception):
+                raise eeprom_read
+            return eeprom_read
+        return bytes(4)
+    dev = MagicMock()
+    dev.ctrl_transfer.side_effect = ctrl_transfer
+    return dev
+
+
+def test_autorun_reads_the_eeprom_from_efuse():
+    """rt2800usb_efuse_detect returns 1 in AutoRun mode (rt2800usb.c:586-590, 601-602)."""
+    dev = _eeprom_device(fw_mode=2, eeprom_read=bytes(eeprom.EEPROM_SIZE))
+    eeprom.rt2800usb_read_eeprom(RT3572Transport(dev))
+    calls = [c.args for c in dev.ctrl_transfer.call_args_list]
+    assert C.USB_EEPROM_READ not in [a[1] for a in calls]
+    efuse_ctrl_writes = [a for a in calls if a[0] == C.USB_VENDOR_REQUEST_OUT and a[3] == eeprom.EFUSE_CTRL]
+    assert len(efuse_ctrl_writes) == eeprom.EEPROM_SIZE // eeprom.EFUSE_READ_CHUNK
+
+
+def test_no_efuse_reads_the_eeprom_with_one_usb_eeprom_read():
+    """rt2x00usb_eeprom_read: USB_EEPROM_READ, wValue 0, wIndex 0, EEPROM_SIZE bytes (rt2800usb.c:603-605)."""
+    contents = bytes(range(256)) * 2
+    dev = _eeprom_device(fw_mode=0, eeprom_read=contents)
+    assert eeprom.rt2800usb_read_eeprom(RT3572Transport(dev)) == contents
+    reads = [c.args for c in dev.ctrl_transfer.call_args_list if c.args[1] == C.USB_EEPROM_READ]
+    assert reads == [(C.USB_VENDOR_REQUEST_IN, C.USB_EEPROM_READ, 0, 0, 0x200, C.EEPROM_TIMEOUT_MS // 2)]
+
+
+def test_a_failed_usb_eeprom_read_fails_the_probe():
+    """rt2800_validate_eeprom returns the read's status (rt2800lib.c:11037-11039)."""
+    dev = _eeprom_device(fw_mode=0, eeprom_read=usb.core.USBError("pipe", errno=errno.EPIPE))
+    with pytest.raises(IOError, match="USB_EEPROM_READ failed"):
+        eeprom.rt2800usb_read_eeprom(RT3572Transport(dev))

@@ -7,6 +7,8 @@ from __future__ import annotations
 
 from typing import Sequence
 
+import pytest
+
 from wifit3.chips.rt3572.constants import (
     MAC_ADDR_DW0,
     MAC_ADDR_DW1,
@@ -1131,25 +1133,12 @@ def test_eeprom_rf_type_decodes_nic_conf0_bits_11_8():
     assert ee.txpath == 2 and ee.rxpath == 2
 
 
-def test_resolve_rf_chip_rt3572_burned_is_rf3052_ported():
+def test_resolve_rf_chip_rt3572_reads_rf_type():
     from wifit3.chips.rt3572.eeprom import RF3052, parse_eeprom, resolve_rf_chip
     buf = bytearray(0x200)
     buf[0x34] = 0x22   # 2T2R
     buf[0x35] = 0x09   # RF3052
-    rf = resolve_rf_chip(RT_RT3572, parse_eeprom(bytes(buf)))
-    assert rf.rf_id == RF3052
-    assert rf.name == "RF3052"
-    assert rf.ported is True
-
-
-def test_resolve_rf_chip_rt3572_unburned_gives_zero_not_fail():
-    """Reference AWUS051NH v2: unburned NIC_CONF0=0x0000 → RF_TYPE 0. Kernel
-    would -ENODEV; we return rf_id=0 (ported=False) and the caller runs the
-    silicon default (RF3052) so the erased-EEPROM dongle still comes up."""
-    from wifit3.chips.rt3572.eeprom import parse_eeprom, resolve_rf_chip
-    rf = resolve_rf_chip(RT_RT3572, parse_eeprom(bytes(0x200)))
-    assert rf.rf_id == 0
-    assert rf.ported is False
+    assert resolve_rf_chip(RT_RT3572, parse_eeprom(bytes(buf))) == RF3052
 
 
 def test_resolve_rf_chip_rt5392_reads_chip_id_word():
@@ -1159,31 +1148,26 @@ def test_resolve_rf_chip_rt5392_reads_chip_id_word():
     buf = bytearray(0x200)
     buf[0x00] = 0x92   # EEPROM_CHIP_ID = 0x5392 (RF5392)
     buf[0x01] = 0x53
-    rf = resolve_rf_chip(RT_RT5392, parse_eeprom(bytes(buf)))
-    assert rf.rf_id == RF5392
-    assert rf.ported is True
+    assert resolve_rf_chip(RT_RT5392, parse_eeprom(bytes(buf))) == RF5392
 
 
 def test_resolve_rf_chip_rt5592_hardcoded_rf5592():
     """RT5592 silicon hardcodes RF5592 regardless of EEPROM contents.
     [SRC] rt2800lib.c:11198-11199."""
     from wifit3.chips.rt3572.eeprom import RF5592, parse_eeprom, resolve_rf_chip
-    rf = resolve_rf_chip(RT_RT5592, parse_eeprom(bytes(0x200)))
-    assert rf.rf_id == RF5592
-    assert rf.ported is True
+    assert resolve_rf_chip(RT_RT5592, parse_eeprom(bytes(0x200))) == RF5592
 
 
-def test_resolve_rf_chip_unknown_rf_marked_unported():
-    """A burned RT3572 EEPROM claiming an RF the port has no tune path for
-    (RF3022 = 0x8) is flagged unported, not crashed — the driver still runs the
-    silicon default and logs an 'untested variant' warning."""
-    from wifit3.chips.rt3572.eeprom import RF3022, parse_eeprom, resolve_rf_chip
+@pytest.mark.parametrize("rf_type", [0x00, 0x0A])   # 0x0A = RF2853, not in the switch
+def test_resolve_rf_chip_unknown_rf_fails_probe(rf_type):
+    """rt2800_init_eeprom returns -ENODEV on an RF outside its switch (rt2800lib.c:11203-11233)."""
+    from wifit3.chips.rt3572.eeprom import parse_eeprom, resolve_rf_chip
+    from wifit3.errors import BringUpError
     buf = bytearray(0x200)
-    buf[0x34] = 0x22   # 2T2R
-    buf[0x35] = 0x08   # RF3022 nibble — not a ported path
-    rf = resolve_rf_chip(RT_RT3572, parse_eeprom(bytes(buf)))
-    assert rf.rf_id == RF3022
-    assert rf.ported is False
+    buf[0x34] = 0x22
+    buf[0x35] = rf_type
+    with pytest.raises(BringUpError, match=f"Invalid RF chipset 0x{rf_type:04x} detected"):
+        resolve_rf_chip(RT_RT3572, parse_eeprom(bytes(buf)))
 
 
 def test_eeprom_exposes_lna_gain_a_and_capabilities():
