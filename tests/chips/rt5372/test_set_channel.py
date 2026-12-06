@@ -3,7 +3,15 @@ from unittest.mock import MagicMock
 import pytest
 
 from wifit3.chips.rt5372 import chan, mac
-from wifit3.chips.rt5372.constants import RT5392, ChipInfo
+from wifit3.chips.rt5372.constants import (
+    RT5392,
+    TX_PWR_CFG_0,
+    TX_PWR_CFG_1,
+    TX_PWR_CFG_2,
+    TX_PWR_CFG_3,
+    TX_PWR_CFG_4,
+    ChipInfo,
+)
 from wifit3.chips.rt5372.driver import RT5372Driver
 
 
@@ -31,3 +39,22 @@ async def test_set_channel_to_the_current_channel_does_not_tune(monkeypatch):
     await driver.set_channel(6)
     await driver.set_channel(1)
     assert tunes == [6, 1]
+
+
+def test_set_channel_with_power_limit_caps_tx_power_at_0xc_only(monkeypatch):
+    """No regulatory domain: rt2800_compensate_txpower's reg_limit is 0 under CAPABILITY_POWER_LIMIT
+    too, so each TX_PWR_CFG nibble is min(txpower + delta, 0xc) (rt2800lib.c:4795-4796)."""
+    monkeypatch.setattr(mac, "stop_queue_rx", lambda _t: None)
+    monkeypatch.setattr(mac, "start_queue_rx", lambda _t: None)
+    monkeypatch.setattr(chan, "update_survey", lambda _t: None)
+    monkeypatch.setattr(chan, "config_channel", lambda _t, _chip, _ev, _channel, _lna_gain: None)
+    monkeypatch.setattr(chan, "config_ant", lambda _t, _chip, _ev: None)
+    t = MagicMock()
+    t.register_read.return_value = 0
+    t.bbp_read.return_value = 0
+    ev = MagicMock(lna_gain_bg=0x72, power_limit=True)
+    ev.word.return_value = 0x5F5F
+    chan.set_channel(t, ChipInfo(rt=RT5392, rev=0x0223), ev, 6)
+    tx_pwr_cfg = (TX_PWR_CFG_0, TX_PWR_CFG_1, TX_PWR_CFG_2, TX_PWR_CFG_3, TX_PWR_CFG_4)
+    writes = [c.args for c in t.register_write.call_args_list if c.args[0] in tx_pwr_cfg]
+    assert writes == [(offset, 0x5C5C5C5C) for offset in tx_pwr_cfg]

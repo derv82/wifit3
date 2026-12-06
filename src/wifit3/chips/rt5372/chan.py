@@ -51,21 +51,12 @@ def _get_txpower_bw_comp(ev: EepromValues) -> int:
     return 0
 
 
-def _compensate_txpower(ev: EepromValues, is_rate_b: int, power_level: int,
-                        txpower: int, delta: int) -> int:
-    """Per-rate TX-power compensation [SRC rt2800lib.c:4748-4797]. With
-    CAPABILITY_POWER_LIMIT unset the EIRP criterion collapses to reg_limit=0."""
-    if ev.power_limit:
-        # #TODO untestable: needs the EEPROM EIRP criterion + runtime power_level.
-        criterion = get_field(ev.word(C.EEPROM_TXPOWER_BYRATE + 1),
-                              C._EEPROM_TXPOWER_BYRATE_RATE[0])
-        eirp_crit = get_field(ev.word(C.EEPROM_EIRP_MAX_TX_POWER),
-                              C.EEPROM_EIRP_MAX_TX_POWER_2GHZ)
-        eirp = eirp_crit + (txpower - criterion) + (4 if is_rate_b else 0) + delta
-        reg_limit = (eirp - power_level) if eirp > power_level else 0
-    else:
-        reg_limit = 0
-    return min(max(0, txpower + delta - reg_limit), 0xC)
+def _compensate_txpower(txpower: int, delta: int) -> int:
+    """rt2800_compensate_txpower (rt2800lib.c:4748-4797), RT5392. No regulatory domain (wont-fix.md):
+    reg_limit is 0 with or without CAPABILITY_POWER_LIMIT, so the 0xc cap is the only limit."""
+    reg_limit = 0
+    txpower = max(0, txpower + delta - reg_limit) & 0xFF
+    return min(txpower, 0xC)
 
 
 # ---------------------------------------------------------------------------
@@ -287,11 +278,11 @@ def config_txpower(t: RT5372Transport, chip: ChipInfo, ev: EepromValues) -> None
         hi = ev.word(C.EEPROM_TXPOWER_BYRATE + i + 1)
         for k in range(4):
             tp = get_field(lo, C._EEPROM_TXPOWER_BYRATE_RATE[k])
-            tp = _compensate_txpower(ev, 1 if i == 0 else 0, 0, tp, delta)
+            tp = _compensate_txpower(tp, delta)
             reg = set_field(reg, C._TX_PWR_CFG_RATE[k], tp)
         for k in range(4):
             tp = get_field(hi, C._EEPROM_TXPOWER_BYRATE_RATE[k])
-            tp = _compensate_txpower(ev, 0, 0, tp, delta)
+            tp = _compensate_txpower(tp, delta)
             reg = set_field(reg, C._TX_PWR_CFG_RATE[4 + k], tp)
         t.register_write(offset, reg)
         offset += 4
