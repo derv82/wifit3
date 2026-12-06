@@ -73,6 +73,34 @@ def _trace_xfer(request, requesttype, value, index, data, result) -> None:
         logger.trace("[%-20s] EEPROM <%dB>", caller, len(bytes(result)))
 
 
+def rt2x00usb_find_endpoints(dev: usb.core.Device) -> tuple[int, list[int]]:
+    """rx->usb_endpoint and the TX queues' usb_endpoint by qid (QID_AC_VO..QID_AC_BK), as endpoint
+    addresses [SRC rt2x00usb.c:599-647]."""
+    rx_usb_endpoint = 0
+    tx_usb_endpoint = [0] * (C.QID_AC_BK + 1)
+    queue = 0
+    tx_ep_desc = 0
+    for ep_desc in dev.get_active_configuration()[(0, 0)]:
+        if ep_desc.bmAttributes & 0x03 != 0x02:
+            continue
+        if ep_desc.bEndpointAddress & 0x80:
+            rx_usb_endpoint = ep_desc.bEndpointAddress
+        elif queue != len(tx_usb_endpoint):
+            # The 5th bulk-OUT goes to the beacon queue (rt2x00queue.c:1245, 1256), which the port has none of.
+            tx_usb_endpoint[queue] = ep_desc.bEndpointAddress
+            queue += 1
+            tx_ep_desc = ep_desc.bEndpointAddress
+
+    if not rx_usb_endpoint or not tx_usb_endpoint[0]:
+        logger.error("Bulk-in/Bulk-out endpoints not found")
+        raise IOError(errno.EPIPE, os.strerror(errno.EPIPE))
+
+    for queue in range(len(tx_usb_endpoint)):
+        if not tx_usb_endpoint[queue]:
+            tx_usb_endpoint[queue] = tx_ep_desc
+    return rx_usb_endpoint, tx_usb_endpoint
+
+
 class RT5370Transport:
     def __init__(self, dev: usb.core.Device):
         self.dev = dev

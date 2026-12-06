@@ -38,8 +38,31 @@ DEAUTH_REASON_CLASS3 = 7
 # number is stamped per-frame by the injector (driver.inject_frame), not here.
 DEAUTH_DURATION = 0x013A
 
+# wme.c:23-32; IEEE80211_AC_* (mac80211.h:169-172) equal QID_AC_* (rt2x00queue.h:47-50).
+ieee802_1d_to_ac = (C.QID_AC_BE, C.QID_AC_BK, C.QID_AC_BK, C.QID_AC_BE,
+                    C.QID_AC_VI, C.QID_AC_VI, C.QID_AC_VO, C.QID_AC_VO)
 
-def build_mgmt_txdesc(frame_len: int, *, use_no_ack: bool = True, mcs: int = 0,
+
+def ieee80211_select_queue_80211(frame: bytes) -> int:
+    """skb->priority as wme.c:132-144 sets it for a monitor vif (no wmm_acm, no sta), then the queue
+    mapping ieee80211_ac_from_tid(skb->priority) (tx.c:2443-2444)."""
+    fc = int.from_bytes(frame[0:2], "little")
+    if (fc & C.IEEE80211_FCTL_FTYPE) != C.IEEE80211_FTYPE_DATA:
+        priority = 7
+    elif (fc & (C.IEEE80211_FCTL_FTYPE | C.IEEE80211_STYPE_QOS_DATA)
+          != C.IEEE80211_FTYPE_DATA | C.IEEE80211_STYPE_QOS_DATA):
+        priority = 0
+    else:
+        # ieee80211_get_qos_ctl: struct ieee80211_qos_hdr_4addr or ieee80211_qos_hdr
+        if (fc & (C.IEEE80211_FCTL_TODS | C.IEEE80211_FCTL_FROMDS)) == C.IEEE80211_FCTL_TODS | C.IEEE80211_FCTL_FROMDS:
+            qos_ctl = 30
+        else:
+            qos_ctl = 24
+        priority = frame[qos_ctl] & C.IEEE80211_QOS_CTL_TAG1D_MASK
+    return ieee802_1d_to_ac[priority & 7]
+
+
+def build_mgmt_txdesc(frame_len: int, qid: int, *, use_no_ack: bool = True, mcs: int = 0,
                       phymode: int = C.RATE_MODE_CCK) -> bytes:
     """TXINFO + TXWI prefix for a management frame [SRC rt2800usb.c:401-435,
     rt2800lib.c:795-853]. Returns ``TXINFO_DESC_SIZE + TXWI_DESC_SIZE_4WORDS`` bytes."""
@@ -61,14 +84,14 @@ def build_mgmt_txdesc(frame_len: int, *, use_no_ack: bool = True, mcs: int = 0,
     txwi_w1 = set_field(txwi_w1, C.TXWI_W1_NSEQ, 0)            # use the frame's seqctl
     txwi_w1 = set_field(txwi_w1, C.TXWI_W1_WIRELESS_CLI_ID, 0)  # broadcast / unassociated
     txwi_w1 = set_field(txwi_w1, C.TXWI_W1_MPDU_TOTAL_BYTE_COUNT, frame_len)
-    txwi_w1 = set_field(txwi_w1, C.TXWI_W1_PACKETID_QUEUE, 0)
+    txwi_w1 = set_field(txwi_w1, C.TXWI_W1_PACKETID_QUEUE, qid)
     txwi_w1 = set_field(txwi_w1, C.TXWI_W1_PACKETID_ENTRY, 2)
 
     # TXWI W2/W3 are IV/EIV — zeroed (no HW crypto on an inject).
     return struct.pack("<5I", txinfo_w0, txwi_w0, txwi_w1, 0, 0)
 
 
-def build_frame(frame: bytes, *, use_no_ack: bool = True) -> bytes:
+def build_frame(frame: bytes, qid: int, *, use_no_ack: bool = True) -> bytes:
     """Full bulk-OUT payload: ``[TXINFO|TXWI|frame|align pad|USB end pad]``.
 
     ``frame`` is the MPDU without FCS (the chip appends it). The +4 USB end pad is
@@ -77,16 +100,16 @@ def build_frame(frame: bytes, *, use_no_ack: bool = True) -> bytes:
         raise ValueError("frame is empty")
     if len(frame) > 0x0FFF:
         raise ValueError(f"frame too long for TXWI MPDU field ({len(frame)} > 4095)")
-    prefix = build_mgmt_txdesc(len(frame), use_no_ack=use_no_ack)
+    prefix = build_mgmt_txdesc(len(frame), qid, use_no_ack=use_no_ack)
     pad = (-len(frame)) & 3
     return prefix + frame + b"\x00" * pad + b"\x00\x00\x00\x00"
 
 
-def send_frame(dev: usb.core.Device, ep: int, frame: bytes, *, use_no_ack: bool = True,
+def send_frame(dev: usb.core.Device, ep: int, frame: bytes, qid: int, *, use_no_ack: bool = True,
                timeout_ms: int = 1000) -> int:
     """Build + bulk-OUT one frame on ``ep``. The driver gates this behind an explicit
     user action — nothing on the scan/connect path calls it [[passive_by_default]]."""
-    payload = build_frame(frame, use_no_ack=use_no_ack)
+    payload = build_frame(frame, qid, use_no_ack=use_no_ack)
     if logger.isEnabledFor(log_trace.TRACE):
         logger.trace("bulk-OUT EP 0x%02x (%dB): %s", ep, len(payload), payload.hex())
     return dev.write(ep, payload, timeout_ms)
