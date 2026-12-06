@@ -106,6 +106,7 @@ class RT5372Transport:
     def __init__(self, dev: usb.core.Device):
         self.dev = dev
         self.device_present = True   # DEVICE_STATE_PRESENT
+        self.device_enabled_radio = False  # DEVICE_STATE_ENABLED_RADIO
         self.device_started = False  # DEVICE_STATE_STARTED, set once bring-up is done
         self.num_proto_errs = 0
         self.csr_cache = bytearray(C.CSR_CACHE_SIZE)   # csr.cache, kzalloc'd (rt2x00usb.c:775)

@@ -119,7 +119,7 @@ def config_filter(t: RT5372Transport, filter_flags: int, monitoring: bool) -> No
     masks/forces it [SRC rt2x00mac.c:355-401]); ``monitoring`` is the driver's
     CONFIG_MONITORING bit, which alone governs DROP_NOT_TO_ME [[passive_by_default]].
     Init: ``FIF_ALLMULTI`` + ``monitoring=False`` ⇒ 0x1bf97. Interface-up:
-    ``ALLMULTI|CONTROL|PSPOLL`` + False ⇒ 0x97. Monitor: same flags + True ⇒ 0x93."""
+    ``ALLMULTI|CONTROL|OTHER_BSS|PSPOLL`` + False ⇒ 0x97. Monitor: same flags + True ⇒ 0x93."""
     reg = t.register_read(C.RX_FILTER_CFG)
     reg = set_field(reg, C.RX_FILTER_CFG_DROP_CRC_ERROR, not (filter_flags & C.FIF_FCSFAIL))
     reg = set_field(reg, C.RX_FILTER_CFG_DROP_PHY_ERROR, not (filter_flags & C.FIF_PLCPFAIL))

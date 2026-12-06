@@ -34,7 +34,7 @@ from wifit3.dot11.parser import WlanFrameParser
 from ..rx_reader import RxReaderThread
 from . import bbp, chan, eeprom, firmware, mac, monitor, rfcsr, tx
 from . import constants as C
-from .rx import iter_frames, read_rx_burst
+from .rx import read_rx_burst, rt2x00lib_rxdone
 from .transport import RT5372Transport, rt2x00usb_find_endpoints
 
 logger = logging.getLogger(__name__)
@@ -133,6 +133,7 @@ class RT5372Driver(Driver):
             logger.error("Device failed to enter state %d (%d)", C.STATE_RADIO_ON, -errno.EIO)
             raise
         mac.brightness_set(t, ev, C.LED_TYPE_RADIO, True)       # rt2x00leds_led_radio (rt2x00dev.c:69)
+        t.device_enabled_radio = True                           # rt2x00dev.c:72
         mac.start_queue_rx(t)                                   # enable RX queue
         t.device_started = True                                 # rt2x00lib_start, rt2x00dev.c:1303
 
@@ -170,19 +171,23 @@ class RT5372Driver(Driver):
         return read_rx_burst(self.transport.dev, self._rx_usb_endpoint)
 
     def _dispatch(self, buf: bytes) -> None:
-        cb = self._rx_cb
-        if cb is None and not self._ack_detect_on:
+        rx = rt2x00lib_rxdone(self.transport, buf, self._eeprom, self._lna_gain)
+        if rx is None:
             return
-        for frame, rssi in iter_frames(buf, self._eeprom, self._lna_gain):
-            # A 10-byte 0xD4 frame is an ACK (the parser drops control frames); the base tallies
-            # it iff the ACK tap is armed and RA=frame[4:10] is a MAC we inject as.
-            if len(frame) == 10 and frame[0] == 0xD4:
-                self.record_ack(frame)
-                continue
-            if cb is not None:
-                parsed = WlanFrameParser.parse_80211_frame(frame, rssi)
-                if parsed is not None:
-                    cb(parsed)
+        frame, rxdesc = rx
+        if len(frame) < 2:                                  # ieee80211_rx_monitor (mac80211 rx.c:904-911)
+            return
+        # A 10-byte 0xD4 frame is an ACK (the parser drops control frames); the base tallies
+        # it iff the ACK tap is armed and RA=frame[4:10] is a MAC we inject as.
+        if len(frame) == 10 and frame[0] == 0xD4:
+            self.record_ack(frame)
+            return
+        cb = self._rx_cb
+        if cb is None:
+            return
+        parsed = WlanFrameParser.parse_80211_frame(frame, rxdesc.rssi)
+        if parsed is not None:
+            cb(parsed)
 
     async def set_channel(self, channel: int, scan: bool = False) -> None:
         if channel not in self.SUPPORTED_CHANNELS:

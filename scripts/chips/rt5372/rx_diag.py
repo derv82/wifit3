@@ -2,14 +2,14 @@
 
 A richer RX check than ``beacon_watch.py``: brings the card up (cold), tunes a fixed
 channel, then runs its OWN bulk-IN read loop (not the driver's reader thread) and tallies
-EVERY aggregated frame — including the ones ``rx.iter_frames`` would silently drop — so a
-beacon shortfall can be localized to one of three layers:
+every frame ``rx.rt2x00lib_rxdone`` returns or drops, so a beacon shortfall can be localized
+to one of three layers:
 
-  * USB throughput   — reads/s, bytes/read (is it pinned at the 16 KB cap = backpressure?),
-                       timeouts. If we're read-bound the chip's RX-DMA overruns between reads.
-  * CRC errors       — frames the chip flags RXD_W0_CRC_ERROR (we discard them). A high CRC
-                       rate = the radio HEARS the beacon but the demod garbles it (AGC/RF).
-  * parse rejects    — frames with an out-of-range MPDU length (a descriptor/offset bug).
+  * USB throughput   — reads/s, bytes/read, timeouts. If we're read-bound the chip's RX-DMA
+                       overruns between reads.
+  * CRC errors       — frames the chip flags RXD_W0_CRC_ERROR (RX_FLAG_FAILED_FCS_CRC). A high
+                       CRC rate = the radio HEARS the beacon but the demod garbles it (AGC/RF).
+  * parse rejects    — reads rt2x00lib_rxdone drops (short read, bad rx_pkt_len or MPDU size).
   * per-AP beacons   — clean vs CRC-error beacons for a target BSSID + the top talkers, so we
                        can see whether a specific AP's beacons arrive corrupt or not at all.
 
@@ -24,7 +24,6 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-import struct
 import sys
 import time
 from collections import Counter
@@ -37,34 +36,7 @@ import usb.core
 
 from wifit3.chips.rt5372 import constants as C
 from wifit3.chips.rt5372.driver import RT5372Driver
-from wifit3.chips.rt5372.rx import _ieee80211_hdrlen, agc_to_rssi, read_rx_burst
-
-
-def iter_all(buf, ev, lna):
-    """Yield (frame_or_None, crc_error, rssi) for EVERY aggregated frame (CRC included)."""
-    off = 0
-    n = len(buf)
-    while off + C.RXINFO_DESC_SIZE + C.RXWI_DESC_SIZE_4WORDS + C.RXD_DESC_SIZE <= n:
-        rxinfo_w0 = struct.unpack_from("<I", buf, off)[0]
-        rx_pkt_len = C.get_field(rxinfo_w0, C.RXINFO_W0_USB_DMA_RX_PKT_LEN)
-        if rx_pkt_len == 0 or off + C.RXINFO_DESC_SIZE + rx_pkt_len + C.RXD_DESC_SIZE > n:
-            break
-        rxwi_off = off + C.RXINFO_DESC_SIZE
-        rxwi_w0 = struct.unpack_from("<I", buf, rxwi_off)[0]
-        rxwi_w2 = struct.unpack_from("<I", buf, rxwi_off + 8)[0]
-        mpdu_len = C.get_field(rxwi_w0, C.RXWI_W0_MPDU_TOTAL_BYTE_COUNT)
-        rxd_w0 = struct.unpack_from("<I", buf, off + C.RXINFO_DESC_SIZE + rx_pkt_len)[0]
-        crc = bool(rxd_w0 & C.RXD_W0_CRC_ERROR)
-        l2pad = bool(rxd_w0 & C.RXD_W0_L2PAD)
-        fs = rxwi_off + C.RXWI_DESC_SIZE_4WORDS
-        body = buf[fs:off + C.RXINFO_DESC_SIZE + rx_pkt_len]
-        if l2pad and len(body) >= 2:
-            hl = _ieee80211_hdrlen(body[0], body[1])
-            if 0 < hl <= len(body) - 2:
-                body = body[:hl] + body[hl + 2:]
-        frame = bytes(body[:mpdu_len]) if 4 <= mpdu_len <= len(body) else None
-        yield frame, crc, agc_to_rssi(rxwi_w2, ev, lna)
-        off += (C.RXINFO_DESC_SIZE + rx_pkt_len + C.RXD_DESC_SIZE + 3) & ~3
+from wifit3.chips.rt5372.rx import read_rx_burst, rt2x00lib_rxdone
 
 
 def _bssid_of_beacon(frame: bytes) -> str | None:
@@ -114,31 +86,32 @@ async def run(args) -> int:
         reads += 1
         nbytes += len(buf)
         maxbytes = max(maxbytes, len(buf))
-        for frame, crc, rssi in iter_all(buf, ev, lna):
-            frames += 1
-            if crc:
-                crc_frames += 1
-            if frame is None:
-                parse_rej += 1
-                continue
-            bssid = _bssid_of_beacon(frame)
-            if bssid is None:
-                continue
-            if crc:
-                beac_crc += 1
-                ap_crc[bssid] += 1
-            else:
-                beac_ok += 1
-                ap_ok[bssid] += 1
-            if target and bssid == target:
-                tgt_rssi.append(rssi)
+        frames += 1
+        rx = rt2x00lib_rxdone(driver.transport, buf, ev, lna)
+        if rx is None:
+            parse_rej += 1
+            continue
+        frame, rxdesc = rx
+        crc = bool(rxdesc.flags & C.RX_FLAG_FAILED_FCS_CRC)
+        if crc:
+            crc_frames += 1
+        bssid = _bssid_of_beacon(frame)
+        if bssid is None:
+            continue
+        if crc:
+            beac_crc += 1
+            ap_crc[bssid] += 1
+        else:
+            beac_ok += 1
+            ap_ok[bssid] += 1
+        if target and bssid == target:
+            tgt_rssi.append(rxdesc.rssi)
 
     await driver.close()
     dur = args.duration
     print("\n===== RX diagnostic =====")
     print(f"USB:    {reads} reads ({reads/dur:.0f}/s), {timeouts} timeouts, "
-          f"{nbytes/1024:.0f} KB total, {nbytes//max(reads,1)} B/read avg, {maxbytes} B max "
-          f"({'PINNED at 16K cap -> backpressure' if maxbytes >= 16384 else 'under cap'})")
+          f"{nbytes/1024:.0f} KB total, {nbytes//max(reads,1)} B/read avg, {maxbytes} B max")
     print(f"frames: {frames} total ({frames/dur:.0f}/s), {crc_frames} CRC-err "
           f"({100*crc_frames/max(frames,1):.0f}%), {parse_rej} parse-rejects")
     print(f"beacons: {beac_ok} clean ({beac_ok/dur:.1f}/s), {beac_crc} CRC-err "
