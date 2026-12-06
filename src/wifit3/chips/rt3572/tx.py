@@ -18,7 +18,7 @@ Defaults used by inject_frame:
   * NSEQ = 1                 (let HW assign sequence number — kernel does
                               this when ENTRY_TXD_GENERATE_SEQ is set)
   * WCID = 0xFF              (no associated station — broadcast/inject)
-  * PACKETID = QUEUE 2 + ENTRY 1
+  * PACKETID = QUEUE qid + ENTRY (entry_idx % 3) + 1
   * ACK = 0  when use_no_ack=True  (matches our spoofed-deauth use case)
   * ACK = 1  when use_no_ack=False (normal unicast — chip will retry)
 
@@ -88,8 +88,8 @@ def build_tx_descriptors(
     mcs: int = 0,
     phymode: int = TXWI_PHYMODE_CCK,
     qsel: int = QSEL_EDCA,
-    packetid_queue: int = 0,
-    packetid_entry: int = 2,
+    qid: int,
+    entry_idx: int,
     next_valid: int = 0,
     tx_burst: int = 0,
 ) -> bytes:
@@ -127,17 +127,16 @@ def build_tx_descriptors(
 
     # TXWI_W1 — ACK / WCID / length / packet id
     # Field choices below mirror kernel rt2800usb aireplay-ng deauth TXWI
-    # (verified against capture-1.pcap frame 43087): WCID=0, NSEQ=0,
-    # PACKETID_QUEUE=0, PACKETID_ENTRY=2. Earlier choices (WCID=0xFF,
-    # NSEQ=1, PACKETID_QUEUE=2, PACKETID_ENTRY=1) were producing
+    # (verified against capture-1.pcap frame 43087): WCID=0, NSEQ=0. Earlier
+    # choices (WCID=0xFF, NSEQ=1, PACKETID_QUEUE=2, PACKETID_ENTRY=1) were producing
     # TX_SUCCESS=1 but no on-air emission on RT3572.
     txwi_w1 = 0
     txwi_w1 = _set_field32(txwi_w1, TXWI_W1_ACK, 0 if use_no_ack else 1)
     txwi_w1 = _set_field32(txwi_w1, TXWI_W1_NSEQ, 0)              # use seqctl from frame
     txwi_w1 = _set_field32(txwi_w1, TXWI_W1_WIRELESS_CLI_ID, 0)   # broadcast/unassoc
     txwi_w1 = _set_field32(txwi_w1, TXWI_W1_MPDU_TOTAL_BYTE_COUNT, frame_len)
-    txwi_w1 = _set_field32(txwi_w1, TXWI_W1_PACKETID_QUEUE, packetid_queue)
-    txwi_w1 = _set_field32(txwi_w1, TXWI_W1_PACKETID_ENTRY, packetid_entry)
+    txwi_w1 = _set_field32(txwi_w1, TXWI_W1_PACKETID_QUEUE, qid)
+    txwi_w1 = _set_field32(txwi_w1, TXWI_W1_PACKETID_ENTRY, (entry_idx % 3) + 1)
 
     # TXWI W2..(N-1) are IV/EIV/etc — kernel zeros them when no
     # encryption is in play. Pad to txwi_size.
@@ -150,6 +149,8 @@ def inject_frame(
     dev: usb.core.Device,
     frame: bytes,
     *,
+    qid: int,
+    entry_idx: int,
     txwi_size: int = TXWI_DESC_SIZE_4WORDS,
     ep: int = USB_EP_BULK_OUT_AC_VO,
     use_no_ack: bool = True,
@@ -180,6 +181,7 @@ def inject_frame(
     prefix = build_tx_descriptors(
         len(frame), txwi_size,
         use_no_ack=use_no_ack, mcs=mcs, phymode=phymode,
+        qid=qid, entry_idx=entry_idx,
     )
 
     # 4-byte align the frame body, then add the mandatory 4-byte USB

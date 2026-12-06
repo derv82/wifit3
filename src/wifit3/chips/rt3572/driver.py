@@ -62,6 +62,8 @@ from .constants import (
     MCU_WAKEUP,
     NL80211_BAND_2GHZ,
     NL80211_BAND_5GHZ,
+    QID_AC_BK,
+    QID_AC_VO,
     RT_RT5592,
     TXWI_PHYMODE_CCK,
     TXWI_PHYMODE_OFDM,
@@ -139,6 +141,7 @@ class RT3572Driver(Driver):
         # consults (PAU09 N600's actual xtal isn't documented).
         self._xtal_40mhz: bool = False
         self._tx_seq: int = 0            # running 802.11 seq stamped into injected frames
+        self._q_index: list[int] = [0] * (QID_AC_BK + 1)   # queue->index[Q_INDEX] by TX qid
 
     def register_rx_callback(self, cb: Callable[[dict], None]) -> None:
         self._rx_callback = cb
@@ -275,6 +278,7 @@ class RT3572Driver(Driver):
 
         # rt2x00lib_enable_radio: rt2x00queue_init_queues submits the RX bulk-IN reads (rt2x00dev.c:57,
         # rt2x00usb.c:570-576)
+        self._q_index = [0] * (QID_AC_BK + 1)   # rt2x00queue_reset
         self._rxwi_size = rxwi_size_for_silicon(self.chip_id.silicon_id)
         self._bulk_in_ep = probe_endpoints(self.dev).primary_bulk_in
         self._rx_reader = RxReaderThread(
@@ -580,12 +584,17 @@ class RT3572Driver(Driver):
         phymode = TXWI_PHYMODE_OFDM if self.current_channel > 14 else TXWI_PHYMODE_CCK
         if not self.transport.device_present:   # rt2x00mac.c:104-105
             raise usb.core.USBError("device not present", errno=errno.ENODEV)
+        entry_idx = self._q_index[QID_AC_VO]   # rt2x00queue_get_entry(queue, Q_INDEX)
+        # rt2x00queue_index_inc; queue->limit is 16 (rt2800usb.c:738)
+        self._q_index[QID_AC_VO] += 1
+        if self._q_index[QID_AC_VO] >= 16:
+            self._q_index[QID_AC_VO] = 0
         loop = asyncio.get_event_loop()
         try:
             sent = await loop.run_in_executor(
                 None,
                 lambda: _tx_inject_frame(
-                    self.dev, frame_bytes,
+                    self.dev, frame_bytes, qid=QID_AC_VO, entry_idx=entry_idx,
                     txwi_size=txwi_sz, use_no_ack=bool(frame_bytes[4] & 0x01),
                     phymode=phymode,
                 ),
