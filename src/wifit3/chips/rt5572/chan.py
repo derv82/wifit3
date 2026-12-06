@@ -108,9 +108,6 @@ from .constants import (
     TX_PIN_CFG_TRSW_EN_BIT,
 )
 from .eeprom import (
-    EEPROM_EIRP_MAX_TX_POWER_2GHZ,
-    EEPROM_EIRP_MAX_TX_POWER_5GHZ,
-    EEPROM_OFFSET_EIRP_MAX_TX_POWER,
     EEPROM_OFFSET_TXPOWER_A1,
     EEPROM_OFFSET_TXPOWER_A2,
     EEPROM_OFFSET_TXPOWER_BG1,
@@ -1385,26 +1382,12 @@ def default_power(ev: EepromValues, silicon_id: int, channel: int,
 _TX_PWR_CFG_REGS = (TX_PWR_CFG_0, TX_PWR_CFG_1, TX_PWR_CFG_2, TX_PWR_CFG_3, TX_PWR_CFG_4)
 
 
-def _compensate_txpower(ev: EepromValues, is_2g: bool, is_rate_b: bool,
-                        txpower: int, delta: int) -> int:
-    """Per-rate TX-power compensation [SRC rt2800lib.c:4748-4797
-    rt2800_compensate_txpower], RT5592 (neither RT3593 nor RT3883). With
-    CAPABILITY_POWER_LIMIT clear, reg_limit collapses to 0 and this is just
-    ``min(txpower + delta, 0xC)`` clamped at 0. power_level is the regulatory
-    max in monitor mode, so it is 0 here."""
-    if ev.power_limit:
-        eirp_word = ev.word(EEPROM_OFFSET_EIRP_MAX_TX_POWER)
-        eirp_mask = EEPROM_EIRP_MAX_TX_POWER_2GHZ if is_2g else EEPROM_EIRP_MAX_TX_POWER_5GHZ
-        eirp_shift = 0 if is_2g else 8
-        eirp_criterion = (eirp_word & eirp_mask) >> eirp_shift
-        # OFDM-6M criterion = RATE0 of the 2nd BYRATE word.
-        criterion = ev.word(EEPROM_OFFSET_TXPOWER_BYRATE + 1) & 0x000F
-        power_level = 0
-        eirp = eirp_criterion + (txpower - criterion) + (4 if is_rate_b else 0) + delta
-        reg_limit = (eirp - power_level) if eirp > power_level else 0
-    else:
-        reg_limit = 0
-    return min(max(0, txpower + delta - reg_limit), 0xC)
+def _compensate_txpower(txpower: int, delta: int) -> int:
+    """rt2800_compensate_txpower (rt2800lib.c:4748-4797), RT5592. No regulatory domain (wont-fix.md):
+    reg_limit is 0 with or without CAPABILITY_POWER_LIMIT, so the 0xc cap is the only limit."""
+    reg_limit = 0
+    txpower = max(0, txpower + delta - reg_limit) & 0xFF
+    return min(txpower, 0xC)
 
 
 def config_ant(t: RT5572Transport, tx_chain_num: int, rx_chain_num: int) -> None:
@@ -1451,10 +1434,10 @@ def config_txpower(t: RT5572Transport, ev: EepromValues, is_2g: bool) -> None:
         lo = ev.word(EEPROM_OFFSET_TXPOWER_BYRATE + i)
         hi = ev.word(EEPROM_OFFSET_TXPOWER_BYRATE + i + 1)
         for k in range(4):
-            tp = _compensate_txpower(ev, is_2g, i == 0, (lo >> (4 * k)) & 0xF, delta)
+            tp = _compensate_txpower((lo >> (4 * k)) & 0xF, delta)
             reg = (reg & ~(0xF << (4 * k))) | (tp << (4 * k))
         for k in range(4):
-            tp = _compensate_txpower(ev, is_2g, False, (hi >> (4 * k)) & 0xF, delta)
+            tp = _compensate_txpower((hi >> (4 * k)) & 0xF, delta)
             reg = (reg & ~(0xF << (4 * (4 + k)))) | (tp << (4 * (4 + k)))
         t.write32(offset, reg & 0xFFFFFFFF)
 
