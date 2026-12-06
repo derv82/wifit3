@@ -384,17 +384,18 @@ def set_channel(t: RT3070Transport, chip: ChipInfo, ev: EepromValues,
     Sequence (one stop / one start; the antenna reconfigure's refcounted
     ``start_queue`` is the single RX re-enable, the outer ``rt2x00mac_config`` start
     being a no-op):
-        stop RX → [lna_gain → survey → config_channel → config_txpower] →
-        reset_tuner → config_ant → reset_tuner → start RX
+        stop RX → conf_mutex [lna_gain → survey → config_channel → config_txpower →
+        reset_tuner → config_ant → reset_tuner → start RX]
     """
     mac.stop_queue_rx(t)
-    try:
-        lna_gain = config_lna_gain(ev, channel)
-        update_survey(t)
-        config_channel(t, chip, ev, drv, channel, lna_gain)
-        config_txpower(t, chip, ev)
-        reset_tuner(t, chip, lna_gain)        # rt2x00lib_config (CHANGE_CHANNEL) tail
-        config_ant(t, chip, ev)               # rt2x00lib_config_antenna
-        reset_tuner(t, chip, lna_gain)        # config_antenna's reset_tuner(antenna=true)
-    finally:
-        mac.start_queue_rx(t)                 # config_antenna's refcounted start_queue
+    with t.conf_mutex:
+        try:
+            lna_gain = config_lna_gain(ev, channel)
+            update_survey(t)
+            config_channel(t, chip, ev, drv, channel, lna_gain)
+            config_txpower(t, chip, ev)
+            reset_tuner(t, chip, lna_gain)        # rt2x00lib_config (CHANGE_CHANNEL) tail
+            config_ant(t, chip, ev)               # rt2x00lib_config_antenna
+            reset_tuner(t, chip, lna_gain)        # config_antenna's reset_tuner(antenna=true)
+        finally:
+            mac.start_queue_rx(t)                 # config_antenna's refcounted start_queue
