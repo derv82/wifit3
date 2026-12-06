@@ -50,7 +50,6 @@ class RT3070Driver(Driver):
         self.is_warm: bool = False
         self._chip = None
         self._eeprom: Optional[eeprom.EepromValues] = None
-        self._rf: Optional[eeprom.RfChip] = None   # RF companion resolved from the EEPROM
         self._drv = None                 # DrvData (RX-filter calibration) from init
         self._channel: Optional[int] = None
         self._lna_gain: int = 0          # current-channel LNA gain (RSSI conversion)
@@ -97,24 +96,7 @@ class RT3070Driver(Driver):
         buf = eeprom.validate_eeprom(buf)                        # blank-field fix-up (no-op here)
         self._eeprom = eeprom.parse_eeprom(buf)
         self.mac_address = ":".join(f"{b:02x}" for b in self._eeprom.mac)
-
-        # Runtime EEPROM config identification, ported from rt2800_init_eeprom so this driver
-        # runs on ANY 148f:3070 regardless of EEPROM contents (not just the RF3020 reference).
         ev, chip = self._eeprom, self._chip
-        self._rf = eeprom.resolve_rf_chip(ev)
-        logger.info(
-            "RT3070 config: silicon=0x%04x rev=0x%04x rf=%s antenna=%dT%dR freq_off=%d "
-            "ext_lna_bg=%s ext_tx_alc=%s ant_div=%d power_limit=%s",
-            chip.rt, chip.rev, self._rf.name, ev.tx_chain_num, ev.rx_chain_num,
-            ev.freq_offset, ev.external_lna_bg, ev.external_tx_alc, ev.ant_diversity,
-            ev.power_limit,
-        )
-        if not self._rf.ported and self._rf.rf_id != 0:
-            logger.warning(
-                "RT3070 untested variant: EEPROM RF chip %s is not in the ported rf3xxx set; "
-                "running the RT30xx silicon-default channel tune (the kernel would -ENODEV). "
-                "Reference card is RF3020.", self._rf.name,
-            )
 
         mac.probe_hw_gpio(t)                                     # rfkill GPIO dir
 
@@ -160,8 +142,8 @@ class RT3070Driver(Driver):
         # bulk-OUT (rt2x00usb assigns endpoints to queues in descriptor order). Confirmed
         # on capture-1: every aireplay deauth (FC=0xc0) rode bulk-OUT EP 0x01.
         self._bulk_out_ep = min(eps.bulk_out) if eps.bulk_out else None
-        logger.info("RT3070: mac=%s rf=%s %dT%dR ext_lna_2g=%s freq_off=%d",
-                    self.mac_address, self._rf.name, self._eeprom.tx_chain_num,
+        logger.info("RT3070: mac=%s %dT%dR ext_lna_2g=%s freq_off=%d",
+                    self.mac_address, self._eeprom.tx_chain_num,
                     self._eeprom.rx_chain_num, self._eeprom.external_lna_bg,
                     self._eeprom.freq_offset)
 

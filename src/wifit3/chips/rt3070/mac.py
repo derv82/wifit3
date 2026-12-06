@@ -3,28 +3,35 @@
 Ported from ``rt2800lib.c`` (chip logic) + ``rt2800usb.c`` (USB glue), confirmed
 against captures_rt3070/capture-1 by ``scripts/porting/verify_pcap.py rt3070``.
 
-Scope note: the kernel's ``rt2800_init_registers`` is a giant per-chip switch. We
-port the RF30xx-family path (RT3070, and the RT3071/RT3090 siblings that share
-init_bbp_30xx / init_rfcsr_30xx / config_channel_rf3xxx), marking the sibling-only
-writes ``#TODO untestable``. The unrelated chip families (RT3290/RT53xx/RT55xx/
-RT6352/RT3593/RT3883/RT3352/RT3572) are out of scope — this driver claims only
-148f:3070 and would need separate bring-up for those silicon — so their switch
-arms are intentionally not transcribed.
+The kernel's per-chip switches take only their RT3070/RT3071 arms here (RT_SUPPORTED,
+rt2800lib.c:12002-12024).
 """
 from __future__ import annotations
+
+import logging
+
+from wifit3.errors import BringUpError
 
 from . import constants as C
 from .constants import ChipInfo, get_field, set_field
 from .eeprom import EepromValues
 from .transport import RT3070Transport
 
+logger = logging.getLogger(__name__)
+
 
 def probe_rt(t: RT3070Transport) -> ChipInfo:
-    """Read chip id + revision from MAC_CSR0 [SRC rt2800lib.c:11987-12031
-    rt2800_probe_rt]. The AWUS036NH reports rt=0x3070, rev=0x0201 (REV_RT3070F)."""
+    """rt2800_probe_rt: read MAC_CSR0; a chipset outside RT_SUPPORTED fails the probe (-ENODEV)."""
     reg = t.register_read(C.MAC_CSR0)
-    return ChipInfo(rt=get_field(reg, C.MAC_CSR0_CHIPSET),
-                    rev=get_field(reg, C.MAC_CSR0_REVISION))
+
+    rt = get_field(reg, C.MAC_CSR0_CHIPSET)
+    rev = get_field(reg, C.MAC_CSR0_REVISION)
+
+    if rt not in C.RT_SUPPORTED:
+        raise BringUpError("probe", f"Invalid RT chipset 0x{rt:04x}, rev {rev:04x} detected")
+
+    logger.info("RT chipset %04x, rev %04x detected", rt, rev)   # rt2x00_set_rt (rt2x00.h:1105-1113)
+    return ChipInfo(rt=rt, rev=rev)
 
 
 def probe_hw_gpio(t: RT3070Transport) -> None:

@@ -16,9 +16,9 @@ rt2x00config.c:104-163]. That is the 120-op block airodump/iw repeats per hop.
 Scope: RF3020 (and its RF2020/3021/3022/3320 2.4 GHz siblings) take ``config_channel_rf3xxx``;
 the other RF families and the RT3352/3593/3883/5592/6352 BBP arms are different silicon
 this driver does not claim, so — like ``mac.init_registers`` — only the reachable RF30xx
-2.4 GHz path is transcribed. ``config_channel`` runs any RF companion (incl. an unburned /
-mislabeled EEPROM RF_TYPE) on that RF30xx silicon-default tune rather than -ENODEV; the
-driver names + flags an untested variant once at connect [SRC rt2800lib.c:4185-4227].
+2.4 GHz path is transcribed. Every RF in ``rt2800_init_eeprom``'s list runs the
+``config_channel_rf3xxx`` arm; any other RF fails the probe with -ENODEV
+[SRC rt2800lib.c:11203-11233]. Only that arm of the RF dispatch is ported [SRC 4185-4227].
 """
 from __future__ import annotations
 
@@ -240,13 +240,7 @@ def config_channel(t: RT3070Transport, chip: ChipInfo, ev: EepromValues,
     # tx_chain_num <= 2 here ⇒ no default_power3.
 
     rf = C.RF_VALS_3X_2G[channel]
-    # config_channel RF dispatch [SRC rt2800lib.c:4185-4227]. The only tune this driver
-    # ports is config_channel_rf3xxx — the radios RT3070/3071/3090 silicon ships (RF2020/
-    # 3020/3021/3022/3320, eeprom.PORTED_RF_CHIPS). A runtime EEPROM whose NIC_CONF0.RF_TYPE
-    # is outside that set (unburned/mislabeled 148f:3070, or the kernel's rf3052/rf3053/
-    # rf3322/rf55xx radios this driver doesn't claim) is run on that same silicon-default
-    # tune rather than -ENODEV'd like the kernel, so the card still comes up; driver._bringup
-    # logs it once as an untested variant.
+    # config_channel RF dispatch (rt2800lib.c:4185-4227): only the config_channel_rf3xxx arm is ported.
     config_channel_rf3xxx(t, ev, drv, rf, power1, power2)
 
     # RF3020 is NOT in the RF3070/RF3290/RF53xx VCO list, so the rfcsr30/rfcsr3

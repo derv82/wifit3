@@ -1,15 +1,14 @@
-"""EEPROM-variant generalization: the RT3070 driver must run on ANY 148f:3070 regardless of
-EEPROM contents, keeping the RF3020 reference byte-identical. Covers the RF-companion resolver
-(NIC_CONF0.RF_TYPE, not the EEPROM_CHIP_ID landmine), the config_channel give-it-a-shot for an
-unported/unburned RF, and the SW antenna-diversity port. No hardware — a recording fake dev
-captures the control writes.
-"""
+"""rt2800_probe_rt / rt2800_init_eeprom -ENODEV paths (rt2800lib.c:12002-12024, 11182-11233), the rf3xxx
+tune and the SW antenna-diversity port. No hardware: a recording fake dev captures the control writes."""
 from __future__ import annotations
 
-from wifit3.chips.rt3070 import chan, constants as C
-from wifit3.chips.rt3070.eeprom import parse_eeprom, resolve_rf_chip
+import pytest
+
+from wifit3.chips.rt3070 import chan, mac, constants as C
+from wifit3.chips.rt3070.eeprom import parse_eeprom
 from wifit3.chips.rt3070.state import DrvData
 from wifit3.chips.rt3070.transport import RT3070Transport
+from wifit3.errors import BringUpError
 
 
 class RecordingDev:
@@ -45,39 +44,25 @@ def _eeprom(*, nic0: int = 0x0511, nic1: int = 0x0000, chip_id: int = 0x0000) ->
     return bytes(buf)
 
 
-# --- resolve_rf_chip ---------------------------------------------------------
+# --- probe_rt / init_eeprom ------------------------------------------------
 
-def test_resolve_reference_rf3020_is_ported():
-    rf = resolve_rf_chip(parse_eeprom(_eeprom(nic0=0x0511)))
-    assert rf.rf_id == C.RF3020 and rf.name == "RF3020" and rf.ported
-
-
-def test_resolve_uses_rf_type_not_chip_id_landmine():
-    """The reference card's EEPROM_CHIP_ID (word0) reads 0x3070; resolving from it would
-    wrongly pick RF3070 (config_channel_rf53xx). RT3070 silicon must use NIC_CONF0.RF_TYPE."""
-    rf = resolve_rf_chip(parse_eeprom(_eeprom(nic0=0x0511, chip_id=0x3070)))
-    assert rf.rf_id == C.RF3020 and rf.ported
-    assert rf.rf_id != C.RF3070
+def test_probe_rt_fails_outside_rt_supported():
+    with pytest.raises(BringUpError, match="Invalid RT chipset 0x0000, rev 0000 detected"):
+        mac.probe_rt(RT3070Transport(RecordingDev()))
 
 
-def test_resolve_unported_rf_is_flagged_not_fatal():
-    """RF3052 (0x09) is a foreign radio this driver does not port — resolved + named, ported
-    False, so the driver warns + runs the silicon default rather than crashing."""
-    rf = resolve_rf_chip(parse_eeprom(_eeprom(nic0=0x0911)))   # RF_TYPE=0x09
-    assert rf.rf_id == C.RF3052 and rf.name == "RF3052" and not rf.ported
+def test_init_eeprom_takes_rf_from_nic_conf0_not_chip_id():
+    assert parse_eeprom(_eeprom(nic0=0x0511, chip_id=0x3070)).rf == C.RF3020
 
 
-def test_resolve_blank_eeprom_default_rf2820_not_ported():
-    """A blank NIC_CONF0 (0xffff) is fixed up to RF2820 by validate_eeprom; RF2820 is not in
-    the rf3xxx set, so it's flagged untested but still runs on the silicon default."""
-    from wifit3.chips.rt3070.eeprom import validate_eeprom
-    buf = bytearray(_eeprom())
-    buf[C.EEPROM_NIC_CONF0 * 2:C.EEPROM_NIC_CONF0 * 2 + 2] = (0xFFFF).to_bytes(2, "little")
-    rf = resolve_rf_chip(parse_eeprom(validate_eeprom(bytes(buf))))
-    assert rf.rf_id == C.RF2820 and not rf.ported
+@pytest.mark.parametrize("nic0", [0x0011, 0x0A11, 0x0E11])   # RF_TYPE 0, 0xA (RF2853), 0xE: not in the switch
+def test_init_eeprom_unknown_rf_fails_probe(nic0):
+    rf = (nic0 >> 8) & 0xF
+    with pytest.raises(BringUpError, match=f"Invalid RF chipset 0x{rf:04x} detected"):
+        parse_eeprom(_eeprom(nic0=nic0))
 
 
-# --- config_channel give-it-a-shot ------------------------------------------
+# --- config_channel ---------------------------------------------------------
 
 def _run_config_channel(nic0: int) -> RecordingDev:
     dev = RecordingDev()
@@ -103,9 +88,9 @@ def test_config_channel_reference_runs_rf3xxx():
     assert {2, 3, 6, 12, 13}.issubset(nums)
 
 
-def test_config_channel_unported_rf_gives_it_a_shot():
-    """RF3052 (0x09) no longer raises — it runs the same rf3xxx silicon-default tune."""
-    nums = _rfcsr_regnums_written(_run_config_channel(0x0911))   # would have raised before
+def test_config_channel_rf3052_runs_rf3xxx():
+    """RF3052 (0x09) passes init_eeprom; config_channel_rf3052 is not ported, so it runs rf3xxx."""
+    nums = _rfcsr_regnums_written(_run_config_channel(0x0911))
     assert {2, 3, 6, 12, 13}.issubset(nums)
 
 
