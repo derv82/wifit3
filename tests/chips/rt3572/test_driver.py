@@ -1372,18 +1372,6 @@ def test_set_channel_3572_writes_rfcsr2_for_channel_1(monkeypatch):
     assert rfcsr_read(t, 31) == 0x10
 
 
-def test_set_channel_3572_requires_cal_result(monkeypatch):
-    """The RT3572 path needs the filter calibration captured at init
-    time; a None cal_result should raise."""
-    import pytest
-    import wifit3.chips.rt3572.chan as chan_mod
-    from wifit3.chips.rt3572.constants import RT_RT3572
-    monkeypatch.setattr(chan_mod.time, "sleep", lambda *_a, **_kw: None)
-    t = RfcsrFakeTransport()
-    with pytest.raises(ValueError, match="cal_result"):
-        chan_mod.set_channel(t, RT_RT3572, 1)
-
-
 def test_set_channel_writes_rfcsr8_for_channel_1(monkeypatch):
     """Channel 1 → rf1=241 → RFCSR8 = 241."""
     import wifit3.chips.rt3572.chan as chan_mod

@@ -170,7 +170,6 @@ from .eeprom import (
     txpower_to_dev,
 )
 from .firmware import mcu_request
-from .mac import toggle_rx, update_survey
 from .rfcsr import RfFilterCal, freq_cal_mode1_usb, rfcsr_read, rfcsr_write
 from .transport import RT3572Transport
 
@@ -342,15 +341,10 @@ def _set_channel_3572(
     has_cap_bt_coexist: bool = False,
     has_cap_external_lna_a: bool = False,
     has_cap_external_lna_bg: bool = False,
-    cal_result: Optional[RfFilterCal] = None,
+    cal_result: RfFilterCal,
     default_power1: int = 0,
     default_power2: int = 0,
 ) -> None:
-    if cal_result is None:
-        raise ValueError(
-            "_set_channel_3572 requires cal_result from init_rfcsr_3572"
-        )
-
     rf1, rf2, rf3 = _RF_VALS_3X[channel]
     is_2g = channel <= 14
 
@@ -618,9 +612,6 @@ def _set_channel_3572(
     else:
         bbp66 = (0x22 + ((lna_gain & 0xFF) * 5) // 3) & 0xFF
     bbp_write_with_rx_chain(t, 66, bbp66, rx_chain_num=rx_chain_num)
-
-    # RT3572 settle delay — kernel rt2800lib.c:4465
-    time.sleep(0.0015)
 
     # BBP4 BANDWIDTH = 0 (HT20).
     bbp = bbp_read(t, 4)
@@ -1710,13 +1701,3 @@ def set_channel(
             f"set_channel for silicon 0x{silicon_id:04x} not yet validated"
         )
 
-
-def hop_channel(t: RT3572Transport, silicon_id: int, channel: int, **sc_kwargs) -> None:
-    """rt2x00mac_config for a channel change: stop RX, update_survey, set_channel, start RX.
-    [SRC] rt2x00mac.c:326-349, rt2800lib.c:5691-5694."""
-    toggle_rx(t, False)
-    try:
-        update_survey(t)
-        set_channel(t, silicon_id, channel, **sc_kwargs)
-    finally:
-        toggle_rx(t, True)

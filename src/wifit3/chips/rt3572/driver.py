@@ -41,6 +41,7 @@ Milestone status:
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import errno
 import logging
 import time
@@ -69,7 +70,7 @@ from wifit3.dot11.parser import WlanFrameParser
 
 from .bbp import init_bbp, prepare_bbp
 from .chan import (
-    config_ant, config_txpower, default_power as _default_power, hop_channel, is_xtal_40mhz,
+    config_ant, config_txpower, default_power as _default_power, is_xtal_40mhz, set_channel,
 )
 from .eeprom import (
     EEPROM_OFFSET_FREQ, parse_eeprom, resolve_rf_chip, rt2800usb_read_eeprom, validate_eeprom,
@@ -78,7 +79,7 @@ from .firmware import check_firmware, load_firmware, load_firmware_blob, mcu_req
 from .link_tuner import LINK_TUNE_SECONDS, LinkTuner, compute_link_vgc, get_default_vgc, set_vgc
 from .mac import (
     LED_TYPE_ASSOC, ChipId, _wait_wpdma_ready, config_filter, config_ps_awake, config_retry_limit,
-    enable_radio, probe_hw_gpio, read_chip_id, rt2800_brightness_set, toggle_rx,
+    enable_radio, probe_hw_gpio, read_chip_id, rt2800_brightness_set, toggle_rx, update_survey,
     usb_enable_radio_dma, write_mac_address,
 )
 from .reg_init import init_registers
@@ -140,7 +141,7 @@ class RT3572Driver(Driver):
         self.mac_address: Optional[str] = None
         self.is_warm: bool = False
         self.current_channel: int = 1
-        self._rssi_cal = RssiCal()   # refreshed per channel once EEPROM is parsed
+        self._rssi_cal = RssiCal()   # rt2x00dev->lna_gain + curr_band's offsets
         self.chip_id: Optional[ChipId] = None
         # RT5592-only: probed at connect() time from MAC_DEBUG_INDEX.XTAL.
         # Picks which of rf_vals_5592_xtal20 / xtal40 the channel tune
@@ -239,6 +240,9 @@ class RT3572Driver(Driver):
             eeprom_buf = bytearray(await loop.run_in_executor(None, rt2800usb_read_eeprom, self.transport))
             validate_eeprom(eeprom_buf)
             self._eeprom = parse_eeprom(eeprom_buf)
+            # curr_band and lna_gain are zero until the first config: BG offsets, no LNA (rt2800lib.c:867)
+            self._rssi_cal = RssiCal(self._eeprom.rssi_bg_offset0, self._eeprom.rssi_bg_offset1,
+                                     self._eeprom.rssi_bg_offset2, 0)
             self.mac_address = ":".join(f"{b:02x}" for b in self._eeprom.mac_address)
             logger.debug(
                 "EEPROM: MAC=%s, lna_gain_bg=%d, freq_offset=%d, "
@@ -413,6 +417,9 @@ class RT3572Driver(Driver):
         # (mac80211 main.c:185-188, 253-273, 1269; rt2x00mac.c:307-350; rt2800lib.c:5679-5707)
         silicon_id = self.chip_id.silicon_id
         await loop.run_in_executor(None, toggle_rx, self.transport, False)
+        # rt2800_config_lna_gain: libconf.rf is zeroed without CHANGE_CHANNEL, so channel 0 takes LNA_BG
+        # (rt2x00config.c:203, rt2800lib.c:2407-2409)
+        self._rssi_cal = dataclasses.replace(self._rssi_cal, lna_gain=self._eeprom.lna_gain_bg)
         await loop.run_in_executor(
             None, config_txpower, self.transport, silicon_id, self._eeprom, NL80211_BAND_2GHZ)
         # conf short/long_frame_max_tx_count from wiphy retry_short 7 / retry_long 4
@@ -437,17 +444,8 @@ class RT3572Driver(Driver):
             None, lambda: config_filter(self.transport, filter_flags, monitoring=True))
 
         progress(0.99, "Tuning to default channel 1 (M4)")
-        try:
-            await loop.run_in_executor(
-                None,
-                lambda: hop_channel(
-                    self.transport, self.chip_id.silicon_id, 1,
-                    **self._channel_kwargs(1),
-                ),
-            )
-            self.current_channel = 1
-        except (ValueError, NotImplementedError) as e:
-            logger.warning("default-channel tune failed: %s", e)
+        await loop.run_in_executor(None, self._rt2x00mac_config, 1, self._channel_kwargs(1))
+        self.current_channel = 1
 
     # ---- RX loop --------------------------------------------------------
     # ---- RX callables for the shared RxReaderThread ---------------------
@@ -588,6 +586,27 @@ class RT3572Driver(Driver):
             )
         return kwargs
 
+    def _rt2x00mac_config(self, channel: int, kwargs: dict) -> None:
+        """Channel change with RX stopped (rt2x00mac.c:326-349): rt2800_config (config_lna_gain,
+        update_survey, the tune), curr_band, reset_tuner, then rt2x00lib_config_antenna (config_ant, reset_tuner)."""
+        silicon_id = self.chip_id.silicon_id
+        rssi_cal = rssi_cal_for_channel(self._eeprom, channel)
+        is_2g = channel <= 14
+        toggle_rx(self.transport, False)
+        try:
+            self._rssi_cal = dataclasses.replace(self._rssi_cal, lna_gain=rssi_cal.lna_gain)
+            update_survey(self.transport)
+            set_channel(self.transport, silicon_id, channel, **kwargs)
+            self._rssi_cal = rssi_cal
+            # rt2800_get_default_vgc reads curr_band, now the new channel's (rt2x00config.c:252, 262-263)
+            vgc = get_default_vgc(silicon_id, channel, self._rssi_cal.lna_gain)
+            set_vgc(self.transport, silicon_id, vgc, rx_chain_num=self._eeprom.rxpath, rssi=0)
+            config_ant(self.transport, silicon_id, self._eeprom, is_2g,
+                       self._eeprom.txpath, self._eeprom.rxpath)
+            set_vgc(self.transport, silicon_id, vgc, rx_chain_num=self._eeprom.rxpath, rssi=0)
+        finally:
+            toggle_rx(self.transport, True)
+
     async def set_channel(self, channel: int, scan: bool = False) -> None:
         if self.chip_id is None:
             raise SetChannelError(f"rt3572 set_channel({channel}): connect() must run first")
@@ -595,19 +614,12 @@ class RT3572Driver(Driver):
             raise SetChannelError(f"rt3572: channel {channel} not supported")
         kwargs = self._channel_kwargs(channel)
         async with self._conf_lock:
+            if channel == self.current_channel:   # mac80211 cfg.c:1068-1070
+                return
             await asyncio.get_event_loop().run_in_executor(
-                None,
-                lambda: hop_channel(
-                    self.transport, self.chip_id.silicon_id, channel,
-                    **kwargs,
-                ),
-            )
-        self.current_channel = channel
-        if self._eeprom is not None:
-            self._rssi_cal = rssi_cal_for_channel(self._eeprom, channel)
-        # hop_channel just rewrote BBP66 to the per-channel AGC seed, so the
-        # tuner must re-establish from scratch on the new channel (and not
-        # carry the old channel's averaged RSSI across the hop).
+                None, self._rt2x00mac_config, channel, kwargs)
+            self.current_channel = channel
+        # rt2x00link_reset_tuner zeroes the link quality (rt2x00link.c:268-270)
         self._link_tuner.reset()
 
     # ---- TX inject (M5) -------------------------------------------------
