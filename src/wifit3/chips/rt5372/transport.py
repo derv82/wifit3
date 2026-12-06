@@ -201,7 +201,7 @@ class RT5372Transport:
             reg = self.register_read(offset)
             if not get_field(reg, field_mask):
                 return True, reg
-            time.sleep(C.REGISTER_BUSY_DELAY / 1_000_000)   # udelay(us)
+            # udelay(REGISTER_BUSY_DELAY): sub-ms, re-read with no sleep
         logger.error("Indirect register access failed: offset=0x%.08x, value=0x%.08x", offset, reg)
         return False, 0xFFFFFFFF
 
@@ -313,6 +313,7 @@ class RT5372Transport:
             reg = self.register_read(C.MAC_CSR0)
             if reg and reg != 0xFFFFFFFF:
                 return True
+            time.sleep(0.001)
         logger.error("Unstable hardware")
         return False
 
@@ -324,6 +325,7 @@ class RT5372Transport:
             if (not get_field(reg, C.WPDMA_GLO_CFG_TX_DMA_BUSY)
                     and not get_field(reg, C.WPDMA_GLO_CFG_RX_DMA_BUSY)):
                 return True
+            time.sleep(0.010)
         logger.error("WPDMA TX/RX busy [0x%08x]", reg)
         return False
 
@@ -342,6 +344,7 @@ class RT5372Transport:
         rt2800_wait_bbp_ready]. Returns True once BBP0 reads a sane value."""
         self.register_write(C.H2M_BBP_AGENT, 0)
         self.register_write(C.H2M_MAILBOX_CSR, 0)
+        time.sleep(0.001)
         for _ in range(C.REGISTER_BUSY_COUNT):
             value = self.bbp_read(0)
             if value != 0xFF and value != 0x00:

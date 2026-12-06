@@ -18,6 +18,8 @@ foreign-family / 40 MHz arms are out of scope (this driver claims only 148f:5372
 """
 from __future__ import annotations
 
+import time
+
 from . import constants as C
 from . import mac
 from .constants import ChipInfo, get_field, set_field
@@ -217,7 +219,7 @@ def config_channel(t: RT5372Transport, chip: ChipInfo, ev: EepromValues,
     bbp = t.bbp_read(3)
     bbp = set_field(bbp, C.BBP3_HT40_MINUS, 0)
     t.bbp_write(3, bbp)
-    # kernel usleep_range(1000, 1500)
+    time.sleep(0.001)                                # usleep_range(1000, 1500)
 
     # Clear channel-statistic counters [SRC 4548-4553].
     t.register_read(C.CH_IDLE_STA)

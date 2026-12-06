@@ -11,6 +11,8 @@ values are final. So there is no init-derived calibration state threaded into th
 """
 from __future__ import annotations
 
+import time
+
 from . import constants as C
 from .bbp import bbp4_mac_if_ctrl
 from .constants import ChipInfo, set_field
@@ -37,7 +39,7 @@ def rf_init_calibration(t: RT5372Transport, rf_reg: int) -> None:
     rfcsr = t.rfcsr_read(rf_reg)
     rfcsr = set_field(rfcsr, 0x80, 1)
     t.rfcsr_write(rf_reg, rfcsr)
-    # kernel msleep(1)
+    time.sleep(0.001)
     rfcsr = set_field(rfcsr, 0x80, 0)
     t.rfcsr_write(rf_reg, rfcsr)
 
