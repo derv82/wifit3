@@ -19,7 +19,9 @@ from __future__ import annotations
 import asyncio
 import errno
 import logging
+import os
 import threading
+import time
 from typing import Callable, ClassVar, List, Optional
 
 import usb.core
@@ -109,14 +111,23 @@ class RT5372Driver(Driver):
             firmware.load_firmware(t, chip.rt, fw)
         finally:
             mac.brightness_set(t, ev, C.LED_TYPE_ASSOC, False)
-        mac.wakeup(t)                                            # STATE_AWAKE
-        mac.usb_enable_radio_dma(t)                              # USB DMA aggregation
-        t.wait_wpdma_ready()                                     # enable_radio prologue
-        mac.init_registers(t, chip, ev)                         # MAC config block
-        mac.enable_radio_boot(t)                                # BBP/RF ready + boot signal
-        bbp.init_bbp(t, chip, ev)                              # BBP init (53xx + EEPROM)
-        self._drv = rfcsr.init_rfcsr_5392(t, chip, ev)        # RFCSR init (no RX-filter cal)
-        mac.enable_radio_finish(t, chip, ev)                   # RX/LED (no MCU_CURRENT)
+        # rt2800usb_set_device_state(STATE_RADIO_ON) (rt2800usb.c:341-377): every failure is -EIO
+        try:
+            mac.wakeup(t)                                        # STATE_AWAKE
+            time.sleep(0.001)
+            mac.usb_enable_radio_dma(t)                          # USB DMA aggregation
+            if not t.wait_wpdma_ready():                         # enable_radio prologue
+                raise OSError(errno.EIO, os.strerror(errno.EIO))
+            mac.init_registers(t, chip, ev)                     # MAC config block
+            mac.enable_radio_boot(t)                            # BBP/RF ready + boot signal
+            bbp.init_bbp(t, chip, ev)                          # BBP init (53xx + EEPROM)
+            self._drv = rfcsr.init_rfcsr_5392(t, chip, ev)    # RFCSR init (no RX-filter cal)
+            mac.enable_radio_finish(t, chip, ev)               # RX/LED (no MCU_CURRENT)
+        except usb.core.USBError:
+            raise
+        except OSError:
+            logger.error("Device failed to enter state %d (%d)", C.STATE_RADIO_ON, -errno.EIO)
+            raise
         mac.brightness_set(t, ev, C.LED_TYPE_RADIO, True)       # rt2x00leds_led_radio (rt2x00dev.c:69)
         mac.start_queue_rx(t)                                   # enable RX queue
 

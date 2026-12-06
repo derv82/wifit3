@@ -8,7 +8,7 @@ import usb.core
 
 import wifit3.chips.rt5372.transport as transport_module
 from wifit3.chips.rt5372 import constants as C
-from wifit3.chips.rt5372 import eeprom, firmware
+from wifit3.chips.rt5372 import eeprom, firmware, mac
 from wifit3.chips.rt5372.transport import RT5372Transport
 from wifit3.errors import is_device_gone
 
@@ -212,3 +212,26 @@ def test_a_bad_crc_in_the_unused_section_is_rejected():
     data = bytearray(firmware.request_firmware(C.RT5392))
     data[0] ^= 0xFF
     assert firmware.check_firmware(C.RT5392, bytes(data)) == C.FW_BAD_CRC
+
+
+def test_wpdma_busy_fails_usb_enable_radio_with_eio(caplog):
+    """rt2800usb_enable_radio returns -EIO when rt2800_wait_wpdma_ready fails (rt2800usb.c:300-301, rt2800lib.c:584)."""
+    busy = C.WPDMA_GLO_CFG_TX_DMA_BUSY | C.WPDMA_GLO_CFG_RX_DMA_BUSY
+    dev = MagicMock()
+    dev.ctrl_transfer.return_value = busy.to_bytes(4, "little")
+    with pytest.raises(OSError) as raised:
+        mac.usb_enable_radio_dma(RT5372Transport(dev))
+    assert raised.value.errno == errno.EIO
+    assert dev.ctrl_transfer.call_count == C.REGISTER_BUSY_COUNT
+    assert [r.getMessage() for r in caplog.records] == [f"WPDMA TX/RX busy [0x{busy:08x}]"]
+
+
+def test_bbp_rf_busy_fails_enable_radio_with_eio(caplog):
+    """rt2800_enable_radio returns -EIO when rt2800_wait_bbp_rf_ready fails (rt2800lib.c:2239, 10804-10805)."""
+    dev = MagicMock()
+    dev.ctrl_transfer.return_value = C.MAC_STATUS_CFG_BBP_RF_BUSY.to_bytes(4, "little")
+    with pytest.raises(OSError) as raised:
+        mac.enable_radio_boot(RT5372Transport(dev))
+    assert raised.value.errno == errno.EIO
+    assert dev.ctrl_transfer.call_count == C.REGISTER_BUSY_COUNT
+    assert [r.getMessage() for r in caplog.records] == ["BBP/RF register access failed, aborting"]
