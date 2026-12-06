@@ -52,6 +52,8 @@ MAC_CSR0_CHIPSET = 0xFFFF0000
 # (RT5392→init_rfcsr_5392) and the rfcsr table + RFCSR50 chain-2 write differ.
 RT5390 = 0x5390
 RT5392 = 0x5392
+# rt2800_probe_rt's switch (rt2800lib.c:12001-12024) narrowed to the one chipset this port carries.
+RT_SUPPORTED = (RT5390,)
 
 # chipset revisions [SRC rt2800.h:87-89] — REV_RT5390F gates the F-arm of both
 # init_rfcsr_5390 (RFCSR 6/25/46/53/56/61) and config_channel_rf53xx (the per-
@@ -60,20 +62,31 @@ REV_RT5390F = 0x0502
 REV_RT5390R = 0x1502
 REV_RT5370G = 0x0503
 
-# RF chip ids [SRC rt2800.h:69-72] (read from EEPROM_CHIP_ID for RT53xx). This
-# card reads RF5370 (1T1R); RF5372 is the 2T2R sibling.
+# RF chip ids in rt2800_init_eeprom's switch [SRC rt2800.h:49-73] (RT5390: read from EEPROM_CHIP_ID).
+RF2820 = 0x0001
+RF2850 = 0x0002
+RF2720 = 0x0003
+RF2750 = 0x0004
+RF3020 = 0x0005
+RF2020 = 0x0006
+RF3021 = 0x0007
+RF3022 = 0x0008
+RF3052 = 0x0009
+RF3320 = 0x000B
+RF3322 = 0x000C
+RF3053 = 0x000D
+RF5592 = 0x000F
+RF3070 = 0x3070
+RF3290 = 0x3290
+RF3853 = 0x3853
+RF5350 = 0x5350
+RF5360 = 0x5360
+RF5362 = 0x5362
 RF5370 = 0x5370
 RF5372 = 0x5372
 RF5390 = 0x5390
 RF5392 = 0x5392
-RF2820 = 0x0001                          # blank-EEPROM NIC_CONF0 default [SRC rt2800lib.c:11053]
-# Neighbouring RF ids used only by resolve_rf_chip's name map / ported-set (for the
-# connect-time config log on a non-reference EEPROM burn) [SRC rt2800.h:62-68].
-RF3070 = 0x3070
-RF5350 = 0x5350
-RF5360 = 0x5360
-RF5362 = 0x5362
-RF5592 = 0x000F
+RF7620 = 0x7620
 
 # LED mode (blank-EEPROM FREQ default) [SRC rt2x00reg.h:41]
 LED_MODE_TXRX_ACTIVITY = 1

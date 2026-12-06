@@ -16,10 +16,15 @@ reader uses the word index (the reason this driver exists standalone), and
 """
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
+
+from wifit3.errors import BringUpError
 
 from . import constants as C
 from .transport import RT5370Transport
+
+logger = logging.getLogger(__name__)
 
 
 def efuse_detect(t: RT5370Transport) -> bool:
@@ -145,7 +150,7 @@ class EepromValues:
 
     raw: bytes
     mac: bytes
-    rf_type: int
+    rf: int
     tx_chain_num: int
     rx_chain_num: int
     freq_offset: int
@@ -181,17 +186,23 @@ class EepromValues:
 
 
 def parse_eeprom(buf: bytes) -> EepromValues:
-    """Decode the fields the bring-up needs [SRC rt2800lib.c:11171-11243
-    rt2800_init_eeprom]. For RT53xx the RF id is read from EEPROM_CHIP_ID (word 0),
-    NOT the 4-bit NIC_CONF0 RF_TYPE field [SRC rt2800lib.c:11184-11201]; chain counts
-    still come from NIC_CONF0. This card decodes RF5370, txpath=rxpath=1 (1T1R),
-    freq_offset=43 — the correct word-offset read (the rt2800usb imitation's byte-offset
-    bug would land NIC_CONF0/freq_offset/LNA on the wrong bytes)."""
+    """Decode the fields the bring-up needs [SRC rt2800lib.c:11171-11243 rt2800_init_eeprom].
+    RT5390 takes the RF from EEPROM_CHIP_ID; an RF outside the C's switch fails the probe (-ENODEV)."""
     def word(index: int) -> int:
         off = index * 2
         return buf[off] | (buf[off + 1] << 8)
 
     nic_conf0 = word(C.EEPROM_NIC_CONF0)
+
+    rf = word(C.EEPROM_CHIP_ID)
+
+    if rf not in (C.RF2820, C.RF2850, C.RF2720, C.RF2750, C.RF3020, C.RF2020, C.RF3021, C.RF3022,
+                  C.RF3052, C.RF3053, C.RF3070, C.RF3290, C.RF3320, C.RF3322, C.RF3853, C.RF5350,
+                  C.RF5360, C.RF5362, C.RF5370, C.RF5372, C.RF5390, C.RF5392, C.RF5592, C.RF7620):
+        raise BringUpError("probe", f"Invalid RF chipset 0x{rf:04x} detected")
+
+    logger.info("RF chipset %04x detected", rf)   # rt2x00_set_rf (rt2x00.h:1115-1121)
+
     nic_conf1 = word(C.EEPROM_NIC_CONF1)
     mac = bytes(buf[C.EEPROM_MAC_ADDR_0 * 2:C.EEPROM_MAC_ADDR_0 * 2 + 6])
 
@@ -204,7 +215,7 @@ def parse_eeprom(buf: bytes) -> EepromValues:
     return EepromValues(
         raw=buf,
         mac=mac,
-        rf_type=word(C.EEPROM_CHIP_ID),   # RT53xx: RF id from CHIP_ID [rt2800lib.c:11187-11191]
+        rf=rf,
         tx_chain_num=C.get_field(nic_conf0, C.EEPROM_NIC_CONF0_TXPATH),
         rx_chain_num=C.get_field(nic_conf0, C.EEPROM_NIC_CONF0_RXPATH),
         freq_offset=C.get_field(word(C.EEPROM_FREQ), C.EEPROM_FREQ_OFFSET),
@@ -223,52 +234,3 @@ def parse_eeprom(buf: bytes) -> EepromValues:
             C.get_field(word(C.EEPROM_RSSI_BG2), C.EEPROM_RSSI_BG2_OFFSET2),
         ),
     )
-
-
-# ----------------------------------------------------------------------
-# RF companion-chip identification — the Ralink discriminator.
-#
-# rt2800 separates two ids: the RT *MAC silicon* (MAC_CSR0 → rt2800_init_bbp /
-# rt2800_init_rfcsr, dispatched on chip.rt) and the *RF chip* (EEPROM →
-# rt2800_config_channel, dispatched on chip.rf). RT5390/RT5392 silicon read the
-# RF id from EEPROM_CHIP_ID (word 0) — so the same RT5390 die fitted as RF5370
-# (1T1R) vs RF5372 (2T2R) is told apart ONLY by the EEPROM; the NIC_CONF0.RF_TYPE
-# nibble is meaningless on RT53xx (the reference card reads 0xf there). The chain
-# count is separately NIC_CONF0.TX/RXPATH. [SRC rt2800lib.c:11187-11201, rt2800.h:63-72].
-# ----------------------------------------------------------------------
-_RF_NAMES = {
-    C.RF3070: "RF3070", C.RF5350: "RF5350", C.RF5360: "RF5360",
-    C.RF5362: "RF5362", C.RF5370: "RF5370", C.RF5372: "RF5372",
-    C.RF5390: "RF5390", C.RF5392: "RF5392", C.RF5592: "RF5592",
-}
-
-# RF chips config_channel_rf53xx tunes correctly on RT5390/RT5392 silicon
-# [SRC rt2800lib.c:4212-4216]. RF5592 (kernel → rf55xx) and the RF30xx family
-# (→ rf3xxx) have no tune path here; a 148f:5370 EEPROM claiming one runs the
-# rf53xx default best-effort instead of failing.
-_PORTED_RF_CHIPS = frozenset({C.RF5370, C.RF5372, C.RF5390, C.RF5392})
-
-
-@dataclass(frozen=True)
-class RfChip:
-    """RF companion chip resolved from the runtime EEPROM. ``rf_id`` is the raw
-    kernel RF constant (0 on an unburned/unreadable EEPROM). ``ported`` says
-    whether ``config_channel_rf53xx`` has a tune path for it; an unrecognised read
-    is NOT ported but still run on the rf53xx default (the kernel -ENODEVs on an
-    unknown RF, we do not, so an erased-EEPROM dongle with this PID still comes up)."""
-    rf_id: int
-    name: str
-    ported: bool
-
-
-def resolve_rf_chip(silicon_rt: int, ev: EepromValues) -> RfChip:
-    """RF-chipset id block of rt2800_init_eeprom [SRC rt2800lib.c:11187-11201].
-    RT5390/RT5392 (this driver's only silicon; the kernel also groups RT3290/RT6352)
-    take the RF id from EEPROM_CHIP_ID; every other rt2800 silicon reads
-    NIC_CONF0.RF_TYPE or hardcodes it — unreachable behind the 148f:5370 PID, kept as
-    the faithful else-branch. Unlike the kernel this never fails on an unknown RF."""
-    if silicon_rt in (C.RT5390, C.RT5392):
-        rf = ev.rf_type            # EEPROM_CHIP_ID (parse_eeprom already reads word 0)
-    else:
-        rf = C.get_field(ev.word(C.EEPROM_NIC_CONF0), C.EEPROM_NIC_CONF0_RF_TYPE)
-    return RfChip(rf_id=rf, name=_RF_NAMES.get(rf, f"0x{rf:04x}"), ported=rf in _PORTED_RF_CHIPS)

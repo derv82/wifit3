@@ -5,12 +5,13 @@ scripts/chips/rt5370/verify_pcap.py; these cover the runtime-EEPROM branches it 
 capture only ever shows the one card)."""
 from __future__ import annotations
 
-from wifit3.chips.rt5370 import chan
+import pytest
+
+from wifit3.chips.rt5370 import chan, mac
 from wifit3.chips.rt5370 import constants as C
 from wifit3.chips.rt5370.constants import ChipInfo, get_field
-from wifit3.chips.rt5370.eeprom import (
-    RfChip, parse_eeprom, resolve_rf_chip,
-)
+from wifit3.chips.rt5370.eeprom import parse_eeprom
+from wifit3.errors import BringUpError
 
 # rev of the reference card + a pre-F stand-in for the pre-rev arms.
 REV_F = ChipInfo(rt=C.RT5390, rev=C.REV_RT5390F)
@@ -70,43 +71,30 @@ class RecordingTransport:
 
 
 # ---------------------------------------------------------------------------
-# resolve_rf_chip — the EEPROM RF discriminator [SRC rt2800lib.c:11187-11201]
+# rt2800_probe_rt / rt2800_init_eeprom -ENODEV [SRC rt2800lib.c:12001-12024, 11203-11233]
 # ---------------------------------------------------------------------------
 
-def test_resolve_rf_chip_reference_is_rf5370_ported():
-    rf = resolve_rf_chip(C.RT5390, _eeprom(chip_id=0x5370))
-    assert rf == RfChip(rf_id=C.RF5370, name="RF5370", ported=True)
+def test_probe_rt_reads_rt5390():
+    t = RecordingTransport({C.MAC_CSR0: 0x53900502})
+    assert mac.probe_rt(t) == ChipInfo(rt=C.RT5390, rev=C.REV_RT5390F)
 
 
-def test_resolve_rf_chip_rf5372_2t2r_sibling_is_ported():
-    """Same RT5390 silicon, EEPROM_CHIP_ID=RF5372 → the 2T2R sibling. Ported (the
-    RT5392-silicon chain-2 writes are silicon-gated, but the rf53xx tune covers it)."""
-    rf = resolve_rf_chip(C.RT5390, _eeprom(chip_id=0x5372, nic_conf0=0xFF22))
-    assert rf.rf_id == C.RF5372 and rf.name == "RF5372" and rf.ported is True
+@pytest.mark.parametrize("rt", [C.RT5392, 0x3572, 0x1234])
+def test_probe_rt_fails_outside_rt_supported(rt):
+    t = RecordingTransport({C.MAC_CSR0: (rt << 16) | 0x0222})
+    with pytest.raises(BringUpError, match=f"Invalid RT chipset 0x{rt:04x}, rev 0222 detected"):
+        mac.probe_rt(t)
 
 
-def test_resolve_rf_chip_rf5390_and_rf5392_ported():
-    assert resolve_rf_chip(C.RT5390, _eeprom(chip_id=0x5390)).ported is True
-    assert resolve_rf_chip(C.RT5392, _eeprom(chip_id=0x5392)).ported is True
+@pytest.mark.parametrize("rf", [C.RF5370, C.RF5372, C.RF5592, C.RF2820, C.RF7620])
+def test_init_eeprom_takes_rf_from_chip_id(rf):
+    assert _eeprom(chip_id=rf).rf == rf
 
 
-def test_resolve_rf_chip_rf5592_named_but_unported():
-    """RF5592 → the kernel dispatches to config_channel_rf55xx; this driver has no
-    rf55xx path, so it's flagged unported (caller logs 'untested variant' + runs rf53xx)."""
-    rf = resolve_rf_chip(C.RT5390, _eeprom(chip_id=0x000F))
-    assert rf.rf_id == C.RF5592 and rf.name == "RF5592" and rf.ported is False
-
-
-def test_resolve_rf_chip_unburned_is_zero_not_fail():
-    """Erased EEPROM (all zero) → EEPROM_CHIP_ID=0, rf_id=0, unported. The kernel
-    -ENODEVs; we return rf_id=0 so the caller still brings the card up."""
-    rf = resolve_rf_chip(C.RT5390, _eeprom(chip_id=0x0000, nic_conf0=0x0000))
-    assert rf.rf_id == 0 and rf.ported is False
-
-
-def test_resolve_rf_chip_unknown_id_hex_named():
-    rf = resolve_rf_chip(C.RT5390, _eeprom(chip_id=0xABCD))
-    assert rf.rf_id == 0xABCD and rf.name == "0xabcd" and rf.ported is False
+@pytest.mark.parametrize("rf", [0x0000, 0x000A, 0xFFFF, 0xABCD])   # 0x000A = RF2853, not in the switch
+def test_init_eeprom_unknown_rf_fails_probe(rf):
+    with pytest.raises(BringUpError, match=f"Invalid RF chipset 0x{rf:04x} detected"):
+        _eeprom(chip_id=rf)
 
 
 def test_looks_unburned_flag():
