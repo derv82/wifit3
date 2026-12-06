@@ -1,7 +1,7 @@
 """RFCSR init for the RT5372 (RT5392).
 
 ``init_rfcsr_5392`` reproduces ``rt2800_init_rfcsr_5392`` [SRC rt2800lib.c:8394-8460]:
-a one-shot RFCSR2 calibration kick, a 56-entry static RFCSR table, then
+a one-shot RFCSR2 calibration kick, a 58-entry static RFCSR table, then
 ``rt2800_normal_mode_setup_5xxx`` + ``rt2800_led_open_drain_enable``.
 
 Unlike RT3070, RT5392 runs **no** RX-filter loopback calibration (no ``init_rx_filter`` /

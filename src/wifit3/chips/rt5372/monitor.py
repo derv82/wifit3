@@ -1,4 +1,4 @@
-"""Monitor-mode entry for the RT5372 (RT5392) — the ``airmon-ng start`` register sequence.
+"""Monitor-mode entry for the RT5372 (RT5392): ``iw set type monitor`` then ``ip link set up``.
 
 Reproduces, in wire order, the mac80211 callbacks the kernel runs when a monitor
 interface comes up:
@@ -72,7 +72,7 @@ def initial_config(t: RT5372Transport, chip: ChipInfo, ev: EepromValues) -> None
 
 def enable_monitor(t: RT5372Transport, chip: ChipInfo, ev: EepromValues) -> None:
     """Bring up monitor mode: interface-up filter (0x97) → initial config → monitor
-    filter (0x93). Mirrors the ``airmon-ng start`` callback order."""
+    filter (0x93), the mac80211 callback order of a monitor interface coming up."""
     mac.config_filter(t, MONITOR_FILTER, monitoring=False)   # 0x97
     initial_config(t, chip, ev)
     mac.config_filter(t, MONITOR_FILTER, monitoring=True)    # 0x93

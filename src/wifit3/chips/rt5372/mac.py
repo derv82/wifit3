@@ -186,7 +186,7 @@ def start_queue_rx(t: RT5372Transport) -> None:
 
 def stop_queue_rx(t: RT5372Transport) -> None:
     """Disable the RX queue [SRC rt2800usb.c:69-90 rt2800usb_stop_queue QID_RX].
-    Channel/antenna changes require RX off, else the device ignores them
+    Antenna setup changes require RX off, else the device ignores them
     [SRC rt2x00config.c:143-148]."""
     reg = t.register_read(C.MAC_SYS_CTRL)
     reg = set_field(reg, C.MAC_SYS_CTRL_ENABLE_RX, 0)

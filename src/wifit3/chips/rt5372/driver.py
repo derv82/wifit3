@@ -122,7 +122,7 @@ class RT5372Driver(Driver):
         mac.start_queue_rx(t)                                   # enable RX queue
         t.device_started = True                                 # rt2x00lib_start, rt2x00dev.c:1303
 
-        monitor.enable_monitor(t, chip, ev)                    # airmon monitor entry
+        monitor.enable_monitor(t, chip, ev)                    # monitor interface up
 
     def _tune(self, channel: int) -> None:
         with self._wiphy_mtx:

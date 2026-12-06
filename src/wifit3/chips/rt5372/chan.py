@@ -229,7 +229,7 @@ def _config_tx_pin_pa(tx_pin: int, tx_chain_num: int, channel: int) -> int:
         tx_pin = set_field(tx_pin, C.TX_PIN_CFG_PA_PE_G1_EN, is_g)
     if tx_chain_num in (1, 2, 3):
         tx_pin = set_field(tx_pin, C.TX_PIN_CFG_PA_PE_A0_EN, is_a)
-        tx_pin = set_field(tx_pin, C.TX_PIN_CFG_PA_PE_G0_EN, is_g)   # no BT-coexist
+        tx_pin = set_field(tx_pin, C.TX_PIN_CFG_PA_PE_G0_EN, is_g)   # BT-coexist arm is 1 too on 2.4 GHz (4382-4386)
     return tx_pin
 
 
