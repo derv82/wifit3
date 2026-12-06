@@ -17,6 +17,7 @@ from .constants import (
     GPIO_CTRL_DIR2,
     MAC_ADDR_DW0,
     MAC_ADDR_DW1,
+    MAC_ADDR_DW1_UNICAST_TO_ME_MASK,
     MAC_CSR0,
     MAC_CSR0_CHIPSET_MASK,
     MAC_CSR0_CHIPSET_SHIFT,
@@ -273,32 +274,18 @@ def update_survey(t: RT3572Transport) -> None:
 # [SRC] rt2800lib.c:10790-10860 (rt2800_enable_radio)
 #       rt2800usb.c:296-318 (rt2800usb_enable_radio)
 # ----------------------------------------------------------------------
-def write_mac_address(t: RT3572Transport, mac: bytes, u2me_mask: int = 0x00) -> None:
-    """Program the chip's self-MAC into MAC_ADDR_DW0/DW1.
-
-    Without this set to a real value, RX may stay silent on some chip
-    revs because the MAC matching engine has no valid identity.
-
-    UNICAST_TO_ME_MASK lives in MAC_ADDR_DW1 bits [23:16] and gates the
-    "unicast to me" match the autoresponder ACKs on. Kernel default (STA
-    mode) is 0xFF — strict-match. ``u2me_mask`` defaults to 0 because wifit3
-    is always-monitor: PMKID/SAE/handshake-capture all rely on receiving
-    unicast DATA addressed to a *forged* source MAC the chip doesn't
-    recognise as itself. Active-monitor (WPS/EAP) passes 0xFF so the
-    autoresponder strict-matches and HW-ACKs frames to our forged MAC.
-
-    mt76 analog: chips/mt76x0u/driver.py rewrites MT_MAC_ADDR_DW1 with
-    U2ME_MASK cleared for the same reason.
-
-    Realtek analog: chips/rtl8xxxu / rtw88 set RCR with ACCEPT_DATA +
-    ACCEPT_AP, which similarly opens unicast-not-to-me on those families.
-    """
+def write_mac_address(t: RT3572Transport, mac: bytes) -> None:
+    """rt2800_config_intf CONFIG_UPDATE_MAC (rt2800lib.c:2058-2066); conf->mac is the MAC
+    zero-padded to two __le32 words (rt2x00config.c:51-53)."""
     if len(mac) != 6:
         raise ValueError(f"MAC must be 6 bytes, got {len(mac)}")
-    dw0 = mac[0] | (mac[1] << 8) | (mac[2] << 16) | (mac[3] << 24)
-    dw1 = (mac[5] << 8) | mac[4] | ((u2me_mask & 0xFF) << 16)
-    t.write32(0x1008, dw0)   # MAC_ADDR_DW0
-    t.write32(0x100C, dw1)   # MAC_ADDR_DW1
+    conf_mac = bytearray(8)
+    conf_mac[:6] = mac
+    if any(mac):
+        reg = int.from_bytes(conf_mac[4:8], "little")
+        reg |= MAC_ADDR_DW1_UNICAST_TO_ME_MASK
+        conf_mac[4:8] = reg.to_bytes(4, "little")
+    t.write_multi(MAC_ADDR_DW0, conf_mac)
 
 
 def _wait_wpdma_ready(t: RT3572Transport) -> bool:
@@ -421,6 +408,5 @@ def enable_radio(t: RT3572Transport, silicon_id: int = 0, ev=None) -> None:
     monitor_rx_filter = 0x00000011   # CRC_ERROR | VER_ERROR
     t.write32(0x1400, monitor_rx_filter)  # RX_FILTER_CFG
 
-    # 9) MAC address programming — moved out of enable_radio. Callers
-    # must call write_mac_address(t, mac_bytes) explicitly after
-    # reading EEPROM (see eeprom.parse_eeprom).
+    # 9) No MAC address: mac80211 adds no driver interface for a monitor vif
+    # without WANT_MONITOR_VIF (iface.c:1216, 1428-1438), so MAC_ADDR_DW0/1 stay zero.

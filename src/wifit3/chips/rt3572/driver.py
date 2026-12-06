@@ -389,12 +389,6 @@ class RT3572Driver(Driver):
         except (IOError, usb.core.USBError) as e:
             raise BringUpError("enable_radio", str(e)) from e
 
-        # Program the EEPROM-derived MAC so RX matching engine has identity.
-        await loop.run_in_executor(
-            None, write_mac_address, self.transport, self._eeprom.mac_address,
-        )
-
-
         # Probe xtal for RT5592 (RF5592 has dual xtal-20/40 channel
         # tables; the silicon surfaces which crystal is fitted via
         # MAC_DEBUG_INDEX.XTAL — NOT EEPROM).
@@ -740,20 +734,14 @@ class RT3572Driver(Driver):
         autoresponder HW-ACKs frames to it. RX stays promiscuous and the AP's replies
         are addressed to ``mac``, so they still arrive. Reversed by exit_active_monitor."""
         loop = asyncio.get_event_loop()
-        await loop.run_in_executor(
-            None, lambda: write_mac_address(self.transport, bytes(mac), u2me_mask=0xFF),
-        )
+        await loop.run_in_executor(None, write_mac_address, self.transport, bytes(mac))
         return bytes(mac)
 
     async def exit_active_monitor(self) -> None:
-        """Restore the monitor baseline: re-program the real MAC with
-        UNICAST_TO_ME_MASK=0 (promiscuous capture, autoresponder matches nothing)."""
-        if self._eeprom is None:
-            return
+        """Clear the self-MAC to zero, the C's no-address state (rt2x00config.c:45-53,
+        rt2x00mac.c:298-303) and the monitor bring-up state."""
         loop = asyncio.get_event_loop()
-        await loop.run_in_executor(
-            None, lambda: write_mac_address(self.transport, self._eeprom.mac_address),
-        )
+        await loop.run_in_executor(None, write_mac_address, self.transport, bytes(6))
 
     async def close(self) -> None:
         if self._link_tuner_task is not None:
