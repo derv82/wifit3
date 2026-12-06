@@ -530,15 +530,15 @@ Excellent 2.4 GHz front-end (external LNA): strong range, signal, and TX rate.
 
 | Capability | Status | Date | Notes |
 |---|:--:|---|---|
-| **Grade** | **92% (A)** | 2026-07-25 | Faithful port, linux-parity RX, full attack suite, flat soak. |
-| RX | ✅ | 2026-07-06 | 2G 6.6 vs 7.1/s (93%); breadth 75/79; RSSI +0.7 dB. |
+| **Grade** | **92% (A)** | 2026-07-25 | Faithful port, linux-parity RX, full attack suite, flat soak. Not re-graded after the 2026-12-06 driver fixes. |
+| RX | ✅ | 2026-07-06 | 2G 6.6 vs 7.1/s (93%); breadth 75/79; RSSI +0.7 dB. After the 2026-12-06 fixes: ref AP ch1 6.1/s (pre-fix code 7.6/s earlier that day; one fixed build read 7.7 then 6.6/s hours apart); 2-min soak ch1-14: 36-39 APs active per minute. |
 | Port | ✅ | 2026-07-06 | Matches linux (rt2800usb); accurate RSSI (+0.7 dB). |
-| TX | ✅ | 2026-07-25 | Live → reconnect; byte-match w/ aireplay-ng. |
+| TX | ✅ | 2026-07-25 | Live → reconnect; byte-match w/ aireplay-ng. tx_lab not run after the 2026-12-06 TX descriptor and queue fixes. |
 | Handshake | ✅ | 2026-07-25 | Deauth → 4-way (~27 EAPOL/30 s). |
 | PMKID | ✅ | 2026-07-25 | Capture + active extract. |
 | WEP | ✅ | 2026-07-25 | ARP replay + ChopChop. |
 | WPS | ✅ | 2026-07-25 | PIN + PBC. |
-| ACKs | ✅ | 2026-07-25 | WPS PIN/PBC → auto-ACK. |
+| ACKs | ✅ | 2026-07-25 | WPS PIN/PBC → auto-ACK. Not re-run after the 2026-12-06 fixes. |
 | AP | ✅ | 2026-11-28 | beacons and completes auth/assoc/m2 (2G) |
 | Stress | ✅ | 2026-07-30 | 30-min 14-ch soak, flat (PAU05 1.13, PAU06 0.91). |
 
