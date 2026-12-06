@@ -57,24 +57,25 @@ def _efuse_read_block(t: RT5372Transport, eeprom: bytearray, i: int) -> None:
 
 
 def read_eeprom_efuse(t: RT5372Transport) -> bytes:
-    """Probe-time EEPROM read [SRC rt2800usb.c:594-608 rt2800usb_read_eeprom].
-
-    autorun_detect → efuse_detect → 32 word-blocks. The two non-EFUSE branches
-    (AutoRun, 93C66 EEPROM) can't fire on this card; ported as explicit errors
-    rather than dropped so a different rt2x00 member would surface here, not
-    silently mis-read.
-    """
-    if t.autorun_detect():
-        raise NotImplementedError(
-            "#TODO untestable: NIC reported AutoRun mode — no PAU05/PAU06 wire path")
-    if not efuse_detect(t):
-        # 93C66 EEPROM path — not present on this EFUSE card.
-        return t.eeprom_read(C.EEPROM_SIZE)
-
+    """rt2800_read_eeprom_efuse (rt2800lib.c:10955-10963): 32 blocks at u16-word index 0, 8, ..., 248."""
     eeprom = bytearray(C.EEPROM_SIZE)
-    for i in range(0, C.EEPROM_SIZE // 2, 8):   # u16-word index: 0, 8, …, 248
+    for i in range(0, C.EEPROM_SIZE // 2, 8):
         _efuse_read_block(t, eeprom, i)
     return bytes(eeprom)
+
+
+def usb_efuse_detect(t: RT5372Transport) -> bool:
+    """rt2800usb_efuse_detect (rt2800usb.c:582-592): AutoRun counts as EFUSE present."""
+    if t.autorun_detect():
+        return True
+    return efuse_detect(t)
+
+
+def usb_read_eeprom(t: RT5372Transport) -> bytes:
+    """rt2800usb_read_eeprom (rt2800usb.c:594-608): EFUSE, else USB_EEPROM_READ."""
+    if usb_efuse_detect(t):
+        return read_eeprom_efuse(t)
+    return t.eeprom_read(C.EEPROM_SIZE)
 
 
 def _write_word(buf: bytearray, index: int, value: int) -> None:

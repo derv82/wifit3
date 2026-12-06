@@ -8,6 +8,7 @@ import usb.core
 
 import wifit3.chips.rt5372.transport as transport_module
 from wifit3.chips.rt5372 import constants as C
+from wifit3.chips.rt5372 import eeprom
 from wifit3.chips.rt5372.transport import RT5372Transport
 from wifit3.errors import is_device_gone
 
@@ -93,3 +94,49 @@ def test_a_failed_vendor_request_logs_the_negative_errno(caplog):
     RT5372Transport(dev).register_write(0x1000, 1)
     assert [r.getMessage() for r in caplog.records] == [
         "Vendor Request 0x06 failed for offset 0x1000 with error -32"]
+
+
+def _requests(dev):
+    return [c.args[1] for c in dev.ctrl_transfer.call_args_list]
+
+
+def test_an_autorun_nic_reads_the_eeprom_from_efuse():
+    """rt2800usb_efuse_detect: AutoRun returns 1 before EFUSE_CTRL_PRESENT is read (rt2800usb.c:582-592)."""
+    def ctrl_transfer(requesttype, request, value, index, data_or_length, timeout):
+        if request == C.USB_DEVICE_MODE:
+            return (2).to_bytes(4, "little")
+        if request == C.USB_MULTI_READ:
+            return bytes(4)
+        return len(data_or_length)
+    dev = MagicMock()
+    dev.ctrl_transfer.side_effect = ctrl_transfer
+    assert eeprom.usb_read_eeprom(RT5372Transport(dev)) == bytes(C.EEPROM_SIZE)
+    requests = _requests(dev)
+    assert requests[:3] == [C.USB_DEVICE_MODE, C.USB_MULTI_READ, C.USB_MULTI_WRITE]
+    assert requests.count(C.USB_MULTI_WRITE) == C.EEPROM_SIZE // 16
+    assert C.USB_EEPROM_READ not in requests
+
+
+def test_no_efuse_reads_the_eeprom_with_usb_eeprom_read_and_zero_fills_a_short_read():
+    """rt2x00usb_eeprom_read into the kzalloc'd eeprom (rt2800usb.c:604-605, rt2x00usb.c:779)."""
+    def ctrl_transfer(requesttype, request, value, index, data_or_length, timeout):
+        if request == C.USB_EEPROM_READ:
+            return bytes([0x72, 0x53])
+        return bytes(4)
+    dev = MagicMock()
+    dev.ctrl_transfer.side_effect = ctrl_transfer
+    assert eeprom.usb_read_eeprom(RT5372Transport(dev)) == bytes([0x72, 0x53]) + bytes(C.EEPROM_SIZE - 2)
+    assert _requests(dev) == [C.USB_DEVICE_MODE, C.USB_MULTI_READ, C.USB_EEPROM_READ]
+    assert dev.ctrl_transfer.call_args.args[4] == C.EEPROM_SIZE
+
+
+def test_a_failed_usb_eeprom_read_fails_the_probe():
+    """rt2800usb_read_eeprom returns rt2x00usb_eeprom_read's error (rt2800usb.c:604-607)."""
+    def ctrl_transfer(requesttype, request, value, index, data_or_length, timeout):
+        if request == C.USB_EEPROM_READ:
+            raise usb.core.USBError("pipe", errno=errno.EPIPE)
+        return bytes(4)
+    dev = MagicMock()
+    dev.ctrl_transfer.side_effect = ctrl_transfer
+    with pytest.raises(IOError):
+        eeprom.usb_read_eeprom(RT5372Transport(dev))
