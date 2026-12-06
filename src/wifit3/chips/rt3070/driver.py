@@ -83,13 +83,8 @@ class RT3070Driver(Driver):
 
     # ---- bring-up (blocking; run in an executor) --------------------------
     def _bringup(self) -> None:
-        """Cold bring-up in wire order — the cold path stays in lockstep with
-        ``scripts/porting/verify_pcap.py`` ``_walk_init`` (the gate replays it). The leading warm
-        check is **runtime-only** (the cold capture has no such read, so the gate does not
-        model it): on a re-run without a replug the chip is still inited + in monitor with RX
-        live (``close()`` disposes the USB handle but never resets the radio), so we skip FW
-        upload + the whole MAC/BBP/RFCSR init + ``enable_monitor`` and let ``connect()``
-        resume — faster, and it avoids re-initialising a running radio."""
+        """rt2800_probe_hw (rt2800lib.c:12034-12060), then rt2x00lib_start (rt2x00dev.c:1274-1305):
+        every call loads firmware and enables the radio."""
         t = self.transport
         try:
             if t.dev.is_kernel_driver_active(0):
@@ -120,14 +115,6 @@ class RT3070Driver(Driver):
                 "running the RT30xx silicon-default channel tune (the kernel would -ENODEV). "
                 "Reference card is RF3020.", self._rf.name,
             )
-
-        if mac.is_chip_warm(t):
-            self.is_warm = True
-            # The RX-filter cal already ran on the first cold boot; recover its result from
-            # the chip (RFCSR24) — config_channel needs it every tune (unlike rt5372/RF53xx).
-            self._drv = rfcsr.recover_drv_data(t)
-            return
-        self.is_warm = False
 
         mac.probe_hw_gpio(t)                                     # rfkill GPIO dir
 
@@ -173,14 +160,12 @@ class RT3070Driver(Driver):
         # bulk-OUT (rt2x00usb assigns endpoints to queues in descriptor order). Confirmed
         # on capture-1: every aireplay deauth (FC=0xc0) rode bulk-OUT EP 0x01.
         self._bulk_out_ep = min(eps.bulk_out) if eps.bulk_out else None
-        mode = "WARM reattach (skipped FW + init)" if self.is_warm else "cold bring-up"
-        logger.info("RT3070 %s: mac=%s rf=%s %dT%dR ext_lna_2g=%s freq_off=%d",
-                    mode, self.mac_address, self._rf.name, self._eeprom.tx_chain_num,
+        logger.info("RT3070: mac=%s rf=%s %dT%dR ext_lna_2g=%s freq_off=%d",
+                    self.mac_address, self._rf.name, self._eeprom.tx_chain_num,
                     self._eeprom.rx_chain_num, self._eeprom.external_lna_bg,
                     self._eeprom.freq_offset)
 
         if progress_cb:
-            progress_cb(0.5, f"RT3070: {mode}")
             progress_cb(0.9, f"Tuning to channel {_SCAN_START_CHANNEL}")
         self.transport.device_started = True   # rt2x00lib_start, before mac80211's first config
         await self.set_channel(_SCAN_START_CHANNEL)
