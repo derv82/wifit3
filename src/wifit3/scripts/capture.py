@@ -640,6 +640,8 @@ def anonymize(pcap_path: Path, log_dir: Path) -> int:
 def run_capture_steps(log: CaptureLog, log_dir: Path, interface: str, module: str,
                       start_uptime: float) -> None:
     """Monitor mode, every channel, probes to the strongest APs, a driver restart, then rmmod."""
+    run_command(log, "sudo", "ip", "link", "set", interface, "up")
+    run_command(log, "sudo", "iw", "dev", interface, "scan")
     enter_monitor_mode(log, interface)
     phy = Path(os.path.realpath(f"/sys/class/net/{interface}/phy80211")).name
     phy_info = subprocess.run(["iw", "phy", phy, "info"], capture_output=True, text=True).stdout
