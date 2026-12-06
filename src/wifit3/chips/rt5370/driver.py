@@ -110,8 +110,8 @@ class RT5370Driver(Driver):
             logger.debug("rt5370: kernel-driver detach skipped: %s", e)
         self._chip = mac.probe_rt(t)                              # MAC_CSR0 id/rev
         buf = eeprom.usb_read_eeprom(t)
-        buf = eeprom.validate_eeprom(buf)                        # blank-field fix-up (no-op here)
-        self._eeprom = eeprom.parse_eeprom(buf)
+        buf, txmixer_gain_24g = eeprom.validate_eeprom(buf)
+        self._eeprom = eeprom.parse_eeprom(buf, txmixer_gain_24g)
         self.mac_address = ":".join(f"{b:02x}" for b in self._eeprom.mac)
 
         mac.probe_hw_gpio(t)                                     # rfkill GPIO dir
@@ -165,12 +165,10 @@ class RT5370Driver(Driver):
 
         ev = self._eeprom
         logger.info(
-            "RT5370: mac=%s antenna=%dT%dR "
-            "ext_lna_2g=%s bt_coex=%s ant_div=%d freq_off=%d eeprom=%s",
+            "RT5370: mac=%s antenna=%dT%dR bt_coex=%s ant_div=%d freq_off=%d",
             self.mac_address,
-            ev.tx_chain_num, ev.rx_chain_num, ev.external_lna_bg, ev.bt_coexist,
-            ev.ant_diversity, ev.freq_offset,
-            "unburned" if ev.looks_unburned else "burned")
+            ev.tx_chain_num, ev.rx_chain_num, ev.bt_coexist,
+            ev.ant_diversity, ev.freq_offset)
 
         if progress_cb:
             progress_cb(0.9, f"Tuning to channel {_SCAN_START_CHANNEL}")

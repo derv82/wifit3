@@ -17,6 +17,7 @@ reader uses the word index (the reason this driver exists standalone), and
 from __future__ import annotations
 
 import logging
+import os
 from dataclasses import dataclass
 
 from wifit3.errors import BringUpError
@@ -86,19 +87,22 @@ def _write_word(buf: bytearray, index: int, value: int) -> None:
     buf[index * 2 + 1] = (value >> 8) & 0xFF
 
 
-def validate_eeprom(buf: bytes) -> bytearray:
-    """Fill defaults for blank/invalid EEPROM fields [SRC rt2800lib.c:11026-11169
-    rt2800_validate_eeprom], the kernel's pre-``init_eeprom`` fix-up. Operates on the
-    in-RAM image only (no chip write); ``parse_eeprom`` then decodes the result.
-
-    #TODO untestable on this card: its EFUSE is factory-burned, so every guard below is
-    false (no 0xffff fields, offsets in range) and the buffer is returned unchanged. The
-    branch is exercised only by a blank/counterfeit EEPROM (e.g. the RT3572 we've seen).
-    """
+def validate_eeprom(buf: bytes) -> tuple[bytearray, int]:
+    """rt2800_validate_eeprom (rt2800lib.c:11026-11169) after the read, on the in-RAM image.
+    Returns the image and drv_data->txmixer_gain_24g."""
     out = bytearray(buf)
 
     def word(i: int) -> int:
         return out[i * 2] | (out[i * 2 + 1] << 8)
+
+    # rt2x00lib_set_mac_address (rt2x00dev.c:999-1002)
+    mac = out[C.EEPROM_MAC_ADDR_0 * 2:C.EEPROM_MAC_ADDR_0 * 2 + 6]
+    if mac[0] & 0x01 or not any(mac):           # !is_valid_ether_addr
+        mac = bytearray(os.urandom(6))          # eth_random_addr
+        mac[0] &= 0xFE
+        mac[0] |= 0x02
+        out[C.EEPROM_MAC_ADDR_0 * 2:C.EEPROM_MAC_ADDR_0 * 2 + 6] = mac
+        logger.debug("MAC: %s", ":".join(f"{b:02x}" for b in mac))
 
     nic0 = word(C.EEPROM_NIC_CONF0)
     if nic0 == 0xFFFF:
@@ -137,6 +141,12 @@ def validate_eeprom(buf: bytes) -> bytearray:
         _write_word(out, word_idx, w)
 
     _clamp_offsets(C.EEPROM_RSSI_BG, (C.EEPROM_RSSI_BG_OFFSET0, C.EEPROM_RSSI_BG_OFFSET1))
+
+    # rt2800_get_txmixer_gain_24g (rt2800lib.c:10996-11008)
+    txmixer_bg = word(C.EEPROM_TXMIXER_GAIN_BG)
+    txmixer_gain_24g = (C.get_field(txmixer_bg, C.EEPROM_TXMIXER_GAIN_BG_VAL)
+                        if (txmixer_bg & 0x00FF) != 0x00FF else 0)
+
     _clamp_offsets(C.EEPROM_RSSI_BG2, (C.EEPROM_RSSI_BG2_OFFSET2,),
                    C.EEPROM_RSSI_BG2_LNA_A1, default_lna_gain)
     # 5 GHz RSSI_A/A2: validated too (cached-buffer only; this card never tunes 5 GHz).
@@ -144,7 +154,7 @@ def validate_eeprom(buf: bytes) -> bytearray:
     _clamp_offsets(C.EEPROM_RSSI_A2, (C.EEPROM_RSSI_A2_OFFSET2,),
                    C.EEPROM_RSSI_A2_LNA_A2, default_lna_gain)
     # EXT_LNA2 fix-up is RT3593/RT3883-only (out of scope).
-    return out
+    return out, txmixer_gain_24g
 
 
 @dataclass
@@ -158,12 +168,9 @@ class EepromValues:
     tx_chain_num: int
     rx_chain_num: int
     freq_offset: int
-    nic_conf1: int
     led_mcu_reg: int        # EEPROM_FREQ word; LED mode/polarity for MCU_LED [rt2800lib.c:11312]
-    txmixer_gain_24g: int   # [rt2800lib.c:10996-11008 rt2800_get_txmixer_gain_24g]
-    external_lna_bg: bool   # NIC_CONF1 EXTERNAL_LNA_2G [rt2800lib.c:11282]
+    txmixer_gain_24g: int   # drv_data->txmixer_gain_24g, set in validate_eeprom [rt2800lib.c:11119]
     lna_gain_bg: int        # EEPROM_LNA BG byte [rt2800lib.c:2408 config_lna_gain]
-    external_tx_alc: bool    # NIC_CONF1 EXTERNAL_TX_ALC [rt2800lib.c:4578 gain cal gate]
     power_limit: bool        # EIRP_MAX_2GHZ < limit ⇒ CAPABILITY_POWER_LIMIT [rt2800lib.c:11320]
     ant_diversity: int       # NIC_CONF1 ANT_DIVERSITY [rt2800lib.c:2365 config_ant]
     bt_coexist: bool         # NIC_CONF1 BT_COEXIST → CAPABILITY_BT_COEXIST [rt2800lib.c:11295]
@@ -181,15 +188,8 @@ class EepromValues:
         b = self.raw[word_index * 2 + i]
         return b - 0x100 if b >= 0x80 else b
 
-    @property
-    def looks_unburned(self) -> bool:
-        """EEPROM never programmed — NIC_CONF0 reads all-0 or all-1, the guard
-        rt2800_validate_eeprom fixes up [SRC rt2800lib.c:11041-11049]. Only used for
-        the connect-time config log (burned vs unburned)."""
-        return self.word(C.EEPROM_NIC_CONF0) in (0x0000, 0xFFFF)
 
-
-def parse_eeprom(buf: bytes) -> EepromValues:
+def parse_eeprom(buf: bytes, txmixer_gain_24g: int) -> EepromValues:
     """Decode the fields the bring-up needs [SRC rt2800lib.c:11171-11243 rt2800_init_eeprom].
     RT5390 takes the RF from EEPROM_CHIP_ID; an RF outside the C's switch fails the probe (-ENODEV)."""
     def word(index: int) -> int:
@@ -210,10 +210,6 @@ def parse_eeprom(buf: bytes) -> EepromValues:
     nic_conf1 = word(C.EEPROM_NIC_CONF1)
     mac = bytes(buf[C.EEPROM_MAC_ADDR_0 * 2:C.EEPROM_MAC_ADDR_0 * 2 + 6])
 
-    # rt2800_get_txmixer_gain_24g: VAL field if low byte != 0xff, else 0 [rt2800lib.c:10996].
-    txmixer_bg = word(C.EEPROM_TXMIXER_GAIN_BG)
-    txmixer_gain_24g = (C.get_field(txmixer_bg, C.EEPROM_TXMIXER_GAIN_BG_VAL)
-                        if (txmixer_bg & 0x00FF) != 0x00FF else 0)
     # CAPABILITY_POWER_LIMIT: EIRP 2.4 GHz max below the limit ⇒ honor it [rt2800lib.c:11320].
     eirp_2g = C.get_field(word(C.EEPROM_EIRP_MAX_TX_POWER), C.EEPROM_EIRP_MAX_TX_POWER_2GHZ)
     return EepromValues(
@@ -223,12 +219,9 @@ def parse_eeprom(buf: bytes) -> EepromValues:
         tx_chain_num=C.get_field(nic_conf0, C.EEPROM_NIC_CONF0_TXPATH),
         rx_chain_num=C.get_field(nic_conf0, C.EEPROM_NIC_CONF0_RXPATH),
         freq_offset=C.get_field(word(C.EEPROM_FREQ), C.EEPROM_FREQ_OFFSET),
-        nic_conf1=nic_conf1,
         led_mcu_reg=word(C.EEPROM_FREQ),
         txmixer_gain_24g=txmixer_gain_24g,
-        external_lna_bg=bool(C.get_field(nic_conf1, C.EEPROM_NIC_CONF1_EXTERNAL_LNA_2G)),
         lna_gain_bg=C.get_field(word(C.EEPROM_LNA), C.EEPROM_LNA_BG),
-        external_tx_alc=bool(C.get_field(nic_conf1, C.EEPROM_NIC_CONF1_EXTERNAL_TX_ALC)),
         power_limit=eirp_2g < C.EIRP_MAX_TX_POWER_LIMIT,
         ant_diversity=C.get_field(nic_conf1, C.EEPROM_NIC_CONF1_ANT_DIVERSITY),
         bt_coexist=bool(C.get_field(nic_conf1, C.EEPROM_NIC_CONF1_BT_COEXIST)),

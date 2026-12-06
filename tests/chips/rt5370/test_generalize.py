@@ -10,7 +10,7 @@ import pytest
 from wifit3.chips.rt5370 import chan, mac
 from wifit3.chips.rt5370 import constants as C
 from wifit3.chips.rt5370.constants import ChipInfo, get_field
-from wifit3.chips.rt5370.eeprom import parse_eeprom
+from wifit3.chips.rt5370.eeprom import parse_eeprom, validate_eeprom
 from wifit3.errors import BringUpError
 
 # rev of the reference card + a pre-F stand-in for the pre-rev arms.
@@ -31,7 +31,7 @@ def _eeprom(*, chip_id=0x5370, nic_conf0=0xFF11, nic_conf1=0x0000):
     w(C.EEPROM_CHIP_ID, chip_id)
     w(C.EEPROM_NIC_CONF0, nic_conf0)
     w(C.EEPROM_NIC_CONF1, nic_conf1)
-    return parse_eeprom(bytes(buf))
+    return parse_eeprom(bytes(buf), 0)
 
 
 class RecordingTransport:
@@ -97,10 +97,22 @@ def test_init_eeprom_unknown_rf_fails_probe(rf):
         _eeprom(chip_id=rf)
 
 
-def test_looks_unburned_flag():
-    assert _eeprom(nic_conf0=0x0000).looks_unburned is True
-    assert _eeprom(nic_conf0=0xFFFF).looks_unburned is True
-    assert _eeprom(nic_conf0=0xFF11).looks_unburned is False   # reference
+@pytest.mark.parametrize("mac", [bytes(6), bytes([0x01, 0, 0, 0, 0, 0x01])])
+def test_validate_eeprom_invalid_mac_gets_random_local_unicast(mac):
+    buf = bytearray(C.EEPROM_SIZE)
+    buf[C.EEPROM_MAC_ADDR_0 * 2:C.EEPROM_MAC_ADDR_0 * 2 + 6] = mac
+    out, _ = validate_eeprom(bytes(buf))
+    new = out[C.EEPROM_MAC_ADDR_0 * 2:C.EEPROM_MAC_ADDR_0 * 2 + 6]
+    assert any(new) and new[0] & 0x01 == 0 and new[0] & 0x02 == 0x02   # eth_random_addr
+
+
+def test_validate_eeprom_txmixer_gain_24g_before_rssi_bg2_clamp():
+    buf = bytearray(C.EEPROM_SIZE)
+    buf[C.EEPROM_MAC_ADDR_0 * 2] = 0x02
+    buf[C.EEPROM_TXMIXER_GAIN_BG * 2] = 0x0B            # OFFSET2 11 > 10: clamped to 0 after the read
+    out, txmixer_gain_24g = validate_eeprom(bytes(buf))
+    assert txmixer_gain_24g == 0x0B & C.EEPROM_TXMIXER_GAIN_BG_VAL
+    assert out[C.EEPROM_RSSI_BG2 * 2] == 0
 
 
 # ---------------------------------------------------------------------------
