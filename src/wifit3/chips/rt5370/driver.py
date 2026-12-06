@@ -35,7 +35,7 @@ from wifit3.dot11.parser import WlanFrameParser
 from ..rx_reader import RxReaderThread
 from . import bbp, chan, eeprom, firmware, link_tuner, mac, monitor, rfcsr, tx
 from . import constants as C
-from .rx import iter_frames, read_rx_burst
+from .rx import read_rx_burst, rt2x00lib_rxdone
 from .transport import RT5370Transport, rt2x00usb_find_endpoints
 
 logger = logging.getLogger(__name__)
@@ -143,6 +143,7 @@ class RT5370Driver(Driver):
         self._drv = rfcsr.init_rfcsr_5390(t, chip, ev)        # RFCSR init (no RX-filter cal)
         mac.enable_radio_finish(t, chip, ev)                   # RX/LED (no MCU_CURRENT)
         mac.brightness_set(t, ev, C.LED_TYPE_RADIO, True)       # rt2x00leds_led_radio
+        t.device_enabled_radio = True                           # rt2x00dev.c:72
         mac.start_queue_rx(t)                                   # enable RX queue
         t.device_started = True                                 # rt2x00lib_start, rt2x00dev.c:1303
 
@@ -188,19 +189,27 @@ class RT5370Driver(Driver):
         # Runs on the event loop (RxReaderThread posts via call_soon_threadsafe), so the AGC
         # EWMA update here shares a thread with the AGC task — no lock needed on the float.
         cb = self._rx_cb
-        for frame, rssi in iter_frames(buf, self._eeprom, self._lna_gain):
-            # A 10-byte 0xD4 frame is an ACK (the parser drops control frames); the base tallies
-            # it iff the ACK tap is armed and RA=frame[4:10] is a MAC we inject as.
-            if len(frame) == 10 and frame[0] == 0xD4:
-                self.record_ack(frame)
-                continue
-            self._rssi_ewma = (rssi if self._rssi_ewma is None
-                               else (self._rssi_ewma * (_RSSI_EWMA_N - 1) + rssi) / _RSSI_EWMA_N)
-            if cb is None:
-                continue
-            parsed = WlanFrameParser.parse_80211_frame(frame, rssi)
-            if parsed is not None:
-                cb(parsed)
+        if not self.transport.device_present or not self.transport.device_enabled_radio:  # rt2x00dev.c:746-748
+            return
+        rx = rt2x00lib_rxdone(buf, self._eeprom, self._lna_gain)
+        if rx is None:
+            return
+        frame, rxdesc = rx
+        if len(frame) < 2:                                  # ieee80211_rx_monitor (mac80211 rx.c:904-911)
+            return
+        rssi = rxdesc.rssi
+        # A 10-byte 0xD4 frame is an ACK (the parser drops control frames); the base tallies
+        # it iff the ACK tap is armed and RA=frame[4:10] is a MAC we inject as.
+        if len(frame) == 10 and frame[0] == 0xD4:
+            self.record_ack(frame)
+            return
+        self._rssi_ewma = (rssi if self._rssi_ewma is None
+                           else (self._rssi_ewma * (_RSSI_EWMA_N - 1) + rssi) / _RSSI_EWMA_N)
+        if cb is None:
+            return
+        parsed = WlanFrameParser.parse_80211_frame(frame, rssi)
+        if parsed is not None:
+            cb(parsed)
 
     # ---- monitor-mode AGC (link tuner) ------------------------------------
     def _apply_agc(self, rssi: int) -> None:

@@ -1,34 +1,15 @@
-"""RX path for the RT5370 (RT5390): bulk-IN URB → 802.11 MPDU + RSSI.
+"""rt2800usb RX path: one bulk-IN URB -> 802.11 MPDU + rxdone_entry_desc.
 
-Ported from ``rt2800usb_fill_rxdone`` (rt2800usb.c:481-577) + ``rt2800_process_rxwi`` /
-``rt2800_agc_to_rssi`` (rt2800lib.c:856-942). The bulk-IN stream is chip→host and never
-enters the control gate, so this is verified on hardware (beacon-count A/B), not by
-``verify_pcap``; the descriptor offsets are re-derived from the kernel + rt2800usb.h.
-
-URB layout (one or more aggregated frames):
-
-    | RXINFO(4) | RXWI(16) | header | L2 pad | payload | pad | RXD(4) | USB pad |
-               |<------------------ rx_pkt_len ------------------>|
-
-  * RXINFO_W0[15:0]  = rx_pkt_len  (RXWI + frame + L2 pad + frame pad)
-  * RXWI_W0[27:16]   = MPDU_TOTAL_BYTE_COUNT — the 802.11 frame length (FCS already
-                       excluded by the chip, so frame_end == MPDU_end
-                       [[project_rx_frames_include_fcs]])
-  * RXWI_W2          = signed per-path RSSI bytes (this 1T1R card uses path 0)
-  * RXD (at RXINFO_DESC_SIZE + rx_pkt_len): CRC_ERROR / L2PAD / MY_BSS
-
-RT539x uses a 16-byte (4-word) RXWI — same width as the RF30xx family (RT5592 is the
-6-word outlier this driver does not claim).
-
-L2 pad: the chip inserts 2 alignment bytes between the MAC header and the body when the
-header length isn't 4-aligned (every QoS-Data frame — the EAPOL carrier). RXD_W0_L2PAD
-flags it; remove it before trimming to MPDU_TOTAL_BYTE_COUNT.
+URB layout (rt2800usb.c:495-499); RX_BULK_AGG_EN = 0 (rt2800usb.c:304), so one frame per URB:
+    | RXINFO | RXWI | header | L2 pad | payload | pad | RXD | USB pad |
+             |<------------ rx_pkt_len -------------->|
 """
 from __future__ import annotations
 
 import logging
 import struct
-from typing import Iterator
+from dataclasses import dataclass
+from typing import Optional
 
 import usb.core
 
@@ -36,82 +17,156 @@ from ..log_trace import TRACE
 from . import constants as C
 from .constants import get_field
 from .eeprom import EepromValues
+from .tx import ieee80211_hdrlen
 
 logger = logging.getLogger(__name__)
 
 
-def _ieee80211_hdrlen(fc0: int, fc1: int) -> int:
-    """802.11 header length from the first two frame-control bytes (mirrors
-    ieee80211_hdrlen): 24 base, +6 for 4-address WDS, +2 for QoS-Data; control
-    frames are 10."""
-    ftype = (fc0 & 0x0C) >> 2
-    subtype = (fc0 & 0xF0) >> 4
-    if ftype == 1:                                   # control
-        return 10
-    base = 30 if (fc1 & 0x03) == 0x03 else 24        # to_ds & from_ds ⇒ WDS
-    if ftype == 2 and (subtype & 0x08):              # QoS-Data
-        base += 2
-    return base
+@dataclass
+class rxdone_entry_desc:
+    """rt2x00queue.h:168-184, without timestamp, iv and icv (rt2800usb sets none)."""
+    signal: int = 0
+    rssi: int = 0
+    size: int = 0
+    flags: int = 0
+    dev_flags: int = 0
+    rate_mode: int = 0
+    enc_flags: int = 0
+    encoding: int = C.RX_ENC_LEGACY
+    bw: int = C.RATE_INFO_BW_20
+    cipher: int = 0
+    cipher_status: int = 0
 
 
-def agc_to_rssi(rxwi_w2: int, ev: EepromValues, lna_gain: int) -> int:
-    """RXWI signed RSSI bytes → dBm [SRC rt2800lib.c:856-898 rt2800_agc_to_rssi].
-    2.4 GHz: ``base(-12) - eeprom_offset - lna_gain - raw``; a 0 raw byte ⇒ -128
-    (invalid). mac80211 takes a single value, so the strongest path wins."""
-    def s8(b: int) -> int:
-        return b - 0x100 if b >= 0x80 else b
+def rt2800_agc_to_rssi(rxwi_w2: int, ev: EepromValues, lna_gain: int) -> int:
+    """rt2800lib.c:856-898, 2.4 GHz offsets; rssiN is s8, so each result wraps."""
+    def s8(value: int) -> int:
+        value &= 0xFF
+        return value - 0x100 if value >= 0x80 else value
 
-    raw = (get_field(rxwi_w2, C.RXWI_W2_RSSI0),
-           get_field(rxwi_w2, C.RXWI_W2_RSSI1),
-           get_field(rxwi_w2, C.RXWI_W2_RSSI2))
-    rssi = [C.RSSI_BASE_VAL - off - lna_gain - s8(r) if r else -128
-            for r, off in zip(raw, ev.rssi_offset_bg)]
-    return max(rssi)
+    rssi0 = s8(get_field(rxwi_w2, C.RXWI_W2_RSSI0))
+    rssi1 = s8(get_field(rxwi_w2, C.RXWI_W2_RSSI1))
+    rssi2 = s8(get_field(rxwi_w2, C.RXWI_W2_RSSI2))
+    base_val = C.RSSI_BASE_VAL
+    offset0, offset1, offset2 = ev.rssi_offset_bg
 
+    rssi0 = s8(base_val - offset0 - lna_gain - rssi0) if rssi0 else -128
+    rssi1 = s8(base_val - offset1 - lna_gain - rssi1) if rssi1 else -128
+    rssi2 = s8(base_val - offset2 - lna_gain - rssi2) if rssi2 else -128
 
-def iter_frames(buf: bytes, ev: EepromValues, lna_gain: int) -> Iterator[tuple[bytes, int]]:
-    """Split one bulk-IN buffer into ``(mpdu, rssi_dbm)`` for each aggregated frame.
-
-    Skips CRC-error frames (the chip can still deliver them) and anything malformed.
-    """
-    off = 0
-    n = len(buf)
-    while off + C.RXINFO_DESC_SIZE + C.RXWI_DESC_SIZE_4WORDS + C.RXD_DESC_SIZE <= n:
-        rxinfo_w0 = struct.unpack_from("<I", buf, off)[0]
-        rx_pkt_len = get_field(rxinfo_w0, C.RXINFO_W0_USB_DMA_RX_PKT_LEN)
-        if rx_pkt_len == 0 or off + C.RXINFO_DESC_SIZE + rx_pkt_len + C.RXD_DESC_SIZE > n:
-            break
-
-        rxwi_off = off + C.RXINFO_DESC_SIZE
-        rxwi_w0 = struct.unpack_from("<I", buf, rxwi_off)[0]
-        rxwi_w2 = struct.unpack_from("<I", buf, rxwi_off + 8)[0]
-        mpdu_len = get_field(rxwi_w0, C.RXWI_W0_MPDU_TOTAL_BYTE_COUNT)
-
-        rxd_w0 = struct.unpack_from("<I", buf, off + C.RXINFO_DESC_SIZE + rx_pkt_len)[0]
-        crc_error = bool(rxd_w0 & C.RXD_W0_CRC_ERROR)
-        l2pad = bool(rxd_w0 & C.RXD_W0_L2PAD)
-
-        frame_start = rxwi_off + C.RXWI_DESC_SIZE_4WORDS
-        body = buf[frame_start:off + C.RXINFO_DESC_SIZE + rx_pkt_len]
-        if l2pad and len(body) >= 2:
-            hdrlen = _ieee80211_hdrlen(body[0], body[1])
-            if 0 < hdrlen <= len(body) - 2:
-                body = body[:hdrlen] + body[hdrlen + 2:]
-
-        if 4 <= mpdu_len <= len(body) and not crc_error:
-            yield bytes(body[:mpdu_len]), agc_to_rssi(rxwi_w2, ev, lna_gain)
-
-        # Advance to the next aggregated frame (RXINFO + payload + RXD, 4-byte aligned).
-        stride = (C.RXINFO_DESC_SIZE + rx_pkt_len + C.RXD_DESC_SIZE + 3) & ~3
-        off += stride
+    rssi0 = max(rssi0, rssi1)
+    return max(rssi0, rssi2)
 
 
-def read_rx_burst(dev: usb.core.Device, ep: int, *, max_size: int = 16384,
-                  timeout_ms: int = 100) -> bytes | None:
-    """One bulk-IN read; ``None`` on timeout. At TRACE, logs each read so the exact
-    moment RX goes silent (data → timeouts) is visible in the wedge preamble."""
+def rt2800usb_fill_rxdone(skb: bytes, rxdesc: rxdone_entry_desc, ev: EepromValues, lna_gain: int) -> bytes:
+    """rt2800usb.c:481-577 with rt2800_process_rxwi (rt2800lib.c:900-942) inline: the C reads the
+    RXWI from the skb buffer after skb_trim, past a shorter skb's len."""
+    word = struct.unpack_from("<I", skb, 0)[0]
+    rx_pkt_len = get_field(word, C.RXINFO_W0_USB_DMA_RX_PKT_LEN)
+
+    skb = skb[C.RXINFO_DESC_SIZE:]
+
+    if rx_pkt_len == 0 or rx_pkt_len > C.AGGREGATION_SIZE:
+        logger.error("Bad frame size %d, forcing to 0", rx_pkt_len)
+        return skb
+
+    word = struct.unpack_from("<I", skb, rx_pkt_len)[0]
+
+    if get_field(word, C.RXD_W0_CRC_ERROR):
+        rxdesc.flags |= C.RX_FLAG_FAILED_FCS_CRC
+
+    rxdesc.cipher_status = get_field(word, C.RXD_W0_CIPHER_ERROR)
+
+    if get_field(word, C.RXD_W0_DECRYPTED):
+        rxdesc.flags |= C.RX_FLAG_IV_STRIPPED
+        rxdesc.flags |= C.RX_FLAG_MMIC_STRIPPED
+        if rxdesc.cipher_status == C.RX_CRYPTO_SUCCESS:
+            rxdesc.flags |= C.RX_FLAG_DECRYPTED
+        elif rxdesc.cipher_status == C.RX_CRYPTO_FAIL_MIC:
+            rxdesc.flags |= C.RX_FLAG_DECRYPTED
+            rxdesc.flags |= C.RX_FLAG_MMIC_ERROR
+
+    if get_field(word, C.RXD_W0_MY_BSS):
+        rxdesc.dev_flags |= C.RXDONE_MY_BSS
+
+    if get_field(word, C.RXD_W0_L2PAD):
+        rxdesc.dev_flags |= C.RXDONE_L2PAD
+
+    rxwi = skb
+    skb = skb[:rx_pkt_len]
+
+    word = struct.unpack_from("<I", rxwi, 0)[0]
+    rxdesc.cipher = get_field(word, C.RXWI_W0_UDF)
+    rxdesc.size = get_field(word, C.RXWI_W0_MPDU_TOTAL_BYTE_COUNT)
+
+    word = struct.unpack_from("<I", rxwi, 4)[0]
+    if get_field(word, C.RXWI_W1_SHORT_GI):
+        rxdesc.enc_flags |= C.RX_ENC_FLAG_SHORT_GI
+    if get_field(word, C.RXWI_W1_BW):
+        rxdesc.bw = C.RATE_INFO_BW_40
+
+    rxdesc.dev_flags |= C.RXDONE_SIGNAL_MCS
+    rxdesc.signal = get_field(word, C.RXWI_W1_MCS)
+    rxdesc.rate_mode = get_field(word, C.RXWI_W1_PHYMODE)
+    if rxdesc.rate_mode == C.RATE_MODE_CCK:
+        rxdesc.signal &= ~0x8
+
+    word = struct.unpack_from("<I", rxwi, 8)[0]
+    rxdesc.rssi = rt2800_agc_to_rssi(word, ev, lna_gain)
+
+    # skb_pull returns NULL and pulls nothing when the skb is shorter than winfo_size
+    if len(skb) >= C.RXWI_DESC_SIZE_4WORDS:
+        skb = skb[C.RXWI_DESC_SIZE_4WORDS:]
+    return skb
+
+
+def ieee80211_get_hdrlen_from_skb(skb: bytes) -> int:
+    """net/wireless/util.c:476-488."""
+    if len(skb) < 10:
+        return 0
+    hdrlen = ieee80211_hdrlen(int.from_bytes(skb[0:2], "little"))
+    if hdrlen > len(skb):
+        return 0
+    return hdrlen
+
+
+def rt2x00lib_rxdone(buf: bytes, ev: EepromValues, lna_gain: int) -> Optional[tuple[bytes, rxdone_entry_desc]]:
+    """rt2x00usb_interrupt_rxdone + rt2x00lib_rxdone (rt2x00usb.c:383-384, rt2x00dev.c:739-806);
+    None where the C drops the frame."""
+    if len(buf) < C.RXINFO_DESC_SIZE:
+        return None
+
+    # The skb is frame_size long whatever the URB's actual_length (rt2x00queue.c:37, 68)
+    skb = buf.ljust(C.AGGREGATION_SIZE + C.RXINFO_DESC_SIZE + C.RXWI_DESC_SIZE_4WORDS, b"\0")
+
+    rxdesc = rxdone_entry_desc()
+    skb = rt2800usb_fill_rxdone(skb, rxdesc, ev, lna_gain)
+
+    if rxdesc.size == 0 or rxdesc.size > C.AGGREGATION_SIZE:
+        logger.error("Wrong frame size %d max %d", rxdesc.size, C.AGGREGATION_SIZE)
+        return None
+
+    header_length = ieee80211_get_hdrlen_from_skb(skb)
+
+    if header_length and rxdesc.size > header_length and rxdesc.dev_flags & C.RXDONE_L2PAD:
+        # rt2x00queue_remove_l2pad (rt2x00queue.c:165-174)
+        l2pad = (-header_length & 3) if len(skb) > header_length else 0
+        skb = skb[:header_length] + skb[header_length + l2pad:]
+
+    skb = skb[:rxdesc.size]
+
+    if rxdesc.rate_mode == C.RATE_MODE_HT_MIX or rxdesc.rate_mode == C.RATE_MODE_HT_GREENFIELD:
+        rxdesc.encoding = C.RX_ENC_HT
+
+    return skb, rxdesc
+
+
+def read_rx_burst(dev: usb.core.Device, ep: int, *, timeout_ms: int = 100) -> bytes | None:
+    """One bulk-IN read of the RX skb's frame_size (rt2x00queue.c:37, rt2800usb.c:727-730);
+    ``None`` on timeout."""
     try:
-        data = bytes(dev.read(ep, max_size, timeout_ms))
+        data = bytes(dev.read(ep, C.AGGREGATION_SIZE + C.RXINFO_DESC_SIZE + C.RXWI_DESC_SIZE_4WORDS,
+                              timeout_ms))
         if logger.isEnabledFor(TRACE):
             logger.trace("RX bulk-IN <%dB>", len(data))
         return data
