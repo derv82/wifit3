@@ -127,11 +127,6 @@ class RT3572Driver(Driver):
         # RT3572-only: filter calibration values + saved BBP25/26 from
         # init_rfcsr_3572, replayed on every channel tune.
         self._rf_cal: Optional[RfFilterCal] = None
-        # Debug instrumentation: snapshot TX-side regs on first inject + on
-        # every inject (TX_STA_CNT0/1 are read-to-clear so we get TX-event
-        # deltas across the burst). One-shot snapshot covers TX_PIN_CFG,
-        # TX_BAND_CFG, RFCSR1/12/13 — these don't change frame-to-frame.
-        self._first_inject_dumped: bool = False
 
         # Driver Protocol surface area.
         self.mac_address: Optional[str] = None
@@ -589,9 +584,6 @@ class RT3572Driver(Driver):
         if not self.transport.device_present:   # rt2x00mac.c:104-105
             raise usb.core.USBError("device not present", errno=errno.ENODEV)
         loop = asyncio.get_event_loop()
-        if logger.isEnabledFor(logging.DEBUG) and not self._first_inject_dumped:
-            await loop.run_in_executor(None, self._dump_tx_state, "pre-first-inject")
-            self._first_inject_dumped = True
         try:
             sent = await loop.run_in_executor(
                 None,
@@ -612,8 +604,6 @@ class RT3572Driver(Driver):
             return
         logger.trace("inject_frame: ch=%d len=%d txwi=%dB phymode=%d bulk-OUT accepted %d bytes",
                      self.current_channel, len(frame_bytes), txwi_sz, phymode, sent)
-        if logger.isEnabledFor(logging.DEBUG):
-            await loop.run_in_executor(None, self._dump_tx_counters, "post-inject")
 
     async def _enable_rx_acks(self) -> None:
         """No-op: the Ralink monitor RX filter (RX_FILTER_CFG DROP_ACK + DROP_NOT_TO_ME clear)
@@ -625,78 +615,6 @@ class RT3572Driver(Driver):
     async def _disable_rx_acks(self) -> None:
         """No-op, matching ``_enable_rx_acks``: the monitor RX filter is left untouched."""
         return
-
-    def _dump_tx_state(self, tag: str) -> None:
-        """One-shot dump of TX-side register state. Called on the first
-        inject_frame so we can see what the chip thinks PA enables / band
-        config / chain power-down state look like AFTER channel tune."""
-        from .bbp import bbp_read
-        from .constants import (
-            LDO_CFG0, MAC_STATUS_CFG, MAC_SYS_CTRL, TX_BAND_CFG_REG,
-            TX_PIN_CFG_REG, TX_PWR_CFG_0, TX_SW_CFG0, WPDMA_GLO_CFG,
-        )
-        from .rfcsr import rfcsr_read
-        try:
-            mac_sys = self.transport.read32(MAC_SYS_CTRL)
-            tx_pin = self.transport.read32(TX_PIN_CFG_REG)
-            tx_band = self.transport.read32(TX_BAND_CFG_REG)
-            tx_sw0 = self.transport.read32(TX_SW_CFG0)
-            mac_status = self.transport.read32(MAC_STATUS_CFG)
-            wpdma = self.transport.read32(WPDMA_GLO_CFG)
-            tx_pwr_cfg_0 = self.transport.read32(TX_PWR_CFG_0)
-            ldo_cfg0 = self.transport.read32(LDO_CFG0)
-            rfcsr1 = rfcsr_read(self.transport, 1)
-            rfcsr2 = rfcsr_read(self.transport, 2)
-            rfcsr3 = rfcsr_read(self.transport, 3)
-            rfcsr6 = rfcsr_read(self.transport, 6)
-            rfcsr12 = rfcsr_read(self.transport, 12)
-            rfcsr13 = rfcsr_read(self.transport, 13)
-            bbp1 = bbp_read(self.transport, 1)
-            logger.debug(
-                "[%s] MAC_SYS=0x%08x MAC_STATUS=0x%08x WPDMA=0x%08x "
-                "TX_PIN=0x%08x TX_BAND=0x%08x TX_SW0=0x%08x "
-                "TX_PWR_0=0x%08x LDO_CFG0=0x%08x BBP1=0x%02x "
-                "RFCSR1=0x%02x RFCSR2=0x%02x RFCSR3=0x%02x RFCSR6=0x%02x "
-                "RFCSR12=0x%02x RFCSR13=0x%02x",
-                tag, mac_sys, mac_status, wpdma,
-                tx_pin, tx_band, tx_sw0, tx_pwr_cfg_0, ldo_cfg0, bbp1,
-                rfcsr1, rfcsr2, rfcsr3, rfcsr6, rfcsr12, rfcsr13,
-            )
-        except (IOError, usb.core.USBError) as e:
-            logger.debug("[%s] register read failed: %s", tag, e)
-
-    def _dump_tx_counters(self, tag: str) -> None:
-        """Read TX_STA_CNT0/1 + drain TX_STA_FIFO. CNT0/1 are read-to-clear
-        aggregates. TX_STA_FIFO is the per-frame status FIFO — each read
-        pops one entry. VALID bit (0x1) set means a real entry; if we get
-        all-zero entries, the FIFO is empty (= no frames actually TX'd by
-        chip). Drain up to 8 entries per call."""
-        from .constants import TX_STA_CNT0, TX_STA_CNT1, TX_STA_FIFO
-        try:
-            cnt0 = self.transport.read32(TX_STA_CNT0)
-            cnt1 = self.transport.read32(TX_STA_CNT1)
-            # TX_STA_CNT0: bits[15:0] = TX_FAIL_COUNT, bits[31:16] = TX_BEACON_COUNT
-            # TX_STA_CNT1: bits[15:0] = TX_SUCCESS_COUNT, bits[31:16] = TX_RETRANSMIT_COUNT
-            # [SRC] rt2800.h:1889-1898
-            tx_fail = cnt0 & 0xFFFF
-            tx_beacon = (cnt0 >> 16) & 0xFFFF
-            tx_ok = cnt1 & 0xFFFF
-            tx_retry = (cnt1 >> 16) & 0xFFFF
-            fifo_entries = []
-            for _ in range(8):
-                entry = self.transport.read32(TX_STA_FIFO)
-                if not (entry & 0x1):
-                    break
-                fifo_entries.append(entry)
-            logger.debug(
-                "[%s] CNT0=0x%08x CNT1=0x%08x "
-                "→ ok=%d fail=%d retry=%d beacon=%d | FIFO drained %d: %s",
-                tag, cnt0, cnt1, tx_ok, tx_fail, tx_retry, tx_beacon,
-                len(fifo_entries),
-                " ".join(f"0x{e:08x}" for e in fifo_entries) or "(empty)",
-            )
-        except (IOError, usb.core.USBError) as e:
-            logger.debug("[%s] TX counter read failed: %s", tag, e)
 
     async def enter_active_monitor(self, mac: bytes, bssid: Optional[bytes] = None) -> bytes:
         """Program ``mac`` as the self-MAC with UNICAST_TO_ME_MASK=0xff so the

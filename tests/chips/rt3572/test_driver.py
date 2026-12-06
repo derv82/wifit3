@@ -5,6 +5,7 @@ Uses a tiny dict-backed mock transport so we can assert MAC_CSR0 / MAC
 """
 from __future__ import annotations
 
+import threading
 from typing import Sequence
 
 import pytest
@@ -41,6 +42,7 @@ class FakeTransport:
 
     def __init__(self) -> None:
         self.regs: dict[int, int] = {}
+        self.csr_mutex = threading.Lock()
         # MAC_CSR0 (0x1000) must read non-zero so usb_init_registers' wait_csr_ready
         # passes — it is nested inside init_registers (matching rt2800_init_registers).
         self.write32(0x1000, 0x55920222)
@@ -69,6 +71,12 @@ class FakeTransport:
     def write_multi(self, addr: int, data) -> None:
         for i, b in enumerate(bytes(data)):
             self.regs[addr + i] = b & 0xFF
+
+    def read32_lock(self, addr: int) -> int:
+        return self.read32(addr)
+
+    def write32_lock(self, addr: int, val: int) -> None:
+        self.write32(addr, val)
 
 
 # Alias for tests that use the "RecordingTransport" name from the

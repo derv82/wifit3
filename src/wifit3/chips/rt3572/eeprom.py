@@ -203,33 +203,34 @@ def _efuse_read_chunk(t: RT3572Transport, byte_offset: int) -> bytes:
     Mirrors rt2800_efuse_read (rt2800lib.c:10909-10953) — request,
     poll, read 4 data regs in HIGH→LOW order, each LE.
     """
-    reg = t.read32(EFUSE_CTRL)
-    # ADDRESS_IN is a u16-word index, not a byte address: rt2800_efuse_read
-    # loops in word units (i += 8) and EFUSE_CTRL_ADDRESS_IN = FIELD32(0x03fe0000).
-    # The 16-byte result is stored at byte_offset in the buffer, but the fuse
-    # itself must be addressed by word. [SRC] rt2800lib.c:10955
-    reg = _set_field32(reg, EFUSE_CTRL_ADDRESS_IN, byte_offset // 2)
-    reg = _set_field32(reg, EFUSE_CTRL_MODE, 0)
-    reg = _set_field32(reg, EFUSE_CTRL_KICK, 1)
-    t.write32(EFUSE_CTRL, reg)
+    with t.csr_mutex:
+        reg = t.read32_lock(EFUSE_CTRL)
+        # ADDRESS_IN is a u16-word index, not a byte address: rt2800_efuse_read
+        # loops in word units (i += 8) and EFUSE_CTRL_ADDRESS_IN = FIELD32(0x03fe0000).
+        # The 16-byte result is stored at byte_offset in the buffer, but the fuse
+        # itself must be addressed by word. [SRC] rt2800lib.c:10955
+        reg = _set_field32(reg, EFUSE_CTRL_ADDRESS_IN, byte_offset // 2)
+        reg = _set_field32(reg, EFUSE_CTRL_MODE, 0)
+        reg = _set_field32(reg, EFUSE_CTRL_KICK, 1)
+        t.write32_lock(EFUSE_CTRL, reg)
 
-    # Poll until KICK clears; on timeout the C logs and reads the data regs anyway
-    # (rt2800lib.c:10940, rt2x00usb.c:154-163).
-    for _ in range(REGISTER_USB_BUSY_COUNT):
-        cur = t.read32(EFUSE_CTRL)
-        if not (cur & EFUSE_CTRL_KICK):
-            break
-    else:
-        logger.error("Indirect register access failed: offset=0x%.08x, value=0x%.08x", EFUSE_CTRL, cur)
+        # Poll until KICK clears; on timeout the C logs and reads the data regs anyway
+        # (rt2800lib.c:10940, rt2x00usb.c:154-163).
+        for _ in range(REGISTER_USB_BUSY_COUNT):
+            cur = t.read32_lock(EFUSE_CTRL)
+            if not (cur & EFUSE_CTRL_KICK):
+                break
+        else:
+            logger.error("Indirect register access failed: offset=0x%.08x, value=0x%.08x", EFUSE_CTRL, cur)
 
-    # Read 4 dwords. Kernel comment: "Apparently the data is read from
-    # end to start" — DATA3 first, then DATA2, DATA1, DATA0.
-    # Each dword is 4 bytes LE.
-    chunk = bytearray(16)
-    for i, addr in enumerate((EFUSE_DATA3, EFUSE_DATA2, EFUSE_DATA1, EFUSE_DATA0)):
-        v = t.read32(addr)
-        chunk[i * 4: i * 4 + 4] = struct.pack("<I", v)
-    return bytes(chunk)
+        # Read 4 dwords. Kernel comment: "Apparently the data is read from
+        # end to start" — DATA3 first, then DATA2, DATA1, DATA0.
+        # Each dword is 4 bytes LE.
+        chunk = bytearray(16)
+        for i, addr in enumerate((EFUSE_DATA3, EFUSE_DATA2, EFUSE_DATA1, EFUSE_DATA0)):
+            v = t.read32_lock(addr)
+            chunk[i * 4: i * 4 + 4] = struct.pack("<I", v)
+        return bytes(chunk)
 
 
 def read_eeprom_efuse(t: RT3572Transport) -> bytes:
