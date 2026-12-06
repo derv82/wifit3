@@ -159,9 +159,9 @@ class RT5372Driver(Driver):
             raise BringUpError("bring-up", str(e)) from e
 
         logger.info(
-            "RT5372: mac=%s %dT%dR ext_lna_2g=%s bt_coex=%s freq_off=%d", self.mac_address,
+            "RT5372: mac=%s %dT%dR bt_coex=%s freq_off=%d", self.mac_address,
             self._eeprom.tx_chain_num, self._eeprom.rx_chain_num,
-            self._eeprom.external_lna_bg, self._eeprom.bt_coexist, self._eeprom.freq_offset)
+            self._eeprom.bt_coexist, self._eeprom.freq_offset)
 
         if progress_cb:
             progress_cb(0.9, f"Tuning to channel {_SCAN_START_CHANNEL}")

@@ -7,7 +7,7 @@ import pytest
 from wifit3.chips.rt5372 import chan, mac
 from wifit3.chips.rt5372 import constants as C
 from wifit3.chips.rt5372.constants import RF5370, RF5372, RT5392, ChipInfo
-from wifit3.chips.rt5372.eeprom import parse_eeprom
+from wifit3.chips.rt5372.eeprom import parse_eeprom, validate_eeprom
 from wifit3.errors import BringUpError
 
 
@@ -28,6 +28,14 @@ def test_init_eeprom_takes_rf_from_chip_id(rf):
 def test_init_eeprom_unknown_rf_fails_probe(rf):
     with pytest.raises(BringUpError, match=f"Invalid RF chipset 0x{rf:04x} detected"):
         parse_eeprom(_eeprom(chip_id=rf))
+
+
+@pytest.mark.parametrize("mac", [bytes(6), bytes([0x01, 0, 0, 0, 0, 0x01])])
+def test_validate_eeprom_invalid_mac_gets_random_local_unicast(mac):
+    buf = bytearray(_eeprom(chip_id=RF5372))
+    buf[C.EEPROM_MAC_ADDR_0 * 2:C.EEPROM_MAC_ADDR_0 * 2 + 6] = mac
+    new = parse_eeprom(bytes(validate_eeprom(bytes(buf)))).mac
+    assert any(new) and new[0] & 0x01 == 0 and new[0] & 0x02 == 0x02   # eth_random_addr
 
 
 # ---- config_channel_rf53xx RFCSR59 table (bt_coexist gate) ----------------
