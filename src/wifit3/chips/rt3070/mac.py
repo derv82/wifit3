@@ -250,7 +250,7 @@ def init_registers(t: RT3070Transport, chip: ChipInfo, ev: EepromValues) -> None
         t.register_write(C.TX_SW_CFG0, 0x00000400)
         t.register_write(C.TX_SW_CFG1, 0x00000000)
         if chip.rt_rev_lt(C.RT3071, C.REV_RT3071E):
-            if get_field(ev.nic_conf1, 0x0080):   # EEPROM_NIC_CONF1_DAC_TEST
+            if get_field(ev.nic_conf1, C.EEPROM_NIC_CONF1_DAC_TEST):
                 t.register_write(C.TX_SW_CFG2, 0x0000002C)
             else:
                 t.register_write(C.TX_SW_CFG2, 0x0000000F)

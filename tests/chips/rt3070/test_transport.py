@@ -255,3 +255,16 @@ def test_find_endpoints_without_a_bulk_out_fails_with_epipe():
     with pytest.raises(IOError) as excinfo:
         transport_module.rt2x00usb_find_endpoints(_usb_device((0x81, 0x02)))
     assert excinfo.value.errno == errno.EPIPE
+
+
+@pytest.mark.parametrize(("nic1", "tx_sw_cfg2"), [(C.EEPROM_NIC_CONF1_DAC_TEST, 0x2C), (0x0080, 0x0F)])
+def test_init_registers_rt3071_pre_e_tx_sw_cfg2_from_dac_test(nic1, tx_sw_cfg2):
+    """rt2800lib.c:5934-5941: RT3071 < REV_RT3071E picks TX_SW_CFG2 off NIC_CONF1 DAC_TEST (0x8000)."""
+    dev = _firmware_device(fail_request=-1, fail_value=-1)
+    buf = bytearray(C.EEPROM_SIZE)
+    buf[C.EEPROM_NIC_CONF0 * 2:C.EEPROM_NIC_CONF0 * 2 + 2] = (0x0511).to_bytes(2, "little")
+    buf[C.EEPROM_NIC_CONF1 * 2:C.EEPROM_NIC_CONF1 * 2 + 2] = nic1.to_bytes(2, "little")
+    ev = eeprom.parse_eeprom(bytes(buf), 0)
+    mac.init_registers(RT3070Transport(dev), C.ChipInfo(rt=C.RT3071, rev=C.REV_RT3071E - 1), ev)
+    assert [int.from_bytes(c.args[4], "little") for c in dev.ctrl_transfer.call_args_list
+            if c.args[0] == C.USB_VENDOR_REQUEST_OUT and c.args[3] == C.TX_SW_CFG2] == [tx_sw_cfg2]

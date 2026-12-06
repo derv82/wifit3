@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 
 from wifit3.chips.rt3070 import chan, mac, constants as C
-from wifit3.chips.rt3070.eeprom import parse_eeprom
+from wifit3.chips.rt3070.eeprom import parse_eeprom, validate_eeprom
 from wifit3.chips.rt3070.state import DrvData
 from wifit3.chips.rt3070.transport import RT3070Transport
 from wifit3.errors import BringUpError
@@ -52,14 +52,44 @@ def test_probe_rt_fails_outside_rt_supported():
 
 
 def test_init_eeprom_takes_rf_from_nic_conf0_not_chip_id():
-    assert parse_eeprom(_eeprom(nic0=0x0511, chip_id=0x3070)).rf == C.RF3020
+    assert parse_eeprom(_eeprom(nic0=0x0511, chip_id=0x3070), 0).rf == C.RF3020
 
 
 @pytest.mark.parametrize("nic0", [0x0011, 0x0A11, 0x0E11])   # RF_TYPE 0, 0xA (RF2853), 0xE: not in the switch
 def test_init_eeprom_unknown_rf_fails_probe(nic0):
     rf = (nic0 >> 8) & 0xF
     with pytest.raises(BringUpError, match=f"Invalid RF chipset 0x{rf:04x} detected"):
-        parse_eeprom(_eeprom(nic0=nic0))
+        parse_eeprom(_eeprom(nic0=nic0), 0)
+
+
+
+# --- validate_eeprom --------------------------------------------------------
+
+@pytest.mark.parametrize("mac", [bytes(6), bytes([0x01, 0, 0, 0, 0, 0x01])])
+def test_validate_eeprom_invalid_mac_gets_random_local_unicast(mac):
+    buf = bytearray(C.EEPROM_SIZE)
+    buf[C.EEPROM_MAC_ADDR_0 * 2:C.EEPROM_MAC_ADDR_0 * 2 + 6] = mac
+    out, _ = validate_eeprom(bytes(buf))
+    new = out[C.EEPROM_MAC_ADDR_0 * 2:C.EEPROM_MAC_ADDR_0 * 2 + 6]
+    assert any(new) and new[0] & 0x01 == 0 and new[0] & 0x02 == 0x02   # eth_random_addr
+
+
+def test_validate_eeprom_nic_conf0_ffff_sets_fields_on_ffff():
+    """rt2800lib.c:11049-11054: RXPATH 2, TXPATH 1, RF_TYPE RF2820 set on 0xffff."""
+    buf = bytearray(_eeprom(nic0=0xFFFF))
+    buf[C.EEPROM_MAC_ADDR_0 * 2] = 0x02
+    out, _ = validate_eeprom(bytes(buf))
+    nic0 = out[C.EEPROM_NIC_CONF0 * 2] | (out[C.EEPROM_NIC_CONF0 * 2 + 1] << 8)
+    assert nic0 == 0xF112
+
+
+def test_validate_eeprom_txmixer_gain_24g_before_rssi_bg2_clamp():
+    buf = bytearray(C.EEPROM_SIZE)
+    buf[C.EEPROM_MAC_ADDR_0 * 2] = 0x02
+    buf[C.EEPROM_TXMIXER_GAIN_BG * 2] = 0x0B            # OFFSET2 11 > 10: clamped to 0 after the read
+    out, txmixer_gain_24g = validate_eeprom(bytes(buf))
+    assert txmixer_gain_24g == 0x0B & C.EEPROM_TXMIXER_GAIN_BG_VAL
+    assert out[C.EEPROM_RSSI_BG2 * 2] == 0
 
 
 # --- config_channel ---------------------------------------------------------
@@ -67,7 +97,7 @@ def test_init_eeprom_unknown_rf_fails_probe(nic0):
 def _run_config_channel(nic0: int) -> RecordingDev:
     dev = RecordingDev()
     t = RT3070Transport(dev)
-    ev = parse_eeprom(_eeprom(nic0=nic0))
+    ev = parse_eeprom(_eeprom(nic0=nic0), 0)
     chip = C.ChipInfo(rt=C.RT3070, rev=C.REV_RT3070F)
     drv = DrvData(calibration_bw20=8, calibration_bw40=139, bbp25=128, bbp26=0)
     chan.config_channel(t, chip, ev, drv, channel=1, lna_gain=0)
@@ -101,7 +131,7 @@ def _run_config_ant(ant_div: int, rx_chain: int = 1) -> RecordingDev:
     t = RT3070Transport(dev)
     nic0 = 0x0500 | (rx_chain & 0xF) | ((rx_chain & 0xF) << 4)   # RF3020 + tx/rx chains
     nic1 = (ant_div << 11) & C.EEPROM_NIC_CONF1_ANT_DIVERSITY
-    ev = parse_eeprom(_eeprom(nic0=nic0, nic1=nic1))
+    ev = parse_eeprom(_eeprom(nic0=nic0, nic1=nic1), 0)
     chip = C.ChipInfo(rt=C.RT3070, rev=C.REV_RT3070F)
     chan.config_ant(t, chip, ev)
     return dev
