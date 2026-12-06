@@ -573,6 +573,12 @@ USB_EP_BULK_OUT_AC_BE = 0x02
 # [SRC] rt2x00usb.c:579-595
 USB_EP_BULK_OUT_AC_VO = 0x01
 
+# enum data_queue_qid, the TX queues (rt2x00queue.h:46-50)
+QID_AC_VO = 0
+QID_AC_VI = 1
+QID_AC_BE = 2
+QID_AC_BK = 3
+
 # ----------------------------------------------------------------------
 # TX_BAND_CFG + TX_PIN_CFG (used by config_channel_rf3052 + rf53xx).
 # Shared between RT5392 and RT3572 — the dispatcher in chan.py writes

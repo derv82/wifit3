@@ -20,6 +20,8 @@ from wifit3.chips.driver import DeviceID, Driver, FakeMacSupport, ProgressCallba
 from wifit3.errors import BringUpError, SetChannelError, is_device_gone
 
 from .constants import (
+    QID_AC_BK,
+    QID_AC_VO,
     RT_RT5592,
     TXWI_PHYMODE_CCK,
     TXWI_PHYMODE_OFDM,
@@ -74,6 +76,7 @@ class RT5572Driver(Driver):
         self._link_tuner_task: Optional[asyncio.Task] = None
         self._conf_lock = asyncio.Lock()
         self._tx_lock = asyncio.Lock()
+        self._q_index: list[int] = [0] * (QID_AC_BK + 1)   # queue->index[Q_INDEX] by TX qid
         self._rxwi_size: int = 16          # set at connect-time from silicon_id
         self._claimed = False
         self._eeprom = None                 # EepromValues post-EFUSE-read
@@ -148,6 +151,7 @@ class RT5572Driver(Driver):
             await loop.run_in_executor(None, self._claim)
 
             def init_queues(chip: ChipId) -> None:
+                self._q_index = [0] * (QID_AC_BK + 1)   # rt2x00queue_reset
                 self._rxwi_size = rxwi_size_for_silicon(chip.silicon_id)
                 self._bulk_in_ep = probe_endpoints(self.dev).primary_bulk_in
                 self._rx_reader = RxReaderThread(
@@ -443,10 +447,15 @@ class RT5572Driver(Driver):
         loop = asyncio.get_event_loop()
         try:
             async with self._tx_lock:    # one write at a time: concurrent writes race executor threads
+                entry_idx = self._q_index[QID_AC_VO]   # rt2x00queue_get_entry(queue, Q_INDEX)
+                # rt2x00queue_index_inc; queue->limit is 16 (rt2800usb.c:738)
+                self._q_index[QID_AC_VO] += 1
+                if self._q_index[QID_AC_VO] >= 16:
+                    self._q_index[QID_AC_VO] = 0
                 sent = await loop.run_in_executor(
                     None,
                     lambda: _tx_inject_frame(
-                        self.dev, frame_bytes,
+                        self.dev, frame_bytes, qid=QID_AC_VO, entry_idx=entry_idx,
                         txwi_size=txwi_sz, use_no_ack=bool(frame_bytes[4] & 0x01),
                         phymode=phymode,
                     ),
