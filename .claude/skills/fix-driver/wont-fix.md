@@ -23,6 +23,12 @@ or when it sets shared state.
   uses time.sleep; asyncio.sleep rounds to the 15.6 ms Windows tick.
 - No hardware key table use. Init-time writes that clear it are ported.
 - No rate adaptation; injected frames use a fixed rate. RA init is ported.
+- No per-frame no-ACK: the ACK request follows addr1's group bit.
+- inject_frame stamps the sequence number and keeps the caller's Duration; mac80211's
+  injected-frame Duration/seq handling is not ported.
+- One tune per set_channel: mac80211's release to the default channel before a monitor
+  channel change is not ported.
+- No rfkill: hardware radio-switch polling is not ported.
 - No TX status: inject_frame doesn't wait for or report a frame's TX result, so the C's TX status
   reads (polled registers, status events) are not ported.
 - No hardware AP or beacon slots.
