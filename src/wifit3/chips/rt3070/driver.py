@@ -58,6 +58,7 @@ class RT3070Driver(Driver):
         self._lna_gain: int = 0          # current-channel LNA gain (RSSI conversion)
         self._rx_usb_endpoint = 0
         self._tx_usb_endpoint: list[int] = [0] * (C.QID_AC_BK + 1)   # queue->usb_endpoint by TX qid
+        self._q_index: list[int] = [0] * (C.QID_AC_BK + 1)   # queue->index[Q_INDEX] by TX qid
         self._tx_seq: int = 0            # running 802.11 seq stamped into injected frames
         self._rx_cb: Optional[Callable[[dict], None]] = None
         self._on_lost: Optional[Callable[[Exception], None]] = None
@@ -107,6 +108,7 @@ class RT3070Driver(Driver):
         self._rx_usb_endpoint, self._tx_usb_endpoint = rt2x00usb_find_endpoints(t.dev)
 
         # rt2x00lib_enable_radio: rt2x00queue_init_queues submits the RX URBs before STATE_RADIO_ON
+        self._q_index = [0] * (C.QID_AC_BK + 1)                  # rt2x00queue_reset
         self._reader = RxReaderThread(loop, self._read_once, self._dispatch, name="rt3070-rx",
                                       on_fatal=lambda e: self._on_lost and self._on_lost(e))
         self._reader.start()
@@ -210,8 +212,13 @@ class RT3070Driver(Driver):
         if not self.transport.device_present:   # rt2x00mac.c:104-105
             raise usb.core.USBError("device not present", errno=errno.ENODEV)
         with self._tx_lock[qid]:                # rt2x00queue.c:661-716
+            entry_idx = self._q_index[qid]      # rt2x00queue_get_entry(queue, Q_INDEX)
+            # rt2x00queue_index_inc; queue->limit is 16 (rt2800usb.c:738)
+            self._q_index[qid] += 1
+            if self._q_index[qid] >= 16:
+                self._q_index[qid] = 0
             try:
-                tx.send_frame(self.transport.dev, self._tx_usb_endpoint[qid], frame, qid,
+                tx.send_frame(self.transport.dev, self._tx_usb_endpoint[qid], frame, qid, entry_idx,
                               use_no_ack=bool(frame[4] & 0x01))
             except usb.core.USBError as error:
                 if is_device_gone(error) or error.errno == errno.ENOENT:   # rt2x00usb.c:25-26, 330-333
