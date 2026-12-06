@@ -6,7 +6,7 @@ then the monitor entry (``enable_monitor``: interface-up filter → post-radio c
 filter) and the default channel tune. Every wire op through the channel hops is byte-diffed
 against the cold-boot capture by ``scripts/porting/verify_pcap.py rt3070`` (the operational gate).
 
-TX (``inject_frame`` → ``tx.send_frame``) is wired but **never fired by
+TX (``inject_frame`` → ``tx.rt2x00queue_write_tx_frame``) is wired but **never fired by
 the driver** — injection/deauth is the user's explicit action [[passive_by_default]].
 
 Standalone port (NOT a ``chips/rt3572`` DeviceID delta — that shared base has a
@@ -186,12 +186,10 @@ class RT3070Driver(Driver):
 
     async def _inject_frame(self, frame_bytes: bytes) -> None:
         """Transmit one 802.11 frame (e.g. deauth / WEP replay) on its AC queue's bulk-OUT endpoint.
-        The TXWI ACK bit is set ON so the chip retries up to the global TX_RTY_CFG
+        The TXWI ACK bit is set unless addr1 is a group address or QoS Ack Policy is NoAck; the chip retries up to the global TX_RTY_CFG
         SHORT_RTY_LIMIT (mac80211 default 7, set at monitor entry). The seq is
         already stamped by the base. Explicit-action only — nothing on the scan/connect path
         calls this [[passive_by_default]]."""
-        if not frame_bytes:
-            return
         loop = asyncio.get_running_loop()
         await loop.run_in_executor(None, self._do_inject, frame_bytes)
 
@@ -207,8 +205,20 @@ class RT3070Driver(Driver):
         return
 
     def _do_inject(self, frame: bytes) -> None:
-        # ACK bit ON for a unicast addr1 so the chip requests the AP's ACK + retries un-ACKed frames.
+        if len(frame) < 2:                      # tx.c:2346-2347
+            return
+        fc = int.from_bytes(frame[0:2], "little")
+        if len(frame) < tx.ieee80211_hdrlen(fc):   # tx.c:2349-2353
+            return
         qid = tx.ieee80211_select_queue_80211(frame)   # skb_get_queue_mapping (rt2x00mac.c:95)
+        no_ack = False
+        # ieee80211_set_qos_hdr keeps an injected frame's QoS field but takes its Ack Policy (wme.c:202-211)
+        if tx.ieee80211_is_data_qos(fc) and tx.ieee80211_get_qos_ctl(frame) & C.IEEE80211_QOS_CTL_ACK_POLICY_NOACK:
+            no_ack = True
+        if len(frame) < 10:                     # tx.c:1945-1948
+            return
+        if frame[4] & 0x01:                     # is_multicast_ether_addr(hdr->addr1) (tx.c:1275-1277)
+            no_ack = True
         if not self.transport.device_present:   # rt2x00mac.c:104-105
             raise usb.core.USBError("device not present", errno=errno.ENODEV)
         with self._tx_lock[qid]:                # rt2x00queue.c:661-716
@@ -218,8 +228,8 @@ class RT3070Driver(Driver):
             if self._q_index[qid] >= 16:
                 self._q_index[qid] = 0
             try:
-                tx.send_frame(self.transport.dev, self._tx_usb_endpoint[qid], frame, qid, entry_idx,
-                              use_no_ack=bool(frame[4] & 0x01))
+                tx.rt2x00queue_write_tx_frame(self.transport.dev, self._tx_usb_endpoint[qid], frame, no_ack, qid,
+                                              entry_idx)
             except usb.core.USBError as error:
                 if is_device_gone(error) or error.errno == errno.ENOENT:   # rt2x00usb.c:25-26, 330-333
                     self.transport.device_present = False
@@ -231,13 +241,15 @@ class RT3070Driver(Driver):
         ``seqnum << 4`` little-endian) — TXWI NSEQ=0 means the chip transmits the frame's
         own seqctl, so without this every inject shares seq=0 and a receiver's duplicate
         filter drops all but the first (the deauth then 'works' once and never again).
-        aireplay-ng increments identically. Returns a copy; caller's bytes untouched."""
+        The fragment number stays the caller's, as the C leaves seq_ctrl (tx.c:832-833).
+        Returns a copy; caller's bytes untouched."""
         if len(frame) < 24:
             return frame
         seq = self._tx_seq & 0xFFF
         self._tx_seq = (self._tx_seq + 1) & 0xFFF
+        seq_ctrl = int.from_bytes(frame[22:24], "little")
         buf = bytearray(frame)
-        buf[22:24] = ((seq << 4) & 0xFFFF).to_bytes(2, "little")
+        buf[22:24] = ((seq << 4) | (seq_ctrl & C.IEEE80211_SCTL_FRAG)).to_bytes(2, "little")
         return bytes(buf)
 
     async def enter_active_monitor(self, mac: bytes, bssid: Optional[bytes] = None) -> bytes:
