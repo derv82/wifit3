@@ -211,11 +211,6 @@ class RT5572Driver(Driver):
                     self._rf_cal.bbp25, self._rf_cal.bbp26,
                 )
 
-            # Program the EEPROM MAC so the RX matching engine has identity.
-            await loop.run_in_executor(
-                None, write_mac_address, self.transport, state.eeprom.mac_address,
-            )
-
             # Kernel-faithful monitor entry — the mac80211/airmon monitor bring-up
             # (configure_filter 0x97→0x93 + config_txpower/retry/ps/ant + reset_tuner),
             # the exact sequence the acceptance gate replays byte-for-byte. Replaces the
@@ -596,14 +591,10 @@ class RT5572Driver(Driver):
         return bytes(mac)
 
     async def exit_active_monitor(self) -> None:
-        """Restore the monitor baseline: re-program the real MAC with
-        UNICAST_TO_ME_MASK=0 (promiscuous capture, autoresponder matches nothing)."""
-        if self._eeprom is None:
-            return
+        """Clear the self-MAC to zero, the C's no-address state (rt2x00config.c:45-51,
+        rt2x00mac.c:299-303) and the monitor bring-up state."""
         loop = asyncio.get_event_loop()
-        await loop.run_in_executor(
-            None, lambda: write_mac_address(self.transport, self._eeprom.mac_address),
-        )
+        await loop.run_in_executor(None, write_mac_address, self.transport, bytes(6))
 
     async def close(self) -> None:
         if self._link_tuner_task is not None:

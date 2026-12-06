@@ -272,9 +272,6 @@ def update_survey(t: RT5572Transport) -> None:
 def write_mac_address(t: RT5572Transport, mac: bytes, u2me_mask: int = 0x00) -> None:
     """Program the chip's self-MAC into MAC_ADDR_DW0/DW1.
 
-    Without this set to a real value, RX may stay silent on some chip
-    revs because the MAC matching engine has no valid identity.
-
     UNICAST_TO_ME_MASK lives in MAC_ADDR_DW1 bits [23:16] and gates the
     "unicast to me" match the autoresponder ACKs on. Kernel default (STA
     mode) is 0xFF — strict-match. ``u2me_mask`` defaults to 0 because wifit3
@@ -434,6 +431,5 @@ def enable_radio(t: RT5572Transport, silicon_id: int = 0, ev=None) -> None:
     monitor_rx_filter = 0x00000011   # CRC_ERROR | VER_ERROR
     t.write32(0x1400, monitor_rx_filter)  # RX_FILTER_CFG
 
-    # 9) MAC address programming — moved out of enable_radio. Callers
-    # must call write_mac_address(t, mac_bytes) explicitly after
-    # reading EEPROM (see eeprom.parse_eeprom).
+    # 9) No MAC address: mac80211 adds no driver interface for a monitor vif
+    # without WANT_MONITOR_VIF (iface.c:1216, 1428-1438), so MAC_ADDR_DW0/1 stay zero.
