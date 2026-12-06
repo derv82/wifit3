@@ -101,10 +101,12 @@ Does the card's hardware answer a frame addressed to it with an ACK? Numbers are
 | RT3070     | yes (2G 100)           | 0   | yes (2G 101)         | 0 |
 | RT5370     | yes (2G 102)           | 0   | yes (2G 100)         | 0 |
 | RT5372     | yes (2G 100)           | 0   | yes (2G 101)         | 0 |
-| RT5572     | yes (2G 102, 5G 100)   | 0   | yes (2G 101, 5G 100) | 0 |
+| RT5572     | yes (2G 1059, 5G 1418) | 0   | no (2G 0, 5G 0)      | 0 |
 | RT3572     | yes (2G 103)           | 0   | yes (2G 102)         | 0 |
 | RTL8187L   | n/a (no active monitor) | n/a | yes (2G 111)        | 0 |
 | RT2500USB  | n/a (no active monitor) | n/a | no (2G 0)           | 0 |
+
+RT5572 row re-run 2026-12-06 (ch1, ch149; prober MT7925AU): the prober retries each frame, so the AM-on count is ACKs per copy sent. Own silicon MAC is 0: bring-up no longer programs a MAC address, as the C programs none for a monitor interface (was 2G 101, 5G 100 on 2026-07-16).
 
 No card ACKs a MAC it has only transmitted from, outside active monitor, whether probed by a stranger or by the frame's old recipient (`rx_autoack.py` step 0: 35 cards, 22 drivers, 2G, 0/100 each, 2026-11-13).
 

@@ -553,15 +553,15 @@ Excellent 2.4 GHz front-end (external LNA): strong range, signal, and TX rate.
 
 | Capability | Status | Date | Notes |
 |---|:--:|---|---|
-| **Grade** | **85% (B)** | 2026-07-25 | Matches Linux RX/TX, auto-ACK; 2GHz TX is fine but 5 GHz TX is flaky on *nearby* APs. |
+| **Grade** | **85% (B)** | 2026-07-25 | Matches Linux RX/TX, auto-ACK; 2GHz TX is fine but 5 GHz TX is flaky on *nearby* APs. Not re-graded after the 2026-12-06 driver fixes. |
 | RX | ✅ | 2026-07-09 | 2G: 7.7/7.7 (100%), 5G: 8.6/9.7 (89%); breadth 103/109 2G, 38/38 5G; RSSI +0.3 dB. |
-| TX | ⚠️ | 2026-07-25 | 2G TX good, 5G TX unreliable on nearby strong APs (TX's to distant APs fine). |
+| TX | ⚠️ | 2026-12-06 | tx_lab, MT7925AU sniffer. ch1: broadcast 99-100/100, unicast 100/100, flood 500/500. ch149: broadcast 7-19/100, unicast 90-98/100, flood 176-248/500. |
 | Port | ✅ | 2026-07-25 | Matches linux (rt2800usb) both bands; accurate RSSI. |
 | Handshake | ✅ | 2026-07-25 | 2.4 deauth → 4-way. |
 | PMKID | ✅ | 2026-07-25 | Passive + active 2.4; 5 GHz nearby harvest limited by weak TX (a few retries). |
 | WEP | ✅ | 2026-07-25 | 2.4 ChopChop + ARP replay ~200 IVs/s. |
 | WPS | ✅ | 2026-07-25 | PIN → M7 (5/5); 5 GHz nearby assoc limited by TX. |
-| ACKs | ✅ | 2026-07-25 | Auto-ACK forged MAC via active monitor. |
+| ACKs | ✅ | 2026-12-06 | Auto-ACK forged MAC via active monitor, 2G + 5G. Own silicon MAC not ACKed: no MAC is programmed in monitor mode, as in rt2800usb. |
 | AP | ✅ | 2026-11-28 | beacons and completes auth/assoc/m2 (2G+5G) |
 | Stress | ✅ | 2026-07-29 | 30-min 22-ch soak, flat (trend 1.04). |
 
