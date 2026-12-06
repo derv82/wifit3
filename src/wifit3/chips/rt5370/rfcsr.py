@@ -7,8 +7,7 @@ REV_RT5390F revision), then ``rt2800_normal_mode_setup_5xxx`` +
 
 Unlike RT3070, RT5390 runs **no** RX-filter loopback calibration (no ``init_rx_filter`` /
 BBP55 feedback loop) and writes no per-channel RFCSR24/31 from a cal result — the table
-values are final. So there is no init-derived calibration state threaded into the tune;
-``init_rfcsr_5390`` returns ``None``.
+values are final. So there is no init-derived calibration state threaded into the tune.
 """
 from __future__ import annotations
 
@@ -66,8 +65,7 @@ def normal_mode_setup_5xxx(t: RT5370Transport, ev: EepromValues) -> None:
 
 
 def init_rfcsr_5390(t: RT5370Transport, chip: ChipInfo, ev: EepromValues) -> None:
-    """[SRC rt2800lib.c:8296-8392 rt2800_init_rfcsr_5390]. Returns None — RT5390 has no
-    init-derived per-tune RX-filter-loopback calibration.
+    """[SRC rt2800lib.c:8296-8392 rt2800_init_rfcsr_5390].
 
     Six entries (RFCSR 6/25/46/53/56/61) fork on REV_RT5390F; this card reads rev 0x0502
     == REV_RT5390F so ``f`` is True. This is a USB-only driver, so ``rt2x00_is_usb()`` is

@@ -10,6 +10,7 @@ import pytest
 from wifit3.chips.rt5370 import chan, mac
 from wifit3.chips.rt5370 import constants as C
 from wifit3.chips.rt5370.constants import ChipInfo, get_field
+from wifit3.chips.rt5370.driver import RT5370Driver
 from wifit3.chips.rt5370.eeprom import parse_eeprom, validate_eeprom
 from wifit3.errors import BringUpError
 
@@ -165,8 +166,19 @@ def test_set_channel_reset_tuner_writes_bbp66_only_for_a_non_zero_default_vgc(ln
     """qual->vgc_level is zeroed before rt2800_set_vgc compares the u8 default VGC
     [SRC rt2x00link.c:269, rt2800lib.c:5725, 5762]."""
     t = RecordingTransport()
-    chan.set_channel(t, REV_F, _eeprom(lna=lna_bg), None, 6)
+    chan.set_channel(t, REV_F, _eeprom(lna=lna_bg), 6)
     assert [v for n, v in t.bbp_writes if n == 66] == bbp66
+
+
+async def test_set_channel_identical_channel_is_a_no_op():
+    """ieee80211_set_monitor_channel returns on an identical chandef [SRC mac80211 cfg.c:1068-1070]."""
+    t = RecordingTransport()
+    d = RT5370Driver(t)
+    d._chip, d._eeprom = REV_F, _eeprom()
+    await d.set_channel(6)
+    writes = len(t.reg_writes) + len(t.bbp_writes) + len(t.rfcsr_writes)
+    await d.set_channel(6)
+    assert len(t.reg_writes) + len(t.bbp_writes) + len(t.rfcsr_writes) == writes
 
 
 # ---------------------------------------------------------------------------

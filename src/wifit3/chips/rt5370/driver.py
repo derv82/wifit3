@@ -56,9 +56,7 @@ class RT5370Driver(Driver):
         self.is_warm: bool = False
         self._chip = None
         self._eeprom: Optional[eeprom.EepromValues] = None
-        self._drv = None                 # RT5390 threads no init-derived calibration (None)
         self._channel: Optional[int] = None
-        self._lna_gain: int = 0          # current-channel LNA gain (RSSI conversion)
         self._rx_usb_endpoint = 0
         self._tx_usb_endpoint: list[int] = [0] * (C.QID_AC_BK + 1)   # queue->usb_endpoint by TX qid
         self._q_index: list[int] = [0] * (C.QID_AC_BK + 1)   # queue->index[Q_INDEX] by TX qid
@@ -129,21 +127,20 @@ class RT5370Driver(Driver):
         mac.init_registers(t, chip, ev)                         # MAC config block
         mac.enable_radio_boot(t)                                # BBP/RF ready + boot signal
         bbp.init_bbp(t, chip, ev)                              # BBP init (53xx + EEPROM)
-        self._drv = rfcsr.init_rfcsr_5390(t, chip, ev)        # RFCSR init (no RX-filter cal)
+        rfcsr.init_rfcsr_5390(t, chip, ev)                     # RFCSR init (no RX-filter cal)
         mac.enable_radio_finish(t, chip, ev)                   # RX/LED (no MCU_CURRENT)
         mac.brightness_set(t, ev, C.LED_TYPE_RADIO, True)       # rt2x00leds_led_radio
         t.device_enabled_radio = True                           # rt2x00dev.c:72
         mac.start_queue_rx(t)                                   # enable RX queue
         t.device_started = True                                 # rt2x00lib_start, rt2x00dev.c:1303
 
-        monitor.enable_monitor(t, chip, ev, self._drv)         # airmon monitor entry
+        monitor.enable_monitor(t, chip, ev)                    # airmon monitor entry
 
     def _tune(self, channel: int) -> None:
         # Runs on an executor thread; _hw_lock guarantees only one hardware op touches
         # the device at a time even when a cancelled tune's thread is still draining.
         with self._hw_lock:
-            chan.set_channel(self.transport, self._chip, self._eeprom, self._drv, channel)
-            self._lna_gain = chan.config_lna_gain(self._eeprom, channel)
+            chan.set_channel(self.transport, self._chip, self._eeprom, channel)
 
     async def connect(self, progress_cb: Optional[ProgressCallback] = None) -> bool:
         loop = asyncio.get_running_loop()
@@ -177,7 +174,7 @@ class RT5370Driver(Driver):
         cb = self._rx_cb
         if not self.transport.device_present or not self.transport.device_enabled_radio:  # rt2x00dev.c:746-748
             return
-        rx = rt2x00lib_rxdone(buf, self._eeprom, self._lna_gain)
+        rx = rt2x00lib_rxdone(buf, self._eeprom, self.transport.lna_gain)
         if rx is None:
             return
         frame, rxdesc = rx
@@ -200,8 +197,10 @@ class RT5370Driver(Driver):
             raise SetChannelError(f"rt5370: channel {channel} not supported")
         loop = asyncio.get_running_loop()
         async with self._io_lock:
+            if channel == self._channel:             # mac80211 cfg.c:1068-1070
+                return
             await loop.run_in_executor(None, self._tune, channel)
-        self._channel = channel
+            self._channel = channel
 
     async def _inject_frame(self, frame_bytes: bytes) -> None:
         """Transmit one 802.11 frame (e.g. deauth / WEP replay) on its AC queue's bulk-OUT endpoint.

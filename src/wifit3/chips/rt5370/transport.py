@@ -107,6 +107,7 @@ class RT5370Transport:
         self.device_present = True   # DEVICE_STATE_PRESENT
         self.device_enabled_radio = False  # DEVICE_STATE_ENABLED_RADIO
         self.device_started = False  # DEVICE_STATE_STARTED, set once bring-up is done
+        self.lna_gain = 0            # rt2x00dev->lna_gain, set by rt2800_config_lna_gain
         self.num_proto_errs = 0
 
     # =====================================================================
