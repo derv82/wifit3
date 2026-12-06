@@ -108,6 +108,7 @@ class RT3070Transport:
         self.device_present = True   # DEVICE_STATE_PRESENT
         self.device_started = False  # DEVICE_STATE_STARTED, set once bring-up is done
         self.num_proto_errs = 0
+        self.csr_cache = bytearray(C.CSR_CACHE_SIZE)   # csr.cache, kzalloc'd (rt2x00usb.c:775)
         self.csr_mutex = threading.Lock()    # rt2x00dev.c:1396
         self.conf_mutex = threading.Lock()   # rt2x00dev.c:1397
 
@@ -115,13 +116,12 @@ class RT3070Transport:
     # rt2x00usb USB layer  [SRC rt2x00usb.c, rt2x00usb.h]
     # =====================================================================
     def rt2x00usb_check_usb_error(self, error: usb.core.USBError) -> bool:
-        """[SRC rt2x00usb.c:23-40]. libusb has no kernel -ENOENT (its NOT_FOUND is a transient
-        Windows stale handle) and reports -EPROTO as EIO."""
-        if is_device_gone(error):
+        """[SRC rt2x00usb.c:23-40]. libusb reports -EPROTO as EIO."""
+        if is_device_gone(error) or error.errno == errno.ENOENT:
             return True
         if not self.device_started:
             return False
-        if getattr(error, "errno", None) in (errno.EIO, errno.ETIMEDOUT):
+        if error.errno in (errno.EIO, errno.ETIMEDOUT):
             self.num_proto_errs += 1
         else:
             self.num_proto_errs = 0
@@ -157,19 +157,21 @@ class RT3070Transport:
 
     def rt2x00usb_vendor_req_buff_lock(self, request: int, requesttype: int, offset: int,
                                        buffer: memoryview, timeout: int) -> bool:
-        """[SRC rt2x00usb.c:84-112] Caller holds csr_mutex. False where the C returns < 0;
-        a failed IN leaves ``buffer`` as it was (rt2x00usb.c:107-108)."""
+        """[SRC rt2x00usb.c:84-112] Caller holds csr_mutex. An IN copies buffer_length bytes out of
+        csr.cache, so a short completion keeps the cache's stale tail. False where the C returns < 0."""
         buffer_length = len(buffer)
         if requesttype == C.USB_VENDOR_REQUEST_OUT:
-            data_or_length = bytes(buffer)
+            self.csr_cache[:buffer_length] = buffer
+            data_or_length = bytes(self.csr_cache[:buffer_length])
         else:
             data_or_length = buffer_length
         result = self._vendor_request(requesttype, request, 0, offset, data_or_length, timeout)
         if result is None:
             return False
         if requesttype == C.USB_VENDOR_REQUEST_IN:
-            received = bytes(result)[:buffer_length]
-            buffer[:len(received)] = received
+            received = bytes(result)
+            self.csr_cache[:len(received)] = received
+            buffer[:] = self.csr_cache[:buffer_length]
         return True
 
     def rt2x00usb_vendor_request_buff(self, request: int, requesttype: int, offset: int,

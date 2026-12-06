@@ -214,9 +214,9 @@ class RT3070Driver(Driver):
                 tx.send_frame(self.transport.dev, self._tx_usb_endpoint[qid], frame, qid,
                               use_no_ack=bool(frame[4] & 0x01))
             except usb.core.USBError as error:
-                if is_device_gone(error):            # rt2x00usb.c:330-333
+                if is_device_gone(error) or error.errno == errno.ENOENT:   # rt2x00usb.c:25-26, 330-333
                     self.transport.device_present = False
-                    raise
+                    raise usb.core.USBError("device not present", errno=errno.ENODEV) from error
                 logger.debug("RT3070 inject: TX failed, frame dropped: %s", error)
 
     def _stamp_tx_seq(self, frame: bytes) -> bytes:
