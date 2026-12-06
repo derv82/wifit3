@@ -1,18 +1,7 @@
-"""RT5372Driver — clean-room Ralink RT5372 (RT5392, Panda PAU05/PAU06, 148f:5372) driver.
+"""RT5372Driver: Ralink RT5372 (RT5392, RF5372), ported from Linux rt2800usb / rt2800lib.
 
-``connect()`` runs the pcap-verified cold bring-up (probe → EFUSE → firmware → MAC/BBP/
-RFCSR init → radio-on; the bulk-IN RX reader starts at enable_radio), then the monitor entry
-(``enable_monitor``: interface-up filter → post-radio config → monitor filter) and the default
-channel tune. Every wire op through the channel hops is byte-diffed against the cold-boot
-capture by ``scripts/porting/verify_pcap.py rt5372`` (the operational gate).
-
-TX (``inject_frame`` → ``tx.send_frame``) is wired but **never fired by
-the driver** — injection/deauth is the user's explicit action [[passive_by_default]].
-
-Standalone port (NOT a ``chips/rt3572`` DeviceID delta — that shared base is an
-imitation port, highly inaccurate per the Pcap Replay, with a confirmed EFUSE addressing
-bug); see ``chips/rt5372/RT5372.md``
-for the ground-truth facts. RT5392 is 2T2R (txpath=rxpath=2 per the correct EFUSE read).
+``connect()`` runs rt2800_probe_hw and rt2x00lib_start (firmware, enable_radio, the bulk-IN RX
+reader), the monitor entry (``monitor.enable_monitor``) and the channel 1 tune.
 """
 from __future__ import annotations
 
@@ -39,8 +28,6 @@ from .transport import RT5372Transport, rt2x00usb_find_endpoints
 
 logger = logging.getLogger(__name__)
 
-_VID_RALINK = 0x148F
-_PID_RT5372 = 0x5372
 _SCAN_START_CHANNEL = 1            # first channel tuned at connect
 
 
@@ -91,7 +78,7 @@ class RT5372Driver(Driver):
             logger.debug("rt5372: kernel-driver detach skipped: %s", e)
         self._chip = mac.probe_rt(t)                              # MAC_CSR0 id/rev
         buf = eeprom.usb_read_eeprom(t)
-        buf = eeprom.validate_eeprom(buf)                        # blank-field fix-up (no-op here)
+        buf = eeprom.validate_eeprom(buf)
         self._eeprom = eeprom.parse_eeprom(buf)
         self.mac_address = ":".join(f"{b:02x}" for b in self._eeprom.mac)
 
@@ -120,11 +107,11 @@ class RT5372Driver(Driver):
             mac.usb_enable_radio_dma(t)                          # USB DMA aggregation
             if not t.wait_wpdma_ready():                         # enable_radio prologue
                 raise OSError(errno.EIO, os.strerror(errno.EIO))
-            mac.init_registers(t, chip, ev)                     # MAC config block
+            mac.init_registers(t)                               # MAC config block
             mac.enable_radio_boot(t)                            # BBP/RF ready + boot signal
             bbp.init_bbp(t, chip, ev)                          # BBP init (53xx + EEPROM)
             rfcsr.init_rfcsr_5392(t, ev)                     # RFCSR init (no RX-filter cal)
-            mac.enable_radio_finish(t, chip, ev)               # RX/LED (no MCU_CURRENT)
+            mac.enable_radio_finish(t, ev)                     # RX/LED (no MCU_CURRENT)
         except usb.core.USBError:
             raise
         except OSError:
@@ -196,11 +183,7 @@ class RT5372Driver(Driver):
         await loop.run_in_executor(None, self._tune, channel)
 
     async def _inject_frame(self, frame_bytes: bytes) -> None:
-        """Transmit one 802.11 frame (e.g. deauth / WEP replay) on its AC queue's bulk-OUT endpoint.
-        The TXWI ACK bit is set ON so the chip retries up to the global TX_RTY_CFG
-        SHORT_RTY_LIMIT (mac80211 default 7, set at monitor entry). The seq is
-        already stamped by the base. Explicit-action only — nothing on the scan/connect path
-        calls this [[passive_by_default]]."""
+        """Transmit one 802.11 frame on its AC queue's bulk-OUT endpoint (rt2x00mac_tx, rt2x00mac.c:89-159)."""
         loop = asyncio.get_running_loop()
         await loop.run_in_executor(None, self._do_inject, frame_bytes)
 

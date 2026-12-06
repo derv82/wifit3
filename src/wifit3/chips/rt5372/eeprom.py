@@ -1,19 +1,5 @@
-"""EFUSE reader + EEPROM-image parser for the RT5372 (RT5392).
-
-The PAU05/PAU06 store calibration in an on-die **EFUSE** (no external 93C66),
-so the kernel reads it through the EFUSE_CTRL/EFUSE_DATA window rather than the
-one-shot USB_EEPROM_READ. The result is a 512-byte image laid out exactly like a
-real EEPROM, which ``parse_eeprom`` then decodes.
-
-**The word-offset fix** [[feedback_port_completeness]]: ``rt2800_read_eeprom_efuse``
-loops a u16-WORD index (0, 8, 16, …) into ``EFUSE_CTRL_ADDRESS_IN`` — NOT a byte
-offset. The shared ``chips/rt3572/eeprom.py`` passes a byte offset and so
-fetches from double the address on every block past the first; block 0 (the MAC)
-happens to be correct, which hid the bug behind a firmware-only gate — and on the
-RT5392 it lands freq_offset/NIC_CONF0/LNA/RSSI on the wrong bytes. This clean-room
-reader uses the word index (the reason this driver exists standalone), and
-``verify_pcap.py rt5372`` catches the wrong one on block 1. [SRC rt2800lib.c:10955-10963]
-"""
+"""EEPROM read for the RT5372 (RT5392): rt2800usb_read_eeprom (EFUSE or USB_EEPROM_READ),
+rt2800_validate_eeprom and the rt2800_init_eeprom fields the port reads (rt2800lib.c, rt2800usb.c)."""
 from __future__ import annotations
 
 import logging
@@ -90,14 +76,7 @@ def _write_word(buf: bytearray, index: int, value: int) -> None:
 
 
 def validate_eeprom(buf: bytes) -> bytearray:
-    """Fill defaults for blank/invalid EEPROM fields [SRC rt2800lib.c:11026-11169
-    rt2800_validate_eeprom], the kernel's pre-``init_eeprom`` fix-up. Operates on the
-    in-RAM image only (no chip write); ``parse_eeprom`` then decodes the result.
-
-    #TODO untestable on this card: its EFUSE is factory-burned, so every guard below is
-    false (no 0xffff fields, offsets in range) and the buffer is returned unchanged. The
-    branch is exercised only by a blank/counterfeit EEPROM (e.g. the RT3572 we've seen).
-    """
+    """rt2800_validate_eeprom (rt2800lib.c:11026-11169) after the read, on the in-RAM image."""
     out = bytearray(buf)
 
     def word(i: int) -> int:
@@ -118,7 +97,7 @@ def validate_eeprom(buf: bytes) -> bytearray:
         nic0 = C.set_field(nic0, C.EEPROM_NIC_CONF0_TXPATH, 1)
         nic0 = C.set_field(nic0, C.EEPROM_NIC_CONF0_RF_TYPE, C.RF2820)
         _write_word(out, C.EEPROM_NIC_CONF0, nic0)
-    # The RT2860/RT2872 RXPATH>2 clamp is a different (non-RF30xx) silicon — N/A here.
+    # RT2860/RT2872 RXPATH clamp arm (rt2800lib.c:11056-11064) not ported: RT_SUPPORTED is RT5392.
 
     if word(C.EEPROM_NIC_CONF1) == 0xFFFF:
         _write_word(out, C.EEPROM_NIC_CONF1, 0)   # zeroing every field == word 0
@@ -155,7 +134,7 @@ def validate_eeprom(buf: bytes) -> bytearray:
     _clamp_offsets(C.EEPROM_RSSI_A, (C.EEPROM_RSSI_A_OFFSET0, C.EEPROM_RSSI_A_OFFSET1))
     _clamp_offsets(C.EEPROM_RSSI_A2, (C.EEPROM_RSSI_A2_OFFSET2,),
                    C.EEPROM_RSSI_A2_LNA_A2, default_lna_gain)
-    # EXT_LNA2 fix-up is RT3593/RT3883-only (out of scope).
+    # RT3593/RT3883 EXT_LNA2 arm (rt2800lib.c:11154-11166) not ported: RT_SUPPORTED is RT5392.
     return out
 
 
@@ -172,7 +151,6 @@ class EepromValues:
     freq_offset: int
     led_mcu_reg: int        # EEPROM_FREQ word; LED mode/polarity for MCU_LED [rt2800lib.c:11312]
     lna_gain_bg: int        # EEPROM_LNA BG byte [rt2800lib.c:2408 config_lna_gain]
-    power_limit: bool        # EIRP_MAX_2GHZ < limit ⇒ CAPABILITY_POWER_LIMIT [rt2800lib.c:11320]
     ant_diversity: int       # NIC_CONF1 ANT_DIVERSITY [rt2800lib.c:2365 config_ant]
     bt_coexist: bool         # NIC_CONF1 BT_COEXIST → CAPABILITY_BT_COEXIST [rt2800lib.c:11295]
     rssi_offset_bg: tuple[int, int, int]   # RX RSSI per-path offsets [rt2800lib.c:867-878]
@@ -211,8 +189,6 @@ def parse_eeprom(buf: bytes) -> EepromValues:
     nic_conf1 = word(C.EEPROM_NIC_CONF1)
     mac = bytes(buf[C.EEPROM_MAC_ADDR_0 * 2:C.EEPROM_MAC_ADDR_0 * 2 + 6])
 
-    # CAPABILITY_POWER_LIMIT: EIRP 2.4 GHz max below the limit ⇒ honor it [rt2800lib.c:11320].
-    eirp_2g = C.get_field(word(C.EEPROM_EIRP_MAX_TX_POWER), C.EEPROM_EIRP_MAX_TX_POWER_2GHZ)
     return EepromValues(
         raw=buf,
         mac=mac,
@@ -222,7 +198,6 @@ def parse_eeprom(buf: bytes) -> EepromValues:
         freq_offset=C.get_field(word(C.EEPROM_FREQ), C.EEPROM_FREQ_OFFSET),
         led_mcu_reg=word(C.EEPROM_FREQ),
         lna_gain_bg=C.get_field(word(C.EEPROM_LNA), C.EEPROM_LNA_BG),
-        power_limit=eirp_2g < C.EIRP_MAX_TX_POWER_LIMIT,
         ant_diversity=C.get_field(nic_conf1, C.EEPROM_NIC_CONF1_ANT_DIVERSITY),
         bt_coexist=bool(C.get_field(nic_conf1, C.EEPROM_NIC_CONF1_BT_COEXIST)),
         rssi_offset_bg=(

@@ -4,17 +4,16 @@ Ported from ``rt2800lib.c``: ``rt2800_config_channel`` dispatch (4161) →
 ``rt2800_config_channel_rf53xx`` (3387) for RF5372; the per-tune VCO calibration
 (4228-4255); ``rt2800_config_txpower`` → ``rt2800_config_txpower_rt28xx`` (5338) + the
 EEPROM TX-power decode; plus ``rt2800_config_lna_gain`` (2401), ``rt2800_update_survey``
-(1255), ``rt2800_config_ant`` (2322), ``rt2800_freq_cal_mode1`` (2447). Confirmed against
-captures_rt2800usb_rt5372/capture-1 by ``verify_pcap.py rt5372``.
+(1255), ``rt2800_config_ant`` (2322), ``rt2800_freq_cal_mode1`` (2447).
 
 ``set_channel`` is the whole ``rt2x00mac_config(CHANGE_CHANNEL)`` wrapper: stop the RX
 queue, run ``rt2800_config`` (lna-gain → survey → channel → txpower), then the antenna
-reconfigure (config_ant + reset_tuner), and let the antenna's refcounted ``start_queue``
-re-enable RX [SRC rt2x00mac.c:307-352, rt2x00config.c:104-163].
+reconfigure (config_ant + reset_tuner), whose ``start_queue`` re-enables RX; rt2x00mac_config's own
+start_queue then finds QUEUE_STARTED set [SRC rt2x00mac.c:307-352, rt2x00config.c:104-163, rt2x00queue.c:949-957].
 
 Scope: RF53xx 2.4 GHz / 2T2R. RT5392 has NO RX-filter loopback calibration, so the tune
-takes no init-derived calibration state. 5 GHz and the foreign-family / 40 MHz arms are
-out of scope (this driver claims only 148f:5372).
+takes no init-derived calibration state. 5 GHz, 40 MHz and the arms for chipsets outside
+RT_SUPPORTED (rt2800lib.c:12001-12024) are not ported.
 """
 from __future__ import annotations
 
@@ -128,7 +127,7 @@ def config_channel_rf53xx(t: RT5372Transport, chip: ChipInfo, ev: EepromValues,
                           default_power2: int, channel: int) -> None:
     """RF53xx channel program [SRC rt2800lib.c:3387-3483 rt2800_config_channel_rf53xx].
     ``rf`` is (rf1, rf2, rf3): rf1→RFCSR8, rf3→RFCSR9, rf2→RFCSR11.R. TX power →
-    RFCSR49/50; freq trim via the MCU; per-channel RFCSR59 from the non-BT table."""
+    RFCSR49/50; freq trim via the MCU; per-channel RFCSR59."""
     t.rfcsr_write(C.RFCSR8, rf[0])
     t.rfcsr_write(C.RFCSR9, rf[2])
     rfcsr = t.rfcsr_read(11)
@@ -156,10 +155,8 @@ def config_channel_rf53xx(t: RT5372Transport, chip: ChipInfo, ev: EepromValues,
 
     freq_cal_mode1(t, ev)
 
-    # RFCSR59 per-channel [SRC rt2800lib.c:3430-3474]. On RT5392 (rt != RT5390) both the
-    # bt_coexist and non-bt arms collapse to a single RFCSR59 write from a per-channel
-    # table (the rev-gated r55/r59_*_rev arms are RT5390F+-only). EEPROM NIC_CONF1
-    # BT_COEXIST picks the table; PAU05/PAU06 read bt_coexist=0 → RF59_NON_BT.
+    # RFCSR59 per-channel, RT5392 arms [SRC rt2800lib.c:3430-3482]: r59_bt with CAPABILITY_BT_COEXIST,
+    # else r59_non_bt (the r55/r59 *_rev arms are RT5390 rev >= REV_RT5390F).
     t.rfcsr_write(59, (C.RF59_BT if ev.bt_coexist else C.RF59_NON_BT)[channel - 1])
 
 
@@ -182,13 +179,13 @@ def config_channel(t: RT5372Transport, chip: ChipInfo, ev: EepromValues,
     rfcsr = set_field(rfcsr, C.RFCSR3_VCOCAL_EN, 1)
     t.rfcsr_write(3, rfcsr)
 
-    # BBP gain-track + BBP86 [SRC 4298-4306]: generic arm; RT5392 → BBP86=0.
+    # BBP62-64 + BBP86, the arm for chipsets other than RT3352/RT3593/RT3883 [SRC 4298-4306]
     t.bbp_write(62, 0x37 - lna_gain)
     t.bbp_write(63, 0x37 - lna_gain)
     t.bbp_write(64, 0x37 - lna_gain)
     t.bbp_write(86, 0x00)
 
-    # The channel<=14 BBP82/75 LNA block [SRC 4308-4326] is excluded for RT5390/5392/6352.
+    # The channel<=14 BBP82/75 LNA block [SRC 4308-4326] excludes RT5392.
 
     reg = t.register_read(C.TX_BAND_CFG)
     reg = set_field(reg, C.TX_BAND_CFG_HT40_MINUS, 0)
@@ -253,10 +250,10 @@ def _config_tx_pin_lna(tx_pin: int, rx_chain_num: int) -> int:
 
 def config_txpower(t: RT5372Transport, chip: ChipInfo, ev: EepromValues) -> None:
     """Program the per-rate TX power [SRC rt2800lib.c:5338-5519
-    rt2800_config_txpower_rt28xx], 2.4 GHz. The TSSI gain-calibration delta is
-    RT3070/3071/3090/3572-only — N/A for RT5392, so delta stays 0."""
+    rt2800_config_txpower_rt28xx], 2.4 GHz. The gain-calibration delta is
+    RT2860/2872/2883/3070/3071/3090/3572-only (rt2800lib.c:5361-5375), so delta stays 0."""
     delta = _get_txpower_bw_comp(ev)                      # 0 (20 MHz only)
-    # reg_delta = min(power_level - max_power, 0) = 0 (monitor tunes to the regulatory max).
+    # rt2800_get_txpower_reg_delta (rt2800lib.c:5381-5382): 0, no regulatory domain (wont-fix.md).
 
     if delta <= -12:
         power_ctrl, delta = 2, delta + 12
@@ -303,7 +300,7 @@ def set_channel(t: RT5372Transport, chip: ChipInfo, ev: EepromValues, channel: i
         update_survey(t)
         config_channel(t, chip, ev, channel, t.lna_gain)
         config_txpower(t, chip, ev)
-        reset_tuner(t, chip, t.lna_gain)        # rt2x00lib_config (CHANGE_CHANNEL) tail
+        reset_tuner(t, t.lna_gain)              # rt2x00lib_config (CHANGE_CHANNEL) tail
         config_ant(t, chip, ev)                 # rt2x00lib_config_antenna
-        reset_tuner(t, chip, t.lna_gain)        # config_antenna's reset_tuner(antenna=true)
-        mac.start_queue_rx(t)                   # config_antenna's refcounted start_queue
+        reset_tuner(t, t.lna_gain)              # config_antenna's reset_tuner(antenna=true)
+        mac.start_queue_rx(t)                   # config_antenna's start_queue

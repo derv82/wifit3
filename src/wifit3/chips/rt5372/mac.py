@@ -1,12 +1,7 @@
 """MAC-level bring-up for the RT5372 (RT5392): chip probe, radio enable, register init.
 
-Ported from ``rt2800lib.c`` (chip logic) + ``rt2800usb.c`` (USB glue), confirmed
-against captures_rt2800usb_rt5372/capture-1 by ``scripts/porting/verify_pcap.py rt5372``.
-
-Scope note: the kernel's ``rt2800_init_registers`` is a giant per-chip switch. We
-port the RT5390/RT5392 (RF53xx) path; the only chip-gated divergence from the family
-baseline is the TX_SW_CFG arm. Unrelated chip families are out of scope — this driver
-claims only 148f:5372 — so their switch arms are intentionally not transcribed.
+Ported from ``rt2800lib.c`` (chip logic) + ``rt2800usb.c`` (USB glue). ``rt2800_init_registers``
+takes only its RT5392 arms (RT_SUPPORTED, rt2800lib.c:12001-12024).
 """
 from __future__ import annotations
 
@@ -40,8 +35,8 @@ def probe_rt(t: RT5372Transport) -> ChipInfo:
 
 
 def probe_hw_gpio(t: RT5372Transport) -> None:
-    """rfkill-switch GPIO direction = input [SRC rt2800lib.c:12053-12059, inside
-    rt2800_probe_hw]. The only register op probe_hw emits after the EFUSE dump."""
+    """rfkill-switch GPIO direction = input [SRC rt2800lib.c:12058-12060, inside
+    rt2800_probe_hw]."""
     reg = t.register_read(C.GPIO_CTRL)
     reg = set_field(reg, C.GPIO_CTRL_DIR2, 1)
     t.register_write(C.GPIO_CTRL, reg)
@@ -117,7 +112,7 @@ def config_filter(t: RT5372Transport, filter_flags: int, monitoring: bool) -> No
 
     ``filter_flags`` is the mac80211 FIF_* set (``rt2x00mac_configure_filter``
     masks/forces it [SRC rt2x00mac.c:355-401]); ``monitoring`` is the driver's
-    CONFIG_MONITORING bit, which alone governs DROP_NOT_TO_ME [[passive_by_default]].
+    CONFIG_MONITORING bit, which alone governs DROP_NOT_TO_ME.
     Init: ``FIF_ALLMULTI`` + ``monitoring=False`` ⇒ 0x1bf97. Interface-up:
     ``ALLMULTI|CONTROL|OTHER_BSS|PSPOLL`` + False ⇒ 0x97. Monitor: same flags + True ⇒ 0x93."""
     reg = t.register_read(C.RX_FILTER_CFG)
@@ -155,11 +150,10 @@ def enable_radio_boot(t: RT5372Transport) -> None:
         raise OSError(errno.EIO, os.strerror(errno.EIO))
 
 
-def enable_radio_finish(t: RT5372Transport, chip: ChipInfo, ev: EepromValues) -> None:
+def enable_radio_finish(t: RT5372Transport, ev: EepromValues) -> None:
     """rt2800_enable_radio tail [SRC rt2800lib.c:10838-10872]: enable TX, then TX+RX DMA,
     then RX, and push the EEPROM LED config to the MCU. The ``MCU_CURRENT`` current-cal is
-    RT3070/3071/3572-only [SRC rt2800lib.c:10829-10836] — NOT RT5392 — so it is not
-    emitted. ``chip`` is kept for signature parity with the family (the MCU_CURRENT gate)."""
+    RT3070/3071/3572-only [SRC rt2800lib.c:10829-10836]."""
     reg = t.register_read(C.MAC_SYS_CTRL)
     reg = set_field(reg, C.MAC_SYS_CTRL_ENABLE_TX, 1)
     reg = set_field(reg, C.MAC_SYS_CTRL_ENABLE_RX, 0)
@@ -218,7 +212,7 @@ def _clear_beacon_register(t: RT5372Transport, index: int) -> None:
         t.register_write(base + off, 0)
 
 
-def init_registers(t: RT5372Transport, chip: ChipInfo, ev: EepromValues) -> None:
+def init_registers(t: RT5372Transport) -> None:
     """MAC register block [SRC rt2800lib.c:5836-6375 rt2800_init_registers], RF53xx
     path. Opens with disable_wpdma + drv_init_registers, then the long config block."""
     t.disable_wpdma()
@@ -244,15 +238,10 @@ def init_registers(t: RT5372Transport, chip: ChipInfo, ev: EepromValues) -> None
     reg = set_field(reg, C.BKOFF_SLOT_CFG_CC_DELAY_TIME, 2)
     t.register_write(C.BKOFF_SLOT_CFG, reg)
 
-    # TX_SW_CFG: RT5390/RT5392 arm [SRC rt2800lib.c:5990-5994].
-    if chip.is_rt(C.RT5390) or chip.is_rt(C.RT5392):
-        t.register_write(C.TX_SW_CFG0, 0x00000404)
-        t.register_write(C.TX_SW_CFG1, 0x00080606)
-        t.register_write(C.TX_SW_CFG2, 0x00000000)
-    else:
-        # Generic default [SRC rt2800lib.c:6025-6028]; other chip families out of scope.
-        t.register_write(C.TX_SW_CFG0, 0x00000000)
-        t.register_write(C.TX_SW_CFG1, 0x00080606)
+    # TX_SW_CFG: RT5392 arm [SRC rt2800lib.c:5990-5994].
+    t.register_write(C.TX_SW_CFG0, 0x00000404)
+    t.register_write(C.TX_SW_CFG1, 0x00080606)
+    t.register_write(C.TX_SW_CFG2, 0x00000000)
 
     reg = t.register_read(C.TX_LINK_CFG)
     reg = set_field(reg, C.TX_LINK_CFG_REMOTE_MFB_LIFETIME, 32)
