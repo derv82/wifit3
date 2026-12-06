@@ -73,7 +73,6 @@ async def _run_step(w: Walk, cmd: str, urbs: list[dict]) -> bool:
     if cmd == PLUG_IN:
         w.driver = RT5370Driver(RT5370Transport(w.dev))
         await w.driver.connect()
-        w.driver._agc_task.cancel()                 # periodic work off its timer
         w.connect_tune_unclaimed = True
     elif tune:
         ch = int(tune.group(1))
@@ -176,8 +175,6 @@ def _verify(pcap: Path) -> int:
         print(f"walk ends at step {rmmod + 1} '{steps[rmmod]['cmd']}' (op {end_op}); "
               "the driver restart after it is not modelled")
     print(f"steps driven: {w.steps_done}/{len(steps)}; iw channels rejected: {w.rejected or 'none'}")
-    print("not driven: the port's AGC tick (_agc_loop, off its timer); no wire op claims it, the C "
-          "runs no link tuner for a monitor-only device (rt2x00link.c:228-229)")
     print("waivers:")
     for wv in WAIVERS:
         print(f"  {wv.name}: {dev.waived_hits[wv.name]} hits, {dev.waived_ops[wv.name]} ops. "

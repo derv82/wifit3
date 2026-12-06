@@ -18,7 +18,7 @@ REV_F = ChipInfo(rt=C.RT5390, rev=C.REV_RT5390F)
 REV_PRE_F = ChipInfo(rt=C.RT5390, rev=0x0500)
 
 
-def _eeprom(*, chip_id=0x5370, nic_conf0=0xFF11, nic_conf1=0x0000):
+def _eeprom(*, chip_id=0x5370, nic_conf0=0xFF11, nic_conf1=0x0000, lna=0x0000):
     """A minimal burned EEPROM image with the words the tune/resolve read.
     Defaults reproduce the reference: RF5370, 1T1R (NIC_CONF0 low byte 0x11),
     non-BT (NIC_CONF1=0)."""
@@ -31,6 +31,7 @@ def _eeprom(*, chip_id=0x5370, nic_conf0=0xFF11, nic_conf1=0x0000):
     w(C.EEPROM_CHIP_ID, chip_id)
     w(C.EEPROM_NIC_CONF0, nic_conf0)
     w(C.EEPROM_NIC_CONF1, nic_conf1)
+    w(C.EEPROM_LNA, lna)
     return parse_eeprom(bytes(buf), 0)
 
 
@@ -157,6 +158,15 @@ def test_config_channel_chain_count_outside_1_to_3_sets_no_pa_lna(nic_conf0):
     chan.config_channel(t, REV_F, _eeprom(nic_conf0=nic_conf0), 6, 8)
     tx_pin = dict(t.reg_writes)[C.TX_PIN_CFG]
     assert tx_pin == C.TX_PIN_CFG_RFTR_EN | C.TX_PIN_CFG_TRSW_EN
+
+
+@pytest.mark.parametrize("lna_bg, bbp66", [(0x08, [0x1C + 2 * 0x08] * 2), (0x72, [])])
+def test_set_channel_reset_tuner_writes_bbp66_only_for_a_non_zero_default_vgc(lna_bg, bbp66):
+    """qual->vgc_level is zeroed before rt2800_set_vgc compares the u8 default VGC
+    [SRC rt2x00link.c:269, rt2800lib.c:5725, 5762]."""
+    t = RecordingTransport()
+    chan.set_channel(t, REV_F, _eeprom(lna=lna_bg), None, 6)
+    assert [v for n, v in t.bbp_writes if n == 66] == bbp66
 
 
 # ---------------------------------------------------------------------------
