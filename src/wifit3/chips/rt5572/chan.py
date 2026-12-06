@@ -93,12 +93,16 @@ from .constants import (
     TX_PWR_CFG_4,
     TX_PIN_CFG_LNA_PE_A0_EN_BIT,
     TX_PIN_CFG_LNA_PE_A1_EN,
+    TX_PIN_CFG_LNA_PE_A2_EN,
     TX_PIN_CFG_LNA_PE_G0_EN_BIT,
     TX_PIN_CFG_LNA_PE_G1_EN,
+    TX_PIN_CFG_LNA_PE_G2_EN,
     TX_PIN_CFG_PA_PE_A0_EN_BIT,
     TX_PIN_CFG_PA_PE_A1_EN,
+    TX_PIN_CFG_PA_PE_A2_EN,
     TX_PIN_CFG_PA_PE_G0_EN_BIT,
     TX_PIN_CFG_PA_PE_G1_EN,
+    TX_PIN_CFG_PA_PE_G2_EN,
     TX_PIN_CFG_REG,
     TX_PIN_CFG_RFTR_EN_BIT,
     TX_PIN_CFG_TRSW_EN_BIT,
@@ -1006,21 +1010,25 @@ def _set_channel_5592_2g(
     reg |= TX_BAND_CFG_BG_BIT
     t.write32(TX_BAND_CFG_REG, reg & 0xFFFFFFFF)
 
-    # TX_PIN_CFG — start from 0 (RT5592 is not RT6352). PAs per
-    # tx_chain_num switch (2.4G uses G enables), LNAs per rx_chain_num
-    # (both A and G enables set for every active chain — kernel does
-    # this for every chip in the post-RF tail). [SRC] 4356-4411
+    # TX_PIN_CFG — start from 0 (RT5592 is not RT6352). The C switches fall
+    # through from 3 to 1 and set nothing for 0 or > 3. [SRC] 4356-4411
     tx_pin = 0
-    if tx_chain_num >= 2:
+    if tx_chain_num == 3:
+        tx_pin |= TX_PIN_CFG_PA_PE_G2_EN
+    if tx_chain_num in (2, 3):
         tx_pin |= TX_PIN_CFG_PA_PE_G1_EN
-    if has_cap_bt_coexist:
-        tx_pin |= TX_PIN_CFG_PA_PE_G0_EN_BIT
-    else:
-        tx_pin |= TX_PIN_CFG_PA_PE_G0_EN_BIT     # 2.4 GHz → G0
+    if tx_chain_num in (1, 2, 3):
+        if has_cap_bt_coexist:
+            tx_pin |= TX_PIN_CFG_PA_PE_G0_EN_BIT
+        else:
+            tx_pin |= TX_PIN_CFG_PA_PE_G0_EN_BIT     # 2.4 GHz → G0
 
-    if rx_chain_num >= 2:
+    if rx_chain_num == 3:
+        tx_pin |= TX_PIN_CFG_LNA_PE_A2_EN | TX_PIN_CFG_LNA_PE_G2_EN
+    if rx_chain_num in (2, 3):
         tx_pin |= TX_PIN_CFG_LNA_PE_A1_EN | TX_PIN_CFG_LNA_PE_G1_EN
-    tx_pin |= TX_PIN_CFG_LNA_PE_A0_EN_BIT | TX_PIN_CFG_LNA_PE_G0_EN_BIT
+    if rx_chain_num in (1, 2, 3):
+        tx_pin |= TX_PIN_CFG_LNA_PE_A0_EN_BIT | TX_PIN_CFG_LNA_PE_G0_EN_BIT
 
     tx_pin |= TX_PIN_CFG_RFTR_EN_BIT | TX_PIN_CFG_TRSW_EN_BIT
     t.write32(TX_PIN_CFG_REG, tx_pin & 0xFFFFFFFF)
@@ -1082,6 +1090,7 @@ def _set_channel_5592_5g(
     lna_gain: int = 0,
     tx_chain_num: int = 2,
     rx_chain_num: int = 2,
+    has_cap_bt_coexist: bool = False,
     has_cap_external_lna_a: bool = False,
     default_power1: int = 0,
     default_power2: int = 0,
@@ -1277,17 +1286,24 @@ def _set_channel_5592_5g(
     reg &= ~TX_BAND_CFG_BG_BIT
     t.write32(TX_BAND_CFG_REG, reg & 0xFFFFFFFF)
 
-    # TX_PIN_CFG — start from 0 (RT5592 is not RT6352). PAs use A-side
-    # for 5 GHz. LNAs set BOTH A- and G-side enables per chain (kernel
-    # does this regardless of band). [SRC] 4356-4411
+    # TX_PIN_CFG — start from 0 (RT5592 is not RT6352). The C switches fall
+    # through from 3 to 1 and set nothing for 0 or > 3. [SRC] 4356-4411
     tx_pin = 0
-    if tx_chain_num >= 2:
+    if tx_chain_num == 3:
+        tx_pin |= TX_PIN_CFG_PA_PE_A2_EN
+    if tx_chain_num in (2, 3):
         tx_pin |= TX_PIN_CFG_PA_PE_A1_EN
-    tx_pin |= TX_PIN_CFG_PA_PE_A0_EN_BIT
+    if tx_chain_num in (1, 2, 3):
+        tx_pin |= TX_PIN_CFG_PA_PE_A0_EN_BIT
+        if has_cap_bt_coexist:
+            tx_pin |= TX_PIN_CFG_PA_PE_G0_EN_BIT
 
-    if rx_chain_num >= 2:
+    if rx_chain_num == 3:
+        tx_pin |= TX_PIN_CFG_LNA_PE_A2_EN | TX_PIN_CFG_LNA_PE_G2_EN
+    if rx_chain_num in (2, 3):
         tx_pin |= TX_PIN_CFG_LNA_PE_A1_EN | TX_PIN_CFG_LNA_PE_G1_EN
-    tx_pin |= TX_PIN_CFG_LNA_PE_A0_EN_BIT | TX_PIN_CFG_LNA_PE_G0_EN_BIT
+    if rx_chain_num in (1, 2, 3):
+        tx_pin |= TX_PIN_CFG_LNA_PE_A0_EN_BIT | TX_PIN_CFG_LNA_PE_G0_EN_BIT
 
     tx_pin |= TX_PIN_CFG_RFTR_EN_BIT | TX_PIN_CFG_TRSW_EN_BIT
     t.write32(TX_PIN_CFG_REG, tx_pin & 0xFFFFFFFF)
@@ -1399,13 +1415,18 @@ def config_ant(t: RT5572Transport, tx_chain_num: int, rx_chain_num: int) -> None
     r1 = bbp_read(t, 1)
     r3 = bbp_read(t, 3)
 
-    # TX antenna: 1 chain -> field 0; 2 or 3 chains -> field 2.
-    tx_field = 0 if tx_chain_num == 1 else 2
-    r1 = (r1 & ~BBP1_TX_ANTENNA) | ((tx_field << 3) & BBP1_TX_ANTENNA)
+    # Chain counts outside 1..3 leave the field unchanged. [SRC] rt2800lib.c:2338-2386
+    if tx_chain_num == 1:
+        r1 = (r1 & ~BBP1_TX_ANTENNA) | ((0 << 3) & BBP1_TX_ANTENNA)
+    elif tx_chain_num in (2, 3):
+        r1 = (r1 & ~BBP1_TX_ANTENNA) | ((2 << 3) & BBP1_TX_ANTENNA)
 
-    # RX antenna: 1 -> 0, 2 -> 1, 3 -> 2.
-    rx_field = {1: 0, 2: 1, 3: 2}[rx_chain_num]
-    r3 = (r3 & ~BBP3_RX_ANTENNA) | ((rx_field << 3) & BBP3_RX_ANTENNA)
+    if rx_chain_num == 1:
+        r3 = (r3 & ~BBP3_RX_ANTENNA) | ((0 << 3) & BBP3_RX_ANTENNA)
+    elif rx_chain_num == 2:
+        r3 = (r3 & ~BBP3_RX_ANTENNA) | ((1 << 3) & BBP3_RX_ANTENNA)
+    elif rx_chain_num == 3:
+        r3 = (r3 & ~BBP3_RX_ANTENNA) | ((2 << 3) & BBP3_RX_ANTENNA)
 
     bbp_write(t, 3, r3 & 0xFF)
     bbp_write(t, 1, r1 & 0xFF)
@@ -1530,6 +1551,7 @@ def set_channel(
                 lna_gain=lna_gain,
                 tx_chain_num=tx_chain_num,
                 rx_chain_num=rx_chain_num,
+                has_cap_bt_coexist=has_cap_bt_coexist,
                 has_cap_external_lna_a=has_cap_external_lna_a,
                 default_power1=default_power1,
                 default_power2=default_power2,
