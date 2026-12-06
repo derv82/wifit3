@@ -412,6 +412,10 @@ GPIO_SWITCH_1 = 0x00000002
 ANTENNA_A = 1
 ANTENNA_B = 2
 
+# enum nl80211_band, include/uapi/linux/nl80211.h:5632-5634
+NL80211_BAND_2GHZ = 0
+NL80211_BAND_5GHZ = 1
+
 # MAC_DEBUG_INDEX — RT5592 xtal-clock detection. The XTAL bit indicates
 # 40 MHz crystal (1) vs 20 MHz crystal (0); this selects which of the two
 # RF channel tables (xtal20 vs xtal40) the driver consults. RF5592 is the
@@ -611,9 +615,7 @@ TX_BAND_CFG_BG_BIT = 0x00000004   # 1 = 2.4 GHz routing (already used by chan.py
 # Per-rate TX power config — chip firmware reads these for each frame's
 # modulation rate to determine final TX power. Each register holds 8 ×
 # 4-bit power values across rates. Kernel populates these from EEPROM
-# TXPOWER_BYRATE in rt2800_config_txpower_rt28xx (rt2800lib.c:5407+).
-# With unburned EEPROM these stay at chip reset value (~0) and gate
-# emit to near-zero RF regardless of RFCSR12/13.TX_POWER.
+# TXPOWER_BYRATE in rt2800_config_txpower_rt28xx (rt2800lib.c:5405-5518).
 # [SRC] rt2800.h:1115-1235
 TX_PWR_CFG_0 = 0x1314    # CCK 1/2/5.5/11 Mbps + OFDM 6/9/12/18 Mbps
 TX_PWR_CFG_1 = 0x1318    # OFDM 24/36/48/54 + MCS 0..3

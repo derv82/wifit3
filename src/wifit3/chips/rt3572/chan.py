@@ -34,6 +34,7 @@ from .constants import (
     ANTENNA_A,
     ANTENNA_B,
     BBP1_TX_ANTENNA,
+    BBP1_TX_POWER_CTRL,
     BBP3_HT40_MINUS,
     BBP3_RX_ADC,
     BBP3_RX_ANTENNA,
@@ -42,6 +43,7 @@ from .constants import (
     CH_BUSY_STA_SEC,
     CH_IDLE_STA,
     EEPROM_FREQ_LED_MODE,
+    EEPROM_NIC_CONF1_EXTERNAL_TX_ALC,
     GPIO_CTRL,
     GPIO_CTRL_DIR3,
     GPIO_CTRL_DIR7,
@@ -60,6 +62,7 @@ from .constants import (
     MAC_DEBUG_INDEX_XTAL,
     MCU_ANT_SELECT,
     MCU_BAND_SELECT,
+    NL80211_BAND_2GHZ,
     POWER_BOUND,
     POWER_BOUND_5G,
     RFCSR1_PLL_PD,
@@ -123,15 +126,43 @@ from .constants import (
     TX_PIN_CFG_TRSW_EN_BIT,
 )
 from .eeprom import (
-    EEPROM_EIRP_MAX_TX_POWER_2GHZ,
-    EEPROM_EIRP_MAX_TX_POWER_5GHZ,
-    EEPROM_OFFSET_EIRP_MAX_TX_POWER,
     EEPROM_OFFSET_FREQ,
+    EEPROM_OFFSET_NIC_CONF1,
+    EEPROM_OFFSET_TSSI_BOUND_A1,
+    EEPROM_OFFSET_TSSI_BOUND_A2,
+    EEPROM_OFFSET_TSSI_BOUND_A3,
+    EEPROM_OFFSET_TSSI_BOUND_A4,
+    EEPROM_OFFSET_TSSI_BOUND_A5,
+    EEPROM_OFFSET_TSSI_BOUND_BG1,
+    EEPROM_OFFSET_TSSI_BOUND_BG2,
+    EEPROM_OFFSET_TSSI_BOUND_BG3,
+    EEPROM_OFFSET_TSSI_BOUND_BG4,
+    EEPROM_OFFSET_TSSI_BOUND_BG5,
     EEPROM_OFFSET_TXPOWER_A1,
     EEPROM_OFFSET_TXPOWER_A2,
     EEPROM_OFFSET_TXPOWER_BG1,
     EEPROM_OFFSET_TXPOWER_BG2,
     EEPROM_OFFSET_TXPOWER_BYRATE,
+    EEPROM_TSSI_BOUND_A1_MINUS3,
+    EEPROM_TSSI_BOUND_A1_MINUS4,
+    EEPROM_TSSI_BOUND_A2_MINUS1,
+    EEPROM_TSSI_BOUND_A2_MINUS2,
+    EEPROM_TSSI_BOUND_A3_PLUS1,
+    EEPROM_TSSI_BOUND_A3_REF,
+    EEPROM_TSSI_BOUND_A4_PLUS2,
+    EEPROM_TSSI_BOUND_A4_PLUS3,
+    EEPROM_TSSI_BOUND_A5_AGC_STEP,
+    EEPROM_TSSI_BOUND_A5_PLUS4,
+    EEPROM_TSSI_BOUND_BG1_MINUS3,
+    EEPROM_TSSI_BOUND_BG1_MINUS4,
+    EEPROM_TSSI_BOUND_BG2_MINUS1,
+    EEPROM_TSSI_BOUND_BG2_MINUS2,
+    EEPROM_TSSI_BOUND_BG3_PLUS1,
+    EEPROM_TSSI_BOUND_BG3_REF,
+    EEPROM_TSSI_BOUND_BG4_PLUS2,
+    EEPROM_TSSI_BOUND_BG4_PLUS3,
+    EEPROM_TSSI_BOUND_BG5_AGC_STEP,
+    EEPROM_TSSI_BOUND_BG5_PLUS4,
     EEPROM_TXPOWER_BYRATE_SIZE,
     EepromValues,
     IqCalChannel,
@@ -602,33 +633,6 @@ def _set_channel_3572(
     bbp_write(t, 3, bbp & 0xFF)
 
     time.sleep(0.001)
-
-    # ---- (11) Per-rate TX power (kernel rt2800_config_txpower_rt28xx) ----
-    # The PHY reads TX_PWR_CFG_0..4 to pick TX power per modulation rate; with
-    # placeholder values the TX engine still reports TX_SUCCESS but emits
-    # near-zero RF. This card's EFUSE TXPOWER region is erased (0xFF), so there's
-    # nothing to derive from — write the exact values the in-tree rt2800usb
-    # driver programs for it, landing the radio in the airmon-ng state.
-    # [WIRE] captures_rt3572_tx_diff/aireplay.pcap (ch1). Note: 0x0A0A0A0A would
-    # zero power on half the rates (its high nibbles are 0), incl. the 1 Mbps CCK
-    # that mgmt/auth frames ride — so it must not be used as the default.
-    # TODO: derive per-channel from EEPROM TXPOWER_BYRATE once a burned card exists.
-    _RT3572_TX_PWR_CFG_DEFAULTS = (
-        (TX_PWR_CFG_0, 0xCCCCAAAA),
-        (TX_PWR_CFG_1, 0xCCCCAACC),
-        (TX_PWR_CFG_2, 0xCCCCAACC),
-        (TX_PWR_CFG_3, 0xCCCCAACC),
-        (TX_PWR_CFG_4, 0xCCCCAACC),
-    )
-    for reg, val in _RT3572_TX_PWR_CFG_DEFAULTS:
-        t.write32(reg, val)
-
-    # BBP1.TX_POWER_CTRL = 0 — global TX power offset of 0 dBm (no
-    # -6/-12/+6 adjustment). Kernel rt2800_config_txpower_rt28xx sets this
-    # based on delta from EEPROM; we just zero it for unburned EEPROM.
-    bbp1 = bbp_read(t, 1)
-    bbp1 &= ~0x03   # BBP1_TX_POWER_CTRL = bits[1:0]
-    bbp_write(t, 1, bbp1 & 0xFF)
 
     # Clear channel-activity counters as a side-effect of reading.
     t.read32(CH_IDLE_STA)
@@ -1393,26 +1397,12 @@ def default_power(ev: EepromValues, silicon_id: int, channel: int,
 _TX_PWR_CFG_REGS = (TX_PWR_CFG_0, TX_PWR_CFG_1, TX_PWR_CFG_2, TX_PWR_CFG_3, TX_PWR_CFG_4)
 
 
-def _compensate_txpower(ev: EepromValues, is_2g: bool, is_rate_b: bool,
-                        txpower: int, delta: int) -> int:
-    """Per-rate TX-power compensation [SRC rt2800lib.c:4748-4797
-    rt2800_compensate_txpower], RT5592 (neither RT3593 nor RT3883). With
-    CAPABILITY_POWER_LIMIT clear, reg_limit collapses to 0 and this is just
-    ``min(txpower + delta, 0xC)`` clamped at 0. power_level is the regulatory
-    max in monitor mode, so it is 0 here."""
-    if ev.power_limit:
-        eirp_word = ev.word(EEPROM_OFFSET_EIRP_MAX_TX_POWER)
-        eirp_mask = EEPROM_EIRP_MAX_TX_POWER_2GHZ if is_2g else EEPROM_EIRP_MAX_TX_POWER_5GHZ
-        eirp_shift = 0 if is_2g else 8
-        eirp_criterion = (eirp_word & eirp_mask) >> eirp_shift
-        # OFDM-6M criterion = RATE0 of the 2nd BYRATE word.
-        criterion = ev.word(EEPROM_OFFSET_TXPOWER_BYRATE + 1) & 0x000F
-        power_level = 0
-        eirp = eirp_criterion + (txpower - criterion) + (4 if is_rate_b else 0) + delta
-        reg_limit = (eirp - power_level) if eirp > power_level else 0
-    else:
-        reg_limit = 0
-    return min(max(0, txpower + delta - reg_limit), 0xC)
+def _compensate_txpower(txpower: int, delta: int) -> int:
+    """rt2800_compensate_txpower (rt2800lib.c:4748-4797). No regulatory domain (wont-fix.md):
+    reg_limit is 0 with or without CAPABILITY_POWER_LIMIT, so the 0xc cap is the only limit."""
+    reg_limit = 0
+    txpower = max(0, txpower + delta - reg_limit) & 0xFF
+    return min(txpower, 0xC)
 
 
 def config_3572bt_ant(t: RT3572Transport, ev: EepromValues, is_2g: bool) -> None:
@@ -1500,18 +1490,97 @@ def config_ant(t: RT3572Transport, silicon_id: int, ev: EepromValues, is_2g: boo
     bbp_write(t, 1, r1 & 0xFF)
 
 
-def config_txpower(t: RT3572Transport, ev: EepromValues, is_2g: bool) -> None:
-    """Per-rate TX power → BBP1.TX_POWER_CTRL + TX_PWR_CFG_0..4, from the EEPROM
-    TXPOWER_BYRATE table [SRC rt2800lib.c:5338-5519 rt2800_config_txpower_rt28xx].
-    RF55xx (RT5592) path: the gain-calibration delta is RT3070/71/90/3572-only
-    (RT5592 falls in the default case → 0), HT20 bw-comp = 0, and monitor tunes
-    to the regulatory max so reg_delta = 0 → total delta = 0. Same kernel
-    function the (verified) chips/rt5370 port covers for 2.4 GHz."""
+def get_gain_calibration_delta(t: RT3572Transport, ev: EepromValues, curr_band: int) -> int:
+    """rt2800_get_gain_calibration_delta (rt2800lib.c:4566-4683)."""
+    eeprom = ev.word(EEPROM_OFFSET_NIC_CONF1)
+    if not eeprom & EEPROM_NIC_CONF1_EXTERNAL_TX_ALC:
+        return 0
+
+    tssi_bounds = [0] * 9
+    if curr_band == NL80211_BAND_2GHZ:
+        eeprom = ev.word(EEPROM_OFFSET_TSSI_BOUND_BG1)
+        tssi_bounds[0] = eeprom & EEPROM_TSSI_BOUND_BG1_MINUS4
+        tssi_bounds[1] = (eeprom & EEPROM_TSSI_BOUND_BG1_MINUS3) >> 8
+
+        eeprom = ev.word(EEPROM_OFFSET_TSSI_BOUND_BG2)
+        tssi_bounds[2] = eeprom & EEPROM_TSSI_BOUND_BG2_MINUS2
+        tssi_bounds[3] = (eeprom & EEPROM_TSSI_BOUND_BG2_MINUS1) >> 8
+
+        eeprom = ev.word(EEPROM_OFFSET_TSSI_BOUND_BG3)
+        tssi_bounds[4] = eeprom & EEPROM_TSSI_BOUND_BG3_REF
+        tssi_bounds[5] = (eeprom & EEPROM_TSSI_BOUND_BG3_PLUS1) >> 8
+
+        eeprom = ev.word(EEPROM_OFFSET_TSSI_BOUND_BG4)
+        tssi_bounds[6] = eeprom & EEPROM_TSSI_BOUND_BG4_PLUS2
+        tssi_bounds[7] = (eeprom & EEPROM_TSSI_BOUND_BG4_PLUS3) >> 8
+
+        eeprom = ev.word(EEPROM_OFFSET_TSSI_BOUND_BG5)
+        tssi_bounds[8] = eeprom & EEPROM_TSSI_BOUND_BG5_PLUS4
+
+        step = (eeprom & EEPROM_TSSI_BOUND_BG5_AGC_STEP) >> 8
+    else:
+        eeprom = ev.word(EEPROM_OFFSET_TSSI_BOUND_A1)
+        tssi_bounds[0] = eeprom & EEPROM_TSSI_BOUND_A1_MINUS4
+        tssi_bounds[1] = (eeprom & EEPROM_TSSI_BOUND_A1_MINUS3) >> 8
+
+        eeprom = ev.word(EEPROM_OFFSET_TSSI_BOUND_A2)
+        tssi_bounds[2] = eeprom & EEPROM_TSSI_BOUND_A2_MINUS2
+        tssi_bounds[3] = (eeprom & EEPROM_TSSI_BOUND_A2_MINUS1) >> 8
+
+        eeprom = ev.word(EEPROM_OFFSET_TSSI_BOUND_A3)
+        tssi_bounds[4] = eeprom & EEPROM_TSSI_BOUND_A3_REF
+        tssi_bounds[5] = (eeprom & EEPROM_TSSI_BOUND_A3_PLUS1) >> 8
+
+        eeprom = ev.word(EEPROM_OFFSET_TSSI_BOUND_A4)
+        tssi_bounds[6] = eeprom & EEPROM_TSSI_BOUND_A4_PLUS2
+        tssi_bounds[7] = (eeprom & EEPROM_TSSI_BOUND_A4_PLUS3) >> 8
+
+        eeprom = ev.word(EEPROM_OFFSET_TSSI_BOUND_A5)
+        tssi_bounds[8] = eeprom & EEPROM_TSSI_BOUND_A5_PLUS4
+
+        step = (eeprom & EEPROM_TSSI_BOUND_A5_AGC_STEP) >> 8
+
+    if tssi_bounds[4] == 0xFF or step == 0xFF:
+        return 0
+
+    current_tssi = bbp_read(t, 49)
+
+    i = 0
+    while i <= 3:
+        if current_tssi > tssi_bounds[i]:
+            break
+        i += 1
+
+    if i == 4:
+        i = 8
+        while i >= 5:
+            if current_tssi < tssi_bounds[i]:
+                break
+            i -= 1
+
+    return (i - 4) * step
+
+
+def config_txpower(t: RT3572Transport, silicon_id: int, ev: EepromValues, curr_band: int) -> None:
+    """rt2800_config_txpower_rt28xx (rt2800lib.c:5338-5519). HT20 only, so bw_comp is 0;
+    no regulatory domain (wont-fix.md), so reg_delta is 0."""
     delta = 0
-    # delta > -6 → BBP1.TX_POWER_CTRL = 0 (no -6/-12 dBm backoff).
-    bbp1 = bbp_read(t, 1)
-    bbp1 = bbp1 & ~0x03            # BBP1_TX_POWER_CTRL bits[1:0] = 0
-    bbp_write(t, 1, bbp1 & 0xFF)
+
+    # switch (rt2x00dev->chip.rt), rt2800lib.c:5361-5372: RT3572 is the only listed chip this port runs.
+    if silicon_id == RT_RT3572:
+        delta += get_gain_calibration_delta(t, ev, curr_band)
+
+    if delta <= -12:
+        power_ctrl = 2
+        delta += 12
+    elif delta <= -6:
+        power_ctrl = 1
+        delta += 6
+    else:
+        power_ctrl = 0
+    r1 = bbp_read(t, 1)
+    r1 = (r1 & ~BBP1_TX_POWER_CTRL) | power_ctrl
+    bbp_write(t, 1, r1 & 0xFF)
 
     for reg_i, i in enumerate(range(0, EEPROM_TXPOWER_BYRATE_SIZE, 2)):
         offset = _TX_PWR_CFG_REGS[reg_i]
@@ -1519,10 +1588,10 @@ def config_txpower(t: RT3572Transport, ev: EepromValues, is_2g: bool) -> None:
         lo = ev.word(EEPROM_OFFSET_TXPOWER_BYRATE + i)
         hi = ev.word(EEPROM_OFFSET_TXPOWER_BYRATE + i + 1)
         for k in range(4):
-            tp = _compensate_txpower(ev, is_2g, i == 0, (lo >> (4 * k)) & 0xF, delta)
+            tp = _compensate_txpower((lo >> (4 * k)) & 0xF, delta)
             reg = (reg & ~(0xF << (4 * k))) | (tp << (4 * k))
         for k in range(4):
-            tp = _compensate_txpower(ev, is_2g, False, (hi >> (4 * k)) & 0xF, delta)
+            tp = _compensate_txpower((hi >> (4 * k)) & 0xF, delta)
             reg = (reg & ~(0xF << (4 * (4 + k)))) | (tp << (4 * (4 + k)))
         t.write32(offset, reg & 0xFFFFFFFF)
 
@@ -1550,6 +1619,7 @@ def set_channel(
     xtal_40mhz: bool = False,
     iq_cal: IqCalibration | None = None,
     eeprom: EepromValues | None = None,
+    curr_band: int = NL80211_BAND_2GHZ,
 ) -> None:
     """Tune to ``channel`` on the given silicon.
 
@@ -1590,6 +1660,9 @@ def set_channel(
             default_power1=default_power1,
             default_power2=default_power2,
         )
+        # rt2800_config: config_txpower after config_channel (rt2800lib.c:5693-5696)
+        if eeprom is not None:
+            config_txpower(t, silicon_id, eeprom, curr_band)
     elif silicon_id == RT_RT5592:
         table = _RF_VALS_5592_XTAL40 if xtal_40mhz else _RF_VALS_5592_XTAL20
         if channel not in table:
@@ -1631,7 +1704,7 @@ def set_channel(
         # power (TX_PWR_CFG_0..4) is left at its init value. [SRC] rt2800lib.c:
         # 5695 rt2800_config → config_txpower after config_channel.
         if eeprom is not None:
-            config_txpower(t, eeprom, is_2g=channel <= 14)
+            config_txpower(t, silicon_id, eeprom, curr_band)
     else:
         raise NotImplementedError(
             f"set_channel for silicon 0x{silicon_id:04x} not yet validated"

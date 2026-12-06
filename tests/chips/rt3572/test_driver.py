@@ -13,6 +13,7 @@ from wifit3.chips.rt3572.constants import (
     MAC_ADDR_DW0,
     MAC_ADDR_DW1,
     MAC_CSR0,
+    NL80211_BAND_2GHZ,
     PBF_SYS_CTRL,
     PBF_SYS_CTRL_READY,
     RT_RT3572,
@@ -2305,6 +2306,25 @@ def test_config_txpower_byrate_min_0xc():
     ev = _burned_eeprom({0xde: 0x66, 0xdf: 0x66, 0xe0: 0xaa, 0xe1: 0xaa})
     assert ev.power_limit is False
     t = RfcsrFakeTransport()
-    chan.config_txpower(t, ev, is_2g=True)
+    chan.config_txpower(t, RT_RT5592, ev, NL80211_BAND_2GHZ)
     assert t.read32(TX_PWR_CFG_0) == 0xAAAA6666   # low4=6, high4=0xa
     assert (bbp_read(t, 1) & 0x03) == 0            # BBP1.TX_POWER_CTRL = 0 (no backoff)
+
+
+@pytest.mark.parametrize("bbp49, power_ctrl", [(0xF8, 2), (0xC0, 1)])
+def test_config_txpower_rt3572_tssi_delta_sets_bbp1_tx_power_ctrl(bbp49, power_ctrl):
+    """rt2800lib.c:4566-4683, 5389-5403: EXTERNAL_TX_ALC, BBP49 above the -4 / -2 TSSI bound with
+    step 3 gives delta -12 / -6 -> TX_POWER_CTRL 2 / 1, and the remainder 0 leaves BYRATE as is."""
+    import wifit3.chips.rt3572.chan as chan
+    from wifit3.chips.rt3572.bbp import bbp_read, bbp_write
+    from wifit3.chips.rt3572.constants import TX_PWR_CFG_0
+    # rt2800lib.c:4583-4584 example bounds, BG1..BG5 at words 0x37-0x3b; NIC_CONF1 (word 0x1b) EXTERNAL_TX_ALC.
+    bounds = [0xF0, 0xD0, 0xB5, 0xA0, 0x88, 0x45, 0x25, 0x15, 0x00, 3]
+    overrides = {0x36: 0x02, 0xde: 0x66, 0xdf: 0x66, 0xe0: 0xaa, 0xe1: 0xaa}
+    overrides.update({0x6e + n: b for n, b in enumerate(bounds)})
+    ev = _burned_eeprom(overrides)
+    t = RfcsrFakeTransport()
+    bbp_write(t, 49, bbp49)
+    chan.config_txpower(t, RT_RT3572, ev, NL80211_BAND_2GHZ)
+    assert (bbp_read(t, 1) & 0x03) == power_ctrl
+    assert t.read32(TX_PWR_CFG_0) == 0xAAAA6666

@@ -56,6 +56,8 @@ from .constants import (
     EEPROM_NIC_CONF1_ANT_DIVERSITY_MASK,
     EEPROM_NIC_CONF1_ANT_DIVERSITY_SHIFT,
     MCU_WAKEUP,
+    NL80211_BAND_2GHZ,
+    NL80211_BAND_5GHZ,
     RT_RT5592,
     TXWI_PHYMODE_CCK,
     TXWI_PHYMODE_OFDM,
@@ -514,6 +516,9 @@ class RT3572Driver(Driver):
                 txmixer_gain_5g=self._eeprom.txmixer_gain_a,
                 default_power1=default_power1,
                 default_power2=default_power2,
+                eeprom=self._eeprom,
+                # curr_band is set after rt2800_config, so it is the previous channel's (rt2x00config.c:252)
+                curr_band=NL80211_BAND_2GHZ if self.current_channel <= 14 else NL80211_BAND_5GHZ,
             )
         elif self.chip_id is not None and self.chip_id.silicon_id == RT_RT5592:
             # RF55xx analog PA gain (RFCSR49/50) comes from the per-channel EEPROM
