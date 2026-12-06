@@ -364,7 +364,6 @@ def enable_radio_finish(t: RT5572Transport, ev) -> None:
     reg = t.read32(C.MAC_SYS_CTRL)
     reg = (reg | C.MAC_SYS_CTRL_ENABLE_TX) & ~C.MAC_SYS_CTRL_ENABLE_RX & 0xFFFFFFFF
     t.write32(C.MAC_SYS_CTRL, reg)
-    time.sleep(0.000_05)
 
     reg = t.read32(C.WPDMA_GLO_CFG)
     reg |= (C.WPDMA_GLO_CFG_ENABLE_TX_DMA | C.WPDMA_GLO_CFG_ENABLE_RX_DMA
@@ -414,9 +413,7 @@ def enable_radio(t: RT5572Transport, silicon_id: int = 0, ev=None) -> None:
     # CRC errors, so DROP_CRC_ERR in RX_FILTER_CFG blocks every URB.
     if silicon_id in (RT_RT3070, RT_RT3071, RT_RT3572):
         from .firmware import mcu_request
-        time.sleep(0.000_2)         # udelay(200)
         mcu_request(t, MCU_CURRENT, token=0, arg0=0, arg1=0)
-        time.sleep(0.000_01)        # udelay(10)
         logger.debug("MCU_CURRENT sent for RT3070/3071/3572-family chip")
 
     # 3) MCU_BOOT_SIGNAL + H2M setup — MOVED to bbp.prepare_bbp which

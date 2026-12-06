@@ -26,7 +26,6 @@ from .constants import (
     LDO_CFG0_LDO_CORE_VLEVEL,
     OPT_14_CSR,
     OPT_14_CSR_BIT0,
-    REGISTER_BUSY_DELAY,
     REGISTER_USB_BUSY_COUNT,
     REV_RT5592C,
     RF_CSR_CFG,
@@ -69,7 +68,6 @@ def _wait_for_rfcsr(t: RT5572Transport) -> int:
         reg = t.read32(RF_CSR_CFG)
         if not (reg & RF_CSR_CFG_BUSY):
             return reg
-        time.sleep(REGISTER_BUSY_DELAY / 1_000_000)   # udelay(us)
     logger.error("Indirect register access failed: offset=0x%.08x, value=0x%.08x", RF_CSR_CFG, reg)
     return 0xFFFFFFFF
 

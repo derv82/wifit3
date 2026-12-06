@@ -44,7 +44,6 @@ from __future__ import annotations
 import logging
 import os
 import struct
-import time
 from dataclasses import dataclass
 
 from .constants import (
@@ -55,7 +54,7 @@ from .constants import (
     EEPROM_NIC_CONF1_BW40M_SB_2G, EEPROM_NIC_CONF1_BW40M_SB_5G, EEPROM_NIC_CONF1_CARDBUS_ACCEL,
     EEPROM_NIC_CONF1_DAC_TEST, EEPROM_NIC_CONF1_EXTERNAL_LNA_2G, EEPROM_NIC_CONF1_EXTERNAL_LNA_5G,
     EEPROM_NIC_CONF1_EXTERNAL_TX_ALC, EEPROM_NIC_CONF1_HW_RADIO, EEPROM_NIC_CONF1_INTERNAL_TX_ALC,
-    EEPROM_NIC_CONF1_WPS_PBC, LED_MODE_TXRX_ACTIVITY, REGISTER_BUSY_DELAY,
+    EEPROM_NIC_CONF1_WPS_PBC, LED_MODE_TXRX_ACTIVITY,
     REGISTER_USB_BUSY_COUNT,
 )
 from .transport import RT5572Transport
@@ -173,7 +172,6 @@ def _efuse_read_chunk(t: RT5572Transport, byte_offset: int) -> bytes:
         cur = t.read32(EFUSE_CTRL)
         if not (cur & EFUSE_CTRL_KICK):
             break
-        time.sleep(REGISTER_BUSY_DELAY / 1_000_000)   # udelay(us)
     else:
         logger.error("Indirect register access failed: offset=0x%.08x, value=0x%.08x", EFUSE_CTRL, cur)
 
