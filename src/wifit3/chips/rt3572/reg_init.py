@@ -80,9 +80,7 @@ def _set_field32(reg: int, mask: int, value: int) -> int:
     return ((reg & ~mask) | ((value << shift) & mask)) & 0xFFFFFFFF
 
 
-# Bit-field masks needed by init_registers (one mask per kernel
-# `rt2x00_set_field32` call we'll port). Direct copies of FIELD32 defs
-# from rt2800.h — addresses already moved to constants.py.
+# FIELD32 masks from rt2800.h that init_registers sets; register addresses are in constants.py.
 
 # BCN_TIME_CFG
 _BCN_TIME_CFG_BEACON_INTERVAL = 0x0000FFFF
@@ -184,7 +182,7 @@ _XIFS_TIME_CFG_BB_RXEND_ENABLE = 0x20000000
 # US_CYC_CNT
 _US_CYC_CNT_CLOCK_CYCLE = 0x000000FF
 
-# WPDMA_GLO_CFG (M2b-2 sets the full word)
+# WPDMA_GLO_CFG
 _WPDMA_GLO_CFG_WP_DMA_BURST_SIZE = 0x00000030
 
 # HT/LG FBK_CFG — masks are nibble-aligned per-MCS
@@ -400,8 +398,8 @@ def init_registers(t: RT3572Transport, silicon_id: int) -> None:
     t.write32(PWR_PIN_CFG, 0x00000003)
 
     # 23) Crypto-table reset (rt2800lib.c:6241-6257):
-    #   (a) SHARED_KEY_MODE[0..3] = 0 — cipher type per BSS index; THE
-    #       table that gates WEP (shared-key) replay. [SRC] :6242-6243
+    #   (a) SHARED_KEY_MODE[0..3] = 0 — cipher type per BSS index.
+    #       [SRC] :6242-6243
     #   (b) WCID (8B = 0xFF "no station" sentinel) + WCID_ATTR (4B = 0,
     #       cipher NONE) per entry. [SRC] :6245-6253, rt2800_config_wcid
     #   (c) IVEIV[0..255] = 0 — the per-WCID IV the engine inserts.

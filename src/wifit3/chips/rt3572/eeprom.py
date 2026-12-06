@@ -1,11 +1,8 @@
 """EEPROM reader for rt3572: EFUSE, else USB_EEPROM_READ (rt2800usb.c:582-608).
 
-The rt2800 chips store per-unit calibration data (MAC address, RF cal,
-LNA gain, TX power per channel, antenna config, etc.) in an embedded
-fuse (EFUSE) array. The kernel reads all 512 bytes at the very start
-of bring-up via EFUSE_CTRL's bit-bang protocol — without these values
-loaded, downstream BBP/RFCSR writes use chip defaults that often gate
-RX.
+The EEPROM holds the per-unit data (MAC address, NIC_CONF0/1, LNA gain,
+per-channel TX power, RSSI offsets). The kernel reads all 512 bytes in
+rt2800_probe_hw, after MAC_CSR0 and before the firmware load.
 
 EFUSE_CTRL protocol (rt2800lib.c:10909-10963). ADDRESS_IN is a u16-WORD
 index (the kernel loops i += 8 words), so the fetched fuse address is
@@ -33,7 +30,7 @@ EEPROM word layout (rt2800lib.c:308-347 rt2800_eeprom_map):
     word 0x04  MAC_ADDR_2  (bytes 4,5)
     word 0x1A  NIC_CONF0   (TX/RX path counts in low byte)
     word 0x1B  NIC_CONF1   (BT coex, antenna diversity, ext LNA bits)
-    word 0x1D  FREQ        (freq_offset low byte → RFCSR17.CODE)
+    word 0x1D  FREQ        (freq_offset low byte → RFCSR23 FREQ_OFFSET)
     word 0x22  LNA         (LNA_BG, LNA_A0, LNA_A1, LNA_A2)
     word 0x23  RSSI_BG     (per-path RSSI offsets for 2.4 GHz)
 
@@ -246,7 +243,7 @@ class EepromValues:
     rssi_a_offset2: int = 0
     lna_gain_a1: int = 0      # 5 GHz ch 65–128 LNA (RSSI_BG2 high byte)
     lna_gain_a2: int = 0      # 5 GHz ch > 128 LNA (RSSI_A2 high byte)
-    raw: bytes = b""          # full 512-byte EFUSE dump, for TX-power byte/word access
+    raw: bytes = b""          # the 512-byte EEPROM after validate_eeprom, for word() / power_byte()
 
     # NIC_CONF1 capability bits — kernel `rt2x00_has_cap_*`, set from the
     # EEPROM_NIC_CONF1 fields in rt2800_init_eeprom (rt2800lib.c:11280-11296).
@@ -274,7 +271,7 @@ class EepromValues:
         return (self.nic_conf0 & EEPROM_NIC_CONF0_TXPATH) >> 4
 
     def word(self, word_index: int) -> int:
-        """16-bit LE word at ``word_index`` of the raw EFUSE dump."""
+        """16-bit LE word at ``word_index`` of the EEPROM."""
         off = word_index * 2
         return self.raw[off] | (self.raw[off + 1] << 8)
 
@@ -397,7 +394,7 @@ def validate_eeprom(eeprom: bytearray) -> None:
 
 
 def parse_eeprom(eeprom: bytes) -> EepromValues:
-    """Extract the subset of EEPROM values that monitor-mode RX needs."""
+    """The EEPROM fields the driver reads; RSSI/LNA sanitized as rt2800_validate_eeprom (11104-11166)."""
     mac0 = _word(eeprom, EEPROM_OFFSET_MAC_ADDR_0)
     mac1 = _word(eeprom, EEPROM_OFFSET_MAC_ADDR_0 + 1)
     mac2 = _word(eeprom, EEPROM_OFFSET_MAC_ADDR_0 + 2)

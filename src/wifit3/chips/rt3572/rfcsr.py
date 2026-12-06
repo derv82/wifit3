@@ -118,14 +118,10 @@ def led_open_drain_enable(t: RT3572Transport) -> None:
 # ----------------------------------------------------------------------
 @dataclass(frozen=True)
 class RfFilterCal:
-    """Per-bandwidth filter calibration result returned by
-    rt2800_rx_filter_calibration.  These values need to be replayed
-    into the channel-tune path (RFCSR24/RFCSR31) on every channel
-    change, so the driver caches them after init_rfcsr_3572 returns.
-
-    bbp25/bbp26 are also captured by the calibration helper because
-    rt2800_config_channel_rf3052 restores them at the start of every
-    tune (kernel comment: "Restore BBP 25 & 26 for 2.4 GHz").
+    """drv_data's calibration_bw20/bw40 and bbp25/bbp26 from
+    rt2800_rx_filter_calibration (rt2800lib.c:7398-7442).
+    rt2800_config_channel_rf3052 writes them on every tune: RFCSR24/31
+    from calibration_bw20, BBP25/26 on 2.4 GHz.
     """
     calibration_bw20: int
     calibration_bw40: int
@@ -151,11 +147,8 @@ def _init_rx_filter(
 ) -> int:
     """Port of rt2800_init_rx_filter (rt2800lib.c:7320-7383).
 
-    Tunes RFCSR24 so the chip's RX filter has the right passband/
-    stopband response. Iterates BBP55 readings while bumping RFCSR24,
-    stopping when the passband-stopband ratio crosses the target.
-    Returns the final RFCSR24 value (which the channel-tune path
-    will replay).
+    Steps RFCSR24 up while passband - stopband (BBP55 readings) is at
+    most the target. Returns the final RFCSR24 value.
     """
     rfcsr24 = 0x27 if bw40 else 0x07
     rfcsr_write(t, 24, rfcsr24)
@@ -318,7 +311,7 @@ def init_rfcsr_3572(
 
     Runs:
       * rf_init_calibration(RFCSR30)  (RT3572 cal kick — not RFCSR2)
-      * 30-entry RFCSR init table
+      * 31-entry RFCSR init table
       * R-M-W RFCSR6 R2=1
       * LDO_CFG0 dance (BGSEL + LDO_CORE_VLEVEL)
       * rx_filter_calibration (returns calibration_bw20/bw40 + bbp25/26)

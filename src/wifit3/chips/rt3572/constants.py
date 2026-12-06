@@ -9,9 +9,7 @@ Ported from:
 from __future__ import annotations
 
 # ----------------------------------------------------------------------
-# USB device identity (rt2800usb VID is always 0x148F for Ralink-branded
-# variants; OEM rebrands have their own VIDs but we don't claim those
-# yet — easy to extend SUPPORTED_IDS later).
+# USB device identity.
 # ----------------------------------------------------------------------
 USB_VID_RALINK = 0x148F
 USB_PID_RT3572 = 0x3572  # ALFA AWUS051NH v2          (silicon: RT3572)
@@ -26,7 +24,7 @@ USB_VENDOR_REQUEST_OUT = 0x40  # USB_TYPE_VENDOR | USB_RECIP_DEVICE | DIR_OUT
 USB_DEVICE_MODE = 1     # set USB device mode (used for resets, FW boot signal)
 USB_SINGLE_WRITE = 2    # 1-byte register write
 USB_SINGLE_READ = 3
-USB_MULTI_WRITE = 6     # 4-byte (or longer) register write at wValue=addr
+USB_MULTI_WRITE = 6     # 4-byte (or longer) register write at wIndex=addr
 USB_MULTI_READ = 7
 USB_EEPROM_WRITE = 8
 USB_EEPROM_READ = 9
@@ -145,8 +143,8 @@ MAC_CSR0_REVISION_MASK = 0x0000FFFF
 MAC_CSR0_CHIPSET_MASK = 0xFFFF0000
 MAC_CSR0_CHIPSET_SHIFT = 16
 
-MAC_ADDR_DW0 = 0x1008               # bytes 0..3 of permanent MAC
-MAC_ADDR_DW1 = 0x100C               # bytes 4..5 of permanent MAC
+MAC_ADDR_DW0 = 0x1008               # bytes 0..3 of the MAC address
+MAC_ADDR_DW1 = 0x100C               # bytes 4..5 of the MAC address + UNICAST_TO_ME_MASK
 MAC_ADDR_DW1_UNICAST_TO_ME_MASK = 0x00FF0000
 
 H2M_MAILBOX_CSR = 0x7010
@@ -284,7 +282,7 @@ LG_FBK_CFG1 = 0x1360
 
 # MAC table bases (used for the 256-entry WCID/IVEIV clears).
 MAC_IVEIV_TABLE_BASE = 0x6000           # 256 × 8B  = 2048 bytes
-SHARED_KEY_MODE_BASE = 0x7000           # 256 × 4B  = 1024 bytes (32 entries × 4B)
+SHARED_KEY_MODE_BASE = 0x7000           # SHARED_KEY_MODE_ENTRY(i) = base + 4 * i
 
 # Misc constants used by init_registers.
 AGGREGATION_SIZE = 3840                 # rt2x00queue.h
@@ -383,7 +381,7 @@ RFCSR1_RX0_PD = 0x04
 RFCSR1_TX0_PD = 0x08
 RFCSR1_RX1_PD = 0x10
 RFCSR1_TX1_PD = 0x20
-RFCSR1_RX2_PD = 0x40           # [SRC] rt2800.h:2317 — needed for 2T2R RT3572
+RFCSR1_RX2_PD = 0x40           # [SRC] rt2800.h:2317
 RFCSR1_TX2_PD = 0x80           # [SRC] rt2800.h:2318
 
 # RFCSR5_R1 — bits[3:2] of RFCSR5. Used by config_channel_rf3052
@@ -414,7 +412,7 @@ RFCSR13_TX_POWER = 0x1F
 RFCSR13_DR0 = 0xE0
 
 # RFCSR16_TXMIXER_GAIN — bits[2:0]. Used by config_channel_rf3052
-# (EEPROM-derived; default 0 means leave at chip default).
+# (txmixer_gain_24g / _5g from the EEPROM; 0 writes 0).
 # [SRC] rt2800.h:2416
 RFCSR16_TXMIXER_GAIN = 0x07
 
@@ -427,8 +425,7 @@ RFCSR17_R = 0x20                # bit 5
 # [SRC] rt2800.h:2449
 RFCSR22_BASEBAND_LOOPBACK = 0x01
 
-# RFCSR23_FREQ_OFFSET — bits[6:0]. RF3052 writes freq_offset directly to
-# this register (no MCU command needed, unlike RF53xx).
+# RFCSR23_FREQ_OFFSET — bits[6:0]. config_channel_rf3052 writes freq_offset here.
 # [SRC] rt2800.h:2455
 RFCSR23_FREQ_OFFSET = 0x7F
 
@@ -504,11 +501,10 @@ IEEE80211_HT_CTL_LEN = 4             # ieee80211-ht.h in v6.19 (not in driver_so
 TX_BAND_CFG_REG = 0x132C
 TX_BAND_CFG_HT40_MINUS = 0x00000001
 TX_BAND_CFG_A = 0x00000002        # 1 = 5 GHz routing
-TX_BAND_CFG_BG_BIT = 0x00000004   # 1 = 2.4 GHz routing (already used by chan.py)
+TX_BAND_CFG_BG_BIT = 0x00000004   # 1 = 2.4 GHz routing
 
-# Per-rate TX power config — chip firmware reads these for each frame's
-# modulation rate to determine final TX power. Each register holds 8 ×
-# 4-bit power values across rates. Kernel populates these from EEPROM
+# Per-rate TX power config. Each register holds 8 × 4-bit power values
+# across rates. Kernel populates these from EEPROM
 # TXPOWER_BYRATE in rt2800_config_txpower_rt28xx (rt2800lib.c:5405-5518).
 # [SRC] rt2800.h:1115-1235
 TX_PWR_CFG_0 = 0x1314    # CCK 1/2/5.5/11 Mbps + OFDM 6/9/12/18 Mbps
@@ -518,7 +514,7 @@ TX_PWR_CFG_3 = 0x1320    # MCS 12..15 + STBC
 TX_PWR_CFG_4 = 0x1324    # STBC extras
 
 TX_PIN_CFG_REG = 0x1328
-TX_PIN_CFG_PA_PE_A0_EN_BIT = 0x00000001    # 5 GHz primary PA (RF3052+)
+TX_PIN_CFG_PA_PE_A0_EN_BIT = 0x00000001    # 5 GHz primary PA
 TX_PIN_CFG_PA_PE_G0_EN_BIT = 0x00000002
 TX_PIN_CFG_PA_PE_A1_EN = 0x00000004        # 2T2R 5 GHz secondary PA
 TX_PIN_CFG_PA_PE_G1_EN = 0x00000008        # 2T2R 2.4 GHz secondary PA

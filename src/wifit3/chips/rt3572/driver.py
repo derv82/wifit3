@@ -102,7 +102,7 @@ class RT3572Driver(Driver):
         # queue->winfo_size: rt2800_get_txwi_rxwi_size's default case (rt2800lib.c:620-623)
         self._rxwi_size: int = RXWI_DESC_SIZE_4WORDS
         self._claimed = False
-        self._eeprom = None                 # EepromValues post-EFUSE-read
+        self._eeprom = None                 # EepromValues after validate_eeprom
         # RT3572-only: filter calibration values + saved BBP25/26 from
         # init_rfcsr_3572, replayed on every channel tune.
         self._rf_cal: Optional[RfFilterCal] = None
@@ -478,8 +478,8 @@ class RT3572Driver(Driver):
         """Build TXINFO + TXWI (TXWI ACK bit ON for a unicast addr1 with no QoS NoAck policy, so the
         chip retries up to the global TX_RTY_CFG SHORT_RTY_LIMIT, 7 from connect()'s config_retry_limit)
         and bulk-OUT ``frame_bytes`` once. The seq is already stamped by the base."""
-        # 5 GHz has no CCK modulation, so a CCK-tagged frame is armed but never
-        # emitted; 5 GHz TX must be OFDM (MCS 0 = 6 Mbps OFDM).
+        # A frame with no station goes at the band's lowest rate: CCK 1 Mbps or OFDM 6 Mbps
+        # (mac80211 rate.c:368-414, 427-428)
         phymode = TXWI_PHYMODE_OFDM if self.current_channel > 14 else TXWI_PHYMODE_CCK
         if len(frame_bytes) < 2:                         # tx.c:2346-2347
             return

@@ -237,7 +237,6 @@ def _set_channel_3572(
     is_2g = channel <= 14
 
     # ---- (1) BBP25/26 — restore-from-cal for 2.4G, hardcoded for 5G ----
-    # 5G hardcodes 0x09/0xFF for IQ phase correction enable + value.
     # [SRC] rt2800lib.c:2634-2640
     if is_2g:
         bbp_write(t, 25, cal_result.bbp25)
@@ -305,9 +304,6 @@ def _set_channel_3572(
 
     if has_cap_bt_coexist:
         # [SRC] rt2800lib.c:2693-2699
-        # BT coex on 2.4 GHz powers down the primary chains so BT shares
-        # the antenna. On 5 GHz only the tertiary chains are powered
-        # down (BT is 2.4 GHz only so no antenna sharing).
         if is_2g:
             rfcsr |= RFCSR1_RX0_PD | RFCSR1_TX0_PD
         rfcsr |= RFCSR1_RX2_PD | RFCSR1_TX2_PD
@@ -410,11 +406,10 @@ def _set_channel_3572(
     rfcsr_write(t, 7, rfcsr & 0xFF)
 
     # ---- (10) Post-RF dispatcher tail (rt2800lib.c:4257+) ----------
-    # NB: kernel's RFCSR30 H20M + RFCSR3 VCOCAL block at lines
-    # 4228-4254 is gated on RF chip == RF3070/53xx → RT3572 (RF3052)
-    # skips it entirely. We jump straight to the BBP changes.
+    # The RFCSR30 H20M + RFCSR3 VCOCAL block (rt2800lib.c:4228-4255) is for
+    # RF3070/RF3290/RF3322/RF53xx only; RF3052 skips it.
 
-    # BBP noise-floor writes (uses lna_gain from EEPROM).
+    # BBP62-64 from lna_gain, BBP86 0 (rt2800lib.c:4298-4305).
     nf = (0x37 - (lna_gain & 0xFF)) & 0xFF
     bbp_write(t, 62, nf)
     bbp_write(t, 63, nf)

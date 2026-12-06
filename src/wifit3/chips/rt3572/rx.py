@@ -68,8 +68,7 @@ _RSSI_BASE_VAL = -12
 @dataclass(frozen=True)
 class RssiCal:
     """The per-band RSSI offsets + per-channel LNA gain that kernel
-    rt2800_agc_to_rssi subtracts. All-zero (the default) reproduces the old
-    pre-EEPROM ballpark (base_val - raw only)."""
+    rt2800_agc_to_rssi subtracts."""
     offset0: int = 0
     offset1: int = 0
     offset2: int = 0

@@ -17,15 +17,14 @@ Wire format for a 4-byte register read/write:
 internal ``usb_control_msg`` call passes ``value`` to ``wValue`` and
 ``offset`` to ``wIndex`` — i.e. the addresses goes in **wIndex** even
 though the wrapper parameter is named ``offset``. For register access,
-``value`` is always 0. Verified empirically: any other ordering returns
-the same stale word (e.g. 0x00020208) for every address.
+``value`` is always 0.
 
 EEPROM (USB_EEPROM_READ = 9) is one-shot — the kernel reads the whole
 EEPROM in a single transfer with wValue=wIndex=0; the chip just
 streams bytes from offset 0.
 
-USB_DEVICE_MODE = 1 carries the "MCU boot" + "reset" signals where
-the *value* goes in wValue and *mode* in wIndex (no data payload).
+USB_DEVICE_MODE = 1 carries the mode (USB_MODE_RESET, USB_MODE_FIRMWARE,
+USB_MODE_AUTORUN) in wValue and 0 in wIndex.
 """
 from __future__ import annotations
 
@@ -54,12 +53,8 @@ from .constants import (
 
 logger = logging.getLogger(__name__)
 
-# Kernel CSR_CACHE_SIZE (rt2x00usb.h:37). Every multi-byte register
-# access (incl. the 4-KB firmware blob upload) must be chunked into
-# transfers no larger than this — the chip's USB controller silently
-# fails or stalls on larger control transfers. Verified empirically:
-# a single 4096-byte FW upload caused USB_MODE_FIRMWARE to either time
-# out or pipe-stall depending on the chip's prior state.
+# Kernel CSR_CACHE_SIZE (rt2x00usb.h:37): rt2x00usb_vendor_request_buff splits a multi-byte
+# write (the firmware upload included) into transfers of at most this size (rt2x00usb.c:128-136).
 CSR_CACHE_SIZE = 64
 
 
@@ -91,8 +86,7 @@ def rt2x00usb_find_endpoints(dev: usb.core.Device) -> tuple[int, list[int]]:
 
 
 class RT3572Transport:
-    """Vendor control-transfer transport. Bulk endpoints are claimed by
-    the rx/tx modules, not here."""
+    """Vendor control-transfer transport. Bulk I/O is in rx.py and tx.py."""
 
     def __init__(self, dev: usb.core.Device):
         self.dev = dev
@@ -140,8 +134,7 @@ class RT3572Transport:
 
     # ---- 4-byte (32-bit) register access --------------------------------
     # wValue=0, wIndex=addr — see module docstring for the wValue/wIndex
-    # gotcha. Verified empirically (any other ordering returns the same
-    # 0x00020208 stale word for every address).
+    # gotcha.
     def read32(self, addr: int) -> int:
         """rt2x00usb_register_read: takes csr_mutex (rt2x00usb.h:186-193, rt2x00usb.c:123)."""
         with self.csr_mutex:

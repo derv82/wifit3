@@ -57,9 +57,8 @@ def read_chip_id(t: RT3572Transport) -> ChipId:
 
 
 def probe_hw_gpio(t: RT3572Transport) -> None:
-    """Enable rfkill polling: set the rfkill-switch GPIO pin to input direction
-    (GPIO_CTRL_DIR2=1). Kernel does this in rt2800_probe_hw, right after
-    init_eeprom and before probe_hw_mode (the xtal read). rt2800lib.c:12057-12060."""
+    """rt2800_probe_hw's GPIO_CTRL_DIR2 write after init_eeprom (rt2800lib.c:12054-12060); the
+    rfkill poll it enables is not ported."""
     reg = t.read32(GPIO_CTRL)
     reg |= GPIO_CTRL_DIR2
     t.write32(GPIO_CTRL, reg & 0xFFFFFFFF)
@@ -83,7 +82,7 @@ def rt2800_brightness_set(t: RT3572Transport, led_type: int, enabled: bool, led_
 
 
 # ----------------------------------------------------------------------
-# rt2800usb_init_registers — first thing to run post-FW upload.
+# rt2800usb_init_registers, the first step of rt2800_init_registers.
 # Port of rt2800usb.c:270-294.
 # ----------------------------------------------------------------------
 PBF_SYS_CTRL_PRE_INIT = 1 << 13   # bit kernel clears in init_registers
@@ -101,8 +100,7 @@ def usb_init_registers(t: RT3572Transport) -> None:
                        USB_MODE_RESET)
         MAC_SYS_CTRL = 0                        release MAC reset
     """
-    # Brief wait for MAC_CSR0 to be readable (already true post-FW boot,
-    # but kernel is paranoid).
+    # rt2800_wait_csr_ready, inlined; raises where the C returns -EBUSY (rt2800usb.c:277-278).
     for _ in range(100):
         reg = t.read32(MAC_CSR0)
         if reg and reg != 0xFFFFFFFF:
@@ -162,10 +160,8 @@ def config_filter(t: RT3572Transport, filter_flags: int = 0,
 
 
 def toggle_rx(t: RT3572Transport, enable: bool) -> None:
-    """rt2800usb_start_queue / stop_queue for QID_RX — a MAC_SYS_CTRL RMW of
-    just ENABLE_RX. mac80211 brackets every operational reconfigure (filter,
-    antenna, channel) with an RX off before and on after, so the changes latch
-    while the receiver is quiescent. [SRC] rt2800usb.c:46-92."""
+    """rt2800usb_start_queue / stop_queue for QID_RX: a MAC_SYS_CTRL RMW of
+    just ENABLE_RX. [SRC] rt2800usb.c:46-92."""
     from . import constants as C
     reg = t.read32(C.MAC_SYS_CTRL)
     if enable:
@@ -203,23 +199,14 @@ def config_ps_awake(t: RT3572Transport) -> None:
 
 
 def update_survey(t: RT3572Transport) -> None:
-    """rt2800_update_survey — read the three channel-activity counters to bank
-    the current channel's survey before a channel change (the counters are
-    read-to-accumulate in the kernel; here the reads just replay). [SRC]
-    rt2800lib.c:1255."""
+    """rt2800_update_survey: the three channel-activity counter reads; the port keeps no
+    survey, so the values are discarded. [SRC] rt2800lib.c:1255-1264."""
     from . import constants as C
     t.read32(C.CH_IDLE_STA)
     t.read32(C.CH_BUSY_STA)
     t.read32(C.CH_BUSY_STA_SEC)
 
 
-# ----------------------------------------------------------------------
-# rt2800_enable_radio + rt2800usb_enable_radio — turn RX/TX on at the
-# MAC + WPDMA + USB-DMA level.
-#
-# [SRC] rt2800lib.c:10790-10860 (rt2800_enable_radio)
-#       rt2800usb.c:296-318 (rt2800usb_enable_radio)
-# ----------------------------------------------------------------------
 def write_mac_address(t: RT3572Transport, mac: bytes) -> None:
     """rt2800_config_intf CONFIG_UPDATE_MAC (rt2800lib.c:2058-2066); conf->mac is the MAC
     zero-padded to two __le32 words (rt2x00config.c:51-53)."""
@@ -234,6 +221,13 @@ def write_mac_address(t: RT3572Transport, mac: bytes) -> None:
     t.write_multi(MAC_ADDR_DW0, conf_mac)
 
 
+# ----------------------------------------------------------------------
+# rt2800_enable_radio + rt2800usb_enable_radio — turn RX/TX on at the
+# MAC + WPDMA + USB-DMA level.
+#
+# [SRC] rt2800lib.c:10790-10860 (rt2800_enable_radio)
+#       rt2800usb.c:296-318 (rt2800usb_enable_radio)
+# ----------------------------------------------------------------------
 def _wait_wpdma_ready(t: RT3572Transport) -> bool:
     """rt2800_wait_wpdma_ready (rt2800lib.c:566-587) — poll
     WPDMA_GLO_CFG until TX_DMA_BUSY and RX_DMA_BUSY are both clear."""
@@ -312,16 +306,16 @@ def enable_radio(t: RT3572Transport, silicon_id: int = 0, ev=None) -> None:
     rest of rt2800usb_set_device_state(STATE_RADIO_ON) before init_registers."""
     from .constants import MCU_CURRENT, RT_RT3070, RT_RT3071, RT_RT3572
 
-    # 2a) RT3070/3071/3572 USB-only MCU_CURRENT request. [SRC] rt2800lib.c:10829-10836
+    # RT3070/3071/3572 USB-only MCU_CURRENT request. [SRC] rt2800lib.c:10829-10836
     if silicon_id in (RT_RT3070, RT_RT3071, RT_RT3572):
         from .firmware import mcu_request
         mcu_request(t, MCU_CURRENT, token=0, arg0=0, arg1=0)
         logger.debug("MCU_CURRENT sent for RT3070/3071/3572-family chip")
 
-    # 4-7) MAC/WPDMA enable + the EEPROM-derived LED MCU commands — the tail of
+    # MAC/WPDMA enable + the EEPROM-derived LED MCU commands — the tail of
     # rt2800_enable_radio. RX_FILTER_CFG is config_filter's, at monitor open.
     if ev is not None:
         enable_radio_finish(t, ev)
 
-    # 8) No MAC address: mac80211 adds no driver interface for a monitor vif
+    # No MAC address: mac80211 adds no driver interface for a monitor vif
     # without WANT_MONITOR_VIF (iface.c:1216, 1428-1438), so MAC_ADDR_DW0/1 stay zero.

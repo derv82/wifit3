@@ -109,9 +109,9 @@ def disable_unused_dac_adc(
 ) -> None:
     value = bbp_read(t, 138)
     if txpath == 1:
-        value |= 0x20       # BBP138_TX_DAC1 — power DOWN unused DAC1
+        value |= 0x20
     if rxpath == 1:
-        value &= ~0x02      # BBP138_RX_ADC1 — power UP ADC1 (clear = active)
+        value &= ~0x02
     bbp_write(t, 138, value & 0xFF)
 
 
@@ -119,7 +119,7 @@ def disable_unused_dac_adc(
 # rt2800_bbp_write_with_rx_chain — fan-out a BBP write across each
 # active RX path. The kernel writes BBP27.RX_CHAIN_SEL to switch which
 # chain's BBP register is exposed, then writes the target word. Used
-# by config_channel_rf3052 for the AGC init (BBP66).
+# by rt2800_config_channel's AGC init and rt2800_set_vgc (BBP66).
 #
 # [SRC] rt2800lib.c:4011-4024
 # ----------------------------------------------------------------------
