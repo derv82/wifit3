@@ -23,6 +23,8 @@ or when it sets shared state.
   uses time.sleep; asyncio.sleep rounds to the 15.6 ms Windows tick.
 - No hardware key table use. Init-time writes that clear it are ported.
 - No rate adaptation; injected frames use a fixed rate. RA init is ported.
+- No TX status: inject_frame doesn't wait for or report a frame's TX result, so the C's TX status
+  reads (polled registers, status events) are not ported.
 - No hardware AP or beacon slots.
 - No BT-coex: the port follows the C built with BT-coex off, so it runs the C's
   WiFi-only coex path on every card.
