@@ -235,3 +235,24 @@ def test_bbp_rf_busy_fails_enable_radio_with_eio(caplog):
     assert raised.value.errno == errno.EIO
     assert dev.ctrl_transfer.call_count == C.REGISTER_BUSY_COUNT
     assert [r.getMessage() for r in caplog.records] == ["BBP/RF register access failed, aborting"]
+
+
+def _usb_device(*endpoints: tuple[int, int]) -> MagicMock:
+    dev = MagicMock()
+    dev.get_active_configuration.return_value = {(0, 0): [
+        MagicMock(bEndpointAddress=address, bmAttributes=attributes) for address, attributes in endpoints]}
+    return dev
+
+
+def test_find_endpoints_takes_the_last_bulk_in_and_gives_tx_queues_without_one_the_last_bulk_out():
+    """rt2x00usb.c:616-623, 640-644; the interrupt endpoint is neither."""
+    dev = _usb_device((0x81, 0x02), (0x01, 0x02), (0x83, 0x03), (0x82, 0x02), (0x02, 0x02))
+    assert transport_module.rt2x00usb_find_endpoints(dev) == (0x82, [0x01, 0x02, 0x02, 0x02])
+
+
+def test_find_endpoints_without_a_bulk_out_fails_with_epipe(caplog):
+    """rt2x00usb.c:629-634."""
+    with pytest.raises(IOError) as excinfo:
+        transport_module.rt2x00usb_find_endpoints(_usb_device((0x81, 0x02)))
+    assert excinfo.value.errno == errno.EPIPE
+    assert [r.getMessage() for r in caplog.records] == ["Bulk-in/Bulk-out endpoints not found"]

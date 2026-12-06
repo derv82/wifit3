@@ -40,3 +40,32 @@ def test_once_the_device_is_gone_inject_raises_without_sending(monkeypatch):
         d._do_inject(bytes(24))
     assert is_device_gone(excinfo.value)
     assert sent == []
+
+
+def _qids(monkeypatch, frames: list[bytes]) -> list[tuple[int, int]]:
+    sent = []
+    monkeypatch.setattr(drv.tx, "send_frame", lambda dev, ep, frame, qid, **kw: sent.append((qid, ep)))
+    d = drv.RT5372Driver(MagicMock())
+    d._tx_usb_endpoint = [0x01, 0x02, 0x03, 0x04]
+    for frame in frames:
+        d._do_inject(frame)
+    return sent
+
+
+def _qos_data(tid: int, fc1: int, qos_ctl: int) -> bytes:
+    frame = bytearray(qos_ctl + 2)
+    frame[0:2] = bytes([0x88, fc1])
+    frame[qos_ctl] = tid
+    return bytes(frame)
+
+
+def test_qos_data_queues_by_the_tid_ac(monkeypatch):
+    """ieee802_1d_to_ac (wme.c:23-32, 141-144), the queue's endpoint (rt2x00usb.c:326)."""
+    frames = [_qos_data(tid, 0x00, 24) for tid in range(8)]
+    assert _qids(monkeypatch, frames) == [(2, 0x03), (3, 0x04), (3, 0x04), (2, 0x03),
+                                          (1, 0x02), (1, 0x02), (0, 0x01), (0, 0x01)]
+
+
+def test_four_address_qos_data_reads_the_tid_after_addr4(monkeypatch):
+    """ieee80211_get_qos_ctl: ToDS and FromDS put QoS control at 30 (ieee80211.h:2295-2296)."""
+    assert _qids(monkeypatch, [_qos_data(1, 0x03, 30)]) == [(3, 0x04)]

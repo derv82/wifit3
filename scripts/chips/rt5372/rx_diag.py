@@ -37,7 +37,7 @@ import usb.core
 
 from wifit3.chips.rt5372 import constants as C
 from wifit3.chips.rt5372.driver import RT5372Driver
-from wifit3.chips.rt5372.rx import _ieee80211_hdrlen, agc_to_rssi, probe_endpoints, read_rx_burst
+from wifit3.chips.rt5372.rx import _ieee80211_hdrlen, agc_to_rssi, read_rx_burst
 
 
 def iter_all(buf, ev, lna):
@@ -91,8 +91,7 @@ async def run(args) -> int:
     print("[*] cold bring-up...")
     await loop.run_in_executor(None, driver._bringup, loop)
     await driver._reader.stop()                 # this script reads bulk-IN itself
-    eps = probe_endpoints(driver.transport.dev)
-    bulk_in = eps.primary_bulk_in
+    bulk_in = driver._rx_usb_endpoint
     await loop.run_in_executor(None, driver._tune, args.channel)
     ev, lna = driver._eeprom, driver._lna_gain
     print(f"[*] ch{args.channel} bulk-IN 0x{bulk_in:02x} lna_gain={lna} "

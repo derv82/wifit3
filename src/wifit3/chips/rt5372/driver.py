@@ -34,8 +34,8 @@ from wifit3.dot11.parser import WlanFrameParser
 from ..rx_reader import RxReaderThread
 from . import bbp, chan, eeprom, firmware, mac, monitor, rfcsr, tx
 from . import constants as C
-from .rx import iter_frames, probe_endpoints, read_rx_burst
-from .transport import RT5372Transport
+from .rx import iter_frames, read_rx_burst
+from .transport import RT5372Transport, rt2x00usb_find_endpoints
 
 logger = logging.getLogger(__name__)
 
@@ -58,8 +58,8 @@ class RT5372Driver(Driver):
         self._drv = None                 # RT5392 threads no init-derived calibration (None)
         self._channel: Optional[int] = None
         self._lna_gain: int = 0          # current-channel LNA gain (RSSI conversion)
-        self._bulk_in_ep: Optional[int] = None
-        self._bulk_out_ep: Optional[int] = None
+        self._rx_usb_endpoint = 0
+        self._tx_usb_endpoint: list[int] = [0] * (C.QID_AC_BK + 1)   # queue->usb_endpoint by TX qid
         self._tx_seq: int = 0            # running 802.11 seq stamped into injected frames
         self._rx_cb: Optional[Callable[[dict], None]] = None
         self._on_lost: Optional[Callable[[Exception], None]] = None
@@ -111,11 +111,8 @@ class RT5372Driver(Driver):
             firmware.load_firmware(t, chip.rt, fw)
         finally:
             mac.brightness_set(t, ev, C.LED_TYPE_ASSOC, False)
-        eps = probe_endpoints(t.dev)
-        self._bulk_in_ep = eps.primary_bulk_in
-        # MGMT/inject frames go on the first TX queue's endpoint = the lowest-numbered
-        # bulk-OUT (rt2x00usb assigns endpoints to queues in descriptor order).
-        self._bulk_out_ep = min(eps.bulk_out) if eps.bulk_out else None
+        # rt2x00lib_initialize -> rt2x00usb_initialize (rt2x00dev.c:1257, 1289, rt2x00usb.c:722)
+        self._rx_usb_endpoint, self._tx_usb_endpoint = rt2x00usb_find_endpoints(t.dev)
 
         # rt2x00lib_enable_radio: rt2x00queue_init_queues submits the RX URBs before STATE_RADIO_ON
         self._reader = RxReaderThread(loop, self._read_once, self._dispatch, name="rt5372-rx",
@@ -175,7 +172,7 @@ class RT5372Driver(Driver):
         return True
 
     def _read_once(self) -> Optional[bytes]:
-        return read_rx_burst(self.transport.dev, self._bulk_in_ep)
+        return read_rx_burst(self.transport.dev, self._rx_usb_endpoint)
 
     def _dispatch(self, buf: bytes) -> None:
         cb = self._rx_cb
@@ -201,15 +198,12 @@ class RT5372Driver(Driver):
         self._channel = channel
 
     async def _inject_frame(self, frame_bytes: bytes) -> None:
-        """Transmit one 802.11 frame (e.g. deauth / WEP replay) on the MGMT bulk-OUT pipe.
+        """Transmit one 802.11 frame (e.g. deauth / WEP replay) on its AC queue's bulk-OUT endpoint.
         The TXWI ACK bit is set ON so the chip retries up to the global TX_RTY_CFG
         SHORT_RTY_LIMIT (mac80211 default 7, set at monitor entry). The seq is
         already stamped by the base. Explicit-action only — nothing on the scan/connect path
         calls this [[passive_by_default]]. Serialized via ``_io_lock`` so it never races a retune."""
         if not frame_bytes:
-            return
-        if self._bulk_out_ep is None:
-            logger.error("RT5372 inject: no bulk-OUT endpoint")
             return
         loop = asyncio.get_running_loop()
         async with self._io_lock:
@@ -231,10 +225,11 @@ class RT5372Driver(Driver):
         # an in-flight (or cancelled-but-draining) channel tune on the USB device. ACK bit ON
         # for a unicast addr1 so the chip requests the AP's ACK + retries un-ACKed frames.
         with self._hw_lock:
+            qid = tx.ieee80211_select_queue_80211(frame)   # skb_get_queue_mapping (rt2x00mac.c:94)
             if not self.transport.device_present:   # rt2x00mac.c:104-105
                 raise usb.core.USBError("device not present", errno=errno.ENODEV)
             try:
-                tx.send_frame(self.transport.dev, self._bulk_out_ep, frame,
+                tx.send_frame(self.transport.dev, self._tx_usb_endpoint[qid], frame, qid,
                               use_no_ack=bool(frame[4] & 0x01))
             except usb.core.USBError as error:
                 if is_device_gone(error):            # rt2x00usb.c:330-333
