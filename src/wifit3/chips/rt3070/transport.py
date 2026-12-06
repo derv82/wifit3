@@ -186,18 +186,13 @@ class RT3070Transport:
             raise IOError("rt3070: EEPROM read failed")
         return bytes(data).ljust(length, b"\x00")
 
-    def autorun_detect(self) -> int:
-        """1 if the NIC is in AutoRun mode (skip FW upload), else 0 [SRC
-        rt2800usb.c:176-203 rt2800usb_autorun_detect].
-
-        Uses USB_DEVICE_MODE with the magic USB_MODE_AUTORUN in wValue — a
-        different request than register_read, so it cannot be expressed through
-        it.
-        """
+    def autorun_detect(self) -> int | None:
+        """1 if the NIC is in AutoRun mode, 0 if not, None where the C returns ret < 0
+        [SRC rt2800usb.c:176-203 rt2800usb_autorun_detect]."""
         data = self._vendor_request(C.USB_VENDOR_REQUEST_IN, C.USB_DEVICE_MODE,
                                     C.USB_MODE_AUTORUN, 0, 4, C.REGISTER_TIMEOUT_FIRMWARE)
         if data is None:
-            raise IOError("rt3070: autorun detect failed")   # rt2800usb.c:196-197
+            return None
         fw_mode = int.from_bytes(bytes(data), "little")
         return 1 if (fw_mode & 0x00000003) == 2 else 0
 

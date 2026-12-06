@@ -29,6 +29,7 @@ from wifit3.dot11.parser import WlanFrameParser
 
 from ..rx_reader import RxReaderThread
 from . import bbp, chan, eeprom, firmware, mac, monitor, rfcsr, tx
+from . import constants as C
 from .rx import iter_frames, probe_endpoints, read_rx_burst
 from .transport import RT3070Transport
 
@@ -100,9 +101,12 @@ class RT3070Driver(Driver):
 
         mac.probe_hw_gpio(t)                                     # rfkill GPIO dir
 
-        firmware.upload(t, firmware.load_firmware_blob(chip))    # FW load + MCU boot
-
-        mac.set_radio_led(t, ev)                                 # radio LED on
+        # rt2x00lib_load_firmware (rt2x00firmware.c:84-111): led_assoc(false) whatever load_firmware returned
+        fw = firmware.request_firmware(chip.rt)
+        try:
+            firmware.load_firmware(t, chip.rt, fw)
+        finally:
+            mac.brightness_set(t, ev, C.LED_TYPE_ASSOC, False)
         mac.wakeup(t)                                            # STATE_AWAKE
         mac.usb_enable_radio_dma(t)                              # USB DMA aggregation
         t.wait_wpdma_ready()                                     # enable_radio prologue
@@ -111,7 +115,7 @@ class RT3070Driver(Driver):
         bbp.init_bbp(t, chip, ev)                              # BBP init (30xx + EEPROM)
         self._drv = rfcsr.init_rfcsr_30xx(t, chip, ev)         # RFCSR init + RX-filter cal
         mac.enable_radio_finish(t, chip, ev)                   # MCU current / RX / LED
-        mac.set_radio_led(t, ev)                                # leds-radio on
+        mac.brightness_set(t, ev, C.LED_TYPE_RADIO, True)       # rt2x00leds_led_radio
         mac.start_queue_rx(t)                                   # enable RX queue
 
         monitor.enable_monitor(t, chip, ev, self._drv)         # airmon monitor entry
