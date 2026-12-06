@@ -14,7 +14,6 @@ import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable
 
 REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO / "src"))
@@ -25,7 +24,7 @@ from pcap_slicer import parse_log
 from wifit3.chips.rt3572 import firmware
 from wifit3.chips.rt3572.constants import (
     H2M_MAILBOX_CSR, HOST_CMD_CSR, MCU_LED, MCU_LED_ACT_CONF, MCU_LED_AG_CONF,
-    MCU_LED_LED_POLARITY, RX_FILTER_CFG, TX_STA_FIFO, USB_MULTI_READ, USB_MULTI_WRITE,
+    MCU_LED_LED_POLARITY, RX_FILTER_CFG, USB_MULTI_READ, USB_MULTI_WRITE,
 )
 from wifit3.chips.rt3572.driver import RT3572Driver
 
@@ -60,10 +59,6 @@ def _led_mcu_request(ops: list[dict], i: int) -> int:
     return j + 2 - i
 
 
-def _tx_status_read(ops: list[dict], i: int) -> int:
-    return 1 if _reads(ops[i], TX_STA_FIFO) else 0
-
-
 def _filter_written_back(ops: list[dict], i: int) -> int:
     if (i + 1 < len(ops) and _reads(ops[i], RX_FILTER_CFG)
             and _writes(ops[i + 1], RX_FILTER_CFG) and ops[i + 1]["data"] == ops[i]["data"]):
@@ -71,24 +66,14 @@ def _filter_written_back(ops: list[dict], i: int) -> int:
     return 0
 
 
-@dataclass(frozen=True)
-class Waiver:
-    name: str
-    reason: str
-    match: Callable[[list[dict], int], int]
-
-
 WAIVERS = (
-    Waiver("LED mailbox command",
+    rp.Waiver("LED mailbox command",
            "[IN H2M_MAILBOX_CSR]+ OUT H2M_MAILBOX_CSR OUT HOST_CMD_CSR=MCU_LED*: rt2x00leds "
            "triggers and the enable_radio LED config (rt2800lib.c:1598-1653, 10863-10874, "
            "rt2x00dev.c:69-70/111-112). LED behaviour is outside the gate.",
            _led_mcu_request),
-    Waiver("TX status read",
-           "IN TX_STA_FIFO: rt2800usb's txstatus hrtimer after each TX URB "
-           "(rt2800usb.c:143-170); wifit3 reads no TX status.",
-           _tx_status_read),
-    Waiver("RX filter written back unchanged",
+    rp.TX_STATUS_READ,
+    rp.Waiver("RX filter written back unchanged",
            "IN RX_FILTER_CFG, OUT RX_FILTER_CFG of the same value: mac80211 reconfig_filter "
            "when aireplay-ng opens its socket, FIF_* flags unchanged (mac80211 main.c:87-93, "
            "rt2800lib.c:1967).",

@@ -27,11 +27,14 @@ from __future__ import annotations
 
 import subprocess
 from collections import Counter
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Callable
 
 REQ_MULTI_WRITE = 6
 REQ_MULTI_READ = 7
 REQ_EEPROM_READ = 9
+TX_STA_FIFO = 0x1718    # rt2800.h:1931
 
 
 def _hex(s: str) -> bytes:
@@ -90,7 +93,7 @@ def audit_coverage(pcap: Path, dev: int) -> bool:
         elif ttype == "0x03" and is_in:
             tag = "input only (bulk-IN RX, chip->host)"
         elif ttype == "0x03" and not is_in:
-            tag = "out of scope (bulk-OUT TX frames; the bring-up gate is control-only)"
+            tag = "bulk-OUT TX URBs: compared only if the chip script rebuilds them"
         else:
             tag = f"** BLIND SPOT: {name} {'IN' if is_in else 'OUT'} **"
             ok = False
@@ -158,10 +161,8 @@ def extract_ops(pcap: Path, dev: int, window=None, start=None) -> list[dict]:
 
 def extract_bulk_out(pcap: Path, dev: int) -> list[dict]:
     """Ordered bulk-OUT submissions (host->chip TX frames) for the card. Each op is
-    ``{ep, data (bytes), frame}`` -- the TXINFO+TXWI+802.11+pad payload the driver
-    wrote to an AC_* bulk-OUT endpoint (aireplay-ng / airodump inject). Unlike the
-    register conversation these are on their own endpoints and carry the full TX
-    descriptor, so a TX-fidelity gate can rebuild them from the port's tx.py."""
+    ``{ep, data (bytes), frame}``: the TXINFO+TXWI+802.11+pad payload the driver
+    wrote to a bulk-OUT endpoint, for ``ReplayDevice.write`` to byte-diff."""
     rows = _tshark(pcap,
                    f"usb.device_address=={dev} && usb.transfer_type==0x03 && "
                    "usb.endpoint_address<0x80 && usb.capdata",
@@ -197,9 +198,13 @@ class ReplayDevice:
 
     ``absorb(ops, i) -> (name, n) | None`` names a run of ``n`` capture ops at ``i`` that
     no port call produces (async kernel work matched by its signature). It is tried at the
-    cursor before every transfer and on ``drain()``; absorbed ops are counted per name."""
+    cursor when a port transfer doesn't match the op there, and on ``drain()``; absorbed ops
+    are counted per name.
 
-    def __init__(self, ops: list[dict], absorb=None):
+    ``write`` byte-diffs each port bulk-OUT against ``tx_urbs`` (``extract_bulk_out``) in
+    order, endpoint included, on its own cursor ``tx_i``."""
+
+    def __init__(self, ops: list[dict], absorb=None, tx_urbs: list[dict] | None = None):
         self.ops = ops
         self.i = 0
         self.matched = 0
@@ -207,6 +212,8 @@ class ReplayDevice:
         self.waived_hits: Counter = Counter()
         self.waived_ops: Counter = Counter()
         self.divergence: Divergence | None = None
+        self.tx_urbs = tx_urbs or []
+        self.tx_i = 0
 
     def drain(self) -> None:
         while self.absorb is not None and self.i < len(self.ops):
@@ -233,9 +240,12 @@ class ReplayDevice:
                       data_or_wLength, timeout=None):
         if self.divergence is not None:
             raise self.divergence
-        self.drain()
         is_in = bool(bmRequestType & 0x80)
         exp = "IN" if is_in else "OUT"
+        if self.i >= len(self.ops) or (self.ops[self.i]["dir"], self.ops[self.i]["breq"],
+                                       self.ops[self.i]["wval"], self.ops[self.i]["addr"]) \
+                != (exp, bRequest, wValue, wIndex):
+            self.drain()
         want = f"{exp} req{bRequest} 0x{wIndex:04x} wVal=0x{wValue:04x}"
         if self.i >= len(self.ops):
             raise self._diverge(f"port issued {want} past the end of the capture")
@@ -259,3 +269,40 @@ class ReplayDevice:
         self.i += 1
         self.matched += 1
         return len(payload)
+
+    def write(self, endpoint, data, timeout=None):
+        if self.divergence is not None:
+            raise self.divergence
+        payload = bytes(data)
+        if self.tx_i >= len(self.tx_urbs):
+            raise self._diverge(f"port bulk-OUT ep 0x{endpoint:02x} {len(payload)}B past the "
+                                "capture's last bulk-OUT URB")
+        urb = self.tx_urbs[self.tx_i]
+        if urb["ep"] != endpoint or urb["data"] != payload:
+            k = next((n for n, (a, b) in enumerate(zip(payload, urb["data"])) if a != b),
+                     min(len(payload), len(urb["data"])))
+            raise self._diverge(
+                f"bulk-OUT @f{urb['frame']}: port ep 0x{endpoint:02x} {len(payload)}B != capture "
+                f"ep 0x{urb['ep']:02x} {len(urb['data'])}B; first differing byte {k}: port "
+                f"{payload[k:k + 8].hex() or '(end)'} capture {urb['data'][k:k + 8].hex() or '(end)'}")
+        self.tx_i += 1
+        return len(payload)
+
+
+@dataclass(frozen=True)
+class Waiver:
+    name: str
+    reason: str
+    match: Callable[[list[dict], int], int]
+
+
+def _tx_status_read(ops: list[dict], i: int) -> int:
+    o = ops[i]
+    return 1 if o["dir"] == "IN" and o["breq"] == REQ_MULTI_READ and o["addr"] == TX_STA_FIFO else 0
+
+
+TX_STATUS_READ = Waiver(
+    "TX status read",
+    "IN TX_STA_FIFO: rt2800usb's txstatus hrtimer after each TX URB "
+    "(rt2800usb.c:143-170); wifit3 reads no TX status.",
+    _tx_status_read)
