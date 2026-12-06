@@ -96,13 +96,8 @@ class RT5370Driver(Driver):
 
     # ---- bring-up (blocking; run in an executor) --------------------------
     def _bringup(self) -> None:
-        """Cold bring-up in wire order — the cold path stays in lockstep with
-        ``scripts/porting/verify_pcap.py rt5370`` ``_walk_init`` (the gate replays it). The leading
-        warm check is **runtime-only** (the cold capture has no such read, so the gate does
-        not model it): on a re-run without a replug the chip is still inited + in monitor with
-        RX live (``close()`` disposes the USB handle but never resets the radio), so we skip FW
-        upload + the whole MAC/BBP/RFCSR init + ``enable_monitor`` and let ``connect()`` resume
-        — faster, and it avoids re-initialising a running radio (which reads worse than cold)."""
+        """rt2800_probe_hw (rt2800lib.c:12034-12060), then rt2x00lib_start (rt2x00dev.c:1274-1305):
+        every call loads firmware and enables the radio."""
         t = self.transport
         try:
             if t.dev.is_kernel_driver_active(0):
@@ -115,11 +110,6 @@ class RT5370Driver(Driver):
         buf = eeprom.validate_eeprom(buf)                        # blank-field fix-up (no-op here)
         self._eeprom = eeprom.parse_eeprom(buf)
         self.mac_address = ":".join(f"{b:02x}" for b in self._eeprom.mac)
-
-        if mac.is_chip_warm(t):
-            self.is_warm = True                                 # resume — see docstring
-            return
-        self.is_warm = False
 
         mac.probe_hw_gpio(t)                                     # rfkill GPIO dir
 
@@ -162,15 +152,14 @@ class RT5370Driver(Driver):
         # MGMT/inject frames go on the first TX queue's endpoint = the lowest-numbered
         # bulk-OUT (rt2x00usb assigns endpoints to queues in descriptor order).
         self._bulk_out_ep = min(eps.bulk_out) if eps.bulk_out else None
-        mode = "WARM reattach (skipped FW + init)" if self.is_warm else "cold bring-up"
         # Kernel rt2800_init_eeprom RF-chip resolution, ported so this driver runs on ANY
         # 148f:5370 card regardless of the EEPROM RF / antenna / BT burn. [SRC rt2800lib.c:11187].
         ev = self._eeprom
         rf = eeprom.resolve_rf_chip(self._chip.rt, ev)
         logger.info(
-            "RT5370 %s: mac=%s silicon=0x%04x/rev0x%04x rf=%s antenna=%dT%dR "
+            "RT5370: mac=%s silicon=0x%04x/rev0x%04x rf=%s antenna=%dT%dR "
             "ext_lna_2g=%s bt_coex=%s ant_div=%d freq_off=%d eeprom=%s",
-            mode, self.mac_address, self._chip.rt, self._chip.rev, rf.name,
+            self.mac_address, self._chip.rt, self._chip.rev, rf.name,
             ev.tx_chain_num, ev.rx_chain_num, ev.external_lna_bg, ev.bt_coexist,
             ev.ant_diversity, ev.freq_offset,
             "unburned" if ev.looks_unburned else "burned")
@@ -181,7 +170,6 @@ class RT5370Driver(Driver):
                 "elsewhere); RX/monitor should still work", rf.name)
 
         if progress_cb:
-            progress_cb(0.5, f"RT5370: {mode}")
             progress_cb(0.9, f"Tuning to channel {_SCAN_START_CHANNEL}")
         self.transport.device_started = True   # rt2x00lib_start, before mac80211's first config
         await self.set_channel(_SCAN_START_CHANNEL)
