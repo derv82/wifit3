@@ -41,6 +41,7 @@ from wifit3.errors import is_device_gone
 
 from .constants import (
     EEPROM_TIMEOUT_MS,
+    QID_AC_BK,
     REGISTER_TIMEOUT_FIRMWARE_MS,
     REGISTER_TIMEOUT_MS,
     USB_DEVICE_MODE,
@@ -62,6 +63,32 @@ logger = logging.getLogger(__name__)
 # a single 4096-byte FW upload caused USB_MODE_FIRMWARE to either time
 # out or pipe-stall depending on the chip's prior state.
 CSR_CACHE_SIZE = 64
+
+
+def find_endpoints(dev: usb.core.Device) -> tuple[int, list[int]]:
+    """rt2x00usb_find_endpoints: the RX endpoint and the TX endpoints by qid (AC_VO..AC_BK)."""
+    rx_usb_endpoint = 0
+    tx_usb_endpoint = [0] * (QID_AC_BK + 1)
+    queue = 0
+    tx_ep_desc = 0
+    for ep_desc in dev.get_active_configuration()[(0, 0)]:
+        if ep_desc.bmAttributes & 0x03 != 0x02:
+            continue
+        if ep_desc.bEndpointAddress & 0x80:
+            rx_usb_endpoint = ep_desc.bEndpointAddress
+        elif queue != len(tx_usb_endpoint):
+            # The C gives a 5th bulk-OUT to the beacon queue (queue_end), which has no port.
+            tx_usb_endpoint[queue] = ep_desc.bEndpointAddress
+            queue += 1
+            tx_ep_desc = ep_desc.bEndpointAddress
+
+    if not rx_usb_endpoint or not tx_usb_endpoint[0]:
+        raise IOError("Bulk-in/Bulk-out endpoints not found")
+
+    for queue in range(len(tx_usb_endpoint)):
+        if not tx_usb_endpoint[queue]:
+            tx_usb_endpoint[queue] = tx_ep_desc
+    return rx_usb_endpoint, tx_usb_endpoint
 
 
 class RT5572Transport:

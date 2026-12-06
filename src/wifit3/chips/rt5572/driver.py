@@ -21,7 +21,6 @@ from wifit3.errors import BringUpError, SetChannelError, is_device_gone
 
 from .constants import (
     QID_AC_BK,
-    QID_AC_VO,
     RT_RT5592,
     TXWI_PHYMODE_CCK,
     TXWI_PHYMODE_OFDM,
@@ -39,12 +38,12 @@ from .monitor import enable_monitor
 from .bring_up import bring_up
 from .rfcsr import RfFilterCal
 from .rx import (
-    RssiCal, parse_rx_urb, probe_endpoints, read_rx_burst, rssi_cal_for_channel,
+    RssiCal, parse_rx_urb, read_rx_burst, rssi_cal_for_channel,
     rxwi_size_for_silicon,
 )
 from ..rx_reader import RxReaderThread
-from .transport import RT5572Transport
-from .tx import inject_frame as _tx_inject_frame, txwi_size_for_silicon
+from .transport import RT5572Transport, find_endpoints
+from .tx import ieee80211_select_queue_80211, inject_frame as _tx_inject_frame, txwi_size_for_silicon
 
 logger = logging.getLogger(__name__)
 
@@ -67,7 +66,8 @@ class RT5572Driver(Driver):
         self._rx_callback: Optional[Callable[[dict], None]] = None
         self._on_lost: Optional[Callable[[Exception], None]] = None
         self._rx_reader: Optional[RxReaderThread] = None
-        self._bulk_in_ep: Optional[int] = None
+        self._rx_usb_endpoint = 0
+        self._tx_usb_endpoint: list[int] = [0] * (QID_AC_BK + 1)   # queue->usb_endpoint by TX qid
         # Periodic RX-AGC adaptation (rt2x00 link tuner). The accumulator is
         # fed from RX dispatch; a background task re-seeds BBP66 once a second.
         # _conf_lock serialises the tuner's register I/O against set_channel,
@@ -151,9 +151,10 @@ class RT5572Driver(Driver):
             await loop.run_in_executor(None, self._claim)
 
             def init_queues(chip: ChipId) -> None:
+                # rt2x00lib_initialize → rt2x00usb_initialize (rt2x00usb.c:722), then rt2x00queue_init_queues
+                self._rx_usb_endpoint, self._tx_usb_endpoint = find_endpoints(self.dev)
                 self._q_index = [0] * (QID_AC_BK + 1)   # rt2x00queue_reset
                 self._rxwi_size = rxwi_size_for_silicon(chip.silicon_id)
-                self._bulk_in_ep = probe_endpoints(self.dev).primary_bulk_in
                 self._rx_reader = RxReaderThread(
                     loop, self._rx_read_once, self._rx_dispatch, name="rt2800usb-rx",
                     on_fatal=lambda e: self._on_lost and self._on_lost(e))
@@ -245,7 +246,7 @@ class RT5572Driver(Driver):
 
     def _rx_read_once(self) -> Optional[bytes]:
         """One blocking bulk-IN read; None on a benign timeout."""
-        return read_rx_burst(self.dev, self._bulk_in_ep)
+        return read_rx_burst(self.dev, self._rx_usb_endpoint)
 
     def _rx_dispatch(self, buf: bytes) -> None:
         """Decode one RX URB → parse → rx callback (on the loop)."""
@@ -442,20 +443,22 @@ class RT5572Driver(Driver):
         # 5 GHz has no CCK modulation, so a CCK-tagged frame is armed but never
         # emitted; 5 GHz TX must be OFDM (MCS 0 = 6 Mbps OFDM).
         phymode = TXWI_PHYMODE_OFDM if self.current_channel > 14 else TXWI_PHYMODE_CCK
+        qid = ieee80211_select_queue_80211(frame_bytes)   # skb_get_queue_mapping (rt2x00mac.c:95)
         if not self.transport.device_present:   # rt2x00mac.c:104-105
             raise usb.core.USBError("device not present", errno=errno.ENODEV)
         loop = asyncio.get_event_loop()
         try:
             async with self._tx_lock:    # one write at a time: concurrent writes race executor threads
-                entry_idx = self._q_index[QID_AC_VO]   # rt2x00queue_get_entry(queue, Q_INDEX)
+                entry_idx = self._q_index[qid]   # rt2x00queue_get_entry(queue, Q_INDEX)
                 # rt2x00queue_index_inc; queue->limit is 16 (rt2800usb.c:738)
-                self._q_index[QID_AC_VO] += 1
-                if self._q_index[QID_AC_VO] >= 16:
-                    self._q_index[QID_AC_VO] = 0
+                self._q_index[qid] += 1
+                if self._q_index[qid] >= 16:
+                    self._q_index[qid] = 0
                 sent = await loop.run_in_executor(
                     None,
                     lambda: _tx_inject_frame(
-                        self.dev, frame_bytes, qid=QID_AC_VO, entry_idx=entry_idx,
+                        self.dev, frame_bytes, qid=qid, entry_idx=entry_idx,
+                        ep=self._tx_usb_endpoint[qid],
                         txwi_size=txwi_sz, use_no_ack=bool(frame_bytes[4] & 0x01),
                         phymode=phymode,
                     ),

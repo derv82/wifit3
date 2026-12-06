@@ -542,42 +542,19 @@ RXWI_W2_RSSI2 = 0x00FF0000
 RXD_W0_CRC_ERROR = 0x00000100
 RXD_W0_L2PAD = 0x00004000      # [SRC] rt2800usb.h:91 — 2B hdr/body align pad
 
-# ----------------------------------------------------------------------
-# USB endpoint addresses (re-stated here for the rx/tx modules).
-# Per the kernel rt2800usb_probe + endpoint enumeration:
-#   bulk-IN  data : 0x84
-#   bulk-OUT data : 0x01..0x06 (EDCA QSEL prio queues; 0x05 = EDCA Q0)
-# ----------------------------------------------------------------------
-# Already defined above as USB_EP_BULK_IN / USB_EP_BULK_OUT.
-
-# ----------------------------------------------------------------------
-# Default RX/TX bulk endpoint addresses.  Probed at runtime by
-# rx.probe_endpoints (M3) — these are fallback values for tests.
-#
-# Kernel TX EP-to-queue mapping (rt2800usb.c):
-#   0x01 = AC_BK,  0x02 = AC_BE,  0x03 = AC_VI,  0x04 = AC_VO,
-#   0x05 = HCCA,   0x06 = MGMT
-#
-# For broadcast mgmt-style inject (deauth) we use the MGMT endpoint
-# (0x06).  Real driver picks per-queue based on AC; our injects all go
-# out the MGMT queue since they're spoofed/no-ACK.
-# ----------------------------------------------------------------------
-USB_EP_BULK_IN = 0x84      # RXdata
-USB_EP_BULK_OUT_MGMT = 0x06
-USB_EP_BULK_OUT_AC_BE = 0x02
-# Kernel rt2x00usb_assign_endpoint maps queues to bulk-OUT EPs in
-# descriptor order: 1st bulk-OUT (= 0x01) is AC_VO. Mgmt frames in
-# mac80211 default to the highest-priority queue (AC_VO), so kernel
-# inject (aireplay-ng deauths) all go through EP 0x01. Verified from
-# driver_captures/captures_rt2800usb_rt3572/capture-1.pcap frame 43087.
-# [SRC] rt2x00usb.c:579-595
-USB_EP_BULK_OUT_AC_VO = 0x01
-
 # enum data_queue_qid, the TX queues (rt2x00queue.h:46-50)
 QID_AC_VO = 0
 QID_AC_VI = 1
 QID_AC_BE = 2
 QID_AC_BK = 3
+
+# include/linux/ieee80211.h
+IEEE80211_FCTL_FTYPE = 0x000c
+IEEE80211_FCTL_TODS = 0x0100
+IEEE80211_FCTL_FROMDS = 0x0200
+IEEE80211_FTYPE_DATA = 0x0008
+IEEE80211_STYPE_QOS_DATA = 0x0080
+IEEE80211_QOS_CTL_TAG1D_MASK = 0x0007
 
 # ----------------------------------------------------------------------
 # TX_BAND_CFG + TX_PIN_CFG (used by config_channel_rf3052 + rf53xx).
@@ -619,8 +596,6 @@ TX_PIN_CFG_PA_PE_G2_EN = 0x02000000
 TX_PIN_CFG_LNA_PE_A2_EN = 0x10000000
 TX_PIN_CFG_LNA_PE_G2_EN = 0x20000000
 
-# Default for inject_frame.
-USB_EP_BULK_OUT = USB_EP_BULK_OUT_MGMT
 
 # ----------------------------------------------------------------------
 # TX descriptor sizes + bit-fields (M5).  [SRC] rt2800.h + rt2800usb.h
@@ -632,13 +607,10 @@ TXWI_DESC_SIZE_5WORDS = 20    # RT5592
 # TXINFO_W0 fields
 TXINFO_W0_USB_DMA_TX_PKT_LEN = 0x0000FFFF
 TXINFO_W0_WIV = 0x01000000
-TXINFO_W0_QSEL = 0x06000000           # 2 bits — 2 = EDCA, 0 = MGMT
+TXINFO_W0_QSEL = 0x06000000
 TXINFO_W0_SW_USE_LAST_ROUND = 0x08000000
 TXINFO_W0_USB_DMA_NEXT_VALID = 0x40000000
 TXINFO_W0_USB_DMA_TX_BURST = 0x80000000
-
-TXINFO_QSEL_EDCA = 2
-TXINFO_QSEL_MGMT = 0
 
 # TXWI_W0 fields
 TXWI_W0_FRAG = 0x00000001

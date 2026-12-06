@@ -63,40 +63,6 @@ logger = logging.getLogger(__name__)
 
 
 # ----------------------------------------------------------------------
-# Endpoint discovery (same shape as rtl8187/rx.py).
-# ----------------------------------------------------------------------
-@dataclass(frozen=True)
-class Endpoints:
-    bulk_in: list[int]
-    bulk_out: list[int]
-
-    @property
-    def primary_bulk_in(self) -> int:
-        if not self.bulk_in:
-            raise RuntimeError("no bulk-IN endpoint found")
-        return self.bulk_in[0]
-
-
-def probe_endpoints(dev: usb.core.Device, *, interface: int = 0) -> Endpoints:
-    cfg = dev.get_active_configuration()
-    intf = cfg[(interface, 0)]
-    bulk_in: list[int] = []
-    bulk_out: list[int] = []
-    for ep in intf:
-        addr = ep.bEndpointAddress
-        attr = ep.bmAttributes & 0x03
-        if attr != 0x02:
-            continue
-        (bulk_in if addr & 0x80 else bulk_out).append(addr)
-    logger.debug(
-        "endpoints: bulk_in=%s bulk_out=%s",
-        [f"0x{e:02x}" for e in bulk_in],
-        [f"0x{e:02x}" for e in bulk_out],
-    )
-    return Endpoints(bulk_in=bulk_in, bulk_out=bulk_out)
-
-
-# ----------------------------------------------------------------------
 # RX frame
 # ----------------------------------------------------------------------
 @dataclass(frozen=True)
