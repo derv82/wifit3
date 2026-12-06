@@ -54,6 +54,17 @@ def test_enodev_marks_the_device_gone_and_later_ops_skip_usb():
     dev.ctrl_transfer.assert_not_called()
 
 
+def test_enoent_marks_the_device_gone():
+    """rt2x00usb_check_usb_error: -ENODEV or -ENOENT (rt2x00usb.c:25-26)."""
+    dev = MagicMock()
+    dev.ctrl_transfer.side_effect = usb.core.USBError("not found", errno=errno.ENOENT)
+    transport = RT5372Transport(dev)
+    with pytest.raises(usb.core.USBError) as excinfo:
+        transport.register_write(0x1000, 1)
+    assert is_device_gone(excinfo.value)
+    assert dev.ctrl_transfer.call_count == 1
+
+
 def test_four_eio_in_a_row_after_bring_up_mark_the_device_gone():
     dev = MagicMock()
     dev.ctrl_transfer.side_effect = usb.core.USBError("io", errno=errno.EIO)

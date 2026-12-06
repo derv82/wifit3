@@ -116,13 +116,12 @@ class RT5372Transport:
     # rt2x00usb USB layer  [SRC rt2x00usb.c, rt2x00usb.h]
     # =====================================================================
     def rt2x00usb_check_usb_error(self, error: usb.core.USBError) -> bool:
-        """[SRC rt2x00usb.c:23-40]. libusb has no kernel -ENOENT (its NOT_FOUND is a transient
-        Windows stale handle) and reports -EPROTO as EIO."""
-        if is_device_gone(error):
+        """[SRC rt2x00usb.c:23-40]. libusb reports -EPROTO as EIO."""
+        if is_device_gone(error) or error.errno == errno.ENOENT:
             return True
         if not self.device_started:
             return False
-        if getattr(error, "errno", None) in (errno.EIO, errno.ETIMEDOUT):
+        if error.errno in (errno.EIO, errno.ETIMEDOUT):
             self.num_proto_errs += 1
         else:
             self.num_proto_errs = 0
