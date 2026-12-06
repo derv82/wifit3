@@ -1061,74 +1061,65 @@ def test_set_channel_3572_5g_freq_offset_to_rfcsr23(monkeypatch):
     assert (rfcsr_read(t, 23) & 0x7F) == 53
 
 
-def test_eeprom_unburned_default_is_60():
-    """Pcap-derived value: kernel-pcap (captures_rt2800usb_rt3572) shows
-    RFCSR23 channel-tune writes = 0x35 (53 decimal) on a burned dongle.
-    Sweep on user's unburned dongle peaks at 60. We pick 60 as the
-    'sweep-peak' default — see eeprom.py module comment for rationale."""
+def _validated_eeprom(nic_conf0: int = 0x0911, nic_conf1: int = 0x0000, freq: int = 0x0135,
+                      mac: bytes = bytes.fromhex("020000000001")):
+    """rt2800_validate_eeprom then parse, as _bringup runs them."""
+    from wifit3.chips.rt3572.eeprom import parse_eeprom, validate_eeprom
+    buf = bytearray(0x200)
+    buf[0x04:0x0A] = mac
+    buf[0x34:0x36] = nic_conf0.to_bytes(2, "little")
+    buf[0x36:0x38] = nic_conf1.to_bytes(2, "little")
+    buf[0x3A:0x3C] = freq.to_bytes(2, "little")
+    validate_eeprom(buf)
+    return parse_eeprom(buf)
+
+
+def test_validate_eeprom_nic_conf0_ffff_is_rx2_tx1_rf2820():
+    """rt2800lib.c:11049-11055."""
+    from wifit3.chips.rt3572.eeprom import RF2820
+    ee = _validated_eeprom(nic_conf0=0xFFFF)
+    assert (ee.rxpath, ee.txpath, ee.rf_type) == (2, 1, RF2820)
+
+
+@pytest.mark.parametrize("nic_conf0, txpath, rxpath", [(0x0000, 0, 0), (0x0F0F, 0, 15), (0x0204, 0, 4)])
+def test_validate_eeprom_other_nic_conf0_words_keep_the_raw_fields(nic_conf0, txpath, rxpath):
+    """rt2800lib.c:11239-11242: default_ant chain counts are the raw fields."""
+    ee = _validated_eeprom(nic_conf0=nic_conf0)
+    assert (ee.txpath, ee.rxpath) == (txpath, rxpath)
+
+
+def test_validate_eeprom_nic_conf1_ffff_clears_every_field():
+    """rt2800lib.c:11066-11085."""
+    ee = _validated_eeprom(nic_conf1=0xFFFF)
+    assert ee.nic_conf1 == 0x0000
+    assert not (ee.has_cap_bt_coexist or ee.has_cap_external_lna_bg or ee.has_cap_external_lna_a)
+
+
+@pytest.mark.parametrize("freq, freq_offset", [(0x01FF, 0), (0x0100, 0), (0x0135, 0x35)])
+def test_validate_eeprom_freq_low_byte(freq, freq_offset):
+    """rt2800lib.c:11087-11092: 0xff -> 0, everything else kept."""
+    assert _validated_eeprom(freq=freq).freq_offset == freq_offset
+
+
+def test_validate_eeprom_freq_high_byte_ff_sets_led_mode_and_led_words():
+    """rt2800lib.c:11093-11102."""
     from wifit3.chips.rt3572.eeprom import (
-        UNBURNED_FREQ_OFFSET_DEFAULT, parse_eeprom,
+        EEPROM_OFFSET_FREQ, EEPROM_OFFSET_LED_ACT_CONF, EEPROM_OFFSET_LED_AG_CONF,
+        EEPROM_OFFSET_LED_POLARITY,
     )
-    assert UNBURNED_FREQ_OFFSET_DEFAULT == 60
-
-    # parse_eeprom should apply the default for both 0x00 and 0xFF FREQ
-    # low bytes (NOT just the kernel-checked 0xFFFF).
-    buf = bytearray(0x200)
-    # FREQ word at offset 0x1D × 2 = 0x3A.
-    buf[0x3A] = 0x00
-    buf[0x3B] = 0x00
-    ee = parse_eeprom(bytes(buf))
-    assert ee.freq_offset == 60
-
-    buf[0x3A] = 0xFF
-    ee = parse_eeprom(bytes(buf))
-    assert ee.freq_offset == 60
-
-    # A non-empty value passes through.
-    buf[0x3A] = 0x35
-    ee = parse_eeprom(bytes(buf))
-    assert ee.freq_offset == 0x35
+    ee = _validated_eeprom(freq=0xFFFF)
+    assert ee.word(EEPROM_OFFSET_FREQ) == 0x8100
+    assert ee.word(EEPROM_OFFSET_LED_AG_CONF) == 0x5555
+    assert ee.word(EEPROM_OFFSET_LED_ACT_CONF) == 0x2221
+    assert ee.word(EEPROM_OFFSET_LED_POLARITY) == 0xA9F8
 
 
-def test_eeprom_nic_conf0_0x0f0f_treated_as_unburned():
-    """PAU09 N600 EFUSE returns NIC_CONF0=0x0F0F (txpath=0, rxpath=15 —
-    both physically impossible). Must apply the kernel default of
-    1 TX / 1 RX so set_channel matches the wire (RFCSR1=0xf1)."""
-    from wifit3.chips.rt3572.eeprom import parse_eeprom
-    buf = bytearray(0x200)
-    # NIC_CONF0 at word 0x1A → byte 0x34.
-    buf[0x34] = 0x0F
-    buf[0x35] = 0x0F
-    ee = parse_eeprom(bytes(buf))
-    assert ee.txpath == 1, "0x0F0F should default txpath to 1, not 0"
-    assert ee.rxpath == 1, "0x0F0F should default rxpath to 1, not 15"
-
-
-def test_eeprom_nic_conf0_impossible_values_treated_as_unburned():
-    """Any NIC_CONF0 with txpath==0 or rxpath > 3 is by definition
-    unburned (max physical chain count is 3T3R)."""
-    from wifit3.chips.rt3572.eeprom import parse_eeprom
-
-    def _ee(nc0: int):
-        buf = bytearray(0x200)
-        buf[0x34] = nc0 & 0xFF
-        buf[0x35] = (nc0 >> 8) & 0xFF
-        return parse_eeprom(bytes(buf))
-
-    # txpath=0 (impossible)
-    ee = _ee(0x0005)   # rxpath=5, txpath=0 — both invalid
-    assert ee.txpath == 1
-    assert ee.rxpath == 1
-
-    # rxpath > 3 (impossible)
-    ee = _ee(0x0204)   # txpath=2, rxpath=4
-    assert ee.txpath == 1
-    assert ee.rxpath == 1
-
-    # Legit 2T2R passes through unchanged.
-    ee = _ee(0x0022)   # txpath=2, rxpath=2
-    assert ee.txpath == 2
-    assert ee.rxpath == 2
+@pytest.mark.parametrize("mac", [bytes(6), bytes.fromhex("ffffffffffff"), bytes.fromhex("010000000001")])
+def test_validate_eeprom_invalid_mac_is_a_random_local_unicast_mac(mac):
+    """rt2x00dev.c:999-1002: !is_valid_ether_addr -> eth_random_addr."""
+    ee = _validated_eeprom(mac=mac)
+    assert ee.mac_address != mac
+    assert ee.mac_address[0] & 0x03 == 0x02
 
 
 # ---- RF-chip identification (kernel rt2800_init_eeprom) ---------------------

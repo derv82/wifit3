@@ -1364,10 +1364,8 @@ def txpower_5g_index(silicon_id: int, channel: int, xtal_40mhz: bool = False) ->
 
 def default_power(ev: EepromValues, silicon_id: int, channel: int,
                   xtal_40mhz: bool = False) -> tuple[int, int]:
-    """Per-channel (chain-0, chain-1) TX power decoded from a BURNED EEPROM and
-    clamped to the device range. Callers gate on ``ev.looks_unburned`` first —
-    an unburned EEPROM has no calibration to decode. [SRC] rt2800lib.c:4170-4177
-    + 11923-11957."""
+    """Per-channel (chain-0, chain-1) TX power from the EEPROM, clamped to the device
+    range. [SRC] rt2800lib.c:4170-4177 + 11923-11957."""
     if channel <= 14:
         p1 = txpower_to_dev(channel, ev.power_byte(EEPROM_OFFSET_TXPOWER_BG1, channel - 1))
         p2 = txpower_to_dev(channel, ev.power_byte(EEPROM_OFFSET_TXPOWER_BG2, channel - 1))

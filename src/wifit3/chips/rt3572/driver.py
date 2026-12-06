@@ -14,6 +14,7 @@ driver_sources/rt2x00-source-v6.18/rt2800lib.c, with the rt2x00 framework
       ├─ claim USB interface
       ├─ read_chip_id              MAC_CSR0 → silicon ID + revision      [M1]
       ├─ rt2800usb_read_eeprom     autorun_detect, EFUSE_CTRL, EFUSE loop or USB_EEPROM_READ
+      ├─ validate_eeprom           rt2800_validate_eeprom
       ├─ resolve_rf_chip           rt2800_init_eeprom
       ├─ probe_hw_gpio             GPIO_CTRL DIR2
       ├─ cold_bring_up
@@ -65,7 +66,9 @@ from .bbp import init_bbp, prepare_bbp
 from .chan import (
     default_power as _default_power, hop_channel, is_xtal_40mhz,
 )
-from .eeprom import EEPROM_OFFSET_FREQ, parse_eeprom, resolve_rf_chip, rt2800usb_read_eeprom
+from .eeprom import (
+    EEPROM_OFFSET_FREQ, parse_eeprom, resolve_rf_chip, rt2800usb_read_eeprom, validate_eeprom,
+)
 from .firmware import check_firmware, load_firmware, load_firmware_blob, mcu_request
 from .link_tuner import LINK_TUNE_SECONDS, LinkTuner, compute_link_vgc, set_vgc
 from .mac import (
@@ -227,7 +230,8 @@ class RT3572Driver(Driver):
 
         progress(0.30, "Reading EEPROM (MAC + LNA + freq calibration)")
         try:
-            eeprom_buf = await loop.run_in_executor(None, rt2800usb_read_eeprom, self.transport)
+            eeprom_buf = bytearray(await loop.run_in_executor(None, rt2800usb_read_eeprom, self.transport))
+            validate_eeprom(eeprom_buf)
             self._eeprom = parse_eeprom(eeprom_buf)
             self.mac_address = ":".join(f"{b:02x}" for b in self._eeprom.mac_address)
             logger.debug(
@@ -243,11 +247,10 @@ class RT3572Driver(Driver):
         resolve_rf_chip(self.chip_id.silicon_id, self._eeprom)
         logger.info(
             "detected config: silicon=%s antenna=%dT%dR freq_off=%d "
-            "ext_lna(bg/a)=%s/%s bt_coex=%s eeprom=%s",
+            "ext_lna(bg/a)=%s/%s bt_coex=%s",
             self.chip_id.name, self._eeprom.txpath, self._eeprom.rxpath,
             self._eeprom.freq_offset, self._eeprom.has_cap_external_lna_bg,
             self._eeprom.has_cap_external_lna_a, self._eeprom.has_cap_bt_coexist,
-            "unburned" if self._eeprom.looks_unburned else "burned",
         )
         await loop.run_in_executor(None, probe_hw_gpio, self.transport)
 
@@ -314,25 +317,9 @@ class RT3572Driver(Driver):
         except (IOError, usb.core.USBError) as e:
             raise BringUpError("prepare_bbp", str(e)) from e
 
-        # init_bbp consumes txpath/rxpath only to gate
-        # disable_unused_dac_adc (and, on RT5592, to pick BBP antenna
-        # paths); the validated chain counts are right for those.
+        # rt2800_disable_unused_dac_adc reads the validated NIC_CONF0 TXPATH/RXPATH (rt2800lib.c:6440-6444)
         txpath = self._eeprom.txpath if self._eeprom else 1
         rxpath = self._eeprom.rxpath if self._eeprom else 1
-        # RT3572 is the exception: its disable_unused_dac_adc powers down
-        # DAC1 only when the NIC_CONF0 TXPATH field == 1 (ADC1 when RXPATH
-        # == 1) — gated on the RAW EEPROM field, not a chain count.
-        # [SRC] rt2800lib.c:6434-6446. On an unburned EFUSE both fields read
-        # 0, so the kernel powers down neither: DAC1/ADC1 stay in their reset
-        # state for the single live chain, no chain-forcing needed. Pass the
-        # raw fields so we match that exactly. The TX/RX chain counts that
-        # drive RFCSR1 + the PAs are separate and validated — see
-        # _channel_kwargs.
-        if (self.chip_id is not None
-                and self.chip_id.silicon_id == 0x3572
-                and self._eeprom is not None):
-            txpath = (self._eeprom.nic_conf0 & 0x00F0) >> 4
-            rxpath = self._eeprom.nic_conf0 & 0x000F
         # RT5592 needs ANT_DIVERSITY from NIC_CONF1 to pick BBP152
         # (main vs aux antenna). Kernel default-path: ant=0 (main)
         # when NIC_CONF1.ANT_DIVERSITY != 3.
@@ -508,31 +495,13 @@ class RT3572Driver(Driver):
             "freq_offset": self._eeprom.freq_offset,
         }
         if self.chip_id is not None and self.chip_id.silicon_id == 0x3572:
-            # RT3572's hop_channel writes RFCSR12/13.TX_POWER per tune. On a
-            # BURNED EFUSE the kernel sources these per-channel from TXPOWER_BG/A;
-            # on an UNBURNED one (the user's AWUS051NH v2, NIC_CONF0=0x0000) there
-            # is nothing to decode, so keep the wire-derived defaults the in-tree
-            # driver programs: RFCSR12=0x6b (chain-0 TX_POWER=11) on 2.4 GHz,
-            # chain-1=0 (single TX chain); 5 GHz at 12 pending a burned-unit 5 GHz
-            # capture. [WIRE] captures_rt3572_tx_diff/aireplay.pcap.
-            is_2g = channel <= 14
-            # Chain count from the EEPROM default (the unburned fallback returns
-            # txpath=1). The in-tree driver transmits on this card with a single
-            # TX chain: [WIRE] aireplay.pcap configures RFCSR1/13 + TX_PIN_CFG for
-            # one chain (RFCSR13 TX_POWER=0). Match it — 2T2R is not used here.
+            # RFCSR12/13 TX_POWER from TXPOWER_BG1/BG2/A1/A2 through txpower_to_dev
+            # (rt2800lib.c:11923-11957, 4170-4173)
             txpath = self._eeprom.txpath
-            if self._eeprom.looks_unburned:
-                default_power1, default_power2 = (11, 0) if is_2g else (12, 12)
-            else:
-                default_power1, default_power2 = _default_power(
-                    self._eeprom, 0x3572, channel
-                )
-            # TXMIXER_GAIN gates RFCSR16 in the RF3052 tune. It lives in EEPROM
-            # words 0x24/0x26 (bits[2:0]), which are burned on this card even
-            # though NIC_CONF0 is not (word 0x24=0x0004 -> 24g gain 4). Pinning
-            # it to 0 wrote RFCSR16=0x48 instead of 0x4c on 2.4 GHz, zeroing the
-            # TX mixer gain -> dead 2.4 GHz (CCK) TX. The kernel reads these two
-            # words per band. [SRC] rt2800lib.c:2739-2742 (24g) / 2761-2764 (5g).
+            default_power1, default_power2 = _default_power(
+                self._eeprom, 0x3572, channel
+            )
+            # TXMIXER_GAIN for RFCSR16 in the RF3052 tune (rt2800lib.c:2739-2742, 2761-2764)
             kwargs.update(
                 cal_result=self._rf_cal,
                 tx_chain_num=txpath,
