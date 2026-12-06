@@ -409,8 +409,7 @@ def _normal_mode_setup_3xxx(
     For RT3572 silicon (not RT3070/3071/3090/3390), the kernel's
     only mandatory write is RFCSR17_TX_LO1_EN = 0. The optional
     RFCSR17_TXMIXER_GAIN write fires only if txmixer_gain_24g >= 2
-    (min_gain for non-RT3070 chips); we default to 0 (EEPROM not
-    yet wired), which skips it.
+    (min_gain for non-RT3070 chips).
 
     The kernel's RT3071/3090/3390 trailing branch (RFCSR1/15/20/21
     RX_LO tweaks) doesn't apply to RT3572 — RT3572 falls off the

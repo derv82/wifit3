@@ -336,7 +336,7 @@ class RT3572Driver(Driver):
             await loop.run_in_executor(
                 None,
                 lambda: init_bbp(
-                    self.transport, self.chip_id.silicon_id,
+                    self.transport, self.chip_id.silicon_id, self._eeprom,
                     txpath=txpath, rxpath=rxpath,
                     ant_diversity=ant_diversity,
                     chip_rev=chip_rev,
@@ -351,6 +351,7 @@ class RT3572Driver(Driver):
                 None,
                 lambda: init_rfcsr(
                     self.transport, self.chip_id.silicon_id,
+                    txmixer_gain_24g=self._eeprom.txmixer_gain_bg,
                     freq_offset=self._eeprom.freq_offset if self._eeprom else 0,
                     chip_rev=chip_rev,
                     txpath=self._eeprom.txpath if self._eeprom else 2,

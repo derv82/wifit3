@@ -113,6 +113,12 @@ EEPROM_OFFSET_TXPOWER_A2 = 0x53      # byte 0xa6: 5 GHz chain-1 power, indexed i
 EEPROM_OFFSET_TXPOWER_BYRATE = 0x6F  # byte 0xde: per-rate power, 9 words
 EEPROM_TXPOWER_BYRATE_SIZE = 9       # [SRC] rt2800.h:2941
 
+# [SRC] rt2800lib.c:346 (map), rt2800.h:2951-2953
+EEPROM_OFFSET_BBP_START = 0x78
+EEPROM_BBP_SIZE = 16
+EEPROM_BBP_VALUE = 0x00FF
+EEPROM_BBP_REG_ID = 0xFF00
+
 # txpower_to_dev clamp bounds [SRC] rt2800.h:3171-3174 + POWER_BOUND clamp in
 # the RF55xx/RF53xx config (rt2800lib.c:3299) applied at write time in chan.py.
 MIN_G_TXPOWER = 0

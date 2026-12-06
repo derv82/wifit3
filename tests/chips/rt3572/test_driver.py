@@ -421,14 +421,36 @@ def test_init_bbp_dispatcher_routes_by_silicon():
     0x35 for RT3572 — different bytes per kernel table."""
     from wifit3.chips.rt3572.bbp import bbp_read, init_bbp
     from wifit3.chips.rt3572.constants import RT_RT3572, RT_RT5392
+    from wifit3.chips.rt3572.eeprom import parse_eeprom
 
+    ev = parse_eeprom(bytes(0x200))
     t_5392 = BbpFakeTransport()
-    init_bbp(t_5392, RT_RT5392, txpath=1, rxpath=1)
+    init_bbp(t_5392, RT_RT5392, ev, txpath=1, rxpath=1)
     assert bbp_read(t_5392, 106) == 0x12
 
     t_3572 = BbpFakeTransport()
-    init_bbp(t_3572, RT_RT3572, txpath=2, rxpath=2)
+    init_bbp(t_3572, RT_RT3572, ev, txpath=2, rxpath=2)
     assert bbp_read(t_3572, 106) == 0x35
+
+
+def test_init_bbp_3572_eeprom_bbp_overrides():
+    """rt2800lib.c:7299-7307: EEPROM_BBP_START words other than 0x0000/0xffff
+    write BBP[reg_id] = value after init_bbp_3572."""
+    from wifit3.chips.rt3572.bbp import bbp_read, init_bbp
+    from wifit3.chips.rt3572.constants import RT_RT3572
+    from wifit3.chips.rt3572.eeprom import parse_eeprom
+
+    buf = bytearray(0x200)
+    buf[0x78 * 2:0x78 * 2 + 2] = (0x4220).to_bytes(2, "little")
+    buf[0x79 * 2:0x79 * 2 + 2] = (0xFFFF).to_bytes(2, "little")
+    buf[0x87 * 2:0x87 * 2 + 2] = (0x6A11).to_bytes(2, "little")
+    buf[0x88 * 2:0x88 * 2 + 2] = (0x5F33).to_bytes(2, "little")
+    t = BbpFakeTransport()
+    init_bbp(t, RT_RT3572, parse_eeprom(bytes(buf)), txpath=2, rxpath=2)
+    assert bbp_read(t, 66) == 0x20
+    assert bbp_read(t, 106) == 0x11
+    assert 0x5F not in t.bbp_regs
+    assert 0xFF not in t.bbp_regs
 
 
 def test_disable_unused_dac_adc_noop_for_2t2r():
@@ -1461,8 +1483,9 @@ def test_init_bbp_dispatcher_routes_5592(monkeypatch):
     import wifit3.chips.rt3572.bbp as bbp_mod
     monkeypatch.setattr(bbp_mod.time, "sleep", lambda *_a, **_kw: None)
 
+    from wifit3.chips.rt3572.eeprom import parse_eeprom
     t = BbpFakeTransport()
-    bbp_mod.init_bbp(t, RT_RT5592, txpath=2, rxpath=2)
+    bbp_mod.init_bbp(t, RT_RT5592, parse_eeprom(bytes(0x200)), txpath=2, rxpath=2)
     assert bbp_mod.bbp_read(t, 20) == 0x06
     assert bbp_mod.bbp_read(t, 68) == 0xDD
     # BBP[84] final = 0x19, not the 0x9a intermediate

@@ -43,6 +43,13 @@ from .constants import (
     RT_RT5392,
     RT_RT5592,
 )
+from .eeprom import (
+    EEPROM_BBP_REG_ID,
+    EEPROM_BBP_SIZE,
+    EEPROM_BBP_VALUE,
+    EEPROM_OFFSET_BBP_START,
+    EepromValues,
+)
 from .transport import RT3572Transport
 
 logger = logging.getLogger(__name__)
@@ -547,6 +554,7 @@ def init_bbp_5592(
 def init_bbp(
     t: RT3572Transport,
     silicon_id: int,
+    ev: EepromValues,
     *,
     txpath: int = 1,
     rxpath: int = 1,
@@ -564,7 +572,16 @@ def init_bbp(
             ant_diversity=ant_diversity,
             chip_rev=chip_rev,
         )
+        return
     else:
         raise NotImplementedError(
             f"BBP init for silicon 0x{silicon_id:04x} not yet ported"
         )
+
+    for i in range(EEPROM_BBP_SIZE):
+        eeprom = ev.word(EEPROM_OFFSET_BBP_START + i)
+
+        if eeprom != 0xFFFF and eeprom != 0x0000:
+            reg_id = (eeprom & EEPROM_BBP_REG_ID) >> 8
+            value = eeprom & EEPROM_BBP_VALUE
+            bbp_write(t, reg_id, value)
