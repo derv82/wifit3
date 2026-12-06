@@ -128,15 +128,16 @@ def update_survey(t: RT3070Transport) -> None:
 
 def config_ant(t: RT3070Transport, chip: ChipInfo, ev: EepromValues) -> None:
     """RX/TX antenna select via BBP1/BBP3 [SRC rt2800lib.c:2322-2398 rt2800_config_ant].
-    1T1R takes TX_ANTENNA=0 / RX_ANTENNA=0; the 2T2R/3T3R and RT3572-BT arms are
-    ported gated on chain count (#TODO untestable — no such hardware)."""
+    The switches have no default: a chain count outside 1..3 leaves the field unchanged."""
     r1 = t.bbp_read(1)
     r3 = t.bbp_read(3)
 
     if ev.tx_chain_num == 1:
         r1 = set_field(r1, C.BBP1_TX_ANTENNA, 0)
-    else:
-        r1 = set_field(r1, C.BBP1_TX_ANTENNA, 2)   # #TODO untestable: 2T2R/3T3R
+    elif ev.tx_chain_num == 2:
+        r1 = set_field(r1, C.BBP1_TX_ANTENNA, 2)
+    elif ev.tx_chain_num == 3:
+        r1 = set_field(r1, C.BBP1_TX_ANTENNA, 2)
 
     if ev.rx_chain_num == 1:
         if (chip.is_rt(C.RT3070) or chip.is_rt(C.RT3090)) and ev.ant_diversity:
@@ -145,9 +146,9 @@ def config_ant(t: RT3070Transport, chip: ChipInfo, ev: EepromValues) -> None:
             _set_ant_diversity(t, rx_ant_a=ev.ant_diversity != 3)
         r3 = set_field(r3, C.BBP3_RX_ANTENNA, 0)
     elif ev.rx_chain_num == 2:
-        r3 = set_field(r3, C.BBP3_RX_ANTENNA, 1)   # #TODO untestable: 2T2R
-    else:
-        r3 = set_field(r3, C.BBP3_RX_ANTENNA, 2)   # #TODO untestable: 3T3R
+        r3 = set_field(r3, C.BBP3_RX_ANTENNA, 1)
+    elif ev.rx_chain_num == 3:
+        r3 = set_field(r3, C.BBP3_RX_ANTENNA, 2)
 
     t.bbp_write(3, r3)
     t.bbp_write(1, r1)
@@ -294,31 +295,34 @@ def config_channel(t: RT3070Transport, chip: ChipInfo, ev: EepromValues,
 
 
 def _config_tx_pin_pa(tx_pin: int, tx_chain_num: int, channel: int) -> int:
-    """TX_PIN_CFG PA-enable switch [SRC rt2800lib.c:4363-4388]. 2T2R/3T3R secondary
-    PAs (#TODO untestable) fall through to the primary like the kernel."""
+    """TX_PIN_CFG PA-enable switch [SRC rt2800lib.c:4363-4388]: case 3 falls through to 2
+    and 1; no default, so a chain count outside 1..3 sets no PA bits."""
     is_a = int(channel > 14)
     is_g = int(channel <= 14)
-    if tx_chain_num >= 3:
-        tx_pin = set_field(tx_pin, C.TX_PIN_CFG_PA_PE_A2_EN, is_a)   # #TODO untestable
+    if tx_chain_num == 3:
+        tx_pin = set_field(tx_pin, C.TX_PIN_CFG_PA_PE_A2_EN, is_a)
         tx_pin = set_field(tx_pin, C.TX_PIN_CFG_PA_PE_G2_EN, is_g)
-    if tx_chain_num >= 2:
-        tx_pin = set_field(tx_pin, C.TX_PIN_CFG_PA_PE_A1_EN, is_a)   # #TODO untestable
+    if tx_chain_num in (2, 3):
+        tx_pin = set_field(tx_pin, C.TX_PIN_CFG_PA_PE_A1_EN, is_a)
         tx_pin = set_field(tx_pin, C.TX_PIN_CFG_PA_PE_G1_EN, is_g)
-    tx_pin = set_field(tx_pin, C.TX_PIN_CFG_PA_PE_A0_EN, is_a)
-    tx_pin = set_field(tx_pin, C.TX_PIN_CFG_PA_PE_G0_EN, is_g)       # no BT-coexist
+    if tx_chain_num in (1, 2, 3):
+        tx_pin = set_field(tx_pin, C.TX_PIN_CFG_PA_PE_A0_EN, is_a)
+        tx_pin = set_field(tx_pin, C.TX_PIN_CFG_PA_PE_G0_EN, is_g)   # no BT-coexist
     return tx_pin
 
 
 def _config_tx_pin_lna(tx_pin: int, rx_chain_num: int) -> int:
-    """TX_PIN_CFG LNA-enable switch [SRC rt2800lib.c:4390-4406]."""
-    if rx_chain_num >= 3:
-        tx_pin = set_field(tx_pin, C.TX_PIN_CFG_LNA_PE_A2_EN, 1)     # #TODO untestable
+    """TX_PIN_CFG LNA-enable switch [SRC rt2800lib.c:4390-4406]: case 3 falls through to 2
+    and 1; no default, so a chain count outside 1..3 sets no LNA bits."""
+    if rx_chain_num == 3:
+        tx_pin = set_field(tx_pin, C.TX_PIN_CFG_LNA_PE_A2_EN, 1)
         tx_pin = set_field(tx_pin, C.TX_PIN_CFG_LNA_PE_G2_EN, 1)
-    if rx_chain_num >= 2:
-        tx_pin = set_field(tx_pin, C.TX_PIN_CFG_LNA_PE_A1_EN, 1)     # #TODO untestable
+    if rx_chain_num in (2, 3):
+        tx_pin = set_field(tx_pin, C.TX_PIN_CFG_LNA_PE_A1_EN, 1)
         tx_pin = set_field(tx_pin, C.TX_PIN_CFG_LNA_PE_G1_EN, 1)
-    tx_pin = set_field(tx_pin, C.TX_PIN_CFG_LNA_PE_A0_EN, 1)
-    tx_pin = set_field(tx_pin, C.TX_PIN_CFG_LNA_PE_G0_EN, 1)
+    if rx_chain_num in (1, 2, 3):
+        tx_pin = set_field(tx_pin, C.TX_PIN_CFG_LNA_PE_A0_EN, 1)
+        tx_pin = set_field(tx_pin, C.TX_PIN_CFG_LNA_PE_G0_EN, 1)
     return tx_pin
 
 

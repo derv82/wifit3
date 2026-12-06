@@ -124,6 +124,13 @@ def test_config_channel_rf3052_runs_rf3xxx():
     assert {2, 3, 6, 12, 13}.issubset(nums)
 
 
+@pytest.mark.parametrize("nic0", [0x0500, 0x0544])   # RF3020, tx/rx chains 0 and 4
+def test_config_channel_chain_count_outside_1_to_3_sets_no_pa_lna(nic0):
+    """TX_PIN_CFG's PA/LNA switches have no default [SRC rt2800lib.c:4363-4406]."""
+    tx_pin = _run_config_channel(nic0).value_at(C.TX_PIN_CFG)
+    assert tx_pin == C.TX_PIN_CFG_RFTR_EN | C.TX_PIN_CFG_TRSW_EN
+
+
 # --- SW antenna diversity (config_ant) --------------------------------------
 
 def _run_config_ant(ant_div: int, rx_chain: int = 1) -> RecordingDev:
@@ -135,6 +142,16 @@ def _run_config_ant(ant_div: int, rx_chain: int = 1) -> RecordingDev:
     chip = C.ChipInfo(rt=C.RT3070, rev=C.REV_RT3070F)
     chan.config_ant(t, chip, ev)
     return dev
+
+
+@pytest.mark.parametrize("chains", [0, 4])
+def test_config_ant_chain_count_outside_1_to_3_leaves_bbp1_bbp3(chains):
+    """rt2800_config_ant's switches have no default [SRC rt2800lib.c:2338-2386]."""
+    dev = _run_config_ant(ant_div=0, rx_chain=chains)
+    bbp_writes = [(C.get_field(v, C.BBP_CSR_CFG_REGNUM), C.get_field(v, C.BBP_CSR_CFG_VALUE))
+                  for a, v in dev.writes
+                  if a == C.BBP_CSR_CFG and not C.get_field(v, C.BBP_CSR_CFG_READ_CONTROL)]
+    assert bbp_writes == [(3, 0), (1, 0)]
 
 
 def _ant_select_ran(dev: RecordingDev) -> bool:
