@@ -2,19 +2,14 @@
 
 Ported from:
 
-    driver_sources/rt2x00-source-v6.18/rt2x00.h        (chipset IDs)
-    driver_sources/rt2x00-source-v6.18/rt2x00usb.h     (vendor request codes)
-    driver_sources/rt2x00-source-v6.18/rt2800.h        (register addresses)
-
-This module starts small (just what M1 needs to identify the chip) and
-grows as later milestones land — same shape as rtl8187's constants.py.
+    driver_sources/rt2x00-source-v6.19.14/rt2x00.h        (chipset IDs)
+    driver_sources/rt2x00-source-v6.19.14/rt2x00usb.h     (vendor request codes)
+    driver_sources/rt2x00-source-v6.19.14/rt2800.h        (register addresses)
 """
 from __future__ import annotations
 
 # ----------------------------------------------------------------------
-# USB device identity (rt2800usb VID is always 0x148F for Ralink-branded
-# variants; OEM rebrands have their own VIDs but we don't claim those
-# yet — easy to extend SUPPORTED_IDS later).
+# USB device identity. This driver claims 148f:5572 only (__init__.SUPPORTED_IDS).
 # ----------------------------------------------------------------------
 USB_VID_RALINK = 0x148F
 USB_PID_RT3572 = 0x3572  # ALFA AWUS051NH v2          (silicon: RT3572)
@@ -100,7 +95,7 @@ RT_NAMES = {
 
 
 # ----------------------------------------------------------------------
-# Register addresses (subset for M1).  [SRC] rt2800.h
+# Register addresses.  [SRC] rt2800.h
 # ----------------------------------------------------------------------
 WLAN_FUN_CTRL = 0x0080
 WLAN_FUN_CTRL_WLAN_EN = 1 << 0
@@ -156,12 +151,11 @@ MAC_CSR0_REVISION_MASK = 0x0000FFFF
 MAC_CSR0_CHIPSET_MASK = 0xFFFF0000
 MAC_CSR0_CHIPSET_SHIFT = 16
 
-MAC_ADDR_DW0 = 0x1008               # bytes 0..3 of permanent MAC
-MAC_ADDR_DW1 = 0x100C               # bytes 4..5 of permanent MAC
+MAC_ADDR_DW0 = 0x1008               # MAC address bytes 0..3
+MAC_ADDR_DW1 = 0x100C               # MAC address bytes 4..5 + UNICAST_TO_ME_MASK
 MAC_ADDR_DW1_UNICAST_TO_ME_MASK = 0x00FF0000
 
-# Used by M2 (FW upload, MAC init) — declared here so transport can build
-# helpers around them without a forward import.
+# Firmware upload and MCU mailbox.
 H2M_MAILBOX_CSR = 0x7010
 H2M_MAILBOX_CID = 0x7014
 H2M_INT_SRC = 0x7024
@@ -228,7 +222,7 @@ EEPROM_NIC_CONF1_INTERNAL_TX_ALC = 0x2000
 EEPROM_NIC_CONF1_BT_COEXIST = 0x4000
 EEPROM_NIC_CONF1_DAC_TEST = 0x8000
 
-# MAC_SYS_CTRL bit-fields (used in M2b)
+# MAC_SYS_CTRL bit-fields
 MAC_SYS_CTRL_RESET_CSR = 1 << 0
 MAC_SYS_CTRL_RESET_BBP = 1 << 1
 MAC_SYS_CTRL_ENABLE_TX = 1 << 2
@@ -240,7 +234,7 @@ REGISTER_USB_BUSY_COUNT = 20
 REGISTER_BUSY_DELAY = 100       # us
 
 # ----------------------------------------------------------------------
-# Register addresses used by M2b-2 (rt2800_init_registers).  All from
+# Register addresses used by rt2800_init_registers.  All from
 # rt2800.h.
 # ----------------------------------------------------------------------
 US_CYC_CNT = 0x02A4
@@ -301,8 +295,7 @@ AGGREGATION_SIZE = 3840                 # rt2x00queue.h
 USB_MAX_PSDU = 3                        # USB-specific max_psdu from drv_data
 
 # ----------------------------------------------------------------------
-# WPDMA_GLO_CFG extra bit-fields (M2b-2 uses these on top of the basic
-# ones already defined above for M2a's disable_wpdma).
+# WPDMA_GLO_CFG bit-fields cleared by init_registers, on top of the ones above.
 # ----------------------------------------------------------------------
 WPDMA_GLO_CFG_BIG_ENDIAN = 1 << 7
 WPDMA_GLO_CFG_RX_HDR_SCATTER = 0xFF << 8
@@ -362,7 +355,7 @@ POWER_BOUND = 0x27          # 2.4 GHz
 POWER_BOUND_5G = 0x2b       # 5 GHz
 
 # ----------------------------------------------------------------------
-# RF_CSR_CFG indirect access (M2c).  [SRC] rt2800.h:626-632
+# RF_CSR_CFG indirect access.  [SRC] rt2800.h:626-632
 # Different bit layout from BBP_CSR_CFG — DATA in low byte, REGNUM in
 # bits[13:8] (only 6 bits since RF has 64 registers), WRITE in bit 16,
 # BUSY in bit 17.
@@ -405,7 +398,7 @@ MAC_DEBUG_INDEX_XTAL = 0x80000000
 EEPROM_NIC_CONF1_ANT_DIVERSITY_MASK = 0x1800
 EEPROM_NIC_CONF1_ANT_DIVERSITY_SHIFT = 11
 
-# RFCSR bit-fields used by M2c.
+# RFCSR bit-fields.
 RFCSR30_RF_CALIBRATION = 0x80
 RFCSR30_RX_VCM = 0x18         # bits[4:3], value 2 = 0x10
 RFCSR30_TX_H20M = 0x02
@@ -488,8 +481,7 @@ RFCSR23_FREQ_OFFSET = 0x7F
 # [SRC] rt2800.h:2501
 RFCSR31_RX_H20M = 0x20
 
-# RFCSR49/50 TX power (low 6 bits) — referenced by config_channel_rf53xx
-# but we leave these alone in our M4 minimal port (no EEPROM TX power yet).
+# RFCSR49/50 TX power (low 6 bits).
 RFCSR49_TX = 0x3F
 RFCSR50_TX = 0x3F
 
@@ -506,7 +498,7 @@ RFCSR17_CODE = 0x7F
 FREQ_OFFSET_BOUND = 0x5F        # rt2800lib.c:2445
 
 # ----------------------------------------------------------------------
-# RX descriptor sizes (M3).  [SRC] rt2800usb.h:61 + rt2800.h
+# RX descriptor sizes.  [SRC] rt2800usb.h:61 + rt2800.h
 #
 # RX URB layout (rt2800usb_fill_rxdone at rt2800usb.c:481-518):
 #     [RXINFO (4B)] [RXWI (16/24B)] [hdr] [L2 pad] [payload] [pad] [RXD (4B)] [USB pad]
@@ -590,8 +582,6 @@ TX_BAND_CFG_BG_BIT = 0x00000004   # 1 = 2.4 GHz routing (already used by chan.py
 # modulation rate to determine final TX power. Each register holds 8 ×
 # 4-bit power values across rates. Kernel populates these from EEPROM
 # TXPOWER_BYRATE in rt2800_config_txpower_rt28xx (rt2800lib.c:5407+).
-# With unburned EEPROM these stay at chip reset value (~0) and gate
-# emit to near-zero RF regardless of RFCSR12/13.TX_POWER.
 # [SRC] rt2800.h:1115-1235
 TX_PWR_CFG_0 = 0x1314    # CCK 1/2/5.5/11 Mbps + OFDM 6/9/12/18 Mbps
 TX_PWR_CFG_1 = 0x1318    # OFDM 24/36/48/54 + MCS 0..3
@@ -617,7 +607,7 @@ TX_PIN_CFG_LNA_PE_G2_EN = 0x20000000
 
 
 # ----------------------------------------------------------------------
-# TX descriptor sizes + bit-fields (M5).  [SRC] rt2800.h + rt2800usb.h
+# TX descriptor sizes + bit-fields.  [SRC] rt2800.h + rt2800usb.h
 # ----------------------------------------------------------------------
 TXINFO_DESC_SIZE = 4
 TXWI_DESC_SIZE_4WORDS = 16

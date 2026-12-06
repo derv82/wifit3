@@ -1,16 +1,9 @@
-"""rt2800usb channel tune (2.4 GHz + 5 GHz).
+"""rt2800usb channel tune (2.4 GHz + 5 GHz): rt2800_config_channel (rt2800lib.c:4161).
 
-Mirrors the kernel's `rt2800_config_channel` dispatcher (rt2800lib.c:4161)
-for the chips we support. The dispatcher branches by RF chip, NOT by
-silicon — the same silicon ID can pair with different RF chips on
-some platforms — but for the dongles wifit3 claims:
-
-  silicon 0x5392 (RT5372 / Panda PAU05) → RF53xx code path (2.4 GHz only)
-  silicon 0x3572 (RT3572 / AWUS051NH v2) → RF3052 code path (2.4 + 5 GHz)
-  silicon 0x5592 (RT5572 / Panda PAU09)  → RF55xx code path  (M-B TBD)
-
-M-A1 brought up RT3572 2.4 GHz; M-A2 (this file) extends `_set_channel_3572`
-to the 5 GHz branch of `rt2800_config_channel_rf3052`.
+The C dispatches by RF chip; this port dispatches by silicon, one RF each:
+  silicon 0x5392 → RF53xx (2.4 GHz only)
+  silicon 0x3572 → RF3052
+  silicon 0x5592 → RF5592 (the only silicon 148f:5572 reports)
 
 [SRC] rt2800lib.c:2547-2795 (config_channel_rf3xxx + config_channel_rf3052)
       rt2800lib.c:3387-3483 (config_channel_rf53xx)
@@ -130,10 +123,8 @@ logger = logging.getLogger(__name__)
 # + UNII-3, channels 36-173). Ported verbatim from rt2800lib.c:11435-11494.
 # Tuple format: (rf1, rf2, rf3). For RF53xx (2.4-GHz silicon) these go to
 # RFCSR8/11_R/9; for RF3052 they go to RFCSR2/6_R1/3 — see _set_channel_*.
-# The half-channels (38, 46, 54, 62, 102, 110, ...) are kernel-table
-# artefacts (5-MHz offsets used during channel-bonding); we list them so
-# the table matches the kernel byte-for-byte but expose only the 20-MHz
-# IEEE channels via CHANNELS_5G_NON_DFS / CHANNELS_5G_DFS below.
+# The off-grid rows (38, 46, 54, 62, 102, 110, ...) are kept so the table matches the C;
+# driver.SUPPORTED_CHANNELS lists only the 20 MHz grid (wont-fix.md "20 MHz only").
 # ----------------------------------------------------------------------
 _RF_VALS_3X = {
     # ---- 2.4 GHz ----
@@ -195,10 +186,7 @@ _RF_VALS_3X = {
     173: (0x61, 0,  9),
 }
 
-# Standard 20-MHz IEEE channels — exposed to the scanner/hopper.
-# DFS channels are split out so callers (driver.SUPPORTED_CHANNELS) can
-# pick whether to advertise them. wifit3 currently ships non-DFS only;
-# the silicon will happily tune the DFS list if asked (it's RX-only).
+# 20 MHz 5 GHz channels of rf_vals_3x, split non-DFS / DFS.
 CHANNELS_5G_NON_DFS = (36, 40, 44, 48, 149, 153, 157, 161, 165)
 CHANNELS_5G_DFS = (
     52, 56, 60, 64,
@@ -207,8 +195,7 @@ CHANNELS_5G_DFS = (
 CHANNELS_5G_ALL = CHANNELS_5G_NON_DFS + CHANNELS_5G_DFS
 
 # ----------------------------------------------------------------------
-# RF53xx 2.4 GHz channel tune (RT5390/RT5392).
-# Body unchanged from M-A1; uses the shared `_RF_VALS_3X` table.
+# RF53xx 2.4 GHz channel tune (RT5390/RT5392), from `_RF_VALS_3X`.
 # RF53xx silicon is 2.4 GHz only — caller must not pass channels > 14.
 # ----------------------------------------------------------------------
 def _set_channel_5392(
@@ -622,8 +609,7 @@ def _set_channel_3572(
 
 
 # ----------------------------------------------------------------------
-# RT5592 / RF5592 channel tables — 2.4 GHz only for M-B1; 5 GHz rows
-# land in M-B2 along with the 5 GHz config-channel branch.
+# RT5592 / RF5592 channel tables, 2.4 + 5 GHz.
 #
 # Channel struct is 5-field (channel, N, K, mod, R) — encoded into
 # RFCSR8/9/11 via RFCSR9_K/_N/_MOD + RFCSR11_R/_MOD. The N/K/mod/R
@@ -815,16 +801,11 @@ def iq_calibrate(t: RT5572Transport, channel: int, iq: IqCalChannel | None) -> N
 # Mirrors rt2800_config_channel_rf55xx (rt2800lib.c:3485-3758) for the
 # `rf->channel <= 14` branch, then the post-RF tail of
 # rt2800_config_channel (lines 4257-4555) for the bits that fire on
-# RT5592 specifically. M-B2 will extend to the 5 GHz branch.
+# RT5592 specifically.
 #
 # Defaults match kernel constants at the top of config_channel_rf55xx:
 #   is_11b = false       (we don't run pure CCK)
 #   is_type_ep = false   (no high-power ext-PA chip variant)
-#
-# Deferred for M-B1 (folds into M-B2):
-#   * rt2800_iq_calibrate — RT5592-only per-tune IQ trim from EFUSE.
-#     Without it RX should still work, just degraded SNR. If 2.4G
-#     proves silent on hw, we pull it forward.
 # ----------------------------------------------------------------------
 def _set_channel_5592_2g(
     t: RT5572Transport,
@@ -919,11 +900,7 @@ def _set_channel_5592_2g(
     rfcsr = (rfcsr & ~RFCSR50_TX) | (p2 & RFCSR50_TX)
     rfcsr_write(t, 50, rfcsr & 0xFF)
 
-    # ---- (7) RFCSR1 chain power-domain enables. [SRC] 3698-3714 ----
-    # RT5592 convention: "PD" bits are active-high CHAIN-ENABLE on this
-    # silicon (the naming is misleading — RT3572 inverts the semantic).
-    # Confirmed by RT5392 baseline (driver works with all PD bits set
-    # for its 1T1R chain). For 2T2R RT5592: TX0+TX1+RX0+RX1 all set.
+    # ---- (7) RFCSR1 PD fields from the chain counts. [SRC] 3698-3714 ----
     rfcsr = rfcsr_read(t, 1)
     rfcsr |= RFCSR1_RF_BLOCK_EN | RFCSR1_PLL_PD
     if tx_chain_num >= 1:
@@ -1071,9 +1048,7 @@ def _set_channel_5592_2g(
 # (rt2800lib.c:3573-3677) plus the 5 GHz post-RF tail from
 # rt2800_config_channel (4328-4345, 4485-4493). Three sub-bands with
 # overlapping per-channel breakpoint tweaks — UNII-1/2 (ch 36-64),
-# UNII-2-ext (ch 100-138), UNII-3 (ch 140-165). Kernel comments call
-# out half-channel offsets (38/42/46/50/...) that the table includes
-# for 20/40-MHz secondary-channel pairing; we tune them the same way.
+# UNII-2-ext (ch 100-138), UNII-3 (ch 140-165).
 # ----------------------------------------------------------------------
 def _set_channel_5592_5g(
     t: RT5572Transport,
@@ -1200,9 +1175,7 @@ def _set_channel_5592_5g(
     rfcsr = (rfcsr & ~RFCSR50_TX) | (p2 & RFCSR50_TX)
     rfcsr_write(t, 50, rfcsr & 0xFF)
 
-    # ---- (6) RFCSR1 chain power-domain enables. [SRC] 3698-3714 ----
-    # Same as 2.4G — 2T2R: TX0+TX1+RX0+RX1 active, TX2/RX2 off.
-    # (No BT coex on 5 GHz so the bt_coexist branch is irrelevant.)
+    # ---- (6) RFCSR1 PD fields from the chain counts. [SRC] 3698-3714 ----
     rfcsr = rfcsr_read(t, 1)
     rfcsr |= RFCSR1_RF_BLOCK_EN | RFCSR1_PLL_PD
     if tx_chain_num >= 1:
@@ -1361,10 +1334,8 @@ def txpower_5g_index(silicon_id: int, channel: int, xtal_40mhz: bool = False) ->
 
 def default_power(ev: EepromValues, silicon_id: int, channel: int,
                   xtal_40mhz: bool = False) -> tuple[int, int]:
-    """Per-channel (chain-0, chain-1) TX power decoded from a BURNED EEPROM and
-    clamped to the device range. Callers gate on ``ev.looks_unburned`` first —
-    an unburned EEPROM has no calibration to decode. [SRC] rt2800lib.c:4170-4177
-    + 11923-11957."""
+    """Per-channel (chain-0, chain-1) TX power from the EEPROM, clamped by
+    rt2800_txpower_to_dev. [SRC] rt2800lib.c:4170-4177 + 11924-11957."""
     if channel <= 14:
         p1 = txpower_to_dev(channel, ev.power_byte(EEPROM_OFFSET_TXPOWER_BG1, channel - 1))
         p2 = txpower_to_dev(channel, ev.power_byte(EEPROM_OFFSET_TXPOWER_BG2, channel - 1))
@@ -1416,8 +1387,7 @@ def config_txpower(t: RT5572Transport, ev: EepromValues) -> None:
     TXPOWER_BYRATE table [SRC rt2800lib.c:5338-5519 rt2800_config_txpower_rt28xx].
     RF55xx (RT5592) path: the gain-calibration delta is RT3070/71/90/3572-only
     (RT5592 falls in the default case → 0), HT20 bw-comp = 0, and no regulatory domain
-    (wont-fix.md) gives reg_delta = 0 → total delta = 0. Same kernel
-    function the (verified) chips/rt5370 port covers for 2.4 GHz."""
+    (wont-fix.md) gives reg_delta = 0 → total delta = 0."""
     delta = 0
     # delta > -6 → BBP1.TX_POWER_CTRL = 0 (no -6/-12 dBm backoff).
     bbp1 = bbp_read(t, 1)
@@ -1547,17 +1517,9 @@ def set_channel(
 
 def reconfig_channel(t: RT5572Transport, silicon_id: int, channel: int,
                      **sc_kwargs) -> None:
-    """The RF reconfiguration for a channel change, RX assumed already quiesced:
-
-        config_channel + config_txpower  →  reset_tuner  →  config_ant  →  reset_tuner
-
-    This is the shared per-hop core. ``Driver.set_channel`` brackets it with the
-    load-bearing RX toggle (stop_queue → reconfig → start_queue) — the kernel
-    disables RX around config_channel or the RF/BBP writes don't latch, which is
-    the focus-mode dead-radio / band-transition bug. The acceptance gate drives
-    THIS function per hop, so the reconfig sequence is byte-checked against the
-    kernel. [SRC] rt2x00mac_config (config → reset_tuner) + rt2x00lib_config_antenna
-    (config_ant → reset_tuner), rt2x00config.c."""
+    """config_channel + config_txpower → reset_tuner → config_ant → reset_tuner, with RX
+    stopped by the caller (RT5572Driver._rt2x00mac_config). [SRC] rt2800_config
+    (rt2800lib.c:5682-5697), rt2x00lib_config (rt2x00config.c:263), rt2x00lib_config_antenna."""
     from .link_tuner import get_default_vgc, set_vgc
     eeprom = sc_kwargs["eeprom"]
     vgc = get_default_vgc(silicon_id, channel, sc_kwargs["lna_gain"])

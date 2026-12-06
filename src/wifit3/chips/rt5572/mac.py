@@ -95,14 +95,9 @@ def rt2800_brightness_set(t: RT5572Transport, led_type: int, enabled: bool, led_
         mcu_request(t, MCU_LED, token=0xFF, arg0=ledmode, arg1=0x20)
 
 
-# ----------------------------------------------------------------------
-# rt2800usb_init_registers — first thing to run post-FW upload.
-# Port of rt2800usb.c:270-294.
-# ----------------------------------------------------------------------
 def usb_init_registers(t: RT5572Transport) -> None:
     """rt2800usb_init_registers (rt2800usb.c:270-294)."""
-    # Brief wait for MAC_CSR0 to be readable (already true post-FW boot,
-    # but kernel is paranoid).
+    # rt2800_wait_csr_ready (rt2800lib.c:549-563)
     for _ in range(100):
         reg = t.read32(MAC_CSR0)
         if reg and reg != 0xFFFFFFFF:
@@ -117,8 +112,7 @@ def usb_init_registers(t: RT5572Transport) -> None:
     # Reset MAC + BBP cores via MAC_SYS_CTRL.
     t.write32(MAC_SYS_CTRL, MAC_SYS_CTRL_RESET_CSR | MAC_SYS_CTRL_RESET_BBP)
 
-    # USB endpoint reset (vendor request: bRequest=USB_DEVICE_MODE,
-    # wValue=USB_MODE_RESET, wIndex=0).
+    # rt2x00usb_vendor_request_sw(USB_DEVICE_MODE, 0, USB_MODE_RESET): wValue=USB_MODE_RESET, wIndex=0.
     t.set_device_mode(0, USB_MODE_RESET)
 
     # Release MAC reset.
@@ -161,10 +155,8 @@ def config_filter(t: RT5572Transport, filter_flags: int = 0,
 
 
 def toggle_rx(t: RT5572Transport, enable: bool) -> None:
-    """rt2800usb_start_queue / stop_queue for QID_RX — a MAC_SYS_CTRL RMW of
-    just ENABLE_RX. mac80211 brackets every operational reconfigure (filter,
-    antenna, channel) with an RX off before and on after, so the changes latch
-    while the receiver is quiescent. [SRC] rt2800usb.c:46-92."""
+    """rt2800usb_start_queue / stop_queue for QID_RX: a MAC_SYS_CTRL RMW of ENABLE_RX
+    (rt2800usb.c:46-90). rt2x00mac_config runs with RX stopped (rt2x00mac.c:326-349)."""
     from . import constants as C
     reg = t.read32(C.MAC_SYS_CTRL)
     if enable:
@@ -227,12 +219,8 @@ def write_mac_address(t: RT5572Transport, mac: bytes) -> None:
 
 
 # ----------------------------------------------------------------------
-# rt2800_enable_radio + rt2800usb_enable_radio — turn RX/TX on at the
-# MAC + WPDMA + USB-DMA level. Without this, the chip is fully
-# initialized but bulk-IN delivers nothing.
-#
-# [SRC] rt2800lib.c:10790-10860 (rt2800_enable_radio)
-#       rt2800usb.c:296-318 (rt2800usb_enable_radio)
+# Pieces of rt2800usb_enable_radio (rt2800usb.c:296-318) and rt2800_enable_radio
+# (rt2800lib.c:10789-10875); bring_up.bring_up calls them in the C's order.
 # ----------------------------------------------------------------------
 def _wait_wpdma_ready(t: RT5572Transport) -> bool:
     """rt2800_wait_wpdma_ready (rt2800lib.c:566-587) — poll

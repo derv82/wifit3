@@ -1,15 +1,5 @@
-"""Operational-phase entry: monitor bring-up + the periodic filter re-push.
-
-This is the operational counterpart to ``bring_up.py``. Where ``bring_up`` is the
-cold register init that mac80211 runs before the interface exists, ``enable_monitor``
-is the exact register sequence mac80211/airmon issues when the monitor interface
-comes *up* — and, like ``bring_up``, it is ONE function shared by ``driver.connect()``
-(the live path) and the acceptance gate (``scripts/chips/rt5572/verify_pcap.py``). The gate
-drives this real function, so it tests exactly what connect() runs; there is no second
-copy to drift.
-
-Order mirrors the RF5592 cold-boot capture's monitor-enable block byte-for-byte
-(capture ops 1781-1838):
+"""Monitor-interface start: the register sequence mac80211 issues when the monitor interface
+comes up, after ``bring_up``:
 
     start_queue(RX) → configure_filter #1 (CONFIG_MONITORING off → RX_FILTER 0x97) →
     stop_queue(RX) → config_txpower(2.4G) → config_retry_limit → config_ps(AWAKE) →
@@ -51,10 +41,7 @@ def enable_monitor(t: RT5572Transport, silicon_id: int, ev: EepromValues,
     """Bring the monitor interface up: the mac80211 start → configure_filter →
     config → configure_filter sequence, in the kernel's exact wire order.
 
-    Leaves RX_FILTER_CFG at 0x93 (promiscuous monitor) — the kernel-faithful
-    replacement for wifit3's old ``RX_FILTER_CFG=0x11`` monitor-first shortcut.
-    Pure register I/O (no threads / async), so both connect() (via an executor)
-    and the offline gate (via a ReplayDevice) drive the identical sequence."""
+    Leaves RX_FILTER_CFG at 0x93 (promiscuous monitor)."""
     # rt2x00lib_enable_radio tail: start_queue(RX). [SRC] rt2x00dev.c:76
     toggle_rx(t, True)
     # configure_filter #1 — CONFIG_MONITORING not yet set → still drops not-to-me.
@@ -82,10 +69,6 @@ def enable_monitor(t: RT5572Transport, silicon_id: int, ev: EepromValues,
 
 
 def reapply_filter(t: RT5572Transport) -> None:
-    """One periodic mac80211 configure_filter re-push (monitoring on → 0x93→0x93).
-
-    mac80211 re-issues configure_filter on unrelated interface changes; on a
-    monitor vif the flags are unchanged so it re-writes the same 0x93. The gate
-    drives this for the handful of re-pushes that interleave between channel hops.
+    """One mac80211 configure_filter re-push with monitoring on (0x93 again).
     [SRC] rt2x00mac.c:355 (same callback as enable_monitor's passes)."""
     config_filter(t, MON_FILTER_FLAGS, monitoring=True)

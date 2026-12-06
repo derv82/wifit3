@@ -1,4 +1,4 @@
-"""RFCSR (RF chip serial register) indirect access + RT5392 RF init.
+"""RFCSR (RF chip serial register) indirect access + init_rfcsr (RT3572, RT5392, RT5592).
 
 RF registers are accessed through RF_CSR_CFG at 0x0500 — same shape as
 the BBP protocol but different bit layout (REGNUM in bits[13:8],
@@ -160,12 +160,8 @@ def led_open_drain_enable(t: RT5572Transport) -> None:
 
 
 # ----------------------------------------------------------------------
-# rt2800_normal_mode_setup_5xxx — post-RF-init tweaks (RX_LO disables,
-# BBP4 MAC_IF_CTRL, RFCSR30 RX_VCM=2).  [SRC] rt2800lib.c:7551-7578
-#
-# The DAC1/ADC1 power-down at the top reads EEPROM_NIC_CONF0 — we
-# defer that (per [[feedback_defer_efuse_on_bring_up]]) so we just
-# do the RX_LO + bbp4 + RX_VCM tail.
+# rt2800_normal_mode_setup_5xxx — BBP138 DAC1/ADC1 from the NIC_CONF0 paths, RX_LO
+# disables, BBP4 MAC_IF_CTRL, RFCSR30 RX_VCM=2.  [SRC] rt2800lib.c:7551-7578
 # ----------------------------------------------------------------------
 def normal_mode_setup_5xxx(t: RT5572Transport, txpath: int = 2, rxpath: int = 2) -> None:
     # BBP138 RX_ADC1 / TX_DAC1: on a single-chain config, power down the unused

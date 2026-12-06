@@ -1,10 +1,7 @@
-"""rt5572 driver — Panda PAU09 N600 (silicon RT5592 / RF5592), 2.4 + 5 GHz, 2T2R.
+"""rt5572 driver: Panda PAU09 N600 (silicon RT5592 / RF5592), 2.4 + 5 GHz, 2T2R.
 
-Standalone RF5592 port, split from the rt2800usb parent (see RT5572.md for why).
-The cold register bring-up is ``bring_up.bring_up(transport)`` — ONE function shared
-with the acceptance gate (``scripts/chips/rt5572/verify_pcap.py``), so the gate exercises
-exactly what ``connect()`` runs on hardware. connect() = claim → bring_up() (RX reader
-starts at its enable_radio) → monitor filter → set_channel(1).
+connect() = claim → bring_up() (RX reader starts at its enable_radio) → enable_monitor() →
+rt2x00mac_config to channel 1.
 """
 from __future__ import annotations
 
@@ -55,7 +52,7 @@ logger = logging.getLogger(__name__)
 class RT5572Driver(Driver):
     """Driver for the Panda PAU09 N600 (silicon RT5592 / RF5592), 2.4 + 5 GHz 2T2R."""
 
-    # RF5592 has no ch144 row (chan.CHANNELS_5G_DFS stops at 140).
+    # rf_vals_5592 has no ch144 row (rt2800lib.c:11578-11707).
     SUPPORTED_CHANNELS = Driver.CHANNELS_2G + Driver.CHANNELS_5G + [c for c in Driver.CHANNELS_DFS if c != 144]
     FAKE_MAC = FakeMacSupport.SPOOFABLE
 
@@ -88,11 +85,7 @@ class RT5572Driver(Driver):
         self.current_channel: int = 1
         self._rssi_cal = RssiCal()   # rt2x00dev->lna_gain + curr_band's offsets, set per config
         self.chip_id: Optional[ChipId] = None
-        # Probed at connect() time from MAC_DEBUG_INDEX.XTAL; picks which of
-        # rf_vals_5592_xtal20 / xtal40 the channel tune consults (PAU09 N600's
-        # actual xtal isn't documented).
-        # Picks which of rf_vals_5592_xtal20 / xtal40 the channel tune
-        # consults (PAU09 N600's actual xtal isn't documented).
+        # MAC_DEBUG_INDEX.XTAL: rf_vals_5592_xtal40 or xtal20 (rt2800lib.c:11844-11852).
         self._xtal_40mhz: bool = False
         self._tx_seq: int = 0            # running 802.11 seq stamped into injected frames
 
@@ -133,10 +126,7 @@ class RT5572Driver(Driver):
 
     # ---- connect --------------------------------------------------------
     async def connect(self, progress_cb: Optional[ProgressCallback] = None) -> bool:
-        """M1 connect: claim → identify → exit.
-
-        M2 will wire in the real cold_bring_up.
-        """
+        """Claim, cold bring-up, monitor entry, tune to channel 1."""
         loop = asyncio.get_event_loop()
 
         def _progress(pct: float, msg: str) -> None:
@@ -158,10 +148,6 @@ class RT5572Driver(Driver):
                     on_fatal=lambda e: self._on_lost and self._on_lost(e))
                 self._rx_reader.start()
 
-            # THE cold register bring-up — one call to the shared bring_up(), the
-            # exact sequence the acceptance gate (scripts/chips/rt5572/verify_pcap.py)
-            # replays byte-for-byte. No inline step list here: connect() and the
-            # gate run the same code, so they cannot drift.
             state = await loop.run_in_executor(
                 None,
                 lambda: bring_up(self.transport, init_queues,
@@ -195,13 +181,8 @@ class RT5572Driver(Driver):
                     self._rf_cal.bbp25, self._rf_cal.bbp26,
                 )
 
-            # Kernel-faithful monitor entry — the mac80211/airmon monitor bring-up
-            # (configure_filter 0x97→0x93 + config_txpower/retry/ps/ant + reset_tuner),
-            # the exact sequence the acceptance gate replays byte-for-byte. Replaces the
-            # old RX_FILTER_CFG=0x11 monitor-first shortcut: 0x93 is still promiscuous
-            # (DROP_NOT_TO_ME clear) but additionally drops PHY-error + duplicate frames,
-            # and this path also lands TX_RTY_CFG (retry 7/4) which the 0x11 shortcut
-            # left at the init default (2/2). RX only, no TX. [[feedback_passive_by_default]]
+            # mac80211 monitor-interface start: configure_filter, rt2x00mac_config without
+            # CHANGE_CHANNEL, configure_filter (RX_FILTER_CFG 0x97 then 0x93).
             await loop.run_in_executor(
                 None,
                 lambda: enable_monitor(
@@ -249,7 +230,7 @@ class RT5572Driver(Driver):
             except Exception as e:
                 logger.exception("rx_callback raised: %s", e)
 
-    # ---- channel tune (M4) ----------------------------------------------
+    # ---- channel tune ---------------------------------------------------
     def _channel_kwargs(self, channel: int = 1) -> dict:
         """Bundle the per-silicon kwargs that set_channel needs.
 
@@ -276,10 +257,8 @@ class RT5572Driver(Driver):
             # chain-1=0 (single TX chain); 5 GHz at 12 pending a burned-unit 5 GHz
             # capture. [WIRE] captures_rt3572_tx_diff/aireplay.pcap.
             is_2g = channel <= 14
-            # Chain count from the EEPROM default (the unburned fallback returns
-            # txpath=1). The in-tree driver transmits on this card with a single
-            # TX chain: [WIRE] aireplay.pcap configures RFCSR1/13 + TX_PIN_CFG for
-            # one chain (RFCSR13 TX_POWER=0). Match it — 2T2R is not used here.
+            # Raw NIC_CONF0 TXPATH: validate_eeprom rewrites only a 0xFFFF word
+            # (rt2800lib.c:11049-11055), so NIC_CONF0=0x0000 gives txpath 0.
             txpath = self._eeprom.txpath
             if self._eeprom.looks_unburned:
                 default_power1, default_power2 = (11, 0) if is_2g else (12, 12)
@@ -297,12 +276,8 @@ class RT5572Driver(Driver):
                 default_power2=default_power2,
             )
         elif self.chip_id is not None and self.chip_id.silicon_id == RT_RT5592:
-            # RF55xx analog PA gain (RFCSR49/50) comes from the per-channel EEPROM
-            # TXPOWER_BG1/BG2 (2.4 GHz) / A1/A2 (5 GHz), clamped to the device
-            # range. The PAU09's EFUSE is always burned; if a future unburned
-            # RF55xx unit appears this decodes to ~0 (the pre-fix behaviour) and
-            # would need its own wire-derived fallback. Passing ``eeprom`` also
-            # arms the per-rate config_txpower (TX_PWR_CFG_0..4) in set_channel.
+            # RFCSR49/50 power from TXPOWER_BG1/BG2 (2.4 GHz) or A1/A2 (5 GHz)
+            # (rt2800lib.c:11924-11957); ``eeprom`` makes set_channel run config_txpower.
             default_power1, default_power2 = _default_power(
                 self._eeprom, RT_RT5592, channel, self._xtal_40mhz
             )
@@ -346,7 +321,7 @@ class RT5572Driver(Driver):
                 None, self._rt2x00mac_config, channel, kwargs)
             self.current_channel = channel
 
-    # ---- TX inject (M5) -------------------------------------------------
+    # ---- TX inject ------------------------------------------------------
     def _stamp_tx_seq(self, frame: bytes) -> bytes:
         """Stamp the next running sequence number into the frame's seqctl (bytes 22-23,
         ``seqnum << 4`` little-endian). The TXWI sets NSEQ=0, so the chip transmits the

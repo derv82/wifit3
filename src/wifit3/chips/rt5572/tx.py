@@ -195,10 +195,7 @@ def inject_frame(
         [TXINFO 4B] [TXWI 16/20B] [802.11 header] [L2 pad] [payload]
         [4-byte align pad] [4-byte USB end pad]
 
-    The trailing 4-byte USB end pad is mandatory — kernel comment:
-    "USB end pad(4 bytes) is needed at each USB bulk out packet end."
-    Without it the chip silently drops bulk-OUT writes (Errno 10060
-    timeout — controller forwards bytes, chip never accepts).
+    Kernel comment: "USB end pad(4 bytes) is needed at each USB bulk out packet end."
 
     Returns bytes accepted by the controller. Raises USBError on
     transport failure.

@@ -1,14 +1,7 @@
-"""rt2800_init_registers — the bulk MAC configuration step.
+"""rt2800_init_registers (rt2800lib.c:5836-6374), USB path.
 
-Ported verbatim from rt2800lib.c:5836-6374 (M2b-2). RT5392 path only;
-other chip variants land later.
-
-Skipped for now (deferred to later milestones):
-  * EEPROM-dependent branches (TX_SW_CFG2 DAC_TEST, antenna diversity,
-    Bluetooth coex) — need EFUSE bring-up first (see
-    [[feedback_defer_efuse_on_bring_up]]).
-  * Beacon-slot clears — beaconing not needed for capture.
-  * BBP21 reset (RT6352 only, not our chip).
+TX_SW_CFG branches are ported for RT3572, RT5390/RT5392 and RT5592 only; the RT3070-class
+DAC_TEST (EEPROM_NIC_CONF1) branches and the RT6352 BBP21 reset are not ported.
 
 We use a small ``_set_field32(reg, mask, value)`` helper to mirror the
 kernel ``rt2x00_set_field32`` so the port reads almost identically to
@@ -196,7 +189,7 @@ _XIFS_TIME_CFG_BB_RXEND_ENABLE = 0x20000000
 # US_CYC_CNT
 _US_CYC_CNT_CLOCK_CYCLE = 0x000000FF
 
-# WPDMA_GLO_CFG (M2b-2 sets the full word)
+# WPDMA_GLO_CFG
 _WPDMA_GLO_CFG_WP_DMA_BURST_SIZE = 0x00000030
 
 # HT/LG FBK_CFG — masks are nibble-aligned per-MCS
@@ -239,7 +232,7 @@ def init_registers(t: RT5572Transport, silicon_id: int) -> None:
     disable_wpdma(t)
 
     # 2) drv_init_registers — the USB reset hook (rt2800usb_init_registers): PBF
-    # pre-init clear + MAC/BBP core reset + USB endpoint reset. The kernel nests
+    # pre-init clear + MAC/BBP core reset + USB_MODE_RESET. The kernel nests
     # this inside rt2800_init_registers right after disable_wpdma; do the same.
     from .mac import usb_init_registers
     usb_init_registers(t)
@@ -273,14 +266,7 @@ def init_registers(t: RT5572Transport, silicon_id: int) -> None:
     reg = _set_field32(reg, _BKOFF_SLOT_CFG_CC_DELAY_TIME, 2)
     t.write32(BKOFF_SLOT_CFG, reg)
 
-    # 7) TX_SW_CFG0/1/2 — silicon-specific vendor-magic TX timing regs.
-    # Each silicon has different values; using the wrong values causes
-    # the chip to misconfigure TX timings, sometimes producing
-    # TX_SUCCESS=1 in TX_STA_FIFO but no actual on-air RF emission.
-    # Discovered 2026-05-22: had previously hardcoded the RT5390/RT5392
-    # values for ALL silicons, which is wrong for RT3572 (TX_SW_CFG0
-    # bit 2 differs) — broke deauth/PMKID injection on AWUS051NH v2.
-    # [SRC] rt2800lib.c:5965-5994
+    # 7) TX_SW_CFG0/1/2 — per-silicon values. [SRC] rt2800lib.c:5965-6028
     from .constants import RT_RT3572, RT_RT5390, RT_RT5392
     if silicon_id == RT_RT3572:
         t.write32(TX_SW_CFG0, 0x00000400)   # bit 2 = 0, NOT 0x404

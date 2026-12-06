@@ -1,11 +1,9 @@
 """EEPROM reader for rt2800usb: EFUSE, else USB_EEPROM_READ (rt2800usb.c:594-608).
 
-The rt2800 chips store per-unit calibration data (MAC address, RF cal,
-LNA gain, TX power per channel, antenna config, etc.) in an embedded
-fuse (EFUSE) array. The kernel reads all 512 bytes at the very start
-of bring-up via EFUSE_CTRL's bit-bang protocol — without these values
-loaded, downstream BBP/RFCSR writes use chip defaults that often gate
-RX.
+The 512-byte EEPROM image holds the per-unit data (MAC address, RF cal, LNA gain,
+per-channel TX power, antenna config). rt2800usb_read_eeprom reads it from the EFUSE
+through EFUSE_CTRL when efuse_detect finds one or the NIC is in AutoRun, else in one
+USB_EEPROM_READ.
 
 EFUSE_CTRL protocol (rt2800lib.c:10909-10963). ADDRESS_IN is a u16-WORD
 index (the kernel loops i += 8 words), so the fetched fuse address is
@@ -217,10 +215,7 @@ def usb_read_eeprom(t: RT5572Transport) -> bytes:
 # reads 6 bytes per tune from the EEPROM dump: 2 each (gain, phase) for
 # TX0 and TX1, plus 2 global IQ compensation/imbalance bytes. The 2 G/
 # 5 G byte addresses differ per band, hence the helper that maps a
-# channel to the right offsets.
-#
-# Kernel convention: 0xFF means "unprogrammed" → use 0 instead. We
-# materialise that here so the channel-tune code path stays simple.
+# channel to the right offsets. Only the 2 global bytes map 0xFF to 0.
 # ----------------------------------------------------------------------
 @dataclass(frozen=True)
 class IqCalibration:
@@ -299,8 +294,7 @@ class IqCalibration:
 @dataclass(frozen=True)
 class IqCalChannel:
     """Resolved-for-this-channel IQ cal bytes (kernel rt2x00_eeprom_byte
-    on the per-band offset). All bytes have already been mapped through
-    the kernel's `0xFF → 0` unprogrammed-fallback convention."""
+    on the per-band offset); rf_iq_comp/rf_iq_imbal already have 0xFF mapped to 0."""
     tx0_gain: int
     tx0_phase: int
     tx1_gain: int
@@ -343,8 +337,8 @@ class EepromValues:
     rssi_a_offset2: int = 0
     lna_gain_a1: int = 0      # 5 GHz ch 65–128 LNA (RSSI_BG2 high byte)
     lna_gain_a2: int = 0      # 5 GHz ch > 128 LNA (RSSI_A2 high byte)
-    iq_cal: "IqCalibration | None" = None    # RT5592-only; None for other chips
-    raw: bytes = b""          # full 512-byte EFUSE dump, for TX-power byte/word access
+    iq_cal: "IqCalibration | None" = None    # RT5592 IQ cal bytes (rt2800.h:2963-2988)
+    raw: bytes = b""          # full 512-byte EEPROM image, for TX-power byte/word access
 
     # NIC_CONF1 capability bits — kernel `rt2x00_has_cap_*`, set from the
     # EEPROM_NIC_CONF1 fields in rt2800_init_eeprom (rt2800lib.c:11280-11296).
@@ -382,14 +376,12 @@ class EepromValues:
 
     @property
     def looks_unburned(self) -> bool:
-        """Public gate for the TX-power fallback: an unburned EFUSE has no
-        per-channel calibration, so the driver keeps its wire-derived
-        hardcoded TX power (see driver._channel_kwargs) instead of decoding
-        garbage bytes. The user's AWUS051NH v2 (RT3572) reads NIC_CONF0=0x0000."""
+        """Gate for the RT3572 TX-power fallback in driver._channel_kwargs and the
+        connect() config log; the C has no such check."""
         return self._nic_conf0_looks_unburned()
 
     def word(self, word_index: int) -> int:
-        """16-bit LE word at ``word_index`` of the raw EFUSE dump."""
+        """16-bit LE word at ``word_index`` of the EEPROM image."""
         off = word_index * 2
         return self.raw[off] | (self.raw[off + 1] << 8)
 
@@ -500,7 +492,7 @@ def validate_eeprom(eeprom: bytearray) -> None:
 
 
 def parse_eeprom(eeprom: bytes) -> EepromValues:
-    """Extract the subset of EEPROM values that monitor-mode RX needs."""
+    """Decode the EEPROM words the port reads (after validate_eeprom)."""
     mac0 = _word(eeprom, EEPROM_OFFSET_MAC_ADDR_0)
     mac1 = _word(eeprom, EEPROM_OFFSET_MAC_ADDR_0 + 1)
     mac2 = _word(eeprom, EEPROM_OFFSET_MAC_ADDR_0 + 2)
@@ -520,8 +512,7 @@ def parse_eeprom(eeprom: bytes) -> EepromValues:
     rssi_a = _word(eeprom, EEPROM_OFFSET_RSSI_A)
     rssi_a2 = _word(eeprom, EEPROM_OFFSET_RSSI_A2)
 
-    # RT5592 IQ cal bytes. Always parsed (only RT5572 uses them; other
-    # chips just get an unused IqCalibration struct full of zeros).
+    # RT5592 IQ cal bytes; parsed for every silicon, read only on RT5592.
     iq_cal = IqCalibration(
         tx0_gain_2g=_eeprom_byte_raw(eeprom, EEPROM_BYTE_IQ_GAIN_CAL_TX0_2G),
         tx0_phase_2g=_eeprom_byte_raw(eeprom, EEPROM_BYTE_IQ_PHASE_CAL_TX0_2G),

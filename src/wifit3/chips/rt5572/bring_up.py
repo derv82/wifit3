@@ -1,19 +1,8 @@
-"""The rt5572 cold register bring-up, in the kernel's exact wire order.
+"""The rt5572 cold register bring-up: rt2800_probe_hw → rt2x00lib_start → rt2800usb_enable_radio.
 
-ONE source of truth, shared by ``driver.connect()`` (the live path) and
-``scripts/chips/rt5572/verify_pcap.py`` (the acceptance gate). Because both call THIS
-function, the gate exercises exactly what connect() runs on hardware — there is
-no second copy to drift. Change the sequence here and the gate re-tests it.
-
-Order mirrors the RT5572/RF5592 cold-boot capture byte-for-byte:
-
-    probe (MAC_CSR0) → EFUSE (autorun + 32-block loop, BEFORE firmware) →
-    rfkill GPIO → xtal probe → firmware (autorun + blob + MCU boot) →
-    assoc LED off (MCU_LED) + MCU_WAKEUP → USB-DMA + WPDMA wait →
-    init_registers → prepare_bbp → init_bbp → init_rfcsr → enable_radio_finish
-
-[SRC] driver_sources/rt2x00-source-v6.18/{rt2800usb.c,rt2800lib.c,rt2x00dev.c}:
-rt2800_probe_hw → rt2x00lib_start → rt2800usb_enable_radio.
+    probe_rt (MAC_CSR0) → EEPROM (EFUSE or USB_EEPROM_READ) → rfkill GPIO dir → xtal probe →
+    firmware (autorun + blob + MCU boot) → assoc LED off (MCU_LED) → RX start + MCU_WAKEUP →
+    USB-DMA + WPDMA wait → init_registers → prepare_bbp → init_bbp → init_rfcsr → enable_radio_finish
 """
 from __future__ import annotations
 

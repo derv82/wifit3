@@ -12,20 +12,16 @@ Wire format for a 4-byte register read/write:
     wLength       = 4 (or longer for multi-byte writes)
     data          = u32 LE register value
 
-**Subtle gotcha**: the kernel `rt2x00usb_vendor_request` takes
-``(const u16 offset, const u16 value)`` as the 4th/5th args, but its
-internal ``usb_control_msg`` call passes ``value`` to ``wValue`` and
-``offset`` to ``wIndex`` — i.e. the addresses goes in **wIndex** even
-though the wrapper parameter is named ``offset``. For register access,
-``value`` is always 0. Verified empirically: any other ordering returns
-the same stale word (e.g. 0x00020208) for every address.
+``rt2x00usb_vendor_request`` takes ``(offset, value)`` but passes ``value`` to wValue and
+``offset`` to wIndex (rt2x00usb.c:62-64): the register address goes in wIndex. For register
+access ``value`` is 0.
 
 EEPROM (USB_EEPROM_READ = 9) is one-shot — the kernel reads the whole
 EEPROM in a single transfer with wValue=wIndex=0; the chip just
 streams bytes from offset 0.
 
-USB_DEVICE_MODE = 1 carries the "MCU boot" + "reset" signals where
-the *value* goes in wValue and *mode* in wIndex (no data payload).
+USB_DEVICE_MODE = 1 carries the mode (USB_MODE_RESET, USB_MODE_FIRMWARE) in wValue, no data;
+USB_MODE_AUTORUN is an IN request that returns 4 bytes.
 """
 from __future__ import annotations
 
@@ -54,12 +50,8 @@ from .constants import (
 
 logger = logging.getLogger(__name__)
 
-# Kernel CSR_CACHE_SIZE (rt2x00usb.h:37). Every multi-byte register
-# access (incl. the 4-KB firmware blob upload) must be chunked into
-# transfers no larger than this — the chip's USB controller silently
-# fails or stalls on larger control transfers. Verified empirically:
-# a single 4096-byte FW upload caused USB_MODE_FIRMWARE to either time
-# out or pipe-stall depending on the chip's prior state.
+# rt2x00usb.h:37. rt2x00usb_vendor_request_buff splits a multiwrite (incl. the 4 KB
+# firmware upload) into transfers of at most this size (rt2x00usb.c:128-136).
 CSR_CACHE_SIZE = 64
 
 
@@ -90,8 +82,7 @@ def find_endpoints(dev: usb.core.Device) -> tuple[int, list[int]]:
 
 
 class RT5572Transport:
-    """Vendor control-transfer transport. Bulk endpoints are claimed by
-    the rx/tx modules, not here."""
+    """Vendor control-transfer transport. Bulk I/O is in rx.py and tx.py."""
 
     def __init__(self, dev: usb.core.Device):
         self.dev = dev
@@ -137,9 +128,7 @@ class RT5572Transport:
         return None
 
     # ---- 4-byte (32-bit) register access --------------------------------
-    # wValue=0, wIndex=addr — see module docstring for the wValue/wIndex
-    # gotcha. Verified empirically (any other ordering returns the same
-    # 0x00020208 stale word for every address).
+    # wValue=0, wIndex=addr (module docstring).
     def read32(self, addr: int) -> int:
         """rt2x00usb_register_read: takes csr_mutex (rt2x00usb.h:186-193, rt2x00usb.c:123)."""
         with self.csr_mutex:
@@ -168,9 +157,8 @@ class RT5572Transport:
         self._vendor_request(USB_VENDOR_REQUEST_OUT, USB_MULTI_WRITE, 0, addr, payload)
 
     # ---- multi-byte write (kernel rt2x00usb_register_multiwrite) ----
-    # Chunked to CSR_CACHE_SIZE (64 B) per transfer — see the
-    # CSR_CACHE_SIZE comment above. Kernel does the same in
-    # rt2x00usb_vendor_request_buff (rt2x00usb.c:114-143).
+    # Chunked to CSR_CACHE_SIZE (64 B) per transfer, as rt2x00usb_vendor_request_buff
+    # (rt2x00usb.c:114-143).
     def write_multi(self, addr: int, payload: Union[bytes, Sequence[int]]) -> None:
         payload = bytes(payload)
         remaining = len(payload)
@@ -186,7 +174,7 @@ class RT5572Transport:
                 pos += bsize
                 remaining -= bsize
 
-    # ---- EEPROM (93C66 on older chips, EFUSE-shadowed on RT5390/5592) --
+    # ---- EEPROM (USB_EEPROM_READ) ----------------------------------------
     def read_eeprom(self, length: int) -> bytes | None:
         """rt2x00usb_eeprom_read (rt2x00usb.h:170-176): one transfer from byte 0, None where the C returns
         status < 0. A short read leaves the kzalloc'd tail zero (rt2x00usb.c:779)."""
@@ -210,12 +198,7 @@ class RT5572Transport:
 
     def set_device_mode(self, offset: int, value: int,
                         timeout_ms: int = REGISTER_TIMEOUT_MS) -> int | None:
-        """USB_DEVICE_MODE vendor request with no data phase.
-
-        Kernel uses this for:
-          * USB_MODE_RESET  (req=1, val=1)
-          * MCU boot signal (req=1, val=0x08)
-          * USB_MODE_FIRMWARE (val=USB_MODE_FIRMWARE)
-        """
+        """USB_DEVICE_MODE vendor request with no data phase: USB_MODE_RESET
+        (rt2800usb_init_registers) and USB_MODE_FIRMWARE (rt2800usb_write_firmware)."""
         return self._vendor_request(USB_VENDOR_REQUEST_OUT, USB_DEVICE_MODE,
                                     value, offset, b"", timeout_ms)
