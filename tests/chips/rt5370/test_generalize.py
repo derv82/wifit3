@@ -140,6 +140,25 @@ def test_config_ant_2t2r_selects_second_chain():
     assert get_field(t2.bbp[3], C.BBP3_RX_ANTENNA) == 0
 
 
+@pytest.mark.parametrize("nic_conf0", [0xFF00, 0xFF44])
+def test_config_ant_chain_count_outside_1_to_3_leaves_bbp1_bbp3(nic_conf0):
+    """rt2800_config_ant's switches have no default [SRC rt2800lib.c:2338-2386]."""
+    t = RecordingTransport()
+    t.bbp[1] = 0xFF
+    t.bbp[3] = 0xFF
+    chan.config_ant(t, REV_F, _eeprom(nic_conf0=nic_conf0))
+    assert t.bbp_writes == [(3, 0xFF), (1, 0xFF)]
+
+
+@pytest.mark.parametrize("nic_conf0", [0xFF00, 0xFF44])
+def test_config_channel_chain_count_outside_1_to_3_sets_no_pa_lna(nic_conf0):
+    """TX_PIN_CFG's PA/LNA switches have no default [SRC rt2800lib.c:4363-4406]."""
+    t = RecordingTransport()
+    chan.config_channel(t, REV_F, _eeprom(nic_conf0=nic_conf0), 6, 8)
+    tx_pin = dict(t.reg_writes)[C.TX_PIN_CFG]
+    assert tx_pin == C.TX_PIN_CFG_RFTR_EN | C.TX_PIN_CFG_TRSW_EN
+
+
 # ---------------------------------------------------------------------------
 # config_channel_rf53xx BT-coex arm — ported, not fail-loud [SRC rt2800lib.c:3431-3482]
 # ---------------------------------------------------------------------------
