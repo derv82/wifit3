@@ -9,7 +9,7 @@ Order mirrors the RT5572/RF5592 cold-boot capture byte-for-byte:
 
     probe (MAC_CSR0) → EFUSE (autorun + 32-block loop, BEFORE firmware) →
     rfkill GPIO → xtal probe → firmware (autorun + blob + MCU boot) →
-    radio-on (MCU_LED + MCU_WAKEUP) → USB-DMA + WPDMA wait →
+    assoc LED off (MCU_LED) + MCU_WAKEUP → USB-DMA + WPDMA wait →
     init_registers → prepare_bbp → init_bbp → init_rfcsr → enable_radio_finish
 
 [SRC] driver_sources/rt2x00-source-v6.18/{rt2800usb.c,rt2800lib.c,rt2x00dev.c}:
@@ -35,11 +35,12 @@ from .eeprom import (
 )
 from .firmware import load_firmware, load_firmware_blob, mcu_request
 from .mac import (
+    LED_TYPE_ASSOC,
     ChipId,
     enable_radio_finish,
     probe_hw_gpio,
     read_chip_id,
-    set_radio_led,
+    rt2800_brightness_set,
     usb_enable_radio_dma,
 )
 from .mac import _wait_wpdma_ready as wait_wpdma_ready
@@ -87,7 +88,7 @@ def bring_up(t: RT5572Transport, init_queues: Callable[[ChipId], None], *,
     load_firmware(t, load_firmware_blob(), silicon_id=sil, progress_cb=None)
     _p(0.60, "firmware + MCU boot")
 
-    set_radio_led(t, ev.word(EEPROM_OFFSET_FREQ))          # leds-class radio LED on
+    rt2800_brightness_set(t, LED_TYPE_ASSOC, False, ev.word(EEPROM_OFFSET_FREQ))  # rt2x00firmware.c:109
 
     # rt2x00lib_enable_radio → init_queues, then set_device_state(RADIO_ON) → rt2800usb_enable_radio.
     init_queues(chip)

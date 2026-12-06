@@ -108,16 +108,20 @@ def probe_hw_gpio(t: RT5572Transport) -> None:
     t.write32(GPIO_CTRL, reg & 0xFFFFFFFF)
 
 
-def set_radio_led(t: RT5572Transport, led_mcu_reg: int, enabled: bool = True) -> None:
-    """Set the radio LED via MCU_LED — the USB path of rt2800_brightness_set for
-    LED_TYPE_RADIO: mcu_request(MCU_LED, 0xff, ledmode, enabled ? 0x20 : 0), where
-    ledmode is the EEPROM_FREQ LED_MODE field. ``led_mcu_reg`` is the raw EEPROM FREQ
-    word (the kernel's led_mcu_reg). rt2x00leds turns the radio LED on during
-    rt2x00lib_enable_radio. [SRC] rt2800lib.c:1646-1648, rt2x00leds.c:85."""
+LED_TYPE_RADIO = 0   # enum led_type, rt2x00leds.h:16-21
+LED_TYPE_ASSOC = 1
+
+
+def rt2800_brightness_set(t: RT5572Transport, led_type: int, enabled: bool, led_mcu_reg: int) -> None:
+    """USB path of rt2800_brightness_set (rt2800lib.c:1636-1642) for the radio and assoc LEDs."""
     from .constants import EEPROM_FREQ_LED_MODE, MCU_LED
     from .firmware import mcu_request
     ledmode = (led_mcu_reg & EEPROM_FREQ_LED_MODE) >> 8
-    mcu_request(t, MCU_LED, token=0xFF, arg0=ledmode, arg1=0x20 if enabled else 0)
+    if led_type == LED_TYPE_RADIO:
+        mcu_request(t, MCU_LED, token=0xFF, arg0=ledmode, arg1=0x20 if enabled else 0)
+    elif led_type == LED_TYPE_ASSOC:
+        # TODO: rt2800lib.c:1640-1641 assoc on (bg_mode from curr_band) is unported: nothing associates.
+        mcu_request(t, MCU_LED, token=0xFF, arg0=ledmode, arg1=0x20)
 
 
 def is_chip_warm(t: RT5572Transport) -> bool:
@@ -352,7 +356,7 @@ def usb_enable_radio_dma(t: RT5572Transport) -> None:
 def enable_radio_finish(t: RT5572Transport, ev) -> None:
     """Tail of rt2800_enable_radio: MAC_SYS_CTRL TX-only → WPDMA TX/RX DMA →
     MAC_SYS_CTRL TX+RX (all three are RMW), then the EEPROM LED_AG/ACT/POLARITY MCU
-    commands and a final radio-LED-on (rt2x00leds_led_radio). [SRC] rt2800lib.c
+    commands; then rt2x00leds_led_radio(true) (rt2x00dev.c:69). [SRC] rt2800lib.c
     rt2800_enable_radio tail."""
     from . import constants as C
     from .eeprom import (
@@ -380,7 +384,7 @@ def enable_radio_finish(t: RT5572Transport, ev) -> None:
         w = ev.word(off)
         mcu_request(t, cmd, token=0xFF, arg0=w & 0xFF, arg1=(w >> 8) & 0xFF)
 
-    set_radio_led(t, ev.word(EEPROM_OFFSET_FREQ))
+    rt2800_brightness_set(t, LED_TYPE_RADIO, True, ev.word(EEPROM_OFFSET_FREQ))
 
 
 def enable_radio(t: RT5572Transport, silicon_id: int = 0, ev=None) -> None:
