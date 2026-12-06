@@ -4,6 +4,7 @@ rt2800_load_firmware (rt2800lib.c:628-792) driving rt2800usb_write_firmware (rt2
 from __future__ import annotations
 
 import logging
+import time
 from pathlib import Path
 
 from . import constants as C
@@ -99,7 +100,7 @@ def _write_firmware(t: RT5370Transport, rt: int, data: bytes) -> None:
     if t.device_mode_sw(C.USB_MODE_FIRMWARE, timeout_ms=C.REGISTER_TIMEOUT_FIRMWARE) is None:
         logger.error("Failed to write Firmware to device")
         return
-    # kernel msleep(10) here — replay/HW needs no settle.
+    time.sleep(0.010)
     t.register_write(C.H2M_MAILBOX_CSR, 0)
 
 
@@ -121,6 +122,7 @@ def load_firmware(t: RT5370Transport, rt: int, data: bytes) -> None:
         reg = t.register_read(C.PBF_SYS_CTRL)
         if C.get_field(reg, C.PBF_SYS_CTRL_READY):
             break
+        time.sleep(0.001)
     else:
         raise IOError("rt5370: PBF system register not ready after FW load")
 
@@ -132,4 +134,4 @@ def load_firmware(t: RT5370Transport, rt: int, data: bytes) -> None:
     t.register_write(C.H2M_MAILBOX_CSR, 0)
     t.register_write(C.H2M_INT_SRC, 0)
     t.mcu_request(C.MCU_BOOT_SIGNAL, 0, 0, 0)
-    # kernel msleep(1) here.
+    time.sleep(0.001)
