@@ -64,11 +64,11 @@ from .bbp import init_bbp, prepare_bbp
 from .chan import (
     default_power as _default_power, hop_channel, is_xtal_40mhz,
 )
-from .eeprom import parse_eeprom, resolve_rf_chip, rt2800usb_read_eeprom
-from .firmware import load_firmware, load_firmware_blob
+from .eeprom import EEPROM_OFFSET_FREQ, parse_eeprom, resolve_rf_chip, rt2800usb_read_eeprom
+from .firmware import check_firmware, load_firmware, load_firmware_blob
 from .link_tuner import LINK_TUNE_SECONDS, LinkTuner, compute_link_vgc, set_vgc
 from .mac import (
-    ChipId, enable_radio, probe_hw_gpio, read_chip_id,
+    LED_TYPE_ASSOC, ChipId, enable_radio, probe_hw_gpio, read_chip_id, rt2800_brightness_set,
     write_mac_address,
 )
 from .reg_init import init_registers
@@ -260,16 +260,25 @@ class RT3572Driver(Driver):
 
         progress(0.40, "Uploading rt2870.bin firmware + MCU boot")
         fw_bytes = await loop.run_in_executor(None, load_firmware_blob)
+        logger.info("Firmware detected - version: %d.%d", fw_bytes[-4], fw_bytes[-3])
         try:
-            await loop.run_in_executor(
-                None,
-                lambda: load_firmware(
-                    self.transport,
-                    fw_bytes,
-                    silicon_id=self.chip_id.silicon_id,
-                    progress_cb=lambda p, m: progress(0.40 + 0.55 * p, m),
-                ),
-            )
+            check_firmware(fw_bytes, self.chip_id.silicon_id)
+            try:
+                await loop.run_in_executor(
+                    None,
+                    lambda: load_firmware(
+                        self.transport,
+                        fw_bytes,
+                        silicon_id=self.chip_id.silicon_id,
+                        progress_cb=lambda p, m: progress(0.40 + 0.55 * p, m),
+                    ),
+                )
+            finally:
+                # rt2x00leds_led_assoc(false) whatever load_firmware returned (rt2x00firmware.c:104-111)
+                await loop.run_in_executor(
+                    None, rt2800_brightness_set, self.transport, LED_TYPE_ASSOC, False,
+                    self._eeprom.word(EEPROM_OFFSET_FREQ),
+                )
         except IOError as e:
             raise BringUpError("firmware", str(e)) from e
 

@@ -194,8 +194,11 @@ def read_eeprom_efuse(t: RT3572Transport) -> bytes:
 
 
 def rt2800usb_efuse_detect(t: RT3572Transport) -> bool:
-    """AutoRun counts as EFUSE present. autorun_detect raises where the C returns retval < 0."""
-    if t.autorun_detect():
+    """AutoRun counts as EFUSE present. Raises where the C returns retval < 0 (rt2800usb.c:586-588)."""
+    retval = t.autorun_detect()
+    if retval is None:
+        raise IOError("rt3572: autorun detect failed")
+    if retval:
         return True
     return efuse_detect(t)
 

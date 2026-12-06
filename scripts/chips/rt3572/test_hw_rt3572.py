@@ -175,14 +175,14 @@ def phase_open(transport: RT3572Transport) -> None:
 
 
 def phase_fw(transport: RT3572Transport) -> None:
-    """M2a: read chip ID then upload rt5572.bin + verify PBF.READY."""
+    """M2a: read chip ID then upload rt2870.bin + verify PBF.READY."""
     step("Read chip ID (need silicon_id for FW section selection)")
     chip = read_chip_id(transport)
     print(f"  chip = {chip.name} (silicon=0x{chip.silicon_id:04x})")
     if not chip.is_supported:
         fail(f"chip 0x{chip.silicon_id:04x} not supported for FW upload.")
 
-    step("Load firmware blob from assets/rt5572.bin")
+    step("Load firmware blob from assets/rt2870.bin")
     fw_bytes = load_firmware_blob()
     print(f"  blob size = {len(fw_bytes)} bytes")
 

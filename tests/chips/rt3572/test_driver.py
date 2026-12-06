@@ -188,15 +188,14 @@ def test_check_firmware_crc_rejects_corruption():
     assert check_firmware_crc(corrupted) is False
 
 
-def test_bundled_rt5572_bin_passes_crc():
-    """The shipped assets/rt5572.bin is 4096 bytes with a trailing CRC.
-    Sanity-check that it survives our own CRC validation — otherwise
-    M2a will reject it on the hw test before even attempting upload."""
-    from wifit3.chips.rt3572.firmware import check_firmware_crc, load_firmware_blob
+def test_bundled_rt2870_bin_passes_check_firmware():
+    """The shipped rt2870.bin is the 8 KB linux-firmware file (rt2800lib.c:660-712)."""
+    from wifit3.chips.rt3572.constants import RT_RT3572
+    from wifit3.chips.rt3572.firmware import check_firmware, load_firmware_blob
 
     blob = load_firmware_blob()
-    assert len(blob) == 4096, f"expected 4096-byte blob, got {len(blob)}"
-    assert check_firmware_crc(blob) is True, "bundled rt5572.bin fails CRC"
+    assert len(blob) == 8192
+    check_firmware(blob, RT_RT3572)
 
 
 # ----------------------------------------------------------------------

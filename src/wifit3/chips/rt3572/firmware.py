@@ -1,38 +1,5 @@
-"""rt2870.bin firmware loader.
-
-Ports ``rt2800_load_firmware`` (rt2800lib.c:714-793) + the per-chip
-``rt2800usb_write_firmware`` (rt2800usb.c:210-265) for the USB transport.
-
-Wire sequence (rt5392 / rt5592 / rt3572 — anything that isn't
-RT2860/RT2872/RT3070):
-
-  1. write32(AUTOWAKEUP_CFG, 0)               wake the chip's FW power island
-  2. wait_csr_ready                           MAC_CSR0 readable + non-zero
-  3. disable_wpdma                            clear TX/RX DMA enable + busy bits
-  4. write_multi(FIRMWARE_IMAGE_BASE,         upload 4 KB of fw_bytes
-                 fw_bytes[offset:offset+4096])  (offset=4096 in 8K-blobs,
-                                                 0 in our 4K-blob)
-  5. write32(H2M_MAILBOX_CID, 0xFFFFFFFF)
-  6. write32(H2M_MAILBOX_STATUS, 0xFFFFFFFF)
-  7. vendor_request(USB_DEVICE_MODE,          chip starts executing FW
-                    wIndex=0, wValue=USB_MODE_FIRMWARE)
-  8. msleep(10)
-  9. write32(H2M_MAILBOX_CSR, 0)
- 10. poll PBF_SYS_CTRL.READY until set
- 11. disable_wpdma (again)
- 12. write32(H2M_BBP_AGENT, 0)
- 13. write32(H2M_MAILBOX_CSR, 0)
- 14. write32(H2M_INT_SRC, 0)
- 15. mcu_request(MCU_BOOT_SIGNAL, 0, 0, 0)
- 16. msleep(1)
-
-Firmware blob shape:
-  * linux-firmware ships ``rt2870.bin`` as **8192 bytes** (two 4-KB halves:
-    first half for RT2860/RT2872 PCI, second half for USB chips).
-  * Our local ``assets/rt5572.bin`` is **4096 bytes** — already the USB
-    half (offset 4096 has been pre-stripped). For 4K blobs we use
-    ``offset=0``; for 8K blobs we use ``offset=4096``.
-  * CRC16-CCITT covers all but the last 2 bytes (the embedded CRC).
+"""rt2870.bin firmware: rt2800_check_firmware, rt2800_load_firmware (rt2800lib.c:660-793) and
+rt2800usb_write_firmware (rt2800usb.c:210-265). The CRC is the kernel's crc_ccitt (reflected poly 0x8408, init 0xFFFF).
 """
 from __future__ import annotations
 
@@ -54,13 +21,14 @@ from .constants import (
     REGISTER_BUSY_DELAY,
     REGISTER_TIMEOUT_FIRMWARE_MS,
     REGISTER_USB_BUSY_COUNT,
+    RT_RT2860,
+    RT_RT2872,
+    RT_RT3070,
     USB_MODE_FIRMWARE,
 )
 from .transport import RT3572Transport
 
 logger = logging.getLogger(__name__)
-
-FW_CHUNK_LEN = 4096
 
 
 # ----------------------------------------------------------------------
@@ -177,22 +145,52 @@ def mcu_request(
     t.write32(HOST_CMD_CSR, command & 0xFF)
 
 
-# ----------------------------------------------------------------------
-# Kick the chip into FW-execution mode (USB_MODE_FIRMWARE vendor xfer)
-# ----------------------------------------------------------------------
-def kick_firmware_mode(t: RT3572Transport) -> None:
-    """vendor_request(bRequest=USB_DEVICE_MODE, wIndex=0, wValue=USB_MODE_FIRMWARE).
+def check_firmware(data: bytes, silicon_id: int) -> None:
+    """rt2800_check_firmware (rt2800lib.c:660-712), USB path; raises with
+    rt2x00lib_request_firmware's message for each FW_BAD_* (rt2x00firmware.c:58-71)."""
+    fw_len = 4096
+    if len(data) != fw_len and (len(data) % fw_len) != 0:
+        raise IOError(f"Invalid firmware file length (len={len(data)})")
+    if (silicon_id != RT_RT2860 and silicon_id != RT_RT2872 and silicon_id != RT_RT3070
+            and (len(data) // fw_len) == 1):
+        raise IOError("Current firmware does not support detected chipset")
+    offset = 0
+    while offset < len(data):
+        if not check_firmware_crc(data[offset:offset + fw_len]):
+            raise IOError("Firmware checksum error")
+        offset += fw_len
 
-    Kernel uses REGISTER_TIMEOUT_FIRMWARE_MS (1000 ms) here because the
-    chip may sit on the request while it initializes its 8051.
-    """
-    if t.set_device_mode(0, USB_MODE_FIRMWARE, REGISTER_TIMEOUT_FIRMWARE_MS) is None:
-        raise IOError("Failed to write Firmware to device")   # rt2800usb.c:253-258
+
+def write_firmware(t: RT3572Transport, data: bytes, silicon_id: int) -> None:
+    """rt2800usb_write_firmware (rt2800usb.c:210-265). Its error returns are bare returns:
+    rt2800_load_firmware ignores them and goes on to the PBF poll (rt2800lib.c:757)."""
+    if silicon_id == RT_RT2860 or silicon_id == RT_RT2872 or silicon_id == RT_RT3070:
+        offset = 0
+        length = 4096
+    else:
+        offset = 4096
+        length = 4096
+
+    retval = t.autorun_detect()
+    if retval is None:
+        return
+    if retval:
+        logger.info("Firmware loading not required - NIC in AutoRun mode")
+    else:
+        t.write_multi(FIRMWARE_IMAGE_BASE, data[offset:offset + length])
+
+    t.write32(H2M_MAILBOX_CID, 0xFFFFFFFF)
+    t.write32(H2M_MAILBOX_STATUS, 0xFFFFFFFF)
+
+    status = t.set_device_mode(0, USB_MODE_FIRMWARE, REGISTER_TIMEOUT_FIRMWARE_MS)
+    if status is None:
+        logger.error("Failed to write Firmware to device")
+        return
+
+    time.sleep(0.010)
+    t.write32(H2M_MAILBOX_CSR, 0)
 
 
-# ----------------------------------------------------------------------
-# Top-level loader
-# ----------------------------------------------------------------------
 def load_firmware(
     t: RT3572Transport,
     fw_bytes: bytes,
@@ -200,50 +198,8 @@ def load_firmware(
     silicon_id: int,
     progress_cb=None,
 ) -> None:
-    """Upload rt2870.bin firmware to the chip.
-
-    Raises IOError on any wait-loop timeout.  Returns silently on success.
-
-    Args:
-        fw_bytes: the rt2870.bin contents. Either 4096 bytes (USB half
-            only, as our local ``rt5572.bin`` ships) or a multiple of
-            4096 bytes (full linux-firmware blob — we use offset 4096
-            for USB chips).
-        silicon_id: the MAC_CSR0 chipset value (used to decide which
-            section of the FW blob to upload).
-    """
-    from .constants import RT_RT3070
-
-    if progress_cb:
-        progress_cb(0.00, "Verifying firmware CRC")
-
-    if len(fw_bytes) < FW_CHUNK_LEN:
-        raise IOError(f"firmware too short: {len(fw_bytes)} < {FW_CHUNK_LEN}")
-    if len(fw_bytes) % FW_CHUNK_LEN != 0:
-        raise IOError(
-            f"firmware length {len(fw_bytes)} is not a multiple of {FW_CHUNK_LEN}"
-        )
-
-    # Pick the right 4-KB section. RT2860/RT2872/RT3070 (legacy chips)
-    # use section 0; everything else uses section 1.
-    if silicon_id == RT_RT3070 or len(fw_bytes) == FW_CHUNK_LEN:
-        # Single-section blob (our local rt5572.bin pre-stripped) or
-        # legacy chip → upload from offset 0.
-        offset = 0
-    else:
-        offset = FW_CHUNK_LEN
-
-    chunk = fw_bytes[offset:offset + FW_CHUNK_LEN]
-    if not check_firmware_crc(chunk):
-        raise IOError(
-            "firmware CRC mismatch — blob may be corrupt or for a "
-            "different chip family"
-        )
-    logger.debug(
-        "firmware: %d-byte blob, using section @offset=%d, CRC OK",
-        len(fw_bytes), offset,
-    )
-
+    """rt2800_load_firmware (rt2800lib.c:714-793) on a file check_firmware passed. Raises IOError
+    where the C returns -EBUSY."""
     if progress_cb:
         progress_cb(0.10, "Resetting chip pre-FW")
 
@@ -255,26 +211,9 @@ def load_firmware(
     disable_wpdma(t)
 
     if progress_cb:
-        progress_cb(0.20, f"Uploading firmware ({FW_CHUNK_LEN} bytes)")
+        progress_cb(0.20, "Uploading firmware")
 
-    # rt2800usb_write_firmware opens with an autorun_detect: an AutoRun NIC boots
-    # FW from its own flash, so the host skips the RAM upload. Our dongles report
-    # not-autorun, so the upload proceeds — but the probe op is on the wire.
-    # [SRC] rt2800usb.c:210-244.
-    if t.autorun_detect():
-        logger.info("NIC in AutoRun mode, skipping FW RAM upload")
-    else:
-        # Stream the FW chunk into chip RAM at FIRMWARE_IMAGE_BASE.
-        t.write_multi(FIRMWARE_IMAGE_BASE, chunk)
-
-    if progress_cb:
-        progress_cb(0.60, "Triggering FW execution (USB_MODE_FIRMWARE)")
-
-    t.write32(H2M_MAILBOX_CID, 0xFFFFFFFF)
-    t.write32(H2M_MAILBOX_STATUS, 0xFFFFFFFF)
-    kick_firmware_mode(t)
-    time.sleep(0.010)
-    t.write32(H2M_MAILBOX_CSR, 0)
+    write_firmware(t, fw_bytes, silicon_id)
 
     if progress_cb:
         progress_cb(0.75, "Waiting for PBF_SYS_CTRL.READY")
@@ -309,7 +248,7 @@ def load_firmware(
 
 
 def load_firmware_blob() -> bytes:
-    """Read the bundled firmware blob from assets/rt5572.bin."""
+    """FIRMWARE_RT2870 (rt2800usb.h:24), shipped unmodified."""
     from pathlib import Path
-    fw_path = Path(__file__).parent / "assets" / "rt5572.bin"
+    fw_path = Path(__file__).parent / "assets" / "rt2870.bin"
     return fw_path.read_bytes()
