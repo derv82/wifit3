@@ -10,7 +10,9 @@ claims only 148f:5372 — so their switch arms are intentionally not transcribed
 """
 from __future__ import annotations
 
+import errno
 import logging
+import os
 
 from wifit3.errors import BringUpError
 
@@ -79,7 +81,8 @@ def wakeup(t: RT5370Transport) -> None:
 def usb_enable_radio_dma(t: RT5370Transport) -> None:
     """USB DMA aggregation setup [SRC rt2800usb.c:296-318 rt2800usb_enable_radio,
     the part before rt2800_enable_radio]."""
-    t.wait_wpdma_ready()
+    if not t.wait_wpdma_ready():
+        raise IOError(errno.EIO, os.strerror(errno.EIO))
     reg = 0
     reg = set_field(reg, C.USB_DMA_CFG_PHY_CLEAR, 0)
     reg = set_field(reg, C.USB_DMA_CFG_RX_BULK_AGG_EN, 0)
@@ -139,13 +142,15 @@ def config_filter(t: RT5370Transport, filter_flags: int, monitoring: bool) -> No
 def enable_radio_boot(t: RT5370Transport) -> None:
     """rt2800_enable_radio after init_registers: wait for BBP/RF, fire the boot
     signal, wait for the BBP to come up [SRC rt2800lib.c:10802-10821]."""
-    t.wait_bbp_rf_ready()
+    if not t.wait_bbp_rf_ready():
+        raise IOError(errno.EIO, os.strerror(errno.EIO))
     t.register_write(C.H2M_BBP_AGENT, 0)
     t.register_write(C.H2M_MAILBOX_CSR, 0)
     t.register_write(C.H2M_INT_SRC, 0)
     t.mcu_request(C.MCU_BOOT_SIGNAL, 0, 0, 0)
     # kernel msleep(1)
-    t.wait_bbp_ready()
+    if not t.wait_bbp_ready():
+        raise IOError(errno.EIO, os.strerror(errno.EIO))
 
 
 def enable_radio_finish(t: RT5370Transport, chip: ChipInfo, ev: EepromValues) -> None:
