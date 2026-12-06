@@ -9,6 +9,7 @@ starts at its enable_radio) → monitor filter → set_channel(1).
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import errno
 import logging
 from typing import Callable, Optional
@@ -29,10 +30,10 @@ from .constants import (
 from wifit3.dot11.parser import WlanFrameParser
 
 from .chan import (
-    default_power as _default_power, hop_channel,
+    default_power as _default_power, reconfig_channel,
 )
 from .mac import (
-    ChipId, write_mac_address,
+    ChipId, toggle_rx, update_survey, write_mac_address,
 )
 from .monitor import enable_monitor
 from .bring_up import bring_up
@@ -85,7 +86,7 @@ class RT5572Driver(Driver):
         self.mac_address: Optional[str] = None
         self.is_warm: bool = False
         self.current_channel: int = 1
-        self._rssi_cal = RssiCal()   # refreshed per channel once EEPROM is parsed
+        self._rssi_cal = RssiCal()   # rt2x00dev->lna_gain + curr_band's offsets, set per config
         self.chip_id: Optional[ChipId] = None
         # Probed at connect() time from MAC_DEBUG_INDEX.XTAL; picks which of
         # rf_vals_5592_xtal20 / xtal40 the channel tune consults (PAU09 N600's
@@ -211,16 +212,8 @@ class RT5572Driver(Driver):
 
             _progress(0.99, "Tuning to default channel 1")
             try:
-                # Full hop_channel bracket (stop RX → survey → reconfig → start RX) —
-                # the same per-hop unit set_channel() uses, so the default tune matches
-                # the capture's first channel change.
                 await loop.run_in_executor(
-                    None,
-                    lambda: hop_channel(
-                        self.transport, self.chip_id.silicon_id, 1,
-                        **self._channel_kwargs(1),
-                    ),
-                )
+                    None, self._rt2x00mac_config, 1, self._channel_kwargs(1))
                 self.current_channel = 1
             except (ValueError, NotImplementedError) as e:
                 logger.warning("default-channel tune failed: %s", e)
@@ -327,20 +320,18 @@ class RT5572Driver(Driver):
             )
         return kwargs
 
-    def _tune_bracketed(self, channel: int, kwargs: dict) -> None:
-        """Channel change via the shared hop_channel bracket (runs on the executor
-        thread). hop_channel is the gate-verified per-hop unit — stop_queue(RX) →
-        update_survey → reconfig_channel → start_queue(RX). The kernel disables RX
-        around config_channel or the RF/BBP writes don't latch (the focus-mode
-        dead-radio / band-transition bug); we additionally pause the RX reader
-        thread across it so no URB is in flight during the quiesce. Mirrors the
-        8821cu 'serialize + pause RX reader across deliberate tunes' fix."""
-        paused = self._rx_reader.pause() if self._rx_reader is not None else False
+    def _rt2x00mac_config(self, channel: int, kwargs: dict) -> None:
+        """Channel change with RX stopped (rt2x00mac.c:325-347): config_lna_gain, update_survey,
+        the tune, then curr_band's offsets (rt2800lib.c:5682-5691, rt2x00config.c:252)."""
+        rssi_cal = rssi_cal_for_channel(self._eeprom, channel)
+        toggle_rx(self.transport, False)
         try:
-            hop_channel(self.transport, self.chip_id.silicon_id, channel, **kwargs)
+            self._rssi_cal = dataclasses.replace(self._rssi_cal, lna_gain=rssi_cal.lna_gain)
+            update_survey(self.transport)
+            reconfig_channel(self.transport, self.chip_id.silicon_id, channel, **kwargs)
+            self._rssi_cal = rssi_cal
         finally:
-            if paused:
-                self._rx_reader.resume()
+            toggle_rx(self.transport, True)
 
     async def set_channel(self, channel: int, scan: bool = False) -> None:
         if self.chip_id is None:
@@ -349,11 +340,11 @@ class RT5572Driver(Driver):
             raise SetChannelError(f"rt5572: channel {channel} not supported")
         kwargs = self._channel_kwargs(channel)
         async with self._conf_lock:
+            if channel == self.current_channel:   # mac80211 cfg.c:1068-1070
+                return
             await asyncio.get_event_loop().run_in_executor(
-                None, self._tune_bracketed, channel, kwargs)
-        self.current_channel = channel
-        if self._eeprom is not None:
-            self._rssi_cal = rssi_cal_for_channel(self._eeprom, channel)
+                None, self._rt2x00mac_config, channel, kwargs)
+            self.current_channel = channel
 
     # ---- TX inject (M5) -------------------------------------------------
     def _stamp_tx_seq(self, frame: bytes) -> bytes:

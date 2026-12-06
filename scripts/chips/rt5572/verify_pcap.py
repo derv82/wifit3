@@ -44,7 +44,7 @@ CONNECT_TUNE_WAIVER = (
     "connect() ends tuned to channel 1",
     "wont-fix.md. The kernel's ifup tunes nothing (hw.conf.chandef is already dflt_chandef, "
     "mac80211 main.c:1269); its first tune is the first iw set channel's release to "
-    "dflt_chandef (main.c:126-150). connect()'s hop_channel(1) is byte-diffed against that "
+    "dflt_chandef (main.c:126-150). connect()'s channel-1 tune is byte-diffed against that "
     "tune, so that step drives set_channel(N) only.")
 INJECTOR_NOACK_WAIVER = (
     "TXWI ACK of an injector NOACK frame",
@@ -72,12 +72,6 @@ class _RxReaderStub:
         pass
 
     async def stop(self) -> None:
-        pass
-
-    def pause(self) -> bool:
-        return False
-
-    def resume(self) -> None:
         pass
 
 

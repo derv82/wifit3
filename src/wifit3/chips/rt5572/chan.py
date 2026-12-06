@@ -1187,10 +1187,6 @@ def _set_channel_5592_5g(
         rfcsr_write(t, 58, 0x1D if channel <= 116 else 0x15)
         rfcsr_write(t, 59, 0x3F if channel <= 138 else 0x7C)
         rfcsr_write(t, 62, 0x1D if channel <= 116 else 0x15)
-    else:
-        raise ValueError(
-            f"channel {channel} outside RF5592 5 GHz sub-bands (36-64 + 100-165)"
-        )
 
     # ---- (5) TX power: RFCSR49/50.TX_POWER clamped to POWER_BOUND_5G.
     # [SRC] 3680-3696 — is_type_ep=false so EP bits stay clear.
@@ -1506,10 +1502,6 @@ def set_channel(
         )
     elif silicon_id == RT_RT5592:
         table = _RF_VALS_5592_XTAL40 if xtal_40mhz else _RF_VALS_5592_XTAL20
-        if channel not in table:
-            raise ValueError(
-                f"RT5592 channel {channel} not in rf_vals_5592_xtal{'40' if xtal_40mhz else '20'}"
-            )
         n, k, mod, r = table[channel]
         iq_for_ch = iq_cal.for_channel(channel) if iq_cal is not None else None
         if channel <= 14:
@@ -1573,25 +1565,3 @@ def reconfig_channel(t: RT5572Transport, silicon_id: int, channel: int,
     set_vgc(t, silicon_id, vgc, rx_chain_num=eeprom.rxpath, rssi=0)     # reset_tuner
     config_ant(t, eeprom.txpath, eeprom.rxpath)                        # config_antenna
     set_vgc(t, silicon_id, vgc, rx_chain_num=eeprom.rxpath, rssi=0)     # reset_tuner
-
-
-def hop_channel(t: RT5572Transport, silicon_id: int, channel: int,
-                **sc_kwargs) -> None:
-    """One full rt2x00mac_config channel change, RX-quiesce bracket included:
-
-        stop_queue(RX) → update_survey → reconfig_channel → start_queue(RX)
-
-    This is the per-hop unit shared by ``Driver.set_channel`` and the acceptance
-    gate. The kernel disables RX around config_channel (else the RF/BBP writes
-    don't latch — the focus-mode dead-radio bug) and banks the outgoing channel's
-    survey counters *before* retuning. ``Driver.set_channel`` additionally
-    pauses/resumes the RX reader thread around this call; the gate drives it bare
-    against the replayed wire. [SRC] rt2x00mac.c:302-350 rt2x00mac_config +
-    rt2800lib.c:5691 rt2800_config (update_survey then config_channel)."""
-    from .mac import toggle_rx, update_survey
-    toggle_rx(t, False)                                   # stop_queue(RX)
-    try:
-        update_survey(t)                                  # bank outgoing channel's survey
-        reconfig_channel(t, silicon_id, channel, **sc_kwargs)
-    finally:
-        toggle_rx(t, True)                                # start_queue(RX)
