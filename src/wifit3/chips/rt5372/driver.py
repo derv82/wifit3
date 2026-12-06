@@ -65,6 +65,7 @@ class RT5372Driver(Driver):
         self._on_lost: Optional[Callable[[Exception], None]] = None
         self._reader: Optional[RxReaderThread] = None
         self._tx_lock = [threading.Lock() for _ in range(C.QID_AC_BK + 1)]   # queue->tx_lock by TX qid
+        self._tx_index: list[int] = [0] * (C.QID_AC_BK + 1)   # queue->index[Q_INDEX] by TX qid
         self._wiphy_mtx = threading.Lock()   # wiphy->mtx: mac80211 holds it over drv_config (driver-ops.h:153)
 
     @classmethod
@@ -108,7 +109,9 @@ class RT5372Driver(Driver):
         # rt2x00lib_initialize -> rt2x00usb_initialize (rt2x00dev.c:1257, 1289, rt2x00usb.c:722)
         self._rx_usb_endpoint, self._tx_usb_endpoint = rt2x00usb_find_endpoints(t.dev)
 
-        # rt2x00lib_enable_radio: rt2x00queue_init_queues submits the RX URBs before STATE_RADIO_ON
+        # rt2x00lib_enable_radio: rt2x00queue_init_queues resets the queue indexes (rt2x00queue.c:1068-1081)
+        # and submits the RX URBs before STATE_RADIO_ON
+        self._tx_index = [0] * (C.QID_AC_BK + 1)
         self._reader = RxReaderThread(loop, self._read_once, self._dispatch, name="rt5372-rx",
                                       on_fatal=lambda e: self._on_lost and self._on_lost(e))
         self._reader.start()
@@ -216,8 +219,12 @@ class RT5372Driver(Driver):
         if not self.transport.device_present:   # rt2x00mac.c:104-105
             raise usb.core.USBError("device not present", errno=errno.ENODEV)
         with self._tx_lock[qid]:                # rt2x00queue.c:661-716
+            entry_idx = self._tx_index[qid]     # rt2x00queue_get_entry(queue, Q_INDEX)
+            self._tx_index[qid] += 1            # rt2x00queue_index_inc; queue->limit 16 (rt2800usb.c:738)
+            if self._tx_index[qid] >= 16:
+                self._tx_index[qid] = 0
             try:
-                tx.send_frame(self.transport.dev, self._tx_usb_endpoint[qid], frame, qid,
+                tx.send_frame(self.transport.dev, self._tx_usb_endpoint[qid], frame, qid, entry_idx,
                               use_no_ack=bool(frame[4] & 0x01))
             except usb.core.USBError as error:
                 if is_device_gone(error):            # rt2x00usb.c:330-333
