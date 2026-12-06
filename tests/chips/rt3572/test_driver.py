@@ -240,6 +240,19 @@ def test_init_registers_writes_basic_rates(monkeypatch):
     assert ht == 0x00008003, f"HT_BASIC_RATE = 0x{ht:08x}"
 
 
+def test_init_registers_usb_wpdma_glo_cfg_clears_all_fields_but_burst_size():
+    """rt2800_init_registers USB path: every WPDMA_GLO_CFG field 0 but WP_DMA_BURST_SIZE 3
+    (rt2800lib.c:6175-6185, rt2800.h:347-356)."""
+    from wifit3.chips.rt3572.constants import RT_RT3572, WPDMA_GLO_CFG
+    from wifit3.chips.rt3572.reg_init import init_registers
+
+    t = RecordingTransport()
+    t.write32(WPDMA_GLO_CFG, 0xFFFFFFFF)
+    init_registers(t, silicon_id=RT_RT3572)
+
+    assert t.read32(WPDMA_GLO_CFG) == 0x00000030
+
+
 def test_init_registers_writes_tx_sw_cfg_for_rt5392(monkeypatch):
     """RT5392 path writes TX_SW_CFG0/1/2 = 0x404 / 0x080606 / 0."""
     from wifit3.chips.rt3572.constants import (

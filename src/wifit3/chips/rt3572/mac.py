@@ -376,26 +376,9 @@ def enable_radio_finish(t: RT3572Transport, ev) -> None:
 
 
 def enable_radio(t: RT3572Transport, silicon_id: int = 0, ev=None) -> None:
-    """Enable RX + TX on the radio.  Call AFTER all init_* steps.
-
-    Port of rt2800usb_enable_radio (rt2800usb.c:296-318) +
-    rt2800_enable_radio (rt2800lib.c:10790-10860) minus the LED MCU
-    setup (needs EEPROM).
-
-    ``silicon_id`` is used to trigger the RT3070/RT3071/RT3572 USB-only
-    MCU_CURRENT request that the kernel makes between init_rfcsr and
-    MAC_SYS_CTRL enable. Default 0 = skip (back-compat for RT5392 path).
-    """
+    """rt2800_enable_radio after init_rfcsr (rt2800lib.c:10829-10860); the caller runs the
+    rest of rt2800usb_set_device_state(STATE_RADIO_ON) before init_registers."""
     from .constants import MCU_CURRENT, RT_RT3070, RT_RT3071, RT_RT3572
-
-    # 1) rt2800usb_enable_radio: wait for WPDMA idle, then turn on USB_DMA_CFG with
-    # the RX bulk-agg limit + bulk-IN/OUT enable bits.  [SRC] rt2800usb.c:296-318
-    usb_enable_radio_dma(t)
-
-    # 2) rt2800_enable_radio body. Kernel calls init_registers/init_bbp/
-    # init_rfcsr inside this — we already ran those.
-    if not _wait_wpdma_ready(t):
-        raise IOError("WPDMA never reported idle (second wait)")
 
     # 2a) RT3070/3071/3572 USB-only MCU_CURRENT request.
     # [SRC] rt2800lib.c:10829-10836. The kernel sleeps 200µs before and

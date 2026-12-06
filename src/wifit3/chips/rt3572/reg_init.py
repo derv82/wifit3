@@ -66,9 +66,12 @@ from .constants import (
     US_CYC_CNT,
     USB_MAX_PSDU,
     WPDMA_GLO_CFG,
+    WPDMA_GLO_CFG_BIG_ENDIAN,
     WPDMA_GLO_CFG_ENABLE_RX_DMA,
     WPDMA_GLO_CFG_ENABLE_TX_DMA,
+    WPDMA_GLO_CFG_HDR_SEG_LEN,
     WPDMA_GLO_CFG_RX_DMA_BUSY,
+    WPDMA_GLO_CFG_RX_HDR_SCATTER,
     WPDMA_GLO_CFG_TX_DMA_BUSY,
     WPDMA_GLO_CFG_TX_WRITEBACK_DONE,
     XIFS_TIME_CFG,
@@ -383,8 +386,9 @@ def init_registers(t: RT3572Transport, silicon_id: int) -> None:
         | WPDMA_GLO_CFG_ENABLE_RX_DMA
         | WPDMA_GLO_CFG_RX_DMA_BUSY
         | WPDMA_GLO_CFG_TX_WRITEBACK_DONE
-        | (0xFF << 7)       # BIG_ENDIAN + RX_HDR_SCATTER
-        | (0xFFFF << 16)    # HDR_SEG_LEN
+        | WPDMA_GLO_CFG_BIG_ENDIAN
+        | WPDMA_GLO_CFG_RX_HDR_SCATTER
+        | WPDMA_GLO_CFG_HDR_SEG_LEN
     )
     reg = _set_field32(reg, _WPDMA_GLO_CFG_WP_DMA_BURST_SIZE, 3)
     t.write32(WPDMA_GLO_CFG, reg & 0xFFFFFFFF)

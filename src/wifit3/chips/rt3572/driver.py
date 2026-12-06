@@ -18,10 +18,9 @@ driver_sources/rt2x00-source-v6.18/rt2800lib.c, with the rt2x00 framework
       ├─ probe_hw_gpio             GPIO_CTRL DIR2
       ├─ cold_bring_up
       │   ├─ rt2x00usb_load_firmware                                     [M2a]
-      │   ├─ rt2800_init_registers                                       [M2b]
-      │   ├─ rt2800_init_bbp                                             [M2b]
-      │   ├─ rt2800_init_rfcsr_5370                                      [M2c]
-      │   └─ rt2800_enable_radio
+      │   └─ rt2800usb_set_device_state(STATE_RADIO_ON)
+      │       ├─ MCU_WAKEUP, msleep(1), rt2800usb_enable_radio (USB_DMA_CFG)
+      │       └─ rt2800_enable_radio: init_registers, init_bbp, init_rfcsr
       ├─ probe_endpoints + RX loop                                       [M3]
       └─ set_channel(default)                                            [M4]
 
@@ -43,6 +42,7 @@ from __future__ import annotations
 import asyncio
 import errno
 import logging
+import time
 from typing import Callable, Optional
 
 import usb.core
@@ -54,6 +54,7 @@ from wifit3.errors import BringUpError, SetChannelError, is_device_gone
 from .constants import (
     EEPROM_NIC_CONF1_ANT_DIVERSITY_MASK,
     EEPROM_NIC_CONF1_ANT_DIVERSITY_SHIFT,
+    MCU_WAKEUP,
     RT_RT5592,
     TXWI_PHYMODE_CCK,
     TXWI_PHYMODE_OFDM,
@@ -65,11 +66,11 @@ from .chan import (
     default_power as _default_power, hop_channel, is_xtal_40mhz,
 )
 from .eeprom import EEPROM_OFFSET_FREQ, parse_eeprom, resolve_rf_chip, rt2800usb_read_eeprom
-from .firmware import check_firmware, load_firmware, load_firmware_blob
+from .firmware import check_firmware, load_firmware, load_firmware_blob, mcu_request
 from .link_tuner import LINK_TUNE_SECONDS, LinkTuner, compute_link_vgc, set_vgc
 from .mac import (
-    LED_TYPE_ASSOC, ChipId, enable_radio, probe_hw_gpio, read_chip_id, rt2800_brightness_set,
-    write_mac_address,
+    LED_TYPE_ASSOC, ChipId, _wait_wpdma_ready, enable_radio, probe_hw_gpio, read_chip_id,
+    rt2800_brightness_set, usb_enable_radio_dma, write_mac_address,
 )
 from .reg_init import init_registers
 from .rfcsr import RfFilterCal, init_rfcsr
@@ -282,6 +283,21 @@ class RT3572Driver(Driver):
         except IOError as e:
             raise BringUpError("firmware", str(e)) from e
 
+        # rt2800usb_set_device_state(STATE_RADIO_ON) up to rt2800_init_registers (rt2800usb.c:348-350, 300-317,
+        # rt2800lib.c:10797-10799)
+        progress(0.955, "Sending MCU_WAKEUP + USB_DMA_CFG (STATE_RADIO_ON)")
+        try:
+            await loop.run_in_executor(
+                None,
+                lambda: mcu_request(self.transport, MCU_WAKEUP, token=0xFF, arg0=0, arg1=2),
+            )
+            await loop.run_in_executor(None, time.sleep, 0.001)
+            await loop.run_in_executor(None, usb_enable_radio_dma, self.transport)
+            if not await loop.run_in_executor(None, _wait_wpdma_ready, self.transport):
+                raise IOError("WPDMA TX/RX busy")
+        except (IOError, usb.core.USBError) as e:
+            raise BringUpError("enable_radio", str(e)) from e
+
         progress(0.96, "Running rt2800_init_registers (M2b-2 MAC config)")
         try:
             await loop.run_in_executor(
@@ -362,30 +378,7 @@ class RT3572Driver(Driver):
                 self._rf_cal.bbp25, self._rf_cal.bbp26,
             )
 
-        progress(0.984, "Sending MCU_WAKEUP (chip → STATE_AWAKE)")
-        # Kernel rt2800usb_set_device_state(STATE_RADIO_ON) does this
-        # before enable_radio: send MCU_WAKEUP (0x31), sleep 1 ms,
-        # then enable the radio. Without WAKEUP, the chip may stay in
-        # a half-asleep state where the MAC TX FSM dequeues frames and
-        # reports TX_SUCCESS in TX_STA_FIFO but the analog PA never
-        # powers up — so frames go nowhere on-air even though every
-        # digital indicator looks fine. RX may still work because
-        # incoming-frame detection auto-wakes part of the chip.
-        # [SRC] rt2800usb.c:336-351
-        from .firmware import mcu_request
-        try:
-            await loop.run_in_executor(
-                None,
-                lambda: mcu_request(
-                    self.transport, command=0x31, token=0xFF,
-                    arg0=0, arg1=2,
-                ),
-            )
-            await asyncio.sleep(0.001)
-        except (IOError, usb.core.USBError) as e:
-            logger.warning("MCU_WAKEUP failed (continuing): %s", e)
-
-        progress(0.985, "Enabling radio (MAC TX/RX + WPDMA + USB DMA)")
+        progress(0.985, "Enabling radio (MCU_CURRENT + MAC TX/RX + WPDMA + LED)")
         try:
             await loop.run_in_executor(
                 None,
