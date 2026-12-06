@@ -76,7 +76,7 @@ from .eeprom import (
     EEPROM_OFFSET_FREQ, parse_eeprom, resolve_rf_chip, rt2800usb_read_eeprom, validate_eeprom,
 )
 from .firmware import check_firmware, load_firmware, load_firmware_blob, mcu_request
-from .link_tuner import LINK_TUNE_SECONDS, LinkTuner, compute_link_vgc, get_default_vgc, set_vgc
+from .link_tuner import get_default_vgc, set_vgc
 from .mac import (
     LED_TYPE_ASSOC, ChipId, _wait_wpdma_ready, config_filter, config_ps_awake, config_retry_limit,
     enable_radio, probe_hw_gpio, read_chip_id, rt2800_brightness_set, toggle_rx, update_survey,
@@ -120,13 +120,7 @@ class RT3572Driver(Driver):
         self._on_lost: Optional[Callable[[Exception], None]] = None
         self._rx_reader: Optional[RxReaderThread] = None
         self._bulk_in_ep: Optional[int] = None
-        # Periodic RX-AGC adaptation (rt2x00 link tuner). The accumulator is
-        # fed from RX dispatch; a background task re-seeds BBP66 once a second.
-        # _conf_lock serialises the tuner's register I/O against set_channel,
-        # the way the kernel's conf_mutex guards the tuner vs rt2x00mac_config.
-        self._link_tuner = LinkTuner()
-        self._link_tuner_task: Optional[asyncio.Task] = None
-        self._conf_lock = asyncio.Lock()
+        self._conf_lock = asyncio.Lock()   # conf_mutex around rt2x00mac_config
         self._rxwi_size: int = 16          # set at connect-time from silicon_id
         self._claimed = False
         self._eeprom = None                 # EepromValues post-EFUSE-read
@@ -204,12 +198,6 @@ class RT3572Driver(Driver):
             await loop.run_in_executor(None, self._claim)
 
             await self._bringup(_progress)
-
-            _progress(1.00, "Starting the link tuner")
-            # Start the RX-AGC link tuner now that the channel is tuned and
-            # frames are flowing (it adapts off received-frame RSSI).
-            self._link_tuner.reset()
-            self._link_tuner_task = loop.create_task(self._link_tuner_loop())
 
             self.is_warm = True
             return True
@@ -467,57 +455,12 @@ class RT3572Driver(Driver):
         if len(rx.mpdu) == 10 and rx.mpdu[0] == 0xD4:
             self.record_ack(rx.mpdu)
             return
-        # Feed the link tuner's RSSI average (good frames only — the kernel
-        # likewise only counts successfully-received frames).
-        self._link_tuner.feed(rx.rssi_dbm)
         parsed = WlanFrameParser.parse_80211_frame(rx.mpdu, rx.rssi_dbm)
         if parsed is not None and self._rx_callback is not None:
             try:
                 self._rx_callback(parsed)
             except Exception as e:
                 logger.exception("rx_callback raised: %s", e)
-
-    # ---- RX-AGC link tuner ----------------------------------------------
-    async def _link_tuner_loop(self) -> None:
-        """Re-seed BBP66 (RX VGC) once a second from averaged RSSI.
-
-        Ports the rt2x00 link-tuner work (see ``link_tuner.py`` for the
-        algorithm + the monitor-mode deviation). A USB hiccup on one tick is
-        non-fatal — we log and try again next second.
-        """
-        try:
-            while True:
-                await asyncio.sleep(LINK_TUNE_SECONDS)
-                try:
-                    await self._link_tuner_tick()
-                except (IOError, usb.core.USBError) as e:
-                    logger.debug("link tuner tick skipped: %s", e)
-        except asyncio.CancelledError:
-            pass
-
-    async def _link_tuner_tick(self) -> None:
-        if self._eeprom is None or self.chip_id is None:
-            return
-        rssi = self._link_tuner.avg_rssi()
-        self._link_tuner.end_interval()
-        channel = self.current_channel
-        silicon = self.chip_id.silicon_id
-        vgc = compute_link_vgc(silicon, channel, self._rssi_cal.lna_gain, rssi)
-        if vgc == self._link_tuner.vgc_level:
-            return
-        async with self._conf_lock:
-            await asyncio.get_event_loop().run_in_executor(
-                None,
-                lambda: set_vgc(
-                    self.transport, silicon, vgc,
-                    rx_chain_num=self._eeprom.rxpath, rssi=rssi,
-                ),
-            )
-        self._link_tuner.vgc_level = vgc
-        logger.debug(
-            "link tuner: ch=%d avg_rssi=%ddBm → BBP66 vgc=0x%02x",
-            channel, rssi, vgc,
-        )
 
     # ---- channel tune (M4) ----------------------------------------------
     def _channel_kwargs(self, channel: int = 1) -> dict:
@@ -616,8 +559,6 @@ class RT3572Driver(Driver):
             await asyncio.get_event_loop().run_in_executor(
                 None, self._rt2x00mac_config, channel, kwargs)
             self.current_channel = channel
-        # rt2x00link_reset_tuner zeroes the link quality (rt2x00link.c:268-270)
-        self._link_tuner.reset()
 
     # ---- TX inject (M5) -------------------------------------------------
     def _stamp_tx_seq(self, frame: bytes) -> bytes:
@@ -772,13 +713,6 @@ class RT3572Driver(Driver):
         await loop.run_in_executor(None, write_mac_address, self.transport, bytes(6))
 
     async def close(self) -> None:
-        if self._link_tuner_task is not None:
-            self._link_tuner_task.cancel()
-            try:
-                await self._link_tuner_task
-            except asyncio.CancelledError:
-                pass
-            self._link_tuner_task = None
         if self._rx_reader is not None:
             await self._rx_reader.stop()
             self._rx_reader = None
