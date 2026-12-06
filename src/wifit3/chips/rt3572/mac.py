@@ -231,8 +231,8 @@ def toggle_rx(t: RT3572Transport, enable: bool) -> None:
 def config_retry_limit(t: RT3572Transport, short_retry: int = 7,
                        long_retry: int = 4) -> None:
     """rt2800_config_retry_limit — TX_RTY_CFG SHORT/LONG retry limits from the
-    mac80211 conf. Defaults are mac80211's hw retry counts (short 7 / long 4),
-    which is what the capture writes. [SRC] rt2800lib.c:5636."""
+    mac80211 conf. Defaults are wiphy retry_short 7 / retry_long 4 (wireless/core.c:587-588).
+    [SRC] rt2800lib.c:5636."""
     from . import constants as C
     reg = t.read32(C.TX_RTY_CFG)
     reg = (reg & ~C.TX_RTY_CFG_SHORT_RTY_LIMIT & 0xFFFFFFFF) | (short_retry & 0xFF)
@@ -387,26 +387,9 @@ def enable_radio(t: RT3572Transport, silicon_id: int = 0, ev=None) -> None:
     # the BBP→RF chain never commits and bulk-IN stays silent.
 
     # 4-7) MAC/WPDMA enable + the EEPROM-derived LED MCU commands — the tail of
-    # rt2800_enable_radio, extracted so the cold-walk verifier can drive it in
-    # isolation (the live-monitor RX_FILTER below is NOT part of the kernel's
-    # enable_radio — that is applied later by airmon).
+    # rt2800_enable_radio. RX_FILTER_CFG is config_filter's, at monitor open.
     if ev is not None:
         enable_radio_finish(t, ev)
 
-    # 8) Open RX_FILTER_CFG for monitor mode. Default state (after
-    # init_registers / chip reset) drops everything not addressed to
-    # our MAC, which blackholes all beacons / broadcasts / data we
-    # want to capture. Kernel `rt2800_config_filter` with monitor
-    # flags clears DROP_NOT_TO_ME among others.
-    #
-    # Same lesson as [[feedback_station_vs_monitor_rcr]] on RTL8187L
-    # M7 — chip default is *station* mode; monitor capture needs an
-    # explicit "accept everything" pass.
-    #
-    # Keep only DROP_CRC_ERROR + DROP_VER_ERROR (real packet errors,
-    # not address filtering). Everything else cleared.
-    monitor_rx_filter = 0x00000011   # CRC_ERROR | VER_ERROR
-    t.write32(0x1400, monitor_rx_filter)  # RX_FILTER_CFG
-
-    # 9) No MAC address: mac80211 adds no driver interface for a monitor vif
+    # 8) No MAC address: mac80211 adds no driver interface for a monitor vif
     # without WANT_MONITOR_VIF (iface.c:1216, 1428-1438), so MAC_ADDR_DW0/1 stay zero.

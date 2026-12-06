@@ -55,6 +55,9 @@ from wifit3.errors import BringUpError, SetChannelError, is_device_gone
 from .constants import (
     EEPROM_NIC_CONF1_ANT_DIVERSITY_MASK,
     EEPROM_NIC_CONF1_ANT_DIVERSITY_SHIFT,
+    FIF_ALLMULTI,
+    FIF_CONTROL,
+    FIF_PSPOLL,
     MCU_WAKEUP,
     NL80211_BAND_2GHZ,
     NL80211_BAND_5GHZ,
@@ -66,16 +69,17 @@ from wifit3.dot11.parser import WlanFrameParser
 
 from .bbp import init_bbp, prepare_bbp
 from .chan import (
-    default_power as _default_power, hop_channel, is_xtal_40mhz,
+    config_ant, config_txpower, default_power as _default_power, hop_channel, is_xtal_40mhz,
 )
 from .eeprom import (
     EEPROM_OFFSET_FREQ, parse_eeprom, resolve_rf_chip, rt2800usb_read_eeprom, validate_eeprom,
 )
 from .firmware import check_firmware, load_firmware, load_firmware_blob, mcu_request
-from .link_tuner import LINK_TUNE_SECONDS, LinkTuner, compute_link_vgc, set_vgc
+from .link_tuner import LINK_TUNE_SECONDS, LinkTuner, compute_link_vgc, get_default_vgc, set_vgc
 from .mac import (
-    LED_TYPE_ASSOC, ChipId, _wait_wpdma_ready, enable_radio, probe_hw_gpio, read_chip_id,
-    rt2800_brightness_set, usb_enable_radio_dma, write_mac_address,
+    LED_TYPE_ASSOC, ChipId, _wait_wpdma_ready, config_filter, config_ps_awake, config_retry_limit,
+    enable_radio, probe_hw_gpio, read_chip_id, rt2800_brightness_set, toggle_rx,
+    usb_enable_radio_dma, write_mac_address,
 )
 from .reg_init import init_registers
 from .rfcsr import RfFilterCal, init_rfcsr
@@ -379,6 +383,10 @@ class RT3572Driver(Driver):
         except (IOError, usb.core.USBError) as e:
             raise BringUpError("enable_radio", str(e)) from e
 
+        # rt2x00lib_enable_radio: rt2x00queue_start_queues, only QID_RX writes (rt2x00dev.c:77,
+        # rt2x00queue.c:1031-1034, rt2800usb.c:51-55)
+        await loop.run_in_executor(None, toggle_rx, self.transport, True)
+
         # Probe xtal for RT5592 (RF5592 has dual xtal-20/40 channel
         # tables; the silicon surfaces which crystal is fitted via
         # MAC_DEBUG_INDEX.XTAL — NOT EEPROM).
@@ -391,8 +399,44 @@ class RT3572Driver(Driver):
                 "40" if self._xtal_40mhz else "20", int(self._xtal_40mhz),
             )
 
-        progress(0.99, "Tuning to default channel 1 (M4)")
         self.transport.device_started = True   # rt2x00lib_start, before mac80211's first config
+
+        # ieee80211_do_open, monitor: configure_filter before CONFIG_MONITORING is set (iface.c:1453-1454).
+        # Monitor flags CONTROL (+ PSPOLL) and OTHER_BSS, FIF_ALLMULTI forced (iface.c:1139-1143,
+        # rt2x00mac.c:366-400); config_filter reads no FIF_OTHER_BSS.
+        filter_flags = FIF_ALLMULTI | FIF_CONTROL | FIF_PSPOLL
+        await loop.run_in_executor(
+            None, lambda: config_filter(self.transport, filter_flags, monitoring=False))
+
+        # ieee80211_hw_conf_init -> rt2x00mac_config with CHANGE_POWER, CHANGE_RETRY_LIMITS and
+        # CHANGE_PS, no CHANGE_CHANNEL: hw.conf.chandef is already dflt_chandef, channel 1
+        # (mac80211 main.c:185-188, 253-273, 1269; rt2x00mac.c:307-350; rt2800lib.c:5679-5707)
+        silicon_id = self.chip_id.silicon_id
+        await loop.run_in_executor(None, toggle_rx, self.transport, False)
+        await loop.run_in_executor(
+            None, config_txpower, self.transport, silicon_id, self._eeprom, NL80211_BAND_2GHZ)
+        # conf short/long_frame_max_tx_count from wiphy retry_short 7 / retry_long 4
+        # (mac80211 main.c:955-956, wireless/core.c:587-588)
+        await loop.run_in_executor(None, config_retry_limit, self.transport, 7, 4)
+        await loop.run_in_executor(None, config_ps_awake, self.transport)
+        # rt2x00lib_config_antenna(default_ant): config_ant, reset_tuner, then the one start_queue(RX) that
+        # writes; the stop_queue before and rt2x00mac_config's start_queue after are no-ops
+        # (rt2x00config.c:104-162, rt2x00queue.c:949-983). curr_band 2.4 GHz, lna_gain LNA_BG
+        # (rt2800lib.c:5682, 2401-2409, 5723-5784).
+        vgc = get_default_vgc(silicon_id, 1, self._eeprom.lna_gain_bg)
+        await loop.run_in_executor(
+            None, config_ant, self.transport, silicon_id, self._eeprom, True,
+            self._eeprom.txpath, self._eeprom.rxpath)
+        await loop.run_in_executor(
+            None, lambda: set_vgc(self.transport, silicon_id, vgc,
+                                  rx_chain_num=self._eeprom.rxpath, rssi=0))
+        await loop.run_in_executor(None, toggle_rx, self.transport, True)
+
+        # set_multicast_list -> ieee80211_reconfig_filter, CONFIG_MONITORING now set (main.c:87-93)
+        await loop.run_in_executor(
+            None, lambda: config_filter(self.transport, filter_flags, monitoring=True))
+
+        progress(0.99, "Tuning to default channel 1 (M4)")
         try:
             await loop.run_in_executor(
                 None,
@@ -583,7 +627,7 @@ class RT3572Driver(Driver):
 
     async def _inject_frame(self, frame_bytes: bytes) -> None:
         """Build TXINFO + TXWI (TXWI ACK bit ON for a unicast addr1 so the chip retries up to the
-        global TX_RTY_CFG SHORT_RTY_LIMIT (reg_init's capture value 2), set at connect) and
+        global TX_RTY_CFG SHORT_RTY_LIMIT, 7 from connect()'s config_retry_limit) and
         bulk-OUT ``frame_bytes`` once. The seq is already stamped by the base."""
         if self.chip_id is None:
             logger.error("inject_frame: connect() must run first")
