@@ -88,8 +88,7 @@ def update_survey(t: RT5372Transport) -> None:
 
 def config_ant(t: RT5372Transport, chip: ChipInfo, ev: EepromValues) -> None:
     """RX/TX antenna select via BBP1/BBP3 [SRC rt2800lib.c:2322-2398 rt2800_config_ant].
-    PAU05/PAU06 are 2T2R (txpath=rxpath=2) → BBP1 TX_ANTENNA=2, BBP3 RX_ANTENNA=1 (the
-    non-RT3572-BT arm). The 3T3R arms are #TODO untestable."""
+    The switches have no default: a chain count outside 1..3 leaves the field unchanged."""
     r1 = t.bbp_read(1)
     r3 = t.bbp_read(3)
 
@@ -97,16 +96,16 @@ def config_ant(t: RT5372Transport, chip: ChipInfo, ev: EepromValues) -> None:
         r1 = set_field(r1, C.BBP1_TX_ANTENNA, 0)
     elif ev.tx_chain_num == 2:
         r1 = set_field(r1, C.BBP1_TX_ANTENNA, 2)
-    else:
-        r1 = set_field(r1, C.BBP1_TX_ANTENNA, 2)   # #TODO untestable: 3T3R
+    elif ev.tx_chain_num == 3:
+        r1 = set_field(r1, C.BBP1_TX_ANTENNA, 2)
 
     if ev.rx_chain_num == 1:
         # The SW-diversity sub-branch is RT3070/3090/3352/3390-only — never on RT5392.
         r3 = set_field(r3, C.BBP3_RX_ANTENNA, 0)
     elif ev.rx_chain_num == 2:
         r3 = set_field(r3, C.BBP3_RX_ANTENNA, 1)
-    else:
-        r3 = set_field(r3, C.BBP3_RX_ANTENNA, 2)   # #TODO untestable: 3T3R
+    elif ev.rx_chain_num == 3:
+        r3 = set_field(r3, C.BBP3_RX_ANTENNA, 2)
 
     t.bbp_write(3, r3)
     t.bbp_write(1, r1)
@@ -227,31 +226,34 @@ def config_channel(t: RT5372Transport, chip: ChipInfo, ev: EepromValues,
 
 
 def _config_tx_pin_pa(tx_pin: int, tx_chain_num: int, channel: int) -> int:
-    """TX_PIN_CFG PA-enable switch [SRC rt2800lib.c:4363-4388]. The secondary PAs are
-    live on this 2T2R card; the tertiary (3T3R) arm is #TODO untestable. No BT-coexist."""
+    """TX_PIN_CFG PA-enable switch [SRC rt2800lib.c:4363-4388]: case 3 falls through to 2
+    and 1; no default, so a chain count outside 1..3 sets no PA bits."""
     is_a = int(channel > 14)
     is_g = int(channel <= 14)
-    if tx_chain_num >= 3:
-        tx_pin = set_field(tx_pin, C.TX_PIN_CFG_PA_PE_A2_EN, is_a)   # #TODO untestable: 3T3R
+    if tx_chain_num == 3:
+        tx_pin = set_field(tx_pin, C.TX_PIN_CFG_PA_PE_A2_EN, is_a)
         tx_pin = set_field(tx_pin, C.TX_PIN_CFG_PA_PE_G2_EN, is_g)
-    if tx_chain_num >= 2:
+    if tx_chain_num in (2, 3):
         tx_pin = set_field(tx_pin, C.TX_PIN_CFG_PA_PE_A1_EN, is_a)
         tx_pin = set_field(tx_pin, C.TX_PIN_CFG_PA_PE_G1_EN, is_g)
-    tx_pin = set_field(tx_pin, C.TX_PIN_CFG_PA_PE_A0_EN, is_a)
-    tx_pin = set_field(tx_pin, C.TX_PIN_CFG_PA_PE_G0_EN, is_g)       # no BT-coexist
+    if tx_chain_num in (1, 2, 3):
+        tx_pin = set_field(tx_pin, C.TX_PIN_CFG_PA_PE_A0_EN, is_a)
+        tx_pin = set_field(tx_pin, C.TX_PIN_CFG_PA_PE_G0_EN, is_g)   # no BT-coexist
     return tx_pin
 
 
 def _config_tx_pin_lna(tx_pin: int, rx_chain_num: int) -> int:
-    """TX_PIN_CFG LNA-enable switch [SRC rt2800lib.c:4390-4406]."""
-    if rx_chain_num >= 3:
-        tx_pin = set_field(tx_pin, C.TX_PIN_CFG_LNA_PE_A2_EN, 1)     # #TODO untestable: 3T3R
+    """TX_PIN_CFG LNA-enable switch [SRC rt2800lib.c:4390-4406]: case 3 falls through to 2
+    and 1; no default, so a chain count outside 1..3 sets no LNA bits."""
+    if rx_chain_num == 3:
+        tx_pin = set_field(tx_pin, C.TX_PIN_CFG_LNA_PE_A2_EN, 1)
         tx_pin = set_field(tx_pin, C.TX_PIN_CFG_LNA_PE_G2_EN, 1)
-    if rx_chain_num >= 2:
+    if rx_chain_num in (2, 3):
         tx_pin = set_field(tx_pin, C.TX_PIN_CFG_LNA_PE_A1_EN, 1)
         tx_pin = set_field(tx_pin, C.TX_PIN_CFG_LNA_PE_G1_EN, 1)
-    tx_pin = set_field(tx_pin, C.TX_PIN_CFG_LNA_PE_A0_EN, 1)
-    tx_pin = set_field(tx_pin, C.TX_PIN_CFG_LNA_PE_G0_EN, 1)
+    if rx_chain_num in (1, 2, 3):
+        tx_pin = set_field(tx_pin, C.TX_PIN_CFG_LNA_PE_A0_EN, 1)
+        tx_pin = set_field(tx_pin, C.TX_PIN_CFG_LNA_PE_G0_EN, 1)
     return tx_pin
 
 
