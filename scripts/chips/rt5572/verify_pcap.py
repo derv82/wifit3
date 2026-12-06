@@ -130,7 +130,6 @@ async def _run_step(w: Walk, cmd: str, urbs: list[dict]) -> bool:
         w.driver = RT5572Driver(w.dev)
         w.driver._claim = lambda: None
         await w.driver.connect()
-        w.driver._link_tuner_task.cancel()          # periodic work off its timer
         w.connect_tune_unclaimed = True
     elif tune:
         ch = int(tune.group(1))
