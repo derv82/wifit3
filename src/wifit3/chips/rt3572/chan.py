@@ -31,20 +31,35 @@ from .bbp import (
     bbp_write_with_rx_chain,
 )
 from .constants import (
+    ANTENNA_A,
+    ANTENNA_B,
     BBP1_TX_ANTENNA,
     BBP3_HT40_MINUS,
+    BBP3_RX_ADC,
     BBP3_RX_ANTENNA,
     BBP4_BANDWIDTH,
     CH_BUSY_STA,
     CH_BUSY_STA_SEC,
     CH_IDLE_STA,
+    EEPROM_FREQ_LED_MODE,
     GPIO_CTRL,
+    GPIO_CTRL_DIR3,
     GPIO_CTRL_DIR7,
+    GPIO_CTRL_VAL3,
     GPIO_CTRL_VAL7,
+    GPIO_SWITCH,
+    GPIO_SWITCH_0,
+    GPIO_SWITCH_1,
+    LED_CFG,
+    LED_CFG_G_LED_MODE,
+    LED_CFG_LED_POLAR,
+    LED_CFG_R_LED_MODE,
     LDO_CFG0,
     LDO_CFG0_LDO_CORE_VLEVEL,
     MAC_DEBUG_INDEX,
     MAC_DEBUG_INDEX_XTAL,
+    MCU_ANT_SELECT,
+    MCU_BAND_SELECT,
     POWER_BOUND,
     POWER_BOUND_5G,
     RFCSR1_PLL_PD,
@@ -93,12 +108,16 @@ from .constants import (
     TX_PWR_CFG_4,
     TX_PIN_CFG_LNA_PE_A0_EN_BIT,
     TX_PIN_CFG_LNA_PE_A1_EN,
+    TX_PIN_CFG_LNA_PE_A2_EN,
     TX_PIN_CFG_LNA_PE_G0_EN_BIT,
     TX_PIN_CFG_LNA_PE_G1_EN,
+    TX_PIN_CFG_LNA_PE_G2_EN,
     TX_PIN_CFG_PA_PE_A0_EN_BIT,
     TX_PIN_CFG_PA_PE_A1_EN,
+    TX_PIN_CFG_PA_PE_A2_EN,
     TX_PIN_CFG_PA_PE_G0_EN_BIT,
     TX_PIN_CFG_PA_PE_G1_EN,
+    TX_PIN_CFG_PA_PE_G2_EN,
     TX_PIN_CFG_REG,
     TX_PIN_CFG_RFTR_EN_BIT,
     TX_PIN_CFG_TRSW_EN_BIT,
@@ -107,6 +126,7 @@ from .eeprom import (
     EEPROM_EIRP_MAX_TX_POWER_2GHZ,
     EEPROM_EIRP_MAX_TX_POWER_5GHZ,
     EEPROM_OFFSET_EIRP_MAX_TX_POWER,
+    EEPROM_OFFSET_FREQ,
     EEPROM_OFFSET_TXPOWER_A1,
     EEPROM_OFFSET_TXPOWER_A2,
     EEPROM_OFFSET_TXPOWER_BG1,
@@ -118,6 +138,7 @@ from .eeprom import (
     IqCalibration,
     txpower_to_dev,
 )
+from .firmware import mcu_request
 from .mac import toggle_rx, update_survey
 from .rfcsr import RfFilterCal, freq_cal_mode1_usb, rfcsr_read, rfcsr_write
 from .transport import RT3572Transport
@@ -528,37 +549,30 @@ def _set_channel_3572(
     # [SRC] rt2800lib.c:4356-4411
     tx_pin = 0
 
-    # PA enables (per tx_chain_num switch, with case fall-through).
-    # 5 GHz uses A0/A1; 2.4 GHz uses G0/G1.
-    if tx_chain_num >= 3:
-        raise NotImplementedError(
-            "tx_chain_num >= 3 not supported on RT3572 — 2T2R is the "
-            "documented hw config for our supported dongles"
-        )
-    if tx_chain_num >= 2:
+    # switch (tx_chain_num) with fall-through; 0 or > 3 sets no PA. [SRC] rt2800lib.c:4363-4389
+    if tx_chain_num == 3:
+        if is_2g:
+            tx_pin |= TX_PIN_CFG_PA_PE_G2_EN
+        else:
+            tx_pin |= TX_PIN_CFG_PA_PE_A2_EN
+    if tx_chain_num in (2, 3):
         if is_2g:
             tx_pin |= TX_PIN_CFG_PA_PE_G1_EN
         else:
             tx_pin |= TX_PIN_CFG_PA_PE_A1_EN
-    # Primary PAs (always — case 1).
-    # BT-coex on 2.4 GHz forces PA_PE_G0_EN regardless of channel.
-    if has_cap_bt_coexist:
-        tx_pin |= TX_PIN_CFG_PA_PE_G0_EN_BIT
-    else:
-        if is_2g:
-            tx_pin |= TX_PIN_CFG_PA_PE_G0_EN_BIT
-        else:
+    if tx_chain_num in (1, 2, 3):
+        if not is_2g:
             tx_pin |= TX_PIN_CFG_PA_PE_A0_EN_BIT
+        if has_cap_bt_coexist or is_2g:
+            tx_pin |= TX_PIN_CFG_PA_PE_G0_EN_BIT
 
-    # LNA enables: kernel sets BOTH the A-side and G-side enables for
-    # every active RX chain, regardless of band. [SRC] rt2800lib.c:4390-4405
-    if rx_chain_num >= 3:
-        raise NotImplementedError(
-            "rx_chain_num >= 3 not supported on RT3572"
-        )
-    if rx_chain_num >= 2:
+    # switch (rx_chain_num) with fall-through; 0 or > 3 sets no LNA. [SRC] rt2800lib.c:4390-4405
+    if rx_chain_num == 3:
+        tx_pin |= TX_PIN_CFG_LNA_PE_A2_EN | TX_PIN_CFG_LNA_PE_G2_EN
+    if rx_chain_num in (2, 3):
         tx_pin |= TX_PIN_CFG_LNA_PE_A1_EN | TX_PIN_CFG_LNA_PE_G1_EN
-    tx_pin |= TX_PIN_CFG_LNA_PE_A0_EN_BIT | TX_PIN_CFG_LNA_PE_G0_EN_BIT
+    if rx_chain_num in (1, 2, 3):
+        tx_pin |= TX_PIN_CFG_LNA_PE_A0_EN_BIT | TX_PIN_CFG_LNA_PE_G0_EN_BIT
 
     # RFTR + TRSW always on.
     tx_pin |= TX_PIN_CFG_RFTR_EN_BIT | TX_PIN_CFG_TRSW_EN_BIT
@@ -1401,21 +1415,86 @@ def _compensate_txpower(ev: EepromValues, is_2g: bool, is_rate_b: bool,
     return min(max(0, txpower + delta - reg_limit), 0xC)
 
 
-def config_ant(t: RT3572Transport, tx_chain_num: int, rx_chain_num: int) -> None:
-    """rt2800_config_ant — program the TX/RX antenna-chain selects into
-    BBP1.TX_ANTENNA + BBP3.RX_ANTENNA, writing BBP3 before BBP1. This is the
-    RT5592 path (no RT3572 BT-coexist branch, no RT3593/RT3883 BBP86). Called
-    from the antenna-config path with the RX quiesced. [SRC] rt2800lib.c:2322."""
+def config_3572bt_ant(t: RT3572Transport, ev: EepromValues, is_2g: bool) -> None:
+    """rt2800_config_3572bt_ant (rt2800lib.c:2267-2299)."""
+    reg = t.read32(GPIO_SWITCH)
+    if not is_2g:
+        reg |= GPIO_SWITCH_0 | GPIO_SWITCH_1
+    else:
+        reg &= ~(GPIO_SWITCH_0 | GPIO_SWITCH_1)
+    t.write32(GPIO_SWITCH, reg & 0xFFFFFFFF)
+
+    reg = t.read32(LED_CFG)
+    if reg & LED_CFG_LED_POLAR:
+        led_g_mode = 3
+        led_r_mode = 0
+    else:
+        led_g_mode = 0
+        led_r_mode = 3
+    if (led_g_mode != (reg & LED_CFG_G_LED_MODE) >> 26
+            or led_r_mode != (reg & LED_CFG_R_LED_MODE) >> 24):
+        eeprom = ev.word(EEPROM_OFFSET_FREQ)
+        led_ctrl = (eeprom & EEPROM_FREQ_LED_MODE) >> 8
+        if led_ctrl == 0 or led_ctrl > 0x40:
+            reg = (reg & ~LED_CFG_G_LED_MODE) | (led_g_mode << 26)
+            reg = (reg & ~LED_CFG_R_LED_MODE) | (led_r_mode << 24)
+            t.write32(LED_CFG, reg & 0xFFFFFFFF)
+        else:
+            mcu_request(t, MCU_BAND_SELECT, token=0xFF,
+                        arg0=(led_g_mode << 2) | led_r_mode, arg1=1)
+
+
+def set_ant_diversity(t: RT3572Transport, ant: int) -> None:
+    """rt2800_set_ant_diversity, USB path (rt2800lib.c:2301-2320)."""
+    if ant == ANTENNA_A:
+        eesk_pin = 1
+        gpio_bit3 = 0
+    else:
+        eesk_pin = 0
+        gpio_bit3 = 1
+    mcu_request(t, MCU_ANT_SELECT, token=0xFF, arg0=eesk_pin, arg1=0)
+
+    reg = t.read32(GPIO_CTRL)
+    reg &= ~GPIO_CTRL_DIR3
+    reg = (reg & ~GPIO_CTRL_VAL3) | (gpio_bit3 << 3)
+    t.write32(GPIO_CTRL, reg & 0xFFFFFFFF)
+
+
+def config_ant(t: RT3572Transport, silicon_id: int, ev: EepromValues, is_2g: bool,
+               tx_chain_num: int, rx_chain_num: int) -> None:
+    """rt2800_config_ant (rt2800lib.c:2322-2398); the RT3070/RT3090/RT3352/RT3390 and
+    RT3593/RT3883 branches are left out."""
     r1 = bbp_read(t, 1)
     r3 = bbp_read(t, 3)
 
-    # TX antenna: 1 chain -> field 0; 2 or 3 chains -> field 2.
-    tx_field = 0 if tx_chain_num == 1 else 2
-    r1 = (r1 & ~BBP1_TX_ANTENNA) | ((tx_field << 3) & BBP1_TX_ANTENNA)
+    if silicon_id == RT_RT3572 and ev.has_cap_bt_coexist:
+        config_3572bt_ant(t, ev, is_2g)
 
-    # RX antenna: 1 -> 0, 2 -> 1, 3 -> 2.
-    rx_field = {1: 0, 2: 1, 3: 2}[rx_chain_num]
-    r3 = (r3 & ~BBP3_RX_ANTENNA) | ((rx_field << 3) & BBP3_RX_ANTENNA)
+    # Chain counts outside 1..3 leave the field unchanged (switch with no default).
+    if tx_chain_num == 1:
+        r1 = (r1 & ~BBP1_TX_ANTENNA) | (0 << 3)
+    elif tx_chain_num == 2:
+        if silicon_id == RT_RT3572 and ev.has_cap_bt_coexist:
+            r1 = (r1 & ~BBP1_TX_ANTENNA) | (1 << 3)
+        else:
+            r1 = (r1 & ~BBP1_TX_ANTENNA) | (2 << 3)
+    elif tx_chain_num == 3:
+        r1 = (r1 & ~BBP1_TX_ANTENNA) | (2 << 3)
+
+    if rx_chain_num == 1:
+        r3 = (r3 & ~BBP3_RX_ANTENNA) | (0 << 3)
+    elif rx_chain_num == 2:
+        if silicon_id == RT_RT3572 and ev.has_cap_bt_coexist:
+            r3 = (r3 & ~BBP3_RX_ADC) | 1
+            if is_2g:
+                r3 = (r3 & ~BBP3_RX_ANTENNA) | (0 << 3)
+            else:
+                r3 = (r3 & ~BBP3_RX_ANTENNA) | (1 << 3)
+            set_ant_diversity(t, ANTENNA_B)
+        else:
+            r3 = (r3 & ~BBP3_RX_ANTENNA) | (1 << 3)
+    elif rx_chain_num == 3:
+        r3 = (r3 & ~BBP3_RX_ANTENNA) | (2 << 3)
 
     bbp_write(t, 3, r3 & 0xFF)
     bbp_write(t, 1, r1 & 0xFF)

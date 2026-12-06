@@ -1040,6 +1040,40 @@ def test_set_channel_3572_5g_tx_pin_uses_a_pa(monkeypatch):
     assert not (tx_pin_2g & TX_PIN_CFG_PA_PE_A1_EN), "2.4G must NOT set PA_PE_A1_EN"
 
 
+def test_set_channel_3572_tx_pin_by_chain_count_switch(monkeypatch):
+    """TX_PIN_CFG as rt2800lib.c:4363-4405: chain 3 adds A2/G2, 5 GHz BT_COEXIST sets
+    PA_PE_A0 and PA_PE_G0, chain count 0 sets no PA/LNA."""
+    import wifit3.chips.rt3572.chan as chan_mod
+    from wifit3.chips.rt3572.constants import (
+        RT_RT3572, TX_PIN_CFG_REG, TX_PIN_CFG_RFTR_EN_BIT, TX_PIN_CFG_TRSW_EN_BIT,
+        TX_PIN_CFG_PA_PE_A0_EN_BIT, TX_PIN_CFG_PA_PE_A1_EN, TX_PIN_CFG_PA_PE_A2_EN,
+        TX_PIN_CFG_PA_PE_G0_EN_BIT,
+        TX_PIN_CFG_LNA_PE_A0_EN_BIT, TX_PIN_CFG_LNA_PE_A1_EN, TX_PIN_CFG_LNA_PE_A2_EN,
+        TX_PIN_CFG_LNA_PE_G0_EN_BIT, TX_PIN_CFG_LNA_PE_G1_EN, TX_PIN_CFG_LNA_PE_G2_EN,
+    )
+    from wifit3.chips.rt3572.rfcsr import RfFilterCal
+    monkeypatch.setattr(chan_mod.time, "sleep", lambda *_a, **_kw: None)
+    cal = RfFilterCal(calibration_bw20=0x10, calibration_bw40=0x15,
+                      bbp25=0, bbp26=0)
+
+    t3 = RfcsrFakeTransport()
+    chan_mod.set_channel(t3, RT_RT3572, 36, cal_result=cal,
+                         tx_chain_num=3, rx_chain_num=3, has_cap_bt_coexist=True)
+    assert t3.read32(TX_PIN_CFG_REG) == (
+        TX_PIN_CFG_PA_PE_A2_EN | TX_PIN_CFG_PA_PE_A1_EN
+        | TX_PIN_CFG_PA_PE_A0_EN_BIT | TX_PIN_CFG_PA_PE_G0_EN_BIT
+        | TX_PIN_CFG_LNA_PE_A2_EN | TX_PIN_CFG_LNA_PE_G2_EN
+        | TX_PIN_CFG_LNA_PE_A1_EN | TX_PIN_CFG_LNA_PE_G1_EN
+        | TX_PIN_CFG_LNA_PE_A0_EN_BIT | TX_PIN_CFG_LNA_PE_G0_EN_BIT
+        | TX_PIN_CFG_RFTR_EN_BIT | TX_PIN_CFG_TRSW_EN_BIT
+    )
+
+    t0 = RfcsrFakeTransport()
+    chan_mod.set_channel(t0, RT_RT3572, 1, cal_result=cal,
+                         tx_chain_num=0, rx_chain_num=0)
+    assert t0.read32(TX_PIN_CFG_REG) == TX_PIN_CFG_RFTR_EN_BIT | TX_PIN_CFG_TRSW_EN_BIT
+
+
 def test_set_channel_3572_5g_tx_band_cfg(monkeypatch):
     """TX_BAND_CFG: 5G sets A bit, clears BG bit. 2.4G is reversed."""
     import wifit3.chips.rt3572.chan as chan_mod
