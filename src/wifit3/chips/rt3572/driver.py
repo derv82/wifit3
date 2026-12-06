@@ -18,10 +18,10 @@ driver_sources/rt2x00-source-v6.18/rt2800lib.c, with the rt2x00 framework
       ├─ probe_hw_gpio             GPIO_CTRL DIR2
       ├─ cold_bring_up
       │   ├─ rt2x00usb_load_firmware                                     [M2a]
+      │   ├─ rt2x00queue_init_queues   probe_endpoints + RX loop         [M3]
       │   └─ rt2800usb_set_device_state(STATE_RADIO_ON)
       │       ├─ MCU_WAKEUP, msleep(1), rt2800usb_enable_radio (USB_DMA_CFG)
       │       └─ rt2800_enable_radio: init_registers, init_bbp, init_rfcsr
-      ├─ probe_endpoints + RX loop                                       [M3]
       └─ set_channel(default)                                            [M4]
 
 Milestone status:
@@ -193,15 +193,7 @@ class RT3572Driver(Driver):
 
             await self._bringup(_progress)
 
-            _progress(1.00, "Probing endpoints + starting RX loop")
-            self._rxwi_size = rxwi_size_for_silicon(self.chip_id.silicon_id)
-            eps = probe_endpoints(self.dev)
-            self._bulk_in_ep = eps.primary_bulk_in
-            self._rx_reader = RxReaderThread(
-                loop, self._rx_read_once, self._rx_dispatch, name="rt3572-rx",
-                on_fatal=lambda e: self._on_lost and self._on_lost(e))
-            self._rx_reader.start()
-
+            _progress(1.00, "Starting the link tuner")
             # Start the RX-AGC link tuner now that the channel is tuned and
             # frames are flowing (it adapts off received-frame RSSI).
             self._link_tuner.reset()
@@ -282,6 +274,15 @@ class RT3572Driver(Driver):
                 )
         except IOError as e:
             raise BringUpError("firmware", str(e)) from e
+
+        # rt2x00lib_enable_radio: rt2x00queue_init_queues submits the RX bulk-IN reads (rt2x00dev.c:57,
+        # rt2x00usb.c:570-576)
+        self._rxwi_size = rxwi_size_for_silicon(self.chip_id.silicon_id)
+        self._bulk_in_ep = probe_endpoints(self.dev).primary_bulk_in
+        self._rx_reader = RxReaderThread(
+            loop, self._rx_read_once, self._rx_dispatch, name="rt3572-rx",
+            on_fatal=lambda e: self._on_lost and self._on_lost(e))
+        self._rx_reader.start()
 
         # rt2800usb_set_device_state(STATE_RADIO_ON) up to rt2800_init_registers (rt2800usb.c:348-350, 300-317,
         # rt2800lib.c:10797-10799)
