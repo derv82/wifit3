@@ -709,6 +709,7 @@ def make_capture(usb_before: dict[str, tuple[str, str]]) -> str | None:
     writer.start()
     start_uptime = float(Path("/proc/uptime").read_text().split()[0])
     module, port = None, None
+    completed = False
     try:
         log.write("--> INSERT THE USB CARD NOW <--")
         interface = wait_for_interface(log, usb_before, wireless_interfaces(),
@@ -725,12 +726,15 @@ def make_capture(usb_before: dict[str, tuple[str, str]]) -> str | None:
         module = Path(os.path.realpath(device_path / "driver" / "module")).name
         log.line(f"{FOUND} {'Driver module:':<{LABEL_WIDTH}}{BOLD}{GREEN}{module}{RESET}")
         run_capture_steps(log, temp_dir / "logs", interface, module, start_uptime)
+        completed = True
+    except OSError as error:
+        log.line(f"{FAILED} Device lost mid-capture ({error}); capture discarded")
     finally:
         dropped = writer.stop()
         if writer.error:
             log.line(f"{FAILED} usbmon: {writer.error}")
         log.close()
-        if module:
+        if module and completed:
             save_capture(temp_dir, module, writer.event_count, dropped)
         shutil.rmtree(temp_dir, ignore_errors=True)
     return port
