@@ -1,12 +1,5 @@
-"""BBP init for the RT5370 (RT5390).
-
-``init_bbp`` reproduces ``rt2800_init_bbp`` [SRC rt2800lib.c:7247-7309]: the RT5390/
-RT5392 dispatch to ``rt2800_init_bbp_53xx`` [SRC rt2800lib.c:6858-6965] followed by the
-shared EEPROM-BBP overlay loop. This card is RT5390 so BBP106=0x03 and the RT5392-only
-writes (BBP88/95/98/134/135, BBP106=0x12) are skipped; the BT-coex GPIO block
-(bt_coexist clear) and the hardware-RX-antenna-diversity block (rev 0x0502, below
-REV_RT5390R/RT5370G) are both gated off.
-"""
+"""BBP init for the RT5370 (RT5390): ``rt2800_init_bbp`` [SRC rt2800lib.c:7247-7309], the RT5390
+arm of ``rt2800_init_bbp_53xx`` [SRC rt2800lib.c:6858-6965] then the EEPROM-BBP overlay loop."""
 from __future__ import annotations
 
 from . import constants as C
@@ -30,9 +23,7 @@ def init_freq_calibration(t: RT5370Transport) -> None:
 
 
 def disable_unused_dac_adc(t: RT5370Transport, ev: EepromValues) -> None:
-    """Power down DAC1/ADC1 on a single-chain part [SRC rt2800lib.c:6434-6446]. Gated on
-    the RAW NIC_CONF0 TXPATH/RXPATH==1; this card is 1T1R so both fire (BBP138 TX_DAC1=1,
-    RX_ADC1=0)."""
+    """Power down DAC1/ADC1 on a single-chain part [SRC rt2800lib.c:6434-6446]."""
     value = t.bbp_read(138)
     if ev.tx_chain_num == 1:
         value |= 0x20                      # BBP138_TX_DAC1
@@ -62,31 +53,13 @@ def init_bbp_53xx(t: RT5370Transport, chip: ChipInfo, ev: EepromValues) -> None:
     t.bbp_write(83, 0x7a)
     t.bbp_write(84, 0x9a)
     t.bbp_write(86, 0x38)
-
-    if chip.is_rt(C.RT5392):
-        t.bbp_write(88, 0x90)
-
     t.bbp_write(91, 0x04)
     t.bbp_write(92, 0x02)
-
-    if chip.is_rt(C.RT5392):
-        t.bbp_write(95, 0x9a)
-        t.bbp_write(98, 0x12)
-
     t.bbp_write(103, 0xc0)
     t.bbp_write(104, 0x92)
     t.bbp_write(105, 0x3c)
-
-    if chip.is_rt(C.RT5390):
-        t.bbp_write(106, 0x03)
-    else:                                  # RT5392 path — never taken here (chip is RT5390)
-        t.bbp_write(106, 0x12)
-
+    t.bbp_write(106, 0x03)
     t.bbp_write(128, 0x12)
-
-    if chip.is_rt(C.RT5392):
-        t.bbp_write(134, 0xd0)
-        t.bbp_write(135, 0xf6)
 
     disable_unused_dac_adc(t, ev)
 

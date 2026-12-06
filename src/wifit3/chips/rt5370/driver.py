@@ -1,19 +1,7 @@
-"""RT5370Driver — clean-room Ralink RT5370 (RT5390, RF5370, 1T1R, 148f:5370) driver.
+"""RT5370Driver: Ralink RT5370 (RT5390, RF5370, 148f:5370), ported from Linux rt2800usb / rt2800lib.
 
-``connect()`` runs the pcap-verified cold bring-up (probe → EFUSE → firmware → MAC/BBP/
-RFCSR init → radio-on; the bulk-IN RX reader starts at enable_radio), then the monitor entry
-(``enable_monitor``: interface-up filter → post-radio config → monitor filter) and the default
-channel tune. Every wire op through the channel hops is byte-diffed against the cold-boot
-capture by ``scripts/porting/verify_pcap.py rt5370`` (the operational gate).
-
-TX (``inject_frame`` → ``tx.send_frame``) is wired but **never fired by
-the driver** — injection/deauth is the user's explicit action [[passive_by_default]].
-
-Standalone port (NOT a ``chips/rt3572`` DeviceID delta — that shared base is an
-imitation port, highly inaccurate per the Pcap Replay, with a confirmed EFUSE addressing
-bug). It mirrors the module shape of the 2T2R sibling ``chips/rt5372/`` but shares no
-code; see ``chips/rt5370/RT5370.md`` for the ground-truth facts. RT5370 is RT5390
-silicon, 1T1R (txpath=rxpath=1), RF5370, rev 0x0502 (REV_RT5390F).
+``connect()`` runs rt2800_probe_hw and rt2x00lib_start (firmware, enable_radio, the bulk-IN RX
+reader), the monitor entry (``monitor.enable_monitor``) and the channel 1 tune.
 """
 from __future__ import annotations
 
@@ -40,8 +28,6 @@ from .transport import RT5370Transport, rt2x00usb_find_endpoints
 
 logger = logging.getLogger(__name__)
 
-_VID_RALINK = 0x148F
-_PID_RT5370 = 0x5370
 _SCAN_START_CHANNEL = 1            # first channel tuned at connect
 
 
@@ -124,11 +110,11 @@ class RT5370Driver(Driver):
         mac.usb_enable_radio_dma(t)                              # USB DMA aggregation
         if not t.wait_wpdma_ready():                             # enable_radio prologue
             raise IOError(errno.EIO, os.strerror(errno.EIO))
-        mac.init_registers(t, chip, ev)                         # MAC config block
+        mac.init_registers(t)                                   # MAC config block
         mac.enable_radio_boot(t)                                # BBP/RF ready + boot signal
         bbp.init_bbp(t, chip, ev)                              # BBP init (53xx + EEPROM)
         rfcsr.init_rfcsr_5390(t, chip, ev)                     # RFCSR init (no RX-filter cal)
-        mac.enable_radio_finish(t, chip, ev)                   # RX/LED (no MCU_CURRENT)
+        mac.enable_radio_finish(t, ev)                         # RX/LED (no MCU_CURRENT)
         mac.brightness_set(t, ev, C.LED_TYPE_RADIO, True)       # rt2x00leds_led_radio
         t.device_enabled_radio = True                           # rt2x00dev.c:72
         mac.start_queue_rx(t)                                   # enable RX queue
@@ -203,11 +189,8 @@ class RT5370Driver(Driver):
             self._channel = channel
 
     async def _inject_frame(self, frame_bytes: bytes) -> None:
-        """Transmit one 802.11 frame (e.g. deauth / WEP replay) on its AC queue's bulk-OUT endpoint.
-        The TXWI ACK bit is set ON so the chip retries up to the global TX_RTY_CFG
-        SHORT_RTY_LIMIT (mac80211 default 7, set at monitor entry). The seq is
-        already stamped by the base. Explicit-action only — nothing on the scan/connect path
-        calls this [[passive_by_default]]. Serialized via ``_io_lock`` so it never races a retune."""
+        """Transmit one 802.11 frame on its AC queue's bulk-OUT endpoint (rt2x00mac_tx, rt2x00mac.c:89-159).
+        Serialized via ``_io_lock`` so it never races a retune."""
         loop = asyncio.get_running_loop()
         async with self._io_lock:
             await loop.run_in_executor(None, self._do_inject, frame_bytes)

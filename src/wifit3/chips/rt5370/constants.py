@@ -1,8 +1,7 @@
 """Register addresses, bitfields and magic constants for the Ralink RT5370 (RT5390).
 
-Every symbol here is transcribed verbatim from the mainline kernel headers in
-``driver_sources/rt2x00-source-v6.18/`` — never typed from memory [[feedback_constants_from_source]].
-``[SRC]`` cites the header + line so a future reader can re-verify.
+Transcribed from the Linux v6.19.14 rt2x00 sources (``driver_sources/rt2x00-source-v6.19.14/``);
+``[SRC]`` cites the header + line.
 
 Field masks follow the kernel ``FIELD32`` convention: the mask marks the bit
 span and the value is shifted to the mask's lowest set bit. ``set_field`` /
@@ -45,16 +44,11 @@ MAC_CSR0 = 0x1000
 MAC_CSR0_REVISION = 0x0000FFFF
 MAC_CSR0_CHIPSET = 0xFFFF0000
 
-# RT chipset ids (== the MAC_CSR0 chipset field) [SRC rt2x00.h:161-163].
-# This card reports rt=RT5390 (the silicon id); the 148f:5370 USB PID is the
-# marketing SKU. RT5392 is the 2T2R sibling (chips/rt5372/) that shares
-# init_bbp_53xx / config_channel_rf53xx; init_rfcsr forks RT5390→init_rfcsr_5390
-# (RT5392→init_rfcsr_5392) and the rfcsr table + RFCSR50 chain-2 write differ.
-RT2860 = 0x2860   # rt2x00.h:149-152
+# RT chipset ids (== the MAC_CSR0 chipset field) [SRC rt2x00.h:149-162].
+RT2860 = 0x2860
 RT2872 = 0x2872
 RT3070 = 0x3070
 RT5390 = 0x5390
-RT5392 = 0x5392
 # rt2800_probe_rt's switch (rt2800lib.c:12001-12024) narrowed to the one chipset this port carries.
 RT_SUPPORTED = (RT5390,)
 
@@ -215,8 +209,6 @@ RFCSR39_RX_LO2_EN = 0x80                 # FIELD8 [SRC rt2800.h:2525]
 RFCSR1_RF_BLOCK_EN = 0x01                # FIELD8
 RFCSR1_RX0_PD = 0x04
 RFCSR1_TX0_PD = 0x08
-RFCSR1_RX1_PD = 0x10
-RFCSR1_TX1_PD = 0x20
 
 # --- EEPROM word map [SRC rt2800lib.c:308-347 rt2800_eeprom_map] -----------
 EEPROM_CHIP_ID = 0x0000
@@ -469,7 +461,7 @@ def mac_wcid_attr_entry(idx: int) -> int:
 
 # Hardware beacon bases [SRC rt2800.h:2197-2209 HW_BEACON_BASE].
 _HW_BEACON_BASE = (0x7800, 0x7A00, 0x7C00, 0x7E00, 0x7200, 0x7400, 0x5DC0, 0x5BC0)
-TXWI_DESC_SIZE_4WORDS = 16               # [SRC rt2800.h:3052] beacon TXWI clear length
+TXWI_DESC_SIZE_4WORDS = 16               # [SRC rt2800.h:3052]
 
 
 def hw_beacon_base(index: int) -> int:
@@ -541,8 +533,7 @@ RFCSR17_CODE = 0x7F                       # FIELD8 [SRC rt2800.h:2426] freq_cal_
 RFCSR30_TX_H20M = 0x02                    # FIELD8 — VCO-cal block (0 at 20 MHz)
 RFCSR30_RX_H20M = 0x04
 RFCSR49_TX = 0x3F                         # FIELD8 [SRC rt2800.h:2543] per-chain TX power
-RFCSR50_TX = 0x3F                         # FIELD8 [SRC rt2800.h:2552] (RT5392 chain 2)
-POWER_BOUND = 0x27                        # [SRC rt2800lib.c:3299] RFCSR49/50 TX clamp
+POWER_BOUND = 0x27                        # [SRC rt2800lib.c:3299] RFCSR49 TX clamp
 FREQ_OFFSET_BOUND = 0x5F                  # [SRC rt2800lib.c:2445] freq_cal_mode1 clamp
 
 # Per-channel non-BT RFCSR tune tables for config_channel_rf53xx [SRC rt2800lib.c:
@@ -550,7 +541,7 @@ FREQ_OFFSET_BOUND = 0x5F                  # [SRC rt2800lib.c:2445] freq_cal_mode
 #
 #   RT5390 rev >= REV_RT5390F  → write BOTH RFCSR55 and RFCSR59 from the _rev tables
 #                                (this card: rev 0x0502). [SRC rt2800lib.c:3453-3464]
-#   RT5390 (pre-F) / RT5392 / RT6352 → write only RFCSR59 from RF59_NON_BT
+#   RT5390 (pre-F)             → write only RFCSR59 from RF59_NON_BT
 #                                [SRC rt2800lib.c:3465-3473]
 RF55_NON_BT_REV = (0x23, 0x23, 0x23, 0x23, 0x13, 0x13, 0x03,
                    0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03)
@@ -586,15 +577,11 @@ RX_STA_CNT0_CRC_ERR = 0x0000FFFF
 
 # EEPROM words / fields for the txpower + gain decode [SRC rt2800lib.c:308-347 map,
 # rt2800.h:2807-2877]. Word numbers are the mapped offsets (non-ext map / RT3070).
-EEPROM_EIRP_MAX_TX_POWER = 0x0027
-EEPROM_EIRP_MAX_TX_POWER_2GHZ = 0x00FF
-EIRP_MAX_TX_POWER_LIMIT = 0x50
 EEPROM_TXPOWER_DELTA = 0x0028
 EEPROM_TXPOWER_DELTA_VALUE_2G = 0x003F
 EEPROM_TXPOWER_DELTA_TYPE_2G = 0x0040
 EEPROM_TXPOWER_DELTA_ENABLE_2G = 0x0080
 EEPROM_TXPOWER_BG1 = 0x0029
-EEPROM_TXPOWER_BG2 = 0x0030
 EEPROM_TXPOWER_BYRATE = 0x006F
 EEPROM_TXPOWER_BYRATE_SIZE = 9
 _EEPROM_TXPOWER_BYRATE_RATE = (0x000F, 0x00F0, 0x0F00, 0xF000)
@@ -626,7 +613,6 @@ RXINFO_DESC_SIZE = 4                     # [SRC rt2800usb.h:31] 1 * __le32
 TXINFO_DESC_SIZE = 4                     # [SRC rt2800usb.h:30]
 RXD_DESC_SIZE = 4                        # RXD trailer is one __le32 [SRC rt2800usb.c:520-525]
 RXWI_DESC_SIZE_4WORDS = 16              # [SRC rt2800.h:3055] RF30xx/53xx (RT5592 is 6 words)
-TXWI_DESC_SIZE_4WORDS = 16              # [SRC rt2800.h:3052] (already used for beacon clears)
 
 # RXINFO / RXWI / RXD fields [SRC rt2800usb.h:61-97, rt2800.h:3139-3159]
 RXINFO_W0_USB_DMA_RX_PKT_LEN = 0x0000FFFF
@@ -649,6 +635,7 @@ RXD_W0_DECRYPTED = 0x00010000
 RX_CRYPTO_SUCCESS = 0
 RX_CRYPTO_FAIL_MIC = 2
 # enum rate_modulation (rt2x00reg.h:124-129)
+RATE_MODE_CCK = 0
 RATE_MODE_HT_MIX = 2
 RATE_MODE_HT_GREENFIELD = 3
 # enum rxdone_entry_desc_flags (rt2x00queue.h:133-141)
@@ -686,8 +673,6 @@ TXWI_W1_MPDU_TOTAL_BYTE_COUNT = 0x0FFF0000
 TXWI_W1_PACKETID_QUEUE = 0x30000000
 TXWI_W1_PACKETID_ENTRY = 0xC0000000
 TXOP_BACKOFF = 3                         # enum txop (rt2x00reg.h:90-95)
-RATE_MODE_CCK = 0                        # [SRC rt2800.h] TXWI/RXWI PHYMODE = CCK
-QSEL_EDCA = 2                            # rt2800usb_write_tx_desc hardcodes QSEL=2 [SRC :422]
 
 # RSSI conversion (rt2800_agc_to_rssi) — EEPROM offset fields + base [SRC rt2800lib.c:856-898,
 # rt2800.h:2773-2780]. base_val is -12 on everything but RT6352.
@@ -737,21 +722,10 @@ from dataclasses import dataclass  # noqa: E402  (kept with the ChipInfo it serv
 
 @dataclass(frozen=True)
 class ChipInfo:
-    """Chip id + revision from MAC_CSR0, with the kernel's rt/rev predicates
-    (``rt2x00_rt`` / ``rt2x00_rt_rev_lt`` / ``rt2x00_rt_rev_gte``). This card
-    reads rt=RT5390, rev=0x0502 (== REV_RT5390F)."""
+    """Chip id + revision from MAC_CSR0, with rt2x00_rt_rev_gte (rt2x00.h:1150-1154)."""
 
     rt: int
     rev: int
-
-    def is_rt(self, rt: int) -> bool:
-        return self.rt == rt
-
-    def rt_rev(self, rt: int, rev: int) -> bool:
-        return self.rt == rt and self.rev == rev
-
-    def rt_rev_lt(self, rt: int, rev: int) -> bool:
-        return self.rt == rt and self.rev < rev
 
     def rt_rev_gte(self, rt: int, rev: int) -> bool:
         return self.rt == rt and self.rev >= rev

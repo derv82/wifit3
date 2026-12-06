@@ -81,7 +81,7 @@ def test_probe_rt_reads_rt5390():
     assert mac.probe_rt(t) == ChipInfo(rt=C.RT5390, rev=C.REV_RT5390F)
 
 
-@pytest.mark.parametrize("rt", [C.RT5392, 0x3572, 0x1234])
+@pytest.mark.parametrize("rt", [0x5392, 0x3572, 0x1234])
 def test_probe_rt_fails_outside_rt_supported(rt):
     t = RecordingTransport({C.MAC_CSR0: (rt << 16) | 0x0222})
     with pytest.raises(BringUpError, match=f"Invalid RT chipset 0x{rt:04x}, rev 0222 detected"):
@@ -186,7 +186,7 @@ async def test_set_channel_identical_channel_is_a_no_op():
 # ---------------------------------------------------------------------------
 
 def _tune_rf53xx(t, chip, ev, channel):
-    chan.config_channel_rf53xx(t, chip, ev, C.RF_VALS_3X_2G[channel], 0, 0, channel)
+    chan.config_channel_rf53xx(t, chip, ev, C.RF_VALS_3X_2G[channel], 0, channel)
 
 
 def _r55_r59(writes):
