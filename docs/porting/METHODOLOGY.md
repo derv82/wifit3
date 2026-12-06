@@ -97,9 +97,13 @@ write code.
 
 - **Capture** — on a Linux machine, card unplugged: `sudo python3 src/wifit3/scripts/capture.py`, then plug it
   in (replug for more captures, Ctrl+C to finish). It records the usbmon pcap of plug-in, firmware, monitor mode,
-  every channel, probe requests to the most-heard AP on each band and a driver restart, with per-step timestamps
-  (`main.log`), the firmware blob and, for DKMS, the driver source, under `captures_<module>/`, with AP BSSIDs and
-  SSIDs anonymized. Keep it in `driver_captures/captures_<chip>/` (gitignored: real MACs).
+  every channel, probe requests to the most-heard AP on each band (only on channels without `no IR` / `radar
+  detection`) and a driver restart, with per-step timestamps (`main.log`), the firmware blob and, for DKMS, the
+  driver source, under `captures_<module>/`, with AP BSSIDs and SSIDs anonymized. A capture cut short by an
+  unplug is discarded. Keep it in `driver_captures/captures_<chip>/` (gitignored: real MACs).
+  Capture at USB 2.0: a USB 2.0 port (VM: USB 2.0 controller), and for rtw88 / rtw89 `switch_usb_mode=n`, which
+  otherwise switches the card to USB 3. Some cards need a USB 3 controller anyway (MT7610U: EHCI times out its
+  firmware upload).
 - **Monitor mode works** — the over-air pcap must hold unicast frames between other stations.
 - **Source** — the exact version the capture was taken with: DKMS captures include `driver-source/`. Mainline:
   read the driver name and vermagic from `driver.log` and fetch that tag of `torvalds/linux`.
