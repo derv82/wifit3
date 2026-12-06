@@ -44,7 +44,7 @@ def test_once_the_device_is_gone_inject_raises_without_sending(monkeypatch):
 
 def _qid_and_ep(monkeypatch, frames: list[bytes]) -> list[tuple[int, int]]:
     sent = []
-    monkeypatch.setattr(drv.tx, "send_frame", lambda dev, ep, frame, qid, **kw: sent.append((qid, ep)))
+    monkeypatch.setattr(drv.tx, "send_frame", lambda dev, ep, frame, qid, entry_idx, **kw: sent.append((qid, ep)))
     d = drv.RT5370Driver(MagicMock())
     d._tx_usb_endpoint = [0x01, 0x02, 0x03, 0x04]
     for frame in frames:
@@ -73,3 +73,14 @@ def test_qos_data_queues_by_the_tid_ac(monkeypatch):
 def test_four_address_qos_data_reads_the_tid_after_addr4(monkeypatch):
     """ieee80211_get_qos_ctl: ToDS and FromDS put QoS control at 30 (ieee80211.h:2295-2298)."""
     assert _qid_and_ep(monkeypatch, [_qos_data(1, 0x03, 30)]) == [(3, 0x04)]
+
+
+def test_each_queue_counts_its_own_entry_idx(monkeypatch):
+    """rt2x00queue_get_entry(queue, Q_INDEX) then rt2x00queue_index_inc, per queue (rt2x00queue.c:670, 703)."""
+    sent = []
+    monkeypatch.setattr(drv.tx, "send_frame",
+                        lambda dev, ep, frame, qid, entry_idx, **kw: sent.append((qid, entry_idx)))
+    d = drv.RT5370Driver(MagicMock())
+    for frame in (bytes(24), bytes([0x08]) + bytes(23), bytes(24)):
+        d._do_inject(frame)
+    assert sent == [(0, 0), (2, 0), (0, 1)]
