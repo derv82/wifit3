@@ -47,14 +47,6 @@ def write_mac_address(t: RT5372Transport, mac: bytes, u2me_mask: int = 0x00) -> 
     t.register_write(0x100C, dw1)   # MAC_ADDR_DW1
 
 
-def is_chip_warm(t: RT5372Transport) -> bool:
-    """True only if wifit3 left this chip inited in monitor mode: safe to skip FW + init."""
-    reg = t.register_read(C.PBF_SYS_CTRL)
-    if not (reg & C.PBF_SYS_CTRL_READY) or (reg & C.PBF_SYS_CTRL_PRE_INIT):
-        return False
-    return not (t.register_read(C.RX_FILTER_CFG) & C.RX_FILTER_CFG_DROP_NOT_TO_ME)
-
-
 # --- radio-on sequence (rt2x00lib_enable_radio + rt2800usb_set_device_state) ---
 
 def set_radio_led(t: RT5372Transport, ev: EepromValues) -> None:

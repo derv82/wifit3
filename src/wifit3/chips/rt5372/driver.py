@@ -84,13 +84,8 @@ class RT5372Driver(Driver):
 
     # ---- bring-up (blocking; run in an executor) --------------------------
     def _bringup(self) -> None:
-        """Cold bring-up in wire order — the cold path stays in lockstep with
-        ``scripts/porting/verify_pcap.py rt5372`` ``_walk_init`` (the gate replays it). The leading
-        warm check is **runtime-only** (the cold capture has no such read, so the gate does
-        not model it): on a re-run without a replug the chip is still inited + in monitor with
-        RX live (``close()`` disposes the USB handle but never resets the radio), so we skip FW
-        upload + the whole MAC/BBP/RFCSR init + ``enable_monitor`` and let ``connect()`` resume
-        — faster, and it avoids re-initialising a running radio (which reads worse than cold)."""
+        """rt2800_probe_hw (rt2800lib.c:12034-12060), then rt2x00lib_start (rt2x00dev.c:1274-1305):
+        every call loads firmware and enables the radio."""
         t = self.transport
         try:
             if t.dev.is_kernel_driver_active(0):
@@ -103,11 +98,6 @@ class RT5372Driver(Driver):
         buf = eeprom.validate_eeprom(buf)                        # blank-field fix-up (no-op here)
         self._eeprom = eeprom.parse_eeprom(buf)
         self.mac_address = ":".join(f"{b:02x}" for b in self._eeprom.mac)
-
-        if mac.is_chip_warm(t):
-            self.is_warm = True                                 # resume — see docstring
-            return
-        self.is_warm = False
 
         mac.probe_hw_gpio(t)                                     # rfkill GPIO dir
 
@@ -150,14 +140,13 @@ class RT5372Driver(Driver):
         # MGMT/inject frames go on the first TX queue's endpoint = the lowest-numbered
         # bulk-OUT (rt2x00usb assigns endpoints to queues in descriptor order).
         self._bulk_out_ep = min(eps.bulk_out) if eps.bulk_out else None
-        mode = "WARM reattach (skipped FW + init)" if self.is_warm else "cold bring-up"
         # Resolve the RF companion chip from the runtime EEPROM so this driver runs on
         # ANY 148f:5372 card regardless of EEPROM contents (RF5372 2T2R reference /
         # RF5370 1T1R / RF5390 / RF5392 / erased). [SRC rt2800lib.c:11182-11235].
         rf = eeprom.resolve_rf_chip(self._chip.rt, self._eeprom)
         logger.info(
-            "RT5372 %s: mac=%s silicon=0x%04x rf=%s %dT%dR ext_lna_2g=%s bt_coex=%s "
-            "freq_off=%d eeprom=%s", mode, self.mac_address, self._chip.rt, rf.name,
+            "RT5372: mac=%s silicon=0x%04x rf=%s %dT%dR ext_lna_2g=%s bt_coex=%s "
+            "freq_off=%d eeprom=%s", self.mac_address, self._chip.rt, rf.name,
             self._eeprom.tx_chain_num, self._eeprom.rx_chain_num,
             self._eeprom.external_lna_bg, self._eeprom.bt_coexist, self._eeprom.freq_offset,
             "unburned" if self._eeprom.looks_unburned else "burned")
@@ -168,7 +157,6 @@ class RT5372Driver(Driver):
                 "(kernel would -ENODEV)", rf.name)
 
         if progress_cb:
-            progress_cb(0.5, f"RT5372: {mode}")
             progress_cb(0.9, f"Tuning to channel {_SCAN_START_CHANNEL}")
         self.transport.device_started = True   # rt2x00lib_start, before mac80211's first config
         await self.set_channel(_SCAN_START_CHANNEL)
