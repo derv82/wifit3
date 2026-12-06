@@ -787,7 +787,6 @@ def main() -> None:
           "Ctrl+C to exit")
     try:
         while True:
-            subprocess.run(["iw", "reg", "set", "00"])
             port = make_capture(usb_devices())
             print(f"--> {BOLD}Unplug the wireless device{RESET} {DIM}(Ctrl+C to exit){RESET}")
             if port:
