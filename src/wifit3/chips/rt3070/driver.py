@@ -1,9 +1,9 @@
 """RT3070Driver — clean-room Ralink RT3070 (ALFA AWUS036NH, 148f:3070) driver.
 
 ``connect()`` runs the pcap-verified cold bring-up (probe → EFUSE → firmware → MAC/BBP/
-RFCSR init + RX-filter calibration → radio-on), then the monitor entry (``enable_monitor``:
-interface-up filter → post-radio config → monitor filter) and the default channel tune,
-and starts the bulk-IN RX reader. Every wire op through the channel hops is byte-diffed
+RFCSR init + RX-filter calibration → radio-on; the bulk-IN RX reader starts at enable_radio),
+then the monitor entry (``enable_monitor``: interface-up filter → post-radio config → monitor
+filter) and the default channel tune. Every wire op through the channel hops is byte-diffed
 against the cold-boot capture by ``scripts/porting/verify_pcap.py rt3070`` (the operational gate).
 
 TX (``inject_frame`` → ``tx.send_frame``) is wired but **never fired by
@@ -84,7 +84,7 @@ class RT3070Driver(Driver):
         self._on_lost = cb
 
     # ---- bring-up (blocking; run in an executor) --------------------------
-    def _bringup(self) -> None:
+    def _bringup(self, loop: asyncio.AbstractEventLoop) -> None:
         """rt2800_probe_hw (rt2800lib.c:12034-12060), then rt2x00lib_start (rt2x00dev.c:1274-1305):
         every call loads firmware and enables the radio."""
         t = self.transport
@@ -109,6 +109,17 @@ class RT3070Driver(Driver):
             firmware.load_firmware(t, chip.rt, fw)
         finally:
             mac.brightness_set(t, ev, C.LED_TYPE_ASSOC, False)
+        eps = probe_endpoints(t.dev)
+        self._bulk_in_ep = eps.primary_bulk_in
+        # MGMT/inject frames go on the first TX queue's endpoint = the lowest-numbered
+        # bulk-OUT (rt2x00usb assigns endpoints to queues in descriptor order). Confirmed
+        # on capture-1: every aireplay deauth (FC=0xc0) rode bulk-OUT EP 0x01.
+        self._bulk_out_ep = min(eps.bulk_out) if eps.bulk_out else None
+
+        # rt2x00lib_enable_radio: rt2x00queue_init_queues submits the RX URBs before STATE_RADIO_ON
+        self._reader = RxReaderThread(loop, self._read_once, self._dispatch, name="rt3070-rx",
+                                      on_fatal=lambda e: self._on_lost and self._on_lost(e))
+        self._reader.start()
         mac.wakeup(t)                                            # STATE_AWAKE
         time.sleep(0.001)
         mac.usb_enable_radio_dma(t)                              # USB DMA aggregation
@@ -121,6 +132,7 @@ class RT3070Driver(Driver):
         mac.enable_radio_finish(t, chip, ev)                   # MCU current / RX / LED
         mac.brightness_set(t, ev, C.LED_TYPE_RADIO, True)       # rt2x00leds_led_radio
         mac.start_queue_rx(t)                                   # enable RX queue
+        t.device_started = True                                 # rt2x00lib_start, rt2x00dev.c:1303
 
         monitor.enable_monitor(t, chip, ev, self._drv)         # airmon monitor entry
 
@@ -140,16 +152,10 @@ class RT3070Driver(Driver):
             # Hold interface 0 for the session: unclaimed, WinUSB claims and releases it around
             # every EP0 transfer, and that churn intermittently fails with "Entity not found".
             await loop.run_in_executor(None, usb.util.claim_interface, self.transport.dev, 0)
-            await loop.run_in_executor(None, self._bringup)
+            await loop.run_in_executor(None, self._bringup, loop)
         except Exception as e:  # noqa: BLE001
             raise BringUpError("bring-up", str(e)) from e
 
-        eps = probe_endpoints(self.transport.dev)
-        self._bulk_in_ep = eps.primary_bulk_in
-        # MGMT/inject frames go on the first TX queue's endpoint = the lowest-numbered
-        # bulk-OUT (rt2x00usb assigns endpoints to queues in descriptor order). Confirmed
-        # on capture-1: every aireplay deauth (FC=0xc0) rode bulk-OUT EP 0x01.
-        self._bulk_out_ep = min(eps.bulk_out) if eps.bulk_out else None
         logger.info("RT3070: mac=%s %dT%dR ext_lna_2g=%s freq_off=%d",
                     self.mac_address, self._eeprom.tx_chain_num,
                     self._eeprom.rx_chain_num, self._eeprom.external_lna_bg,
@@ -157,14 +163,7 @@ class RT3070Driver(Driver):
 
         if progress_cb:
             progress_cb(0.9, f"Tuning to channel {_SCAN_START_CHANNEL}")
-        self.transport.device_started = True   # rt2x00lib_start, before mac80211's first config
         await self.set_channel(_SCAN_START_CHANNEL)
-
-        # bulk-IN RX reader on a dedicated thread (off the event loop so the TUI can't
-        # starve RX); each aggregated buffer → 802.11 frames + RSSI → rx callback.
-        self._reader = RxReaderThread(loop, self._read_once, self._dispatch, name="rt3070-rx",
-                                      on_fatal=lambda e: self._on_lost and self._on_lost(e))
-        self._reader.start()
 
         if progress_cb:
             progress_cb(1.0, f"RT3070 tuned to channel {_SCAN_START_CHANNEL} @ 20 MHz")
