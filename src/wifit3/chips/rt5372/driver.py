@@ -197,8 +197,6 @@ class RT5372Driver(Driver):
         SHORT_RTY_LIMIT (mac80211 default 7, set at monitor entry). The seq is
         already stamped by the base. Explicit-action only — nothing on the scan/connect path
         calls this [[passive_by_default]]."""
-        if not frame_bytes:
-            return
         loop = asyncio.get_running_loop()
         await loop.run_in_executor(None, self._do_inject, frame_bytes)
 
@@ -214,8 +212,20 @@ class RT5372Driver(Driver):
         return
 
     def _do_inject(self, frame: bytes) -> None:
-        # ACK bit ON for a unicast addr1 so the chip requests the AP's ACK + retries un-ACKed frames.
+        if len(frame) < 2:                             # tx.c:2346-2347
+            return
+        fc = int.from_bytes(frame[0:2], "little")
+        if len(frame) < tx.ieee80211_hdrlen(fc):       # tx.c:2349-2353
+            return
         qid = tx.ieee80211_select_queue_80211(frame)   # skb_get_queue_mapping (rt2x00mac.c:94)
+        no_ack = False
+        # ieee80211_set_qos_hdr keeps an injected frame's QoS field but takes its Ack Policy (wme.c:202-211)
+        if tx.ieee80211_is_data_qos(fc) and tx.ieee80211_get_qos_ctl(frame) & C.IEEE80211_QOS_CTL_ACK_POLICY_NOACK:
+            no_ack = True
+        if len(frame) < 10:                            # tx.c:1945-1948
+            return
+        if frame[4] & 0x01:                            # is_multicast_ether_addr (tx.c:1275-1277)
+            no_ack = True
         if not self.transport.device_present:   # rt2x00mac.c:104-105
             raise usb.core.USBError("device not present", errno=errno.ENODEV)
         with self._tx_lock[qid]:                # rt2x00queue.c:661-716
@@ -225,9 +235,9 @@ class RT5372Driver(Driver):
                 self._tx_index[qid] = 0
             try:
                 tx.send_frame(self.transport.dev, self._tx_usb_endpoint[qid], frame, qid, entry_idx,
-                              use_no_ack=bool(frame[4] & 0x01))
+                              use_no_ack=no_ack)
             except usb.core.USBError as error:
-                if is_device_gone(error):            # rt2x00usb.c:330-333
+                if is_device_gone(error) or error.errno == errno.ENOENT:   # rt2x00usb.c:25-26, 330-333
                     self.transport.device_present = False
                     raise
                 logger.debug("RT5372 inject: TX failed, frame dropped: %s", error)

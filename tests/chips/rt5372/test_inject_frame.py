@@ -1,11 +1,13 @@
 import errno
 import logging
+import struct
 from unittest.mock import MagicMock
 
 import pytest
 import usb.core
 
 import wifit3.chips.rt5372.driver as drv
+from wifit3.chips.rt5372 import constants as C
 from wifit3.errors import is_device_gone
 
 
@@ -26,6 +28,14 @@ def test_a_failed_bulk_out_drops_the_frame(monkeypatch, caplog):
 
 def test_an_unplug_during_bulk_out_propagates(monkeypatch):
     d = _driver_with_failing_send_frame(monkeypatch, usb.core.USBError("no device", errno=errno.ENODEV))
+    with pytest.raises(usb.core.USBError):
+        d._do_inject(bytes(24))
+    assert d.transport.device_present is False
+
+
+def test_enoent_during_bulk_out_marks_the_device_gone(monkeypatch):
+    """rt2x00usb_check_usb_error: -ENOENT is gone as -ENODEV (rt2x00usb.c:25-26, 330-331)."""
+    d = _driver_with_failing_send_frame(monkeypatch, usb.core.USBError("no entity", errno=errno.ENOENT))
     with pytest.raises(usb.core.USBError):
         d._do_inject(bytes(24))
     assert d.transport.device_present is False
@@ -69,3 +79,46 @@ def test_qos_data_queues_by_the_tid_ac(monkeypatch):
 def test_four_address_qos_data_reads_the_tid_after_addr4(monkeypatch):
     """ieee80211_get_qos_ctl: ToDS and FromDS put QoS control at 30 (ieee80211.h:2295-2296)."""
     assert _qids(monkeypatch, [_qos_data(1, 0x03, 30)]) == [(3, 0x04)]
+
+
+async def _urb(frame: bytes) -> bytes | None:
+    d = drv.RT5372Driver(MagicMock())
+    await d.inject_frame(frame)
+    if not d.transport.dev.write.called:
+        return None
+    return bytes(d.transport.dev.write.call_args.args[1])
+
+
+async def test_mac80211_drops_frames_shorter_than_2_b_their_header_or_10_b():
+    """tx.c:2346-2353 (len < 2, len < ieee80211_hdrlen), tx.c:1945-1948 (len < 10; an EXT header is 4 B)."""
+    for frame in (b"\x88", bytes([0x88, 0x00]) + bytes(23), bytes([0x0c, 0x00]) + bytes(7)):
+        assert await _urb(frame) is None
+
+
+async def test_qos_ack_policy_noack_clears_txwi_ack():
+    """ieee80211_set_qos_hdr takes an injected frame's NoAck (wme.c:208-211) into TXWI_W1_ACK (rt2800lib.c:828-829)."""
+    acked = await _urb(_qos_data(0, 0x00, 24))
+    noack = await _urb(_qos_data(C.IEEE80211_QOS_CTL_ACK_POLICY_NOACK, 0x00, 24))
+    assert struct.unpack_from("<I", acked, 8)[0] & C.TXWI_W1_ACK
+    assert not struct.unpack_from("<I", noack, 8)[0] & C.TXWI_W1_ACK
+
+
+async def test_l2_pad_repeats_the_header_tail_after_a_26_b_header():
+    """rt2x00queue_insert_l2pad's skb_push + memmove (rt2x00queue.c:154-163); MPDU count is pre-pad."""
+    frame = bytes([0x88, 0x00]) + bytes(range(2, 22)) + b"\x00\x00\x18\x19BODY"   # seqctl 0: the base stamps seq 0
+    urb = await _urb(frame)
+    txinfo, _, txwi_w1 = struct.unpack_from("<3I", urb)
+    assert urb[20:20 + 32] == frame[:26] + frame[24:26] + b"BODY"
+    assert (txwi_w1 & C.TXWI_W1_MPDU_TOTAL_BYTE_COUNT) >> 16 == 30
+    assert txinfo & C.TXINFO_W0_USB_DMA_TX_PKT_LEN == C.TXWI_DESC_SIZE_4WORDS + 32
+
+
+async def test_rts_and_more_fragments_set_tx_burst_and_more_fragments_sets_frag():
+    """ENTRY_TXD_BURST / MORE_FRAG (rt2x00queue.c:412-433) into TXINFO TX_BURST (rt2800usb.c:425-426), TXWI FRAG
+    (rt2800lib.c:806-807)."""
+    rts = await _urb(bytes([0xb4, 0x00]) + bytes(14))
+    frag = await _urb(bytes([0xc0, 0x04]) + bytes(24))
+    for urb, frag_bit in ((rts, 0), (frag, C.TXWI_W0_FRAG)):
+        txinfo, txwi_w0 = struct.unpack_from("<2I", urb)
+        assert txinfo & C.TXINFO_W0_USB_DMA_TX_BURST
+        assert txwi_w0 & C.TXWI_W0_FRAG == frag_bit
