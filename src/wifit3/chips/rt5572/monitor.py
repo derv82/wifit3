@@ -63,7 +63,7 @@ def enable_monitor(t: RT5572Transport, silicon_id: int, ev: EepromValues,
     # rt2x00mac_config (no CHANGE_CHANNEL): stop RX, run the ->config callbacks,
     # then config_antenna, then start RX. [SRC] rt2x00mac.c:302-350
     toggle_rx(t, False)
-    config_txpower(t, ev, is_2g=True)                                # CHANGE_POWER
+    config_txpower(t, ev)                                            # CHANGE_POWER
     config_retry_limit(t)                                            # CHANGE_RETRY_LIMITS
     config_ps_awake(t)                                              # CHANGE_PS
 

@@ -94,7 +94,6 @@ EEPROM_OFFSET_RSSI_A2 = 0x26     # A2 OFFSET2 (low) + LNA_A2 (high)
 # non-ext format — RT3572/RT5572 are not RT3593/RT3883). Each array is
 # indexed by BYTE (kernel `s8 *default_power1; default_power1[i]`), so the
 # byte offset into the EFUSE dump is (word << 1). [SRC] rt2800lib.c:308-347
-EEPROM_OFFSET_EIRP_MAX_TX_POWER = 0x27
 EEPROM_OFFSET_TXPOWER_DELTA = 0x28
 EEPROM_OFFSET_TXPOWER_BG1 = 0x29     # byte 0x52: 2.4 GHz chain-0 power, ch1..14
 EEPROM_OFFSET_TXPOWER_BG2 = 0x30     # byte 0x60: 2.4 GHz chain-1 power, ch1..14
@@ -110,11 +109,6 @@ MAX_G_TXPOWER = 31
 MIN_A_TXPOWER = -7
 MAX_A_TXPOWER = 15
 
-# EIRP power-limit gate [SRC] rt2800lib.c:11318-11322 rt2800_init_eeprom:
-# CAPABILITY_POWER_LIMIT is set when EEPROM_EIRP_MAX_TX_POWER_2GHZ < 0x50.
-EEPROM_EIRP_MAX_TX_POWER_2GHZ = 0x00FF   # low byte of the EIRP_MAX word
-EEPROM_EIRP_MAX_TX_POWER_5GHZ = 0xFF00   # high byte
-EIRP_MAX_TX_POWER_LIMIT = 0x50
 EEPROM_TXPOWER_BYRATE_RATE = tuple(0x000F << (4 * n) for n in range(4))  # nibble RATE0..3
 
 # RT5592 IQ calibration byte offsets — kernel uses rt2x00_eeprom_byte()
@@ -405,14 +399,6 @@ class EepromValues:
         Stored as s8 in the EEPROM."""
         b = self.raw[word_index * 2 + i]
         return b - 0x100 if b >= 0x80 else b
-
-    @property
-    def power_limit(self) -> bool:
-        """CAPABILITY_POWER_LIMIT — set when the burned EIRP max is below the
-        regulatory limit, which switches on the per-rate EIRP compensation.
-        [SRC] rt2800lib.c:11318-11322 rt2800_init_eeprom."""
-        eirp = self.word(EEPROM_OFFSET_EIRP_MAX_TX_POWER) & EEPROM_EIRP_MAX_TX_POWER_2GHZ
-        return eirp < EIRP_MAX_TX_POWER_LIMIT
 
     @property
     def rf_type(self) -> int:

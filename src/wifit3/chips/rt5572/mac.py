@@ -1,13 +1,6 @@
-"""rt2800usb MAC-layer helpers: chip probe + warm detection + USB-side
-bootstrap.
-
-The big rt2800_init_registers (~600 lines of MAC config) lands in
-M2b-2 — this module currently just covers the USB-side bootstrap step
-that the kernel runs first as ``rt2800usb_init_registers``.
-"""
+"""rt2800usb MAC-layer helpers: chip probe, rt2800usb_init_registers, RX filter, radio enable."""
 from __future__ import annotations
 
-import logging
 import time
 
 from dataclasses import dataclass
@@ -16,7 +9,6 @@ from .constants import (
     GPIO_CTRL,
     GPIO_CTRL_DIR2,
     MAC_ADDR_DW0,
-    MAC_ADDR_DW1,
     MAC_ADDR_DW1_UNICAST_TO_ME_MASK,
     MAC_CSR0,
     MAC_CSR0_CHIPSET_MASK,
@@ -26,7 +18,6 @@ from .constants import (
     MAC_SYS_CTRL_RESET_BBP,
     MAC_SYS_CTRL_RESET_CSR,
     PBF_SYS_CTRL,
-    PBF_SYS_CTRL_READY,
     RT_NAMES,
     RT_RT2860,
     RT_RT2872,
@@ -48,8 +39,6 @@ from .constants import (
 )
 from .transport import RT5572Transport
 from wifit3.errors import BringUpError
-
-logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -80,25 +69,6 @@ def read_chip_id(t: RT5572Transport) -> ChipId:
     )
 
 
-def read_perm_mac(t: RT5572Transport) -> bytes:
-    """Read 6 permanent MAC bytes from MAC_ADDR_DW0/DW1.
-
-    Kernel pulls these from EEPROM at probe time and writes them into
-    MAC_ADDR_DW0/DW1 — so on a *warm* chip you get the real MAC. On a
-    truly cold chip these may be zeros until M2 runs init_registers.
-    """
-    dw0 = t.read32(MAC_ADDR_DW0)
-    dw1 = t.read32(MAC_ADDR_DW1)
-    return bytes((
-        dw0 & 0xFF,
-        (dw0 >> 8) & 0xFF,
-        (dw0 >> 16) & 0xFF,
-        (dw0 >> 24) & 0xFF,
-        dw1 & 0xFF,
-        (dw1 >> 8) & 0xFF,
-    ))
-
-
 def probe_hw_gpio(t: RT5572Transport) -> None:
     """Enable rfkill polling: set the rfkill-switch GPIO pin to input direction
     (GPIO_CTRL_DIR2=1). Kernel does this in rt2800_probe_hw, right after
@@ -125,51 +95,12 @@ def rt2800_brightness_set(t: RT5572Transport, led_type: int, enabled: bool, led_
         mcu_request(t, MCU_LED, token=0xFF, arg0=ledmode, arg1=0x20)
 
 
-def is_chip_warm(t: RT5572Transport) -> bool:
-    """True iff a prior session left the chip fully initialized.
-
-    Heuristic verified [WIRE M1]: on a freshly-plugged dongle
-    ``PBF_SYS_CTRL`` reads ``0x00002080`` — bit 13 (0x2000) is set as
-    a "needs init" marker, bit 7 (READY) is also set. Kernel
-    ``rt2800usb_init_registers`` (rt2800usb.c:280-281) explicitly
-    clears bit 13 as part of init. So:
-
-        cold = bit 13 set      (pre-init state)
-        warm = bit 13 cleared + bit 7 set (post-init, FW running)
-    """
-    try:
-        pbf_ctrl = t.read32(PBF_SYS_CTRL)
-    except Exception as e:
-        logger.debug("warm probe failed: %s", e)
-        return False
-    # The "pre-init" marker that init_registers clears.
-    pre_init_bit = 1 << 13
-    return bool(pbf_ctrl & PBF_SYS_CTRL_READY) and not (pbf_ctrl & pre_init_bit)
-
-
 # ----------------------------------------------------------------------
 # rt2800usb_init_registers — first thing to run post-FW upload.
 # Port of rt2800usb.c:270-294.
 # ----------------------------------------------------------------------
-PBF_SYS_CTRL_PRE_INIT = 1 << 13   # bit kernel clears in init_registers
-
-
 def usb_init_registers(t: RT5572Transport) -> None:
-    """USB-side bootstrap that runs after FW upload.
-
-    Kernel sequence (rt2800usb.c:270-294):
-
-        wait_csr_ready                          MAC_CSR0 non-zero
-        PBF_SYS_CTRL &= ~0x00002000             clear pre-init bit 13
-        MAC_SYS_CTRL = RESET_CSR | RESET_BBP    reset MAC + BBP cores
-        vendor_request(USB_DEVICE_MODE, 0,      reset USB endpoints
-                       USB_MODE_RESET)
-        MAC_SYS_CTRL = 0                        release MAC reset
-
-    After this returns, ``is_chip_warm`` should report True (PBF bit 13
-    cleared, READY still set).  M2b-2 will follow up with the bulk
-    rt2800_init_registers MAC configuration.
-    """
+    """rt2800usb_init_registers (rt2800usb.c:270-294)."""
     # Brief wait for MAC_CSR0 to be readable (already true post-FW boot,
     # but kernel is paranoid).
     for _ in range(100):
@@ -180,9 +111,8 @@ def usb_init_registers(t: RT5572Transport) -> None:
     else:
         raise IOError("usb_init_registers: MAC_CSR0 never came up")
 
-    # Clear pre-init bit 13.
     pbf = t.read32(PBF_SYS_CTRL)
-    t.write32(PBF_SYS_CTRL, pbf & ~PBF_SYS_CTRL_PRE_INIT & 0xFFFFFFFF)
+    t.write32(PBF_SYS_CTRL, pbf & ~0x00002000 & 0xFFFFFFFF)
 
     # Reset MAC + BBP cores via MAC_SYS_CTRL.
     t.write32(MAC_SYS_CTRL, MAC_SYS_CTRL_RESET_CSR | MAC_SYS_CTRL_RESET_BBP)
@@ -282,14 +212,6 @@ def update_survey(t: RT5572Transport) -> None:
     t.read32(C.CH_BUSY_STA_SEC)
 
 
-# ----------------------------------------------------------------------
-# rt2800_enable_radio + rt2800usb_enable_radio — turn RX/TX on at the
-# MAC + WPDMA + USB-DMA level. Without this, the chip is fully
-# initialized but bulk-IN delivers nothing.
-#
-# [SRC] rt2800lib.c:10790-10860 (rt2800_enable_radio)
-#       rt2800usb.c:296-318 (rt2800usb_enable_radio)
-# ----------------------------------------------------------------------
 def write_mac_address(t: RT5572Transport, mac: bytes) -> None:
     """rt2800_config_intf CONFIG_UPDATE_MAC (rt2800lib.c:2058-2066); conf->mac is the MAC
     zero-padded to two __le32 words (rt2x00config.c:50-52)."""
@@ -304,6 +226,14 @@ def write_mac_address(t: RT5572Transport, mac: bytes) -> None:
     t.write_multi(MAC_ADDR_DW0, conf_mac)
 
 
+# ----------------------------------------------------------------------
+# rt2800_enable_radio + rt2800usb_enable_radio — turn RX/TX on at the
+# MAC + WPDMA + USB-DMA level. Without this, the chip is fully
+# initialized but bulk-IN delivers nothing.
+#
+# [SRC] rt2800lib.c:10790-10860 (rt2800_enable_radio)
+#       rt2800usb.c:296-318 (rt2800usb_enable_radio)
+# ----------------------------------------------------------------------
 def _wait_wpdma_ready(t: RT5572Transport) -> bool:
     """rt2800_wait_wpdma_ready (rt2800lib.c:566-587) — poll
     WPDMA_GLO_CFG until TX_DMA_BUSY and RX_DMA_BUSY are both clear."""
@@ -375,68 +305,3 @@ def enable_radio_finish(t: RT5572Transport, ev) -> None:
         mcu_request(t, cmd, token=0xFF, arg0=w & 0xFF, arg1=(w >> 8) & 0xFF)
 
     rt2800_brightness_set(t, LED_TYPE_RADIO, True, ev.word(EEPROM_OFFSET_FREQ))
-
-
-def enable_radio(t: RT5572Transport, silicon_id: int = 0, ev=None) -> None:
-    """Enable RX + TX on the radio.  Call AFTER all init_* steps.
-
-    Port of rt2800usb_enable_radio (rt2800usb.c:296-318) +
-    rt2800_enable_radio (rt2800lib.c:10790-10860) minus the LED MCU
-    setup (needs EEPROM).
-
-    ``silicon_id`` is used to trigger the RT3070/RT3071/RT3572 USB-only
-    MCU_CURRENT request that the kernel makes between init_rfcsr and
-    MAC_SYS_CTRL enable. Default 0 = skip (back-compat for RT5392 path).
-    """
-    from .constants import MCU_CURRENT, RT_RT3070, RT_RT3071, RT_RT3572
-
-    # 1) rt2800usb_enable_radio: wait for WPDMA idle, then turn on USB_DMA_CFG with
-    # the RX bulk-agg limit + bulk-IN/OUT enable bits.  [SRC] rt2800usb.c:296-318
-    usb_enable_radio_dma(t)
-
-    # 2) rt2800_enable_radio body. Kernel calls init_registers/init_bbp/
-    # init_rfcsr inside this — we already ran those.
-    if not _wait_wpdma_ready(t):
-        raise IOError("WPDMA never reported idle (second wait)")
-
-    # 2a) RT3070/3071/3572 USB-only MCU_CURRENT request.
-    # [SRC] rt2800lib.c:10829-10836. The kernel sleeps 200µs before and
-    # 10µs after. Without this, RX-side calibration registers stay in
-    # a half-applied state — symptom: chip detects energy (false CCAs
-    # in RX_STA_CNT1 increment) but all decoded frames come back with
-    # CRC errors, so DROP_CRC_ERR in RX_FILTER_CFG blocks every URB.
-    if silicon_id in (RT_RT3070, RT_RT3071, RT_RT3572):
-        from .firmware import mcu_request
-        mcu_request(t, MCU_CURRENT, token=0, arg0=0, arg1=0)
-        logger.debug("MCU_CURRENT sent for RT3070/3071/3572-family chip")
-
-    # 3) MCU_BOOT_SIGNAL + H2M setup — MOVED to bbp.prepare_bbp which
-    # runs BETWEEN init_registers and init_bbp. Kernel does this
-    # ordering inside its rt2800_enable_radio. Without prepare_bbp
-    # being called earlier, init_bbp/init_rfcsr writes appear OK but
-    # the BBP→RF chain never commits and bulk-IN stays silent.
-
-    # 4-7) MAC/WPDMA enable + the EEPROM-derived LED MCU commands — the tail of
-    # rt2800_enable_radio, extracted so the cold-walk verifier can drive it in
-    # isolation (the live-monitor RX_FILTER below is NOT part of the kernel's
-    # enable_radio — that is applied later by airmon).
-    if ev is not None:
-        enable_radio_finish(t, ev)
-
-    # 8) Open RX_FILTER_CFG for monitor mode. Default state (after
-    # init_registers / chip reset) drops everything not addressed to
-    # our MAC, which blackholes all beacons / broadcasts / data we
-    # want to capture. Kernel `rt2800_config_filter` with monitor
-    # flags clears DROP_NOT_TO_ME among others.
-    #
-    # Same lesson as [[feedback_station_vs_monitor_rcr]] on RTL8187L
-    # M7 — chip default is *station* mode; monitor capture needs an
-    # explicit "accept everything" pass.
-    #
-    # Keep only DROP_CRC_ERROR + DROP_VER_ERROR (real packet errors,
-    # not address filtering). Everything else cleared.
-    monitor_rx_filter = 0x00000011   # CRC_ERROR | VER_ERROR
-    t.write32(0x1400, monitor_rx_filter)  # RX_FILTER_CFG
-
-    # 9) No MAC address: mac80211 adds no driver interface for a monitor vif
-    # without WANT_MONITOR_VIF (iface.c:1216, 1428-1438), so MAC_ADDR_DW0/1 stay zero.

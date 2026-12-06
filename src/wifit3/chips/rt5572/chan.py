@@ -1415,12 +1415,12 @@ def config_ant(t: RT5572Transport, tx_chain_num: int, rx_chain_num: int) -> None
     bbp_write(t, 1, r1 & 0xFF)
 
 
-def config_txpower(t: RT5572Transport, ev: EepromValues, is_2g: bool) -> None:
+def config_txpower(t: RT5572Transport, ev: EepromValues) -> None:
     """Per-rate TX power → BBP1.TX_POWER_CTRL + TX_PWR_CFG_0..4, from the EEPROM
     TXPOWER_BYRATE table [SRC rt2800lib.c:5338-5519 rt2800_config_txpower_rt28xx].
     RF55xx (RT5592) path: the gain-calibration delta is RT3070/71/90/3572-only
-    (RT5592 falls in the default case → 0), HT20 bw-comp = 0, and monitor tunes
-    to the regulatory max so reg_delta = 0 → total delta = 0. Same kernel
+    (RT5592 falls in the default case → 0), HT20 bw-comp = 0, and no regulatory domain
+    (wont-fix.md) gives reg_delta = 0 → total delta = 0. Same kernel
     function the (verified) chips/rt5370 port covers for 2.4 GHz."""
     delta = 0
     # delta > -6 → BBP1.TX_POWER_CTRL = 0 (no -6/-12 dBm backoff).
@@ -1546,7 +1546,7 @@ def set_channel(
         # power (TX_PWR_CFG_0..4) is left at its init value. [SRC] rt2800lib.c:
         # 5695 rt2800_config → config_txpower after config_channel.
         if eeprom is not None:
-            config_txpower(t, eeprom, is_2g=channel <= 14)
+            config_txpower(t, eeprom)
     else:
         raise NotImplementedError(
             f"set_channel for silicon 0x{silicon_id:04x} not yet validated"
