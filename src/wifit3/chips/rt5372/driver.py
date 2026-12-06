@@ -64,14 +64,8 @@ class RT5372Driver(Driver):
         self._rx_cb: Optional[Callable[[dict], None]] = None
         self._on_lost: Optional[Callable[[Exception], None]] = None
         self._reader: Optional[RxReaderThread] = None
-        self._io_lock = asyncio.Lock()   # serialize the COROUTINES (set_channel vs inject)
-        # The REAL hardware serializer. asyncio.Lock guards the coroutine, but a coroutine
-        # cancelled mid-`run_in_executor` (UI view switch → hop task cancel) releases it
-        # while its executor THREAD keeps running config_channel — and a new set_channel's
-        # thread then collides on the USB control endpoint and wedges the chip's RX-DMA.
-        # A threading.Lock held by the executor work blocks that second thread until the
-        # first (even a cancelled one) finishes.
-        self._hw_lock = threading.Lock()
+        self._tx_lock = [threading.Lock() for _ in range(C.QID_AC_BK + 1)]   # queue->tx_lock by TX qid
+        self._wiphy_mtx = threading.Lock()   # wiphy->mtx: mac80211 holds it over drv_config (driver-ops.h:153)
 
     @classmethod
     def from_usb_device(cls, dev: usb.core.Device, id_entry: DeviceID) -> "RT5372Driver":
@@ -142,9 +136,7 @@ class RT5372Driver(Driver):
         monitor.enable_monitor(t, chip, ev, self._drv)         # airmon monitor entry
 
     def _tune(self, channel: int) -> None:
-        # Runs on an executor thread; _hw_lock guarantees only one hardware op touches
-        # the device at a time even when a cancelled tune's thread is still draining.
-        with self._hw_lock:
+        with self._wiphy_mtx:
             chan.set_channel(self.transport, self._chip, self._eeprom, self._drv, channel)
             self._lna_gain = chan.config_lna_gain(self._eeprom, channel)
 
@@ -193,8 +185,7 @@ class RT5372Driver(Driver):
         if channel not in self.SUPPORTED_CHANNELS:
             raise SetChannelError(f"rt5372: channel {channel} not supported")
         loop = asyncio.get_running_loop()
-        async with self._io_lock:
-            await loop.run_in_executor(None, self._tune, channel)
+        await loop.run_in_executor(None, self._tune, channel)
         self._channel = channel
 
     async def _inject_frame(self, frame_bytes: bytes) -> None:
@@ -202,12 +193,11 @@ class RT5372Driver(Driver):
         The TXWI ACK bit is set ON so the chip retries up to the global TX_RTY_CFG
         SHORT_RTY_LIMIT (mac80211 default 7, set at monitor entry). The seq is
         already stamped by the base. Explicit-action only — nothing on the scan/connect path
-        calls this [[passive_by_default]]. Serialized via ``_io_lock`` so it never races a retune."""
+        calls this [[passive_by_default]]."""
         if not frame_bytes:
             return
         loop = asyncio.get_running_loop()
-        async with self._io_lock:
-            await loop.run_in_executor(None, self._do_inject, frame_bytes)
+        await loop.run_in_executor(None, self._do_inject, frame_bytes)
 
     async def _enable_rx_acks(self) -> None:
         """No-op: the Ralink monitor RX filter (RX_FILTER_CFG=0x93, DROP_ACK + DROP_NOT_TO_ME
@@ -221,13 +211,11 @@ class RT5372Driver(Driver):
         return
 
     def _do_inject(self, frame: bytes) -> None:
-        # Executor thread; share _hw_lock with _tune so an inject can never collide with
-        # an in-flight (or cancelled-but-draining) channel tune on the USB device. ACK bit ON
-        # for a unicast addr1 so the chip requests the AP's ACK + retries un-ACKed frames.
-        with self._hw_lock:
-            qid = tx.ieee80211_select_queue_80211(frame)   # skb_get_queue_mapping (rt2x00mac.c:94)
-            if not self.transport.device_present:   # rt2x00mac.c:104-105
-                raise usb.core.USBError("device not present", errno=errno.ENODEV)
+        # ACK bit ON for a unicast addr1 so the chip requests the AP's ACK + retries un-ACKed frames.
+        qid = tx.ieee80211_select_queue_80211(frame)   # skb_get_queue_mapping (rt2x00mac.c:94)
+        if not self.transport.device_present:   # rt2x00mac.c:104-105
+            raise usb.core.USBError("device not present", errno=errno.ENODEV)
+        with self._tx_lock[qid]:                # rt2x00queue.c:661-716
             try:
                 tx.send_frame(self.transport.dev, self._tx_usb_endpoint[qid], frame, qid,
                               use_no_ack=bool(frame[4] & 0x01))
@@ -254,19 +242,17 @@ class RT5372Driver(Driver):
         """Program ``mac`` as the self-MAC so the autoresponder HW-ACKs frames to it.
         Reversed by exit_active_monitor."""
         loop = asyncio.get_running_loop()
-        async with self._io_lock:
-            await loop.run_in_executor(None, self._set_self_mac, bytes(mac))
+        await loop.run_in_executor(None, self._set_self_mac, bytes(mac))
         return bytes(mac)
 
     async def exit_active_monitor(self) -> None:
         """Clear the self-MAC to zero, the C's no-address state (rt2x00config.c:45-53,
         rt2x00mac.c:299-303) and the monitor bring-up state."""
         loop = asyncio.get_running_loop()
-        async with self._io_lock:
-            await loop.run_in_executor(None, self._set_self_mac, bytes(6))
+        await loop.run_in_executor(None, self._set_self_mac, bytes(6))
 
     def _set_self_mac(self, mac_bytes: bytes) -> None:
-        with self._hw_lock:
+        with self._wiphy_mtx:                    # drv_add/remove_interface (mac80211 driver-ops.c:63, 112)
             mac.write_mac_address(self.transport, mac_bytes)
 
     async def close(self) -> None:

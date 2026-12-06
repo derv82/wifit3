@@ -41,20 +41,21 @@ def _efuse_read_block(t: RT5372Transport, eeprom: bytearray, i: int) -> None:
     start" (DATA3 first), each u32 stored little-endian; ``i`` is the word index
     so the byte offset is ``i * 2``.
     """
-    reg = t.register_read(C.EFUSE_CTRL)
-    reg = C.set_field(reg, C.EFUSE_CTRL_ADDRESS_IN, i)
-    reg = C.set_field(reg, C.EFUSE_CTRL_MODE, 0)
-    reg = C.set_field(reg, C.EFUSE_CTRL_KICK, 1)
-    t.register_write(C.EFUSE_CTRL, reg)
+    with t.csr_mutex:
+        reg = t.register_read_lock(C.EFUSE_CTRL)
+        reg = C.set_field(reg, C.EFUSE_CTRL_ADDRESS_IN, i)
+        reg = C.set_field(reg, C.EFUSE_CTRL_MODE, 0)
+        reg = C.set_field(reg, C.EFUSE_CTRL_KICK, 1)
+        t.register_write_lock(C.EFUSE_CTRL, reg)
 
-    t.regbusy_read(C.EFUSE_CTRL, C.EFUSE_CTRL_KICK)
+        t.regbusy_read(C.EFUSE_CTRL, C.EFUSE_CTRL_KICK)
 
-    byte_off = i * 2
-    for n, data_reg in enumerate((C.EFUSE_DATA3, C.EFUSE_DATA2,
-                                  C.EFUSE_DATA1, C.EFUSE_DATA0)):
-        reg = t.register_read(data_reg)
-        pos = byte_off + n * 4
-        eeprom[pos:pos + 4] = (reg & 0xFFFFFFFF).to_bytes(4, "little")
+        byte_off = i * 2
+        for n, data_reg in enumerate((C.EFUSE_DATA3, C.EFUSE_DATA2,
+                                      C.EFUSE_DATA1, C.EFUSE_DATA0)):
+            reg = t.register_read_lock(data_reg)
+            pos = byte_off + n * 4
+            eeprom[pos:pos + 4] = (reg & 0xFFFFFFFF).to_bytes(4, "little")
 
 
 def read_eeprom_efuse(t: RT5372Transport) -> bytes:

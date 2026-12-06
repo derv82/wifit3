@@ -304,19 +304,20 @@ def set_channel(t: RT5372Transport, chip: ChipInfo, ev: EepromValues,
                 drv, channel: int) -> None:
     """Tune to ``channel`` exactly as ``rt2x00mac_config(CHANGE_CHANNEL)`` does
     [SRC rt2x00mac.c:307-352, rt2x00config.c:193-280 + 104-163]:
-        stop RX → [lna_gain → survey → config_channel → config_txpower] →
-        reset_tuner → config_ant → reset_tuner → start RX
+        stop RX → conf_mutex [lna_gain → survey → config_channel → config_txpower →
+        reset_tuner → config_ant → reset_tuner → start RX]
 
     ``drv`` is unused (RT5392 threads no init-derived calibration); kept for the family
     set_channel signature."""
     mac.stop_queue_rx(t)
-    try:
-        lna_gain = config_lna_gain(ev, channel)
-        update_survey(t)
-        config_channel(t, chip, ev, channel, lna_gain)
-        config_txpower(t, chip, ev)
-        reset_tuner(t, chip, lna_gain)        # rt2x00lib_config (CHANGE_CHANNEL) tail
-        config_ant(t, chip, ev)               # rt2x00lib_config_antenna
-        reset_tuner(t, chip, lna_gain)        # config_antenna's reset_tuner(antenna=true)
-    finally:
-        mac.start_queue_rx(t)                 # config_antenna's refcounted start_queue
+    with t.conf_mutex:
+        try:
+            lna_gain = config_lna_gain(ev, channel)
+            update_survey(t)
+            config_channel(t, chip, ev, channel, lna_gain)
+            config_txpower(t, chip, ev)
+            reset_tuner(t, chip, lna_gain)        # rt2x00lib_config (CHANGE_CHANNEL) tail
+            config_ant(t, chip, ev)               # rt2x00lib_config_antenna
+            reset_tuner(t, chip, lna_gain)        # config_antenna's reset_tuner(antenna=true)
+        finally:
+            mac.start_queue_rx(t)                 # config_antenna's refcounted start_queue

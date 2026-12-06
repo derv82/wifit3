@@ -1,3 +1,5 @@
+from unittest.mock import MagicMock
+
 import pytest
 import usb.core
 
@@ -16,5 +18,5 @@ def test_set_channel_restarts_rx_when_the_tune_raises(monkeypatch):
     monkeypatch.setattr(chan, "config_lna_gain", lambda _ev, _channel: 0)
     monkeypatch.setattr(chan, "update_survey", failing_update_survey)
     with pytest.raises(usb.core.USBError):
-        chan.set_channel(None, None, None, None, 6)
+        chan.set_channel(MagicMock(), None, None, None, 6)
     assert rx_queue == ["stop", "start"]

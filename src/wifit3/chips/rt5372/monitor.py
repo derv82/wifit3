@@ -91,13 +91,14 @@ def initial_config(t: RT5372Transport, chip: ChipInfo, ev: EepromValues) -> None
     channel change [SRC rt2x00mac.c:307-352]. Same stop/antenna/start frame as
     ``chan.set_channel`` but the body runs txpower + retry + ps instead of a tune."""
     mac.stop_queue_rx(t)
-    lna_gain = chan.config_lna_gain(ev, 0)        # rf.channel=0 ⇒ 2.4 GHz BG arm
-    chan.config_txpower(t, chip, ev)              # CONF_CHANGE_POWER
-    config_retry_limit(t)                         # CONF_CHANGE_RETRY_LIMITS
-    config_ps(t)                                  # CONF_CHANGE_PS
-    chan.config_ant(t, chip, ev)                  # rt2x00lib_config_antenna
-    reset_tuner(t, chip, lna_gain)               # config_antenna's reset_tuner
-    mac.start_queue_rx(t)                         # config_antenna's refcounted start_queue
+    with t.conf_mutex:
+        lna_gain = chan.config_lna_gain(ev, 0)        # rf.channel=0 ⇒ 2.4 GHz BG arm
+        chan.config_txpower(t, chip, ev)              # CONF_CHANGE_POWER
+        config_retry_limit(t)                         # CONF_CHANGE_RETRY_LIMITS
+        config_ps(t)                                  # CONF_CHANGE_PS
+        chan.config_ant(t, chip, ev)                  # rt2x00lib_config_antenna
+        reset_tuner(t, chip, lna_gain)               # config_antenna's reset_tuner
+        mac.start_queue_rx(t)                         # config_antenna's refcounted start_queue
 
 
 def enable_monitor(t: RT5372Transport, chip: ChipInfo, ev: EepromValues, drv=None) -> None:

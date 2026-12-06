@@ -257,3 +257,12 @@ def test_find_endpoints_without_a_bulk_out_fails_with_epipe(caplog):
         transport_module.rt2x00usb_find_endpoints(_usb_device((0x81, 0x02)))
     assert excinfo.value.errno == errno.EPIPE
     assert [r.getMessage() for r in caplog.records] == ["Bulk-in/Bulk-out endpoints not found"]
+
+
+def test_a_short_register_read_keeps_the_stale_csr_cache_tail():
+    """rt2x00usb_vendor_req_buff_lock copies buffer_length bytes out of csr.cache (rt2x00usb.c:65-66, 107-108)."""
+    dev = MagicMock()
+    dev.ctrl_transfer.side_effect = [bytes([0x11, 0x22, 0x33, 0x44]), bytes([0x55])]
+    transport = RT5372Transport(dev)
+    assert transport.register_read(0x1000) == 0x44332211
+    assert transport.register_read(0x1004) == 0x44332255
