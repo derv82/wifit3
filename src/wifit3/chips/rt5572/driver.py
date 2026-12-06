@@ -264,13 +264,12 @@ class RT5572Driver(Driver):
         the filter calibration + chain counts + per-band LNA gain +
         external-LNA flags from NIC_CONF1. RT5592 needs chain counts +
         BT-coex + xtal selection (but NOT cal_result — RF5592 has no
-        rt2800_rx_filter_calibration step). The ``channel`` arg lets us
-        pick the right per-band fields (lna_a vs lna_bg).
+        rt2800_rx_filter_calibration step). lna_gain is rt2800_config_lna_gain's
+        for ``channel`` (rt2800lib.c:2401-2437, via rssi_cal_for_channel).
         """
         if self._eeprom is None:
             return {"lna_gain": 0, "freq_offset": 0}
-        is_2g = channel <= 14
-        lna_gain = self._eeprom.lna_gain_bg if is_2g else self._eeprom.lna_gain_a
+        lna_gain = rssi_cal_for_channel(self._eeprom, channel).lna_gain
         kwargs = {
             "lna_gain": lna_gain,
             "freq_offset": self._eeprom.freq_offset,
