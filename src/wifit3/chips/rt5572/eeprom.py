@@ -182,7 +182,10 @@ def read_eeprom_efuse(t: RT5572Transport) -> bytes:
     Wire order mirrors rt2800usb_read_eeprom (rt2800usb.c:594-608): autorun_detect
     (skips FW/EEPROM read in AutoRun mode) → efuse_detect → the 32-block loop. The
     autorun probe is the first vendor op after the MAC_CSR0 chip-id read."""
-    if t.autorun_detect():
+    retval = t.autorun_detect()
+    if retval is None:
+        raise IOError("rt5572: autorun detect failed")   # rt2800usb.c:587-589
+    if retval:
         raise NotImplementedError(
             "NIC reported AutoRun mode — no wire path validated on this card")
     if not efuse_detect(t):

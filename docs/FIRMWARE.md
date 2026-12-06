@@ -37,7 +37,8 @@ the verification detail, frame ranges, and hashes; this file is the licensing su
 | `mt7662_rom_patch.bin` | MT7612U (MT76x2U) | `linux-firmware` `mediatek/mt7662_rom_patch.bin` | Ralink/MediaTek redistributable (`LICENCE.ralink_a_mediatek_company_firmware`) | ✅ shipped unmodified (file SHA-256 `6f0e8712…`); `[30:]` == the pcap bulk payload |
 | `mt7610e.bin` | MT7610U (MT76x0U) | `linux-firmware` `mediatek/mt7610e.bin` | MediaTek redistributable (`LICENCE.mediatek`) | ✅ pcap body == `mt7610e.bin[32:]` |
 | `mt7610u.bin` | MT7610U (MT76x0U) | `linux-firmware` `mediatek/mt7610u.bin` | MediaTek redistributable (`LICENCE.mediatek`) | ✅ shipped verbatim (kernel fallback variant) |
-| `rt5572.bin` | RT5572 / RT3572 (RT2800USB) | `linux-firmware` `rt2870.bin` (USB half, offset 4096) | Ralink redistributable (`LICENCE.ralink-firmware.txt`) | ✅ md5 `8d98ca9f…`, second 4 KB of `rt2870.bin` |
+| `rt2870.bin` | RT5572 (RT2800USB) | `linux-firmware` `rt2870.bin` | Ralink redistributable (`LICENCE.ralink-firmware.txt`) | ✅ shipped unmodified (8192 B, md5 `5f36cd9c…`); driver uploads the second 4 KB, as `rt2800usb_write_firmware` |
+| `rt5572.bin` | RT3572 (RT2800USB) | `linux-firmware` `rt2870.bin` (USB half, offset 4096) | Ralink redistributable (`LICENCE.ralink-firmware.txt`) | ✅ md5 `8d98ca9f…`, second 4 KB of `rt2870.bin` |
 | `rt3070_fw.bin` | RT3070 | `linux-firmware` `rt2870.bin` (first 4 KB, offset 0) | Ralink redistributable (`LICENCE.ralink-firmware.txt`) | ✅ md5 `d94f0280…`, wire multiwrite == `rt2870.bin[:4096]` |
 | `rt5372_fw.bin` | RT5372 | `linux-firmware` `rt2870.bin` (USB half, offset 4096) | Ralink redistributable (`LICENCE.ralink-firmware.txt`) | ✅ md5 `8d98ca9f…`, `rt2870.bin[4096:]` |
 | `rt5370_fw.bin` | RT5370 | `linux-firmware` `rt2870.bin` (USB half, offset 4096) | Ralink redistributable (`LICENCE.ralink-firmware.txt`) | ✅ md5 `8d98ca9f…`, `rt2870.bin[4096:]` (byte-identical to `rt5372_fw.bin`) |

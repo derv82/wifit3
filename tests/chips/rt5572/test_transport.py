@@ -121,3 +121,68 @@ def test_a_stuck_efuse_kick_is_polled_20_times_then_logged_and_the_data_read_any
     assert sleeps == [C.REGISTER_BUSY_DELAY / 1_000_000] * C.REGISTER_USB_BUSY_COUNT
     assert [r.levelno for r in caplog.records] == [logging.ERROR]
     assert caplog.records[0].getMessage() == "Indirect register access failed: offset=0x00000580, value=0x40000000"
+
+
+def _firmware_device(fail_request: int, fail_value: int):
+    """Answers MAC_CSR0 non-zero and PBF_SYS_CTRL ready; fails the one vendor request named."""
+    def ctrl_transfer(requesttype, request, value, index, data_or_length, timeout):
+        if request == fail_request and value == fail_value:
+            raise usb.core.USBError("pipe", errno=errno.EPIPE)
+        if requesttype == C.USB_VENDOR_REQUEST_OUT:
+            return len(data_or_length)
+        if request == C.USB_MULTI_READ and index == C.MAC_CSR0:
+            return (C.RT_RT5592 << 16).to_bytes(4, "little")
+        if request == C.USB_MULTI_READ and index == C.PBF_SYS_CTRL:
+            return C.PBF_SYS_CTRL_READY.to_bytes(4, "little")
+        return bytes(4)
+    dev = MagicMock()
+    dev.ctrl_transfer.side_effect = ctrl_transfer
+    return dev
+
+
+def _writes(dev):
+    return [(c.args[1], c.args[2], c.args[3]) for c in dev.ctrl_transfer.call_args_list
+            if c.args[0] == C.USB_VENDOR_REQUEST_OUT]
+
+
+def test_a_failed_autorun_detect_skips_the_upload_and_goes_on_to_the_pbf_poll(monkeypatch):
+    """rt2800usb_write_firmware returns retval < 0; rt2800_load_firmware ignores it
+    (rt2800usb.c:234-236, rt2800lib.c:757-767)."""
+    monkeypatch.setattr(firmware.time, "sleep", lambda s: None)
+    dev = _firmware_device(C.USB_DEVICE_MODE, C.USB_MODE_AUTORUN)
+    firmware.load_firmware(RT5572Transport(dev), firmware.load_firmware_blob(), silicon_id=C.RT_RT5592)
+    writes = _writes(dev)
+    assert (C.USB_MULTI_WRITE, 0, C.FIRMWARE_IMAGE_BASE) not in writes
+    assert (C.USB_MULTI_WRITE, 0, C.H2M_MAILBOX_CID) not in writes
+    assert (C.USB_DEVICE_MODE, C.USB_MODE_FIRMWARE, 0) not in writes
+    assert (C.USB_MULTI_WRITE, 0, C.H2M_BBP_AGENT) in writes
+
+
+def test_a_failed_usb_mode_firmware_is_logged_and_the_pbf_poll_decides(monkeypatch, caplog):
+    """rt2800usb_write_firmware returns before msleep(10) and H2M_MAILBOX_CSR
+    (rt2800usb.c:250-259, rt2800lib.c:757-767)."""
+    monkeypatch.setattr(firmware.time, "sleep", lambda s: None)
+    dev = _firmware_device(C.USB_DEVICE_MODE, C.USB_MODE_FIRMWARE)
+    firmware.load_firmware(RT5572Transport(dev), firmware.load_firmware_blob(), silicon_id=C.RT_RT5592)
+    writes = _writes(dev)
+    after_kick = [w for w in writes[writes.index((C.USB_MULTI_WRITE, 0, C.H2M_MAILBOX_STATUS)) + 1:]
+                  if w[0] == C.USB_MULTI_WRITE]
+    assert after_kick[0][2] == C.WPDMA_GLO_CFG
+    assert "Failed to write Firmware to device" in [r.getMessage() for r in caplog.records]
+
+
+def test_the_usb_half_alone_is_rejected_for_rt5592_before_any_usb_op():
+    """FW_BAD_VERSION: USB chips other than RT2860/RT2872/RT3070 need the 8 KB file (rt2800lib.c:686-697)."""
+    dev = MagicMock()
+    blob = firmware.load_firmware_blob()
+    with pytest.raises(IOError, match="Current firmware does not support detected chipset"):
+        firmware.load_firmware(RT5572Transport(dev), blob[4096:], silicon_id=C.RT_RT5592)
+    dev.ctrl_transfer.assert_not_called()
+
+
+def test_a_bad_crc_in_the_unused_section_is_rejected():
+    """rt2800_check_firmware checks every 4 KB section (rt2800lib.c:703-708)."""
+    blob = bytearray(firmware.load_firmware_blob())
+    blob[0] ^= 0xFF
+    with pytest.raises(IOError, match="Firmware checksum error"):
+        firmware.load_firmware(RT5572Transport(MagicMock()), bytes(blob), silicon_id=C.RT_RT5592)

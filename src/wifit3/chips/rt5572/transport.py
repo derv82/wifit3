@@ -171,16 +171,14 @@ class RT5572Transport:
         return bytes(length) if data is None else bytes(data)
 
     # ---- USB_DEVICE_MODE (FW boot signal + USB resets) ------------------
-    def autorun_detect(self) -> int:
-        """1 if the NIC is in AutoRun mode (skip FW upload), else 0. USB_DEVICE_MODE
-        IN read with the magic USB_MODE_AUTORUN (0x11) in wValue — a distinct request
-        from register_read, so it can't be expressed through read32.
+    def autorun_detect(self) -> int | None:
+        """1 if the NIC is in AutoRun mode, 0 if not, None where the C returns ret < 0.
         [SRC] rt2800usb.c:176-203 rt2800usb_autorun_detect."""
         from .constants import USB_MODE_AUTORUN
         data = self._vendor_request(USB_VENDOR_REQUEST_IN, USB_DEVICE_MODE, USB_MODE_AUTORUN, 0, 4,
                                     REGISTER_TIMEOUT_FIRMWARE_MS)
         if data is None:
-            raise IOError("rt5572: autorun detect failed")   # rt2800usb.c:196-197
+            return None
         fw_mode = int.from_bytes(bytes(data), "little")
         return 1 if (fw_mode & 0x00000003) == 2 else 0
 
