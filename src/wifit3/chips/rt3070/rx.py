@@ -26,7 +26,6 @@ from __future__ import annotations
 
 import logging
 import struct
-from dataclasses import dataclass
 from typing import Iterator
 
 import usb.core
@@ -37,33 +36,6 @@ from .constants import get_field
 from .eeprom import EepromValues
 
 logger = logging.getLogger(__name__)
-
-
-@dataclass(frozen=True)
-class Endpoints:
-    bulk_in: list[int]
-    bulk_out: list[int]
-
-    @property
-    def primary_bulk_in(self) -> int:
-        if not self.bulk_in:
-            raise RuntimeError("rt3070: no bulk-IN endpoint found")
-        return self.bulk_in[0]
-
-
-def probe_endpoints(dev: usb.core.Device, *, interface: int = 0) -> Endpoints:
-    """Enumerate the card's bulk endpoints [SRC rt2x00usb.c rt2x00usb_find_endpoints]."""
-    cfg = dev.get_active_configuration()
-    intf = cfg[(interface, 0)]
-    bulk_in: list[int] = []
-    bulk_out: list[int] = []
-    for ep in intf:
-        if (ep.bmAttributes & 0x03) != 0x02:        # 0x02 = bulk
-            continue
-        (bulk_in if ep.bEndpointAddress & 0x80 else bulk_out).append(ep.bEndpointAddress)
-    logger.debug("rt3070 endpoints: bulk_in=%s bulk_out=%s",
-                [f"0x{e:02x}" for e in bulk_in], [f"0x{e:02x}" for e in bulk_out])
-    return Endpoints(bulk_in=bulk_in, bulk_out=bulk_out)
 
 
 def _ieee80211_hdrlen(fc0: int, fc1: int) -> int:

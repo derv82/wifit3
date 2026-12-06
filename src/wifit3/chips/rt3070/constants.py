@@ -653,8 +653,19 @@ EEPROM_RSSI_BG_OFFSET0 = 0x00FF
 EEPROM_RSSI_BG_OFFSET1 = 0xFF00
 EEPROM_RSSI_BG2_OFFSET2 = 0x00FF
 
-# TX queue id (QID_MGMT) for the management-frame inject path [SRC rt2x00queue.h].
-QID_MGMT = 5
+# enum data_queue_qid, the TX queues (rt2x00queue.h:47-50)
+QID_AC_VO = 0
+QID_AC_VI = 1
+QID_AC_BE = 2
+QID_AC_BK = 3
+
+# include/linux/ieee80211.h:44, 47-48, 62, 100, 239
+IEEE80211_FCTL_FTYPE = 0x000c
+IEEE80211_FCTL_TODS = 0x0100
+IEEE80211_FCTL_FROMDS = 0x0200
+IEEE80211_FTYPE_DATA = 0x0008
+IEEE80211_STYPE_QOS_DATA = 0x0080
+IEEE80211_QOS_CTL_TAG1D_MASK = 0x0007
 
 # RF3020 2.4 GHz channel table {rf1, rf2, rf3} [SRC rt2800lib.c:11435 rf_vals_3x].
 # This card is 2.4 GHz only (RF3020); chs 1-14. rf2 is 2 for every 2.4 GHz channel.
