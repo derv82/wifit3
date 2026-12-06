@@ -10,18 +10,30 @@ claims only 148f:5372 — so their switch arms are intentionally not transcribed
 """
 from __future__ import annotations
 
+import logging
+
+from wifit3.errors import BringUpError
+
 from . import constants as C
 from .constants import ChipInfo, get_field, set_field
 from .eeprom import EepromValues
 from .transport import RT5372Transport
 
+logger = logging.getLogger(__name__)
+
 
 def probe_rt(t: RT5372Transport) -> ChipInfo:
-    """Read chip id + revision from MAC_CSR0 [SRC rt2800lib.c:11987-12031
-    rt2800_probe_rt]. PAU05/PAU06 report rt=0x5392 (RT5392)."""
+    """rt2800_probe_rt: read MAC_CSR0; a chipset outside RT_SUPPORTED fails the probe (-ENODEV)."""
     reg = t.register_read(C.MAC_CSR0)
-    return ChipInfo(rt=get_field(reg, C.MAC_CSR0_CHIPSET),
-                    rev=get_field(reg, C.MAC_CSR0_REVISION))
+
+    rt = get_field(reg, C.MAC_CSR0_CHIPSET)
+    rev = get_field(reg, C.MAC_CSR0_REVISION)
+
+    if rt not in C.RT_SUPPORTED:
+        raise BringUpError("probe", f"Invalid RT chipset 0x{rt:04x}, rev {rev:04x} detected")
+
+    logger.info("RT chipset %04x, rev %04x detected", rt, rev)   # rt2x00_set_rt (rt2x00.h:1105-1113)
+    return ChipInfo(rt=rt, rev=rev)
 
 
 def probe_hw_gpio(t: RT5372Transport) -> None:
