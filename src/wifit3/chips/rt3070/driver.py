@@ -246,27 +246,23 @@ class RT3070Driver(Driver):
         return bytes(buf)
 
     async def enter_active_monitor(self, mac: bytes, bssid: Optional[bytes] = None) -> bytes:
-        """Program ``mac`` as the self-MAC with UNICAST_TO_ME_MASK=0xff so the
-        autoresponder HW-ACKs frames to it (rt3070's cold path never set a self-MAC).
+        """Program ``mac`` as the self-MAC so the autoresponder HW-ACKs frames to it.
         Reversed by exit_active_monitor."""
         loop = asyncio.get_running_loop()
         async with self._io_lock:
-            await loop.run_in_executor(None, self._set_self_mac, bytes(mac), 0xFF)
+            await loop.run_in_executor(None, self._set_self_mac, bytes(mac))
         return bytes(mac)
 
     async def exit_active_monitor(self) -> None:
-        """Restore the monitor baseline: real EFUSE MAC + UNICAST_TO_ME_MASK=0
-        (promiscuous capture, autoresponder matches nothing). The monitor RX filter is
-        never touched, so capture survives the round trip."""
-        if self._eeprom is None:
-            return
+        """Clear the self-MAC to zero, the C's no-address state (rt2x00config.c:45-53,
+        rt2x00mac.c:299-303) and the monitor bring-up state."""
         loop = asyncio.get_running_loop()
         async with self._io_lock:
-            await loop.run_in_executor(None, self._set_self_mac, self._eeprom.mac, 0x00)
+            await loop.run_in_executor(None, self._set_self_mac, bytes(6))
 
-    def _set_self_mac(self, mac_bytes: bytes, u2me_mask: int) -> None:
+    def _set_self_mac(self, mac_bytes: bytes) -> None:
         with self._hw_lock:
-            mac.write_mac_address(self.transport, mac_bytes, u2me_mask=u2me_mask)
+            mac.write_mac_address(self.transport, mac_bytes)
 
     async def close(self) -> None:
         if self._reader is not None:

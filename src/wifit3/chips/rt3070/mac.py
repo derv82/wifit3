@@ -44,20 +44,16 @@ def probe_hw_gpio(t: RT3070Transport) -> None:
     t.register_write(C.GPIO_CTRL, reg)
 
 
-def write_mac_address(t: RT3070Transport, mac: bytes, u2me_mask: int = 0x00) -> None:
-    """Program the chip's self-MAC into MAC_ADDR_DW0/1 (0x1008/0x100c).
+def write_mac_address(t: RT3070Transport, mac: bytes) -> None:
+    """CONFIG_UPDATE_MAC arm of rt2800_config_intf (rt2800lib.c:2057-2064); conf.mac is
+    two u32 words, zero-padded (rt2x00config.c:51-53)."""
+    conf_mac = [int.from_bytes(mac[0:4], "little"), int.from_bytes(mac[4:6], "little")]
 
-    rt3070's cold bring-up never sets this, so the MAC-match engine has no identity
-    and the autoresponder can't ACK us. ``u2me_mask`` (DW1[23:16]) gates that match:
-    0 = match nothing (monitor default — promiscuous capture, no spurious ACK); 0xFF =
-    strict-match, so active-monitor HW-ACKs only frames to ``mac``.
-    [SRC rt2800.h MAC_ADDR_DW0/1]"""
-    if len(mac) != 6:
-        raise ValueError(f"MAC must be 6 bytes, got {len(mac)}")
-    dw0 = mac[0] | (mac[1] << 8) | (mac[2] << 16) | (mac[3] << 24)
-    dw1 = (mac[5] << 8) | mac[4] | ((u2me_mask & 0xFF) << 16)
-    t.register_write(0x1008, dw0)   # MAC_ADDR_DW0
-    t.register_write(0x100C, dw1)   # MAC_ADDR_DW1
+    if any(mac):
+        conf_mac[1] = set_field(conf_mac[1], C.MAC_ADDR_DW1_UNICAST_TO_ME_MASK, 0xff)
+
+    t.register_multiwrite(C.MAC_ADDR_DW0,
+                          conf_mac[0].to_bytes(4, "little") + conf_mac[1].to_bytes(4, "little"))
 
 
 # --- radio-on sequence (rt2x00lib_enable_radio + rt2800usb_set_device_state) ---
