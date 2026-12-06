@@ -85,8 +85,7 @@ def read_perm_mac(t: RT3572Transport) -> bytes:
 def probe_hw_gpio(t: RT3572Transport) -> None:
     """Enable rfkill polling: set the rfkill-switch GPIO pin to input direction
     (GPIO_CTRL_DIR2=1). Kernel does this in rt2800_probe_hw, right after
-    init_eeprom and before probe_hw_mode (the xtal read). [SRC] rt2800lib.c
-    rt2800_probe_hw."""
+    init_eeprom and before probe_hw_mode (the xtal read). rt2800lib.c:12057-12060."""
     reg = t.read32(GPIO_CTRL)
     reg |= GPIO_CTRL_DIR2
     t.write32(GPIO_CTRL, reg & 0xFFFFFFFF)

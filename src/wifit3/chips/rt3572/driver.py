@@ -13,8 +13,9 @@ driver_sources/rt2x00-source-v6.18/rt2800lib.c, with the rt2x00 framework
     connect()
       ├─ claim USB interface
       ├─ read_chip_id              MAC_CSR0 → silicon ID + revision      [M1]
-      ├─ read_perm_mac             MAC_ADDR_DW0/DW1                      [M1]
-      ├─ is_chip_warm              WLAN_EN + PBF_SYS_CTRL.READY          [M1]
+      ├─ read_eeprom_efuse         autorun_detect, EFUSE_CTRL, EFUSE loop
+      ├─ resolve_rf_chip           rt2800_init_eeprom
+      ├─ probe_hw_gpio             GPIO_CTRL DIR2
       ├─ cold_bring_up
       │   ├─ rt2x00usb_load_firmware                                     [M2a]
       │   ├─ rt2800_init_registers                                       [M2b]
@@ -67,8 +68,8 @@ from .eeprom import parse_eeprom, read_eeprom_efuse, resolve_rf_chip
 from .firmware import load_firmware, load_firmware_blob
 from .link_tuner import LINK_TUNE_SECONDS, LinkTuner, compute_link_vgc, set_vgc
 from .mac import (
-    ChipId, enable_radio, is_chip_warm, read_chip_id,
-    read_perm_mac, write_mac_address,
+    ChipId, enable_radio, probe_hw_gpio, read_chip_id,
+    write_mac_address,
 )
 from .reg_init import init_registers
 from .rfcsr import RfFilterCal, init_rfcsr
@@ -215,7 +216,7 @@ class RT3572Driver(Driver):
         """connect() minus the USB interface claim: chip id through the default-channel tune."""
         loop = asyncio.get_event_loop()
 
-        progress(0.40, "Reading MAC_CSR0 (chip ID + revision)")
+        progress(0.20, "Reading MAC_CSR0 (chip ID + revision)")
         self.chip_id = await loop.run_in_executor(
             None, read_chip_id, self.transport
         )
@@ -231,49 +232,7 @@ class RT3572Driver(Driver):
                 f"(RT3572, RT5390, RT5592)",
             )
 
-        progress(0.60, "Reading permanent MAC")
-        mac_bytes = await loop.run_in_executor(
-            None, read_perm_mac, self.transport
-        )
-        self.mac_address = ":".join(f"{b:02x}" for b in mac_bytes)
-        logger.info("mac_address: %s", self.mac_address)
-
-        progress(0.30, "Probing warm/cold state")
-        warm = await loop.run_in_executor(
-            None, is_chip_warm, self.transport
-        )
-        self.is_warm = warm
-        logger.info("is_warm: %s", warm)
-        if warm:
-            logger.info("warm chip, re-running FW upload anyway")
-
-        progress(0.40, "Uploading rt2870.bin firmware + MCU boot")
-        fw_bytes = await loop.run_in_executor(None, load_firmware_blob)
-        try:
-            await loop.run_in_executor(
-                None,
-                lambda: load_firmware(
-                    self.transport,
-                    fw_bytes,
-                    silicon_id=self.chip_id.silicon_id,
-                    progress_cb=lambda p, m: progress(0.40 + 0.55 * p, m),
-                ),
-            )
-        except IOError as e:
-            raise BringUpError("firmware", str(e)) from e
-
-        progress(0.95, "Verifying post-FW state (PBF.READY)")
-        from .constants import PBF_SYS_CTRL, PBF_SYS_CTRL_READY
-        pbf = await loop.run_in_executor(None, self.transport.read32, PBF_SYS_CTRL)
-        if not (pbf & PBF_SYS_CTRL_READY):
-            raise BringUpError("firmware", f"post-FW PBF.READY not set (PBF_SYS_CTRL=0x{pbf:08x})")
-        logger.debug("post-FW PBF_SYS_CTRL=0x%08x - READY latched", pbf)
-
-        # rt2800usb_init_registers (the USB-reset drv hook) is nested inside
-        # init_registers now (matching rt2800_init_registers: disable_wpdma →
-        # drv_init_registers → MAC block), so it is no longer called separately.
-
-        progress(0.93, "Reading EFUSE (MAC + LNA + freq calibration)")
+        progress(0.30, "Reading EFUSE (MAC + LNA + freq calibration)")
         try:
             eeprom_buf = await loop.run_in_executor(None, read_eeprom_efuse, self.transport)
             self._eeprom = parse_eeprom(eeprom_buf)
@@ -306,6 +265,23 @@ class RT3572Driver(Driver):
                 "ported config_channel path — running the silicon default "
                 "tune (kernel would too)", rf.name, self.chip_id.name,
             )
+
+        await loop.run_in_executor(None, probe_hw_gpio, self.transport)
+
+        progress(0.40, "Uploading rt2870.bin firmware + MCU boot")
+        fw_bytes = await loop.run_in_executor(None, load_firmware_blob)
+        try:
+            await loop.run_in_executor(
+                None,
+                lambda: load_firmware(
+                    self.transport,
+                    fw_bytes,
+                    silicon_id=self.chip_id.silicon_id,
+                    progress_cb=lambda p, m: progress(0.40 + 0.55 * p, m),
+                ),
+            )
+        except IOError as e:
+            raise BringUpError("firmware", str(e)) from e
 
         progress(0.96, "Running rt2800_init_registers (M2b-2 MAC config)")
         try:
