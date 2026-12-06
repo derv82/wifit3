@@ -76,9 +76,8 @@ class RT5572Transport:
         self.csr_mutex = threading.Lock()  # rt2x00dev.c:1396
 
     def rt2x00usb_check_usb_error(self, error: usb.core.USBError) -> bool:
-        """[SRC] rt2x00usb.c:23-40. libusb has no kernel -ENOENT (its NOT_FOUND is a transient
-        Windows stale handle) and reports -EPROTO as EIO."""
-        if is_device_gone(error):
+        """[SRC] rt2x00usb.c:23-40. libusb reports -EPROTO as EIO."""
+        if is_device_gone(error) or error.errno == errno.ENOENT:
             return True
         if not self.device_started:
             return False

@@ -455,9 +455,11 @@ class RT5572Driver(Driver):
             logger.warning("rt5572 inject_frame bad frame: %s", e)
             return
         except usb.core.USBError as e:
-            if is_device_gone(e):              # rt2x00usb.c:330-333
+            # A sync bulk-OUT error is a URB completion status: the C only flags the entry
+            # (rt2x00usb.c:278-279); a missing device or endpoint is gone (rt2x00usb.c:25-26).
+            if is_device_gone(e) or e.errno == errno.ENOENT:
                 self.transport.device_present = False
-                raise
+                raise usb.core.USBError("device not present", errno=errno.ENODEV) from e
             logger.debug("rt5572 inject_frame USBError: %s", e)
             return
         logger.trace("inject_frame: ch=%d len=%d txwi=%dB phymode=%d bulk-OUT accepted %d bytes",
