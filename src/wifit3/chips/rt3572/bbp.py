@@ -36,7 +36,6 @@ from .constants import (
     H2M_MAILBOX_CSR,
     MCU_BOOT_SIGNAL,
     REGISTER_BUSY_COUNT,
-    REGISTER_BUSY_DELAY,
     REGISTER_USB_BUSY_COUNT,
     RT_RT3572,
     RT_RT5390,
@@ -66,7 +65,6 @@ def _wait_for_bbp(t: RT3572Transport) -> int:
         reg = t.read32(BBP_CSR_CFG)
         if not (reg & BBP_CSR_CFG_BUSY):
             return reg
-        time.sleep(REGISTER_BUSY_DELAY / 1_000_000)   # udelay(us)
     logger.error("Indirect register access failed: offset=0x%.08x, value=0x%.08x", BBP_CSR_CFG, reg)
     return 0xFFFFFFFF
 
@@ -177,7 +175,6 @@ def wait_bbp_rf_ready(t: RT3572Transport) -> bool:
         reg = t.read32(MAC_STATUS_CFG)
         if not (reg & MAC_STATUS_CFG_BBP_RF_BUSY):
             return True
-        time.sleep(0.000_05)
     logger.warning("MAC_STATUS_CFG.BBP_RF_BUSY never cleared")
     return False
 
@@ -195,7 +192,6 @@ def wait_bbp_ready(t: RT3572Transport) -> bool:
         v = bbp_read(t, 0)
         if v not in (0x00, 0xFF):
             return True
-        time.sleep(0.000_05)
     logger.warning("BBP[0] never returned a valid value")
     return False
 

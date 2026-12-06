@@ -26,7 +26,6 @@ from .constants import (
     LDO_CFG0_LDO_CORE_VLEVEL,
     OPT_14_CSR,
     OPT_14_CSR_BIT0,
-    REGISTER_BUSY_DELAY,
     REGISTER_USB_BUSY_COUNT,
     REV_RT5592C,
     RF_CSR_CFG,
@@ -53,9 +52,6 @@ from .transport import RT3572Transport
 # MCU command for freq offset update on USB.  [SRC] rt2800.h
 MCU_FREQ_OFFSET = 0x74
 
-# Per-tap settle before each RX-filter-calibration BBP55 read.
-_RX_FILTER_SETTLE_S = 0.002
-
 logger = logging.getLogger(__name__)
 
 
@@ -69,7 +65,6 @@ def _wait_for_rfcsr(t: RT3572Transport) -> int:
         reg = t.read32(RF_CSR_CFG)
         if not (reg & RF_CSR_CFG_BUSY):
             return reg
-        time.sleep(REGISTER_BUSY_DELAY / 1_000_000)   # udelay(us)
     logger.error("Indirect register access failed: offset=0x%.08x, value=0x%.08x", RF_CSR_CFG, reg)
     return 0xFFFFFFFF
 
@@ -307,19 +302,13 @@ def _init_rx_filter(
 
     # Probe passband: write BBP24=0, repeatedly tap BBP25=0x90, read
     # BBP55 until non-zero (kernel: "Set power & frequency of passband
-    # test tone"). Each read needs the test tone settled first — see
-    # _RX_FILTER_SETTLE_S for why that delay is a busy-wait, not msleep.
-    def settle() -> None:
-        end = time.perf_counter() + _RX_FILTER_SETTLE_S
-        while time.perf_counter() < end:
-            pass
-
+    # test tone").
     bbp_write(t, 24, 0)
     passband = 0
     passband_samples: list[int] = []
     for i in range(100):
         bbp_write(t, 25, 0x90)
-        settle()
+        time.sleep(0.001)
         passband = bbp_read(t, 55)
         if i < 5 or i % 20 == 0:
             passband_samples.append(passband)
@@ -337,7 +326,7 @@ def _init_rx_filter(
     stopband_samples: list[tuple[int, int]] = []  # (iter, stopband)
     for i in range(100):
         bbp_write(t, 25, 0x90)
-        settle()
+        time.sleep(0.001)
         stopband = bbp_read(t, 55)
         if i < 5 or i % 20 == 0:
             stopband_samples.append((i, stopband))
@@ -440,15 +429,7 @@ def _ldo_cfg0_dance(t: RT3572Transport) -> None:
     reg = (reg & ~LDO_CFG0_LDO_CORE_VLEVEL) | ((3 << 26) & LDO_CFG0_LDO_CORE_VLEVEL)
     reg = (reg & ~LDO_CFG0_BGSEL) | ((1 << 24) & LDO_CFG0_BGSEL)
     t.write32(LDO_CFG0, reg & 0xFFFFFFFF)
-    # Real settle for the RF-core LDO. The kernel's msleep(1) lets VLEVEL=3 take
-    # effect before VLEVEL=0; a Windows time.sleep quantizes to the ~15.6 ms
-    # scheduler tick (returns ~0), leaving the regulator mid-transient when the
-    # rx-filter cal runs next — which rails the loopback passband near 0x80 and
-    # breaks the tune at its 0x07 start. Busy-wait the high-res clock for a real
-    # >= 1 ms delay. [SRC] rt2800lib.c:7947.
-    _end = time.perf_counter() + 0.002
-    while time.perf_counter() < _end:
-        pass
+    time.sleep(0.001)
     reg = t.read32(LDO_CFG0)
     reg = (reg & ~LDO_CFG0_LDO_CORE_VLEVEL) | ((0 << 26) & LDO_CFG0_LDO_CORE_VLEVEL)
     reg = (reg & ~LDO_CFG0_BGSEL) | ((1 << 24) & LDO_CFG0_BGSEL)

@@ -18,7 +18,6 @@ from .constants import (
     PBF_SYS_CTRL,
     PBF_SYS_CTRL_READY,
     REGISTER_BUSY_COUNT,
-    REGISTER_BUSY_DELAY,
     REGISTER_TIMEOUT_FIRMWARE_MS,
     REGISTER_USB_BUSY_COUNT,
     RT_RT2860,
@@ -117,7 +116,6 @@ def _wait_for_mcu(t: RT3572Transport) -> bool:
         reg = t.read32(H2M_MAILBOX_CSR)
         if not (reg & H2M_MAILBOX_CSR_OWNER):
             return True
-        time.sleep(REGISTER_BUSY_DELAY / 1_000_000)   # udelay(us)
     logger.error("Indirect register access failed: offset=0x%.08x, value=0x%.08x", H2M_MAILBOX_CSR, reg)
     return False
 

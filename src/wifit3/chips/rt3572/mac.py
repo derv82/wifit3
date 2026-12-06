@@ -342,7 +342,6 @@ def enable_radio_finish(t: RT3572Transport, ev) -> None:
     reg = t.read32(C.MAC_SYS_CTRL)
     reg = (reg | C.MAC_SYS_CTRL_ENABLE_TX) & ~C.MAC_SYS_CTRL_ENABLE_RX & 0xFFFFFFFF
     t.write32(C.MAC_SYS_CTRL, reg)
-    time.sleep(0.000_05)
 
     reg = t.read32(C.WPDMA_GLO_CFG)
     reg |= (C.WPDMA_GLO_CFG_ENABLE_TX_DMA | C.WPDMA_GLO_CFG_ENABLE_RX_DMA
@@ -368,16 +367,13 @@ def enable_radio(t: RT3572Transport, silicon_id: int = 0, ev=None) -> None:
     from .constants import MCU_CURRENT, RT_RT3070, RT_RT3071, RT_RT3572
 
     # 2a) RT3070/3071/3572 USB-only MCU_CURRENT request.
-    # [SRC] rt2800lib.c:10829-10836. The kernel sleeps 200µs before and
-    # 10µs after. Without this, RX-side calibration registers stay in
+    # [SRC] rt2800lib.c:10829-10836. Without this, RX-side calibration registers stay in
     # a half-applied state — symptom: chip detects energy (false CCAs
     # in RX_STA_CNT1 increment) but all decoded frames come back with
     # CRC errors, so DROP_CRC_ERR in RX_FILTER_CFG blocks every URB.
     if silicon_id in (RT_RT3070, RT_RT3071, RT_RT3572):
         from .firmware import mcu_request
-        time.sleep(0.000_2)         # udelay(200)
         mcu_request(t, MCU_CURRENT, token=0, arg0=0, arg1=0)
-        time.sleep(0.000_01)        # udelay(10)
         logger.debug("MCU_CURRENT sent for RT3070/3071/3572-family chip")
 
     # 3) MCU_BOOT_SIGNAL + H2M setup — MOVED to bbp.prepare_bbp which

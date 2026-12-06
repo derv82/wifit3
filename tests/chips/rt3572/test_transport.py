@@ -73,15 +73,12 @@ def test_eio_during_bring_up_never_marks_the_device_gone():
     assert transport.device_present is True
 
 
-def test_a_bbp_stuck_busy_is_polled_20_times_then_logged_and_the_write_skipped(monkeypatch, caplog):
-    """rt2x00usb_regbusy_read: udelay(REGISTER_BUSY_DELAY) per try, then rt2x00_err (rt2x00usb.c:155-163)."""
-    sleeps = []
-    monkeypatch.setattr(bbp.time, "sleep", sleeps.append)
+def test_a_bbp_stuck_busy_is_polled_20_times_then_logged_and_the_write_skipped(caplog):
+    """rt2x00usb_regbusy_read: REGISTER_USB_BUSY_COUNT tries, then rt2x00_err (rt2x00usb.c:155-163)."""
     dev = MagicMock()
     dev.ctrl_transfer.return_value = C.BBP_CSR_CFG_BUSY.to_bytes(4, "little")
     bbp.bbp_write(RT3572Transport(dev), 4, 0x40)
     assert dev.ctrl_transfer.call_count == C.REGISTER_USB_BUSY_COUNT
-    assert sleeps == [C.REGISTER_BUSY_DELAY / 1_000_000] * C.REGISTER_USB_BUSY_COUNT
     assert [r.levelno for r in caplog.records] == [logging.ERROR]
     assert caplog.records[0].getMessage() == "Indirect register access failed: offset=0x0000101c, value=0x00020000"
 
@@ -95,30 +92,24 @@ def test_a_failed_vendor_request_logs_the_negative_errno(caplog):
         "Vendor Request 0x06 failed for offset 0x1000 with error -32"]
 
 
-def test_a_stuck_mcu_is_polled_20_times_then_logged_and_the_command_dropped(monkeypatch, caplog):
+def test_a_stuck_mcu_is_polled_20_times_then_logged_and_the_command_dropped(caplog):
     """WAIT_FOR_MCU is rt2x00usb_regbusy_read; on failure rt2800_mcu_request skips both writes
     (rt2800lib.c:62-64, :533-544; rt2x00usb.c:154-163)."""
-    sleeps = []
-    monkeypatch.setattr(firmware.time, "sleep", sleeps.append)
     dev = MagicMock()
     dev.ctrl_transfer.return_value = C.H2M_MAILBOX_CSR_OWNER.to_bytes(4, "little")
     firmware.mcu_request(RT3572Transport(dev), C.MCU_WAKEUP, token=0xFF, arg0=0, arg1=2)
     assert dev.ctrl_transfer.call_count == C.REGISTER_USB_BUSY_COUNT
-    assert sleeps == [C.REGISTER_BUSY_DELAY / 1_000_000] * C.REGISTER_USB_BUSY_COUNT
     assert [r.levelno for r in caplog.records] == [logging.ERROR]
     assert caplog.records[0].getMessage() == "Indirect register access failed: offset=0x00007010, value=0xff000000"
 
 
-def test_a_stuck_efuse_kick_is_polled_20_times_then_logged_and_the_data_read_anyway(monkeypatch, caplog):
+def test_a_stuck_efuse_kick_is_polled_20_times_then_logged_and_the_data_read_anyway(caplog):
     """rt2800_efuse_read ignores rt2800_regbusy_read's result (rt2800lib.c:10940-10950)."""
-    sleeps = []
-    monkeypatch.setattr(eeprom.time, "sleep", sleeps.append)
     dev = MagicMock()
     dev.ctrl_transfer.return_value = eeprom.EFUSE_CTRL_KICK.to_bytes(4, "little")
     chunk = eeprom._efuse_read_chunk(RT3572Transport(dev), 0)
     assert dev.ctrl_transfer.call_count == 1 + 1 + C.REGISTER_USB_BUSY_COUNT + 4
     assert chunk == eeprom.EFUSE_CTRL_KICK.to_bytes(4, "little") * 4
-    assert sleeps == [C.REGISTER_BUSY_DELAY / 1_000_000] * C.REGISTER_USB_BUSY_COUNT
     assert [r.levelno for r in caplog.records] == [logging.ERROR]
     assert caplog.records[0].getMessage() == "Indirect register access failed: offset=0x00000580, value=0x40000000"
 
