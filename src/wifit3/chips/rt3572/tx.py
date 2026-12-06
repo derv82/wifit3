@@ -13,7 +13,7 @@ TXINFO_W0.USB_DMA_TX_PKT_LEN counts TXWI + frame + alignment pad
 
 Defaults used by inject_frame:
   * MCS = 0, PHYMODE = CCK   (1 Mbps — robust broadcast rate)
-  * QSEL = MGMT              (matches our use of bulk-OUT EP 0x06)
+  * QSEL = 2                 (rt2800usb.c:422)
   * WIV = 1                  (no HW crypto, use IV from descriptor zeros)
   * NSEQ = 1                 (let HW assign sequence number — kernel does
                               this when ENTRY_TXD_GENERATE_SEQ is set)
@@ -36,6 +36,16 @@ import usb.core
 from wifit3.chips import log_trace
 
 from .constants import (
+    IEEE80211_FCTL_FROMDS,
+    IEEE80211_FCTL_FTYPE,
+    IEEE80211_FCTL_TODS,
+    IEEE80211_FTYPE_DATA,
+    IEEE80211_QOS_CTL_TAG1D_MASK,
+    IEEE80211_STYPE_QOS_DATA,
+    QID_AC_BE,
+    QID_AC_BK,
+    QID_AC_VI,
+    QID_AC_VO,
     RT_RT5592,
     TXINFO_W0_QSEL,
     TXINFO_W0_USB_DMA_NEXT_VALID,
@@ -55,16 +65,31 @@ from .constants import (
     TXWI_W1_PACKETID_ENTRY,
     TXWI_W1_PACKETID_QUEUE,
     TXWI_W1_WIRELESS_CLI_ID,
-    USB_EP_BULK_OUT_AC_VO,
 )
 
-# Kernel `rt2800usb_write_tx_desc` hardcodes QSEL=2 (EDCA) for EVERY
-# TX frame, including management. The "MGMT QSEL" thing earlier was
-# wrong — there's only one QSEL the chip accepts on the bulk-OUT data
-# path.
-QSEL_EDCA = 2
-
 logger = logging.getLogger(__name__)
+
+# wme.c:23-32; IEEE80211_AC_* (mac80211.h:169-172) equal QID_AC_* (rt2x00queue.h:47-50).
+ieee802_1d_to_ac = (QID_AC_BE, QID_AC_BK, QID_AC_BK, QID_AC_BE,
+                    QID_AC_VI, QID_AC_VI, QID_AC_VO, QID_AC_VO)
+
+
+def ieee80211_select_queue_80211(frame: bytes) -> int:
+    """skb->priority as wme.c:132-144 sets it for a monitor vif (no wmm_acm, no sta), then the queue
+    mapping ieee80211_ac_from_tid(skb->priority) (tx.c:2443-2444)."""
+    fc = int.from_bytes(frame[0:2], "little")
+    if (fc & IEEE80211_FCTL_FTYPE) != IEEE80211_FTYPE_DATA:
+        priority = 7
+    elif (fc & (IEEE80211_FCTL_FTYPE | IEEE80211_STYPE_QOS_DATA)
+          != IEEE80211_FTYPE_DATA | IEEE80211_STYPE_QOS_DATA):
+        priority = 0
+    else:
+        if (fc & (IEEE80211_FCTL_TODS | IEEE80211_FCTL_FROMDS)) == IEEE80211_FCTL_TODS | IEEE80211_FCTL_FROMDS:
+            qos_ctl = 30   # ieee80211_get_qos_ctl, struct ieee80211_qos_hdr_4addr
+        else:
+            qos_ctl = 24
+        priority = frame[qos_ctl] & IEEE80211_QOS_CTL_TAG1D_MASK
+    return ieee802_1d_to_ac[priority & 7]
 
 
 def txwi_size_for_silicon(silicon_id: int) -> int:
@@ -87,7 +112,6 @@ def build_tx_descriptors(
     use_no_ack: bool = True,
     mcs: int = 0,
     phymode: int = TXWI_PHYMODE_CCK,
-    qsel: int = QSEL_EDCA,
     qid: int,
     entry_idx: int,
     next_valid: int = 0,
@@ -106,7 +130,7 @@ def build_tx_descriptors(
     txinfo_w0 = 0
     txinfo_w0 = _set_field32(txinfo_w0, TXINFO_W0_USB_DMA_TX_PKT_LEN, pkt_len)
     txinfo_w0 = _set_field32(txinfo_w0, TXINFO_W0_WIV, 1)
-    txinfo_w0 = _set_field32(txinfo_w0, TXINFO_W0_QSEL, qsel)
+    txinfo_w0 = _set_field32(txinfo_w0, TXINFO_W0_QSEL, 2)
     # USB-DMA burst flags. Both 0 for a single-frame inject; the kernel sets
     # TX_BURST on frames it aggregates back-to-back in one USB submission, and
     # NEXT_VALID when another frame follows in the same submission.
@@ -151,8 +175,8 @@ def inject_frame(
     *,
     qid: int,
     entry_idx: int,
+    ep: int,
     txwi_size: int = TXWI_DESC_SIZE_4WORDS,
-    ep: int = USB_EP_BULK_OUT_AC_VO,
     use_no_ack: bool = True,
     mcs: int = 0,
     phymode: int = TXWI_PHYMODE_CCK,

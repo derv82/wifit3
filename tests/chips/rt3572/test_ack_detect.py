@@ -93,7 +93,7 @@ async def test_inject_sets_ack_bit_and_stamps_seq(monkeypatch):
     sent: list = []
     monkeypatch.setattr(
         drv, "_tx_inject_frame",
-        lambda dev, frame, *, qid, entry_idx, txwi_size, use_no_ack, phymode: sent.append((frame, use_no_ack)) or 0,
+        lambda dev, frame, *, qid, entry_idx, ep, txwi_size, use_no_ack, phymode: sent.append((frame, use_no_ack)) or 0,
     )
     await d.inject_frame(_mgmt_frame())   # base -> _stamp_tx_seq -> _inject_frame
     assert len(sent) == 1

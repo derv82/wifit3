@@ -64,12 +64,11 @@ from wifit3.chips.rt3572.reg_init import init_registers
 from wifit3.chips.rt3572.rfcsr import init_rfcsr, rfcsr_read
 from wifit3.chips.rt3572.rx import (
     parse_rx_urb,
-    probe_endpoints,
     read_rx_burst,
     rxwi_size_for_silicon,
 )
 from wifit3.dot11.parser import WlanFrameParser
-from wifit3.chips.rt3572.transport import RT3572Transport
+from wifit3.chips.rt3572.transport import RT3572Transport, rt2x00usb_find_endpoints
 
 
 def setup_logging(debug: bool) -> None:
@@ -788,8 +787,7 @@ def phase_rx(
     ok(f"tuned to ch {channel}")
 
     rxwi_size = rxwi_size_for_silicon(chip.silicon_id)
-    eps = probe_endpoints(dev)
-    ep = eps.primary_bulk_in
+    ep, _ = rt2x00usb_find_endpoints(dev)
 
     # Dump state before we start polling — if RX is dead, this tells us why.
     phase_diag(transport)

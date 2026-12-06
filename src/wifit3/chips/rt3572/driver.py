@@ -1,7 +1,7 @@
 """rt3572 driver — ALFA AWUS051NH v2 (RT3572), 2.4 + 5 GHz, 2T2R.
 
 Family-shared infrastructure (transport, FW upload, MAC config, RX/TX
-descriptor builders, USB end-pad / QSEL=2 / EP=0x02, EFUSE bring-up,
+descriptor builders, USB end-pad / QSEL=2, EFUSE bring-up,
 warm reattach) is silicon-agnostic. Per-silicon code lives in
 ``init_bbp_*`` / ``init_rfcsr_*`` / ``_set_channel_*`` functions,
 dispatched at runtime by ``silicon_id``.
@@ -19,7 +19,8 @@ driver_sources/rt2x00-source-v6.18/rt2800lib.c, with the rt2x00 framework
       ├─ probe_hw_gpio             GPIO_CTRL DIR2
       ├─ cold_bring_up
       │   ├─ rt2x00usb_load_firmware                                     [M2a]
-      │   ├─ rt2x00queue_init_queues   probe_endpoints + RX loop         [M3]
+      │   ├─ rt2x00usb_initialize      rt2x00usb_find_endpoints
+      │   ├─ rt2x00queue_init_queues   RX loop                           [M3]
       │   └─ rt2800usb_set_device_state(STATE_RADIO_ON)
       │       ├─ MCU_WAKEUP, msleep(1), rt2800usb_enable_radio (USB_DMA_CFG)
       │       └─ rt2800_enable_radio: init_registers, init_bbp, init_rfcsr
@@ -34,8 +35,8 @@ Milestone status:
   * M2c: rt2800_init_rfcsr_5392 — RF chain init.                     [DONE]
   * M3:  RX desc decode + RX loop.                                   [DONE]
   * M4: set_channel for 2.4 GHz (1..14).                             [DONE]
-  * M5 (current): inject_frame builds TXINFO + TXWI + bulk-OUT 0x06
-    (MGMT EP). 1 Mbps CCK + WCID broadcast + sequence-generated.
+  * M5 (current): inject_frame builds TXINFO + TXWI + bulk-OUT on the
+    frame's AC queue endpoint. 1 Mbps CCK + WCID broadcast + sequence-generated.
   * M6: see top-level NEXT-STEPS.md.
 """
 from __future__ import annotations
@@ -63,7 +64,6 @@ from .constants import (
     NL80211_BAND_2GHZ,
     NL80211_BAND_5GHZ,
     QID_AC_BK,
-    QID_AC_VO,
     RT_RT5592,
     TXWI_PHYMODE_CCK,
     TXWI_PHYMODE_OFDM,
@@ -87,12 +87,12 @@ from .mac import (
 from .reg_init import init_registers
 from .rfcsr import RfFilterCal, init_rfcsr
 from .rx import (
-    RssiCal, parse_rx_urb, probe_endpoints, read_rx_burst, rssi_cal_for_channel,
+    RssiCal, parse_rx_urb, read_rx_burst, rssi_cal_for_channel,
     rxwi_size_for_silicon,
 )
 from ..rx_reader import RxReaderThread
-from .transport import RT3572Transport
-from .tx import inject_frame as _tx_inject_frame, txwi_size_for_silicon
+from .transport import RT3572Transport, rt2x00usb_find_endpoints
+from .tx import ieee80211_select_queue_80211, inject_frame as _tx_inject_frame, txwi_size_for_silicon
 
 logger = logging.getLogger(__name__)
 
@@ -121,7 +121,8 @@ class RT3572Driver(Driver):
         self._rx_callback: Optional[Callable[[dict], None]] = None
         self._on_lost: Optional[Callable[[Exception], None]] = None
         self._rx_reader: Optional[RxReaderThread] = None
-        self._bulk_in_ep: Optional[int] = None
+        self._rx_usb_endpoint = 0
+        self._tx_usb_endpoint: list[int] = [0] * (QID_AC_BK + 1)   # queue->usb_endpoint by TX qid
         self._conf_lock = asyncio.Lock()   # conf_mutex around rt2x00mac_config
         self._rxwi_size: int = 16          # set at connect-time from silicon_id
         self._claimed = False
@@ -276,11 +277,13 @@ class RT3572Driver(Driver):
         except IOError as e:
             raise BringUpError("firmware", str(e)) from e
 
+        # rt2x00lib_initialize -> rt2x00usb_initialize (rt2x00dev.c:1257, 1289, rt2x00usb.c:722)
+        self._rx_usb_endpoint, self._tx_usb_endpoint = rt2x00usb_find_endpoints(self.dev)
+
         # rt2x00lib_enable_radio: rt2x00queue_init_queues submits the RX bulk-IN reads (rt2x00dev.c:57,
         # rt2x00usb.c:570-576)
         self._q_index = [0] * (QID_AC_BK + 1)   # rt2x00queue_reset
         self._rxwi_size = rxwi_size_for_silicon(self.chip_id.silicon_id)
-        self._bulk_in_ep = probe_endpoints(self.dev).primary_bulk_in
         self._rx_reader = RxReaderThread(
             loop, self._rx_read_once, self._rx_dispatch, name="rt3572-rx",
             on_fatal=lambda e: self._on_lost and self._on_lost(e))
@@ -442,7 +445,7 @@ class RT3572Driver(Driver):
 
     def _rx_read_once(self) -> Optional[bytes]:
         """One blocking bulk-IN read; None on a benign timeout."""
-        return read_rx_burst(self.dev, self._bulk_in_ep)
+        return read_rx_burst(self.dev, self._rx_usb_endpoint)
 
     def _rx_dispatch(self, buf: bytes) -> None:
         """Decode one RX URB → parse → rx callback (on the loop)."""
@@ -582,19 +585,21 @@ class RT3572Driver(Driver):
         # 5 GHz has no CCK modulation, so a CCK-tagged frame is armed but never
         # emitted; 5 GHz TX must be OFDM (MCS 0 = 6 Mbps OFDM).
         phymode = TXWI_PHYMODE_OFDM if self.current_channel > 14 else TXWI_PHYMODE_CCK
+        qid = ieee80211_select_queue_80211(frame_bytes)   # skb_get_queue_mapping (rt2x00mac.c:95)
         if not self.transport.device_present:   # rt2x00mac.c:104-105
             raise usb.core.USBError("device not present", errno=errno.ENODEV)
-        entry_idx = self._q_index[QID_AC_VO]   # rt2x00queue_get_entry(queue, Q_INDEX)
+        entry_idx = self._q_index[qid]   # rt2x00queue_get_entry(queue, Q_INDEX)
         # rt2x00queue_index_inc; queue->limit is 16 (rt2800usb.c:738)
-        self._q_index[QID_AC_VO] += 1
-        if self._q_index[QID_AC_VO] >= 16:
-            self._q_index[QID_AC_VO] = 0
+        self._q_index[qid] += 1
+        if self._q_index[qid] >= 16:
+            self._q_index[qid] = 0
         loop = asyncio.get_event_loop()
         try:
             sent = await loop.run_in_executor(
                 None,
                 lambda: _tx_inject_frame(
-                    self.dev, frame_bytes, qid=QID_AC_VO, entry_idx=entry_idx,
+                    self.dev, frame_bytes, qid=qid, entry_idx=entry_idx,
+                    ep=self._tx_usb_endpoint[qid],
                     txwi_size=txwi_sz, use_no_ack=bool(frame_bytes[4] & 0x01),
                     phymode=phymode,
                 ),
