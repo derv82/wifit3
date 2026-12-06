@@ -114,7 +114,7 @@ def _wait_for_mcu(t: RT5572Transport) -> bool:
     success, False if the MCU never released (rt2x00usb.c:154-163)."""
     from .constants import H2M_MAILBOX_CSR_OWNER
     for _ in range(REGISTER_USB_BUSY_COUNT):
-        reg = t.read32(H2M_MAILBOX_CSR)
+        reg = t.read32_lock(H2M_MAILBOX_CSR)
         if not (reg & H2M_MAILBOX_CSR_OWNER):
             return True
     logger.error("Indirect register access failed: offset=0x%.08x, value=0x%.08x", H2M_MAILBOX_CSR, reg)
@@ -131,17 +131,18 @@ def mcu_request(
     """Send a single MCU command via the H2M_MAILBOX_CSR doorbell.
     A busy MCU drops the command; no caller sees it (rt2800lib.c:533-544)."""
     from .constants import HOST_CMD_CSR
-    if not _wait_for_mcu(t):
-        return
+    with t.csr_mutex:
+        if not _wait_for_mcu(t):
+            return
 
-    reg = (
-        (1 << 24)                            # OWNER = host
-        | ((token & 0xFF) << 16)
-        | ((arg1 & 0xFF) << 8)
-        | (arg0 & 0xFF)
-    )
-    t.write32(H2M_MAILBOX_CSR, reg)
-    t.write32(HOST_CMD_CSR, command & 0xFF)
+        reg = (
+            (1 << 24)                            # OWNER = host
+            | ((token & 0xFF) << 16)
+            | ((arg1 & 0xFF) << 8)
+            | (arg0 & 0xFF)
+        )
+        t.write32_lock(H2M_MAILBOX_CSR, reg)
+        t.write32_lock(HOST_CMD_CSR, command & 0xFF)
 
 
 def check_firmware(data: bytes, silicon_id: int) -> None:

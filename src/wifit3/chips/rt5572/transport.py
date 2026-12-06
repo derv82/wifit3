@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import errno
 import logging
+import threading
 import time
 from typing import Sequence, Union
 
@@ -72,6 +73,7 @@ class RT5572Transport:
         self.device_present = True   # DEVICE_STATE_PRESENT
         self.device_started = False  # DEVICE_STATE_STARTED, set once bring-up is done
         self.num_proto_errs = 0
+        self.csr_mutex = threading.Lock()  # rt2x00dev.c:1396
 
     def rt2x00usb_check_usb_error(self, error: usb.core.USBError) -> bool:
         """[SRC] rt2x00usb.c:23-40. libusb has no kernel -ENOENT (its NOT_FOUND is a transient
@@ -115,12 +117,24 @@ class RT5572Transport:
     # gotcha. Verified empirically (any other ordering returns the same
     # 0x00020208 stale word for every address).
     def read32(self, addr: int) -> int:
+        """rt2x00usb_register_read: takes csr_mutex (rt2x00usb.h:186-193, rt2x00usb.c:123)."""
+        with self.csr_mutex:
+            return self.read32_lock(addr)
+
+    def read32_lock(self, addr: int) -> int:
+        """rt2x00usb_register_read_lock: the caller holds csr_mutex (rt2x00usb.h:204-211)."""
         data = self._vendor_request(USB_VENDOR_REQUEST_IN, USB_MULTI_READ, 0, addr, 4)
         if data is None:
             return 0                  # rt2x00usb_register_read: reg = 0
         return int.from_bytes(bytes(data), "little")
 
     def write32(self, addr: int, val: int) -> None:
+        """rt2x00usb_register_write: takes csr_mutex (rt2x00usb.h:242-249, rt2x00usb.c:123)."""
+        with self.csr_mutex:
+            self.write32_lock(addr, val)
+
+    def write32_lock(self, addr: int, val: int) -> None:
+        """rt2x00usb_register_write_lock: the caller holds csr_mutex (rt2x00usb.h:261-268)."""
         payload = bytes((
             val & 0xFF,
             (val >> 8) & 0xFF,
@@ -138,14 +152,15 @@ class RT5572Transport:
         remaining = len(payload)
         off = addr
         pos = 0
-        while remaining > 0:
-            bsize = min(CSR_CACHE_SIZE, remaining)
-            if self._vendor_request(USB_VENDOR_REQUEST_OUT, USB_MULTI_WRITE,
-                                    0, off, payload[pos:pos + bsize]) is None:
-                break
-            off += bsize
-            pos += bsize
-            remaining -= bsize
+        with self.csr_mutex:
+            while remaining > 0:
+                bsize = min(CSR_CACHE_SIZE, remaining)
+                if self._vendor_request(USB_VENDOR_REQUEST_OUT, USB_MULTI_WRITE,
+                                        0, off, payload[pos:pos + bsize]) is None:
+                    break
+                off += bsize
+                pos += bsize
+                remaining -= bsize
 
     # ---- 1-byte register access (USB_SINGLE_*) --------------------------
     def read8(self, addr: int) -> int:

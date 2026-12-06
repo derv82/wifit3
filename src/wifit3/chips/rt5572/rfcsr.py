@@ -65,7 +65,7 @@ def _wait_for_rfcsr(t: RT5572Transport) -> int:
     """Poll RF_CSR_CFG until BUSY clears.  Returns the final word, or
     0xFFFFFFFF on timeout (matches kernel's "give up" pattern)."""
     for _ in range(REGISTER_USB_BUSY_COUNT):
-        reg = t.read32(RF_CSR_CFG)
+        reg = t.read32_lock(RF_CSR_CFG)
         if not (reg & RF_CSR_CFG_BUSY):
             return reg
     logger.error("Indirect register access failed: offset=0x%.08x, value=0x%.08x", RF_CSR_CFG, reg)
@@ -75,32 +75,34 @@ def _wait_for_rfcsr(t: RT5572Transport) -> int:
 def rfcsr_write(t: RT5572Transport, word: int, value: int) -> None:
     """Write a single RF register.  Mirrors rt2800_rfcsr_write (default
     branch — RT6352/MT7620 uses a separate bit layout we don't need)."""
-    reg = _wait_for_rfcsr(t)
-    if reg == 0xFFFFFFFF:
-        return
-    reg = 0
-    reg |= value & RF_CSR_CFG_DATA
-    reg |= (word << 8) & RF_CSR_CFG_REGNUM
-    reg |= RF_CSR_CFG_WRITE
-    reg |= RF_CSR_CFG_BUSY
-    t.write32(RF_CSR_CFG, reg)
+    with t.csr_mutex:
+        reg = _wait_for_rfcsr(t)
+        if reg == 0xFFFFFFFF:
+            return
+        reg = 0
+        reg |= value & RF_CSR_CFG_DATA
+        reg |= (word << 8) & RF_CSR_CFG_REGNUM
+        reg |= RF_CSR_CFG_WRITE
+        reg |= RF_CSR_CFG_BUSY
+        t.write32_lock(RF_CSR_CFG, reg)
 
 
 def rfcsr_read(t: RT5572Transport, word: int) -> int:
     """Read a single RF register.  Returns 0xFF on timeout."""
-    reg = _wait_for_rfcsr(t)
-    if reg == 0xFFFFFFFF:
-        return 0xFF
-    reg = 0
-    reg |= (word << 8) & RF_CSR_CFG_REGNUM
-    # WRITE = 0 for read
-    reg |= RF_CSR_CFG_BUSY
-    t.write32(RF_CSR_CFG, reg)
+    with t.csr_mutex:
+        reg = _wait_for_rfcsr(t)
+        if reg == 0xFFFFFFFF:
+            return 0xFF
+        reg = 0
+        reg |= (word << 8) & RF_CSR_CFG_REGNUM
+        # WRITE = 0 for read
+        reg |= RF_CSR_CFG_BUSY
+        t.write32_lock(RF_CSR_CFG, reg)
 
-    reg = _wait_for_rfcsr(t)
-    if reg == 0xFFFFFFFF:
-        return 0xFF
-    return reg & RF_CSR_CFG_DATA
+        reg = _wait_for_rfcsr(t)
+        if reg == 0xFFFFFFFF:
+            return 0xFF
+        return reg & RF_CSR_CFG_DATA
 
 
 # ----------------------------------------------------------------------

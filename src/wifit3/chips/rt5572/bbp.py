@@ -55,7 +55,7 @@ def _wait_for_bbp(t: RT5572Transport) -> int:
     value (caller may read VALUE field from it).  Returns 0xFFFFFFFF on
     timeout — matches the kernel "we couldn't get the BBP" pattern."""
     for _ in range(REGISTER_USB_BUSY_COUNT):
-        reg = t.read32(BBP_CSR_CFG)
+        reg = t.read32_lock(BBP_CSR_CFG)
         if not (reg & BBP_CSR_CFG_BUSY):
             return reg
     logger.error("Indirect register access failed: offset=0x%.08x, value=0x%.08x", BBP_CSR_CFG, reg)
@@ -64,35 +64,37 @@ def _wait_for_bbp(t: RT5572Transport) -> int:
 
 def bbp_write(t: RT5572Transport, word: int, value: int) -> None:
     """Write a single BBP register.  Mirrors rt2800_bbp_write."""
-    reg = _wait_for_bbp(t)
-    if reg == 0xFFFFFFFF:
-        return                       # kernel just swallows the write
-    reg = 0
-    reg |= value & BBP_CSR_CFG_VALUE
-    reg |= (word << 8) & BBP_CSR_CFG_REGNUM
-    reg |= BBP_CSR_CFG_BUSY
-    reg |= BBP_CSR_CFG_BBP_RW_MODE
-    # READ_CONTROL stays 0 for writes.
-    t.write32(BBP_CSR_CFG, reg)
+    with t.csr_mutex:
+        reg = _wait_for_bbp(t)
+        if reg == 0xFFFFFFFF:
+            return                       # kernel just swallows the write
+        reg = 0
+        reg |= value & BBP_CSR_CFG_VALUE
+        reg |= (word << 8) & BBP_CSR_CFG_REGNUM
+        reg |= BBP_CSR_CFG_BUSY
+        reg |= BBP_CSR_CFG_BBP_RW_MODE
+        # READ_CONTROL stays 0 for writes.
+        t.write32_lock(BBP_CSR_CFG, reg)
 
 
 def bbp_read(t: RT5572Transport, word: int) -> int:
     """Read a single BBP register.  Mirrors rt2800_bbp_read.  Returns
     0xFF on timeout (kernel convention)."""
-    reg = _wait_for_bbp(t)
-    if reg == 0xFFFFFFFF:
-        return 0xFF
-    reg = 0
-    reg |= (word << 8) & BBP_CSR_CFG_REGNUM
-    reg |= BBP_CSR_CFG_BUSY
-    reg |= BBP_CSR_CFG_READ_CONTROL
-    reg |= BBP_CSR_CFG_BBP_RW_MODE
-    t.write32(BBP_CSR_CFG, reg)
+    with t.csr_mutex:
+        reg = _wait_for_bbp(t)
+        if reg == 0xFFFFFFFF:
+            return 0xFF
+        reg = 0
+        reg |= (word << 8) & BBP_CSR_CFG_REGNUM
+        reg |= BBP_CSR_CFG_BUSY
+        reg |= BBP_CSR_CFG_READ_CONTROL
+        reg |= BBP_CSR_CFG_BBP_RW_MODE
+        t.write32_lock(BBP_CSR_CFG, reg)
 
-    reg = _wait_for_bbp(t)
-    if reg == 0xFFFFFFFF:
-        return 0xFF
-    return reg & BBP_CSR_CFG_VALUE
+        reg = _wait_for_bbp(t)
+        if reg == 0xFFFFFFFF:
+            return 0xFF
+        return reg & BBP_CSR_CFG_VALUE
 
 
 # ----------------------------------------------------------------------
