@@ -194,7 +194,7 @@ RF_CSR_CFG_REGNUM = 0x00003F00
 RF_CSR_CFG_WRITE = 0x00010000
 RF_CSR_CFG_BUSY = 0x00020000
 
-# --- BBP / RFCSR init fields (M3: init_bbp_53xx, init_rfcsr_5392) [SRC rt2800.h] ---
+# --- BBP / RFCSR init fields (init_bbp_53xx, init_rfcsr_5390) [SRC rt2800.h] ---
 OPT_14_CSR = 0x0114                      # [SRC rt2800.h:292-293] led_open_drain_enable
 OPT_14_CSR_BIT0 = 0x00000001
 BBP4_MAC_IF_CTRL = 0x40                  # FIELD8 [SRC rt2800.h:2243] bbp4_mac_if_ctrl
@@ -469,7 +469,7 @@ def hw_beacon_base(index: int) -> int:
 
 
 # =====================================================================
-# Operational phase — channel tune / txpower / filter / antenna / link tuner
+# Operational phase — channel tune / txpower / filter / antenna / reset_tuner
 # [SRC rt2800lib.c {config_channel,config_txpower,config_ant,config_filter},
 #  rt2x00link.c, rt2x00mac.c; rt2800.h field masks]
 # =====================================================================

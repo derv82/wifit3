@@ -8,8 +8,8 @@ EEPROM TX-power decode; plus ``rt2800_config_lna_gain`` (2401), ``rt2800_update_
 
 ``set_channel`` is the whole ``rt2x00mac_config(CHANGE_CHANNEL)`` wrapper: stop the RX
 queue, run ``rt2800_config`` (lna-gain → survey → channel → txpower), then the antenna
-reconfigure (config_ant + reset_tuner), and let the antenna's refcounted ``start_queue``
-re-enable RX [SRC rt2x00mac.c:307-352, rt2x00config.c:104-163].
+reconfigure (config_ant + reset_tuner), whose ``start_queue`` re-enables RX; rt2x00mac_config's own
+start_queue then finds QUEUE_STARTED set [SRC rt2x00mac.c:307-352, rt2x00config.c:104-163, rt2x00queue.c:949-957].
 
 Scope: RF53xx 2.4 GHz / 1T1R. RT5390 has NO RX-filter loopback calibration, so the tune
 takes no init-derived calibration state. 5 GHz and the foreign-family / 40 MHz arms are
@@ -301,4 +301,4 @@ def set_channel(t: RT5370Transport, chip: ChipInfo, ev: EepromValues, channel: i
     reset_tuner(t, t.lna_gain)              # rt2x00lib_config (CHANGE_CHANNEL) tail
     config_ant(t, chip, ev)                 # rt2x00lib_config_antenna
     reset_tuner(t, t.lna_gain)              # config_antenna's reset_tuner(antenna=true)
-    mac.start_queue_rx(t)                   # config_antenna's refcounted start_queue
+    mac.start_queue_rx(t)                   # config_antenna's start_queue

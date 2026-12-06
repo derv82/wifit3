@@ -50,13 +50,8 @@ class RT5370Driver(Driver):
         self._rx_cb: Optional[Callable[[dict], None]] = None
         self._on_lost: Optional[Callable[[Exception], None]] = None
         self._reader: Optional[RxReaderThread] = None
-        self._io_lock = asyncio.Lock()   # serialize the COROUTINES (set_channel vs inject)
-        # The REAL hardware serializer. asyncio.Lock guards the coroutine, but a coroutine
-        # cancelled mid-`run_in_executor` (UI view switch → hop task cancel) releases it
-        # while its executor THREAD keeps running config_channel — and a new set_channel's
-        # thread then collides on the USB control endpoint and wedges the chip's RX-DMA.
-        # A threading.Lock held by the executor work blocks that second thread until the
-        # first (even a cancelled one) finishes.
+        self._io_lock = asyncio.Lock()   # serializes the set_channel / inject / active-monitor coroutines
+        # A coroutine cancelled mid-run_in_executor releases _io_lock while its thread still runs.
         self._hw_lock = threading.Lock()
 
     @classmethod

@@ -66,7 +66,7 @@ def initial_config(t: RT5370Transport, chip: ChipInfo, ev: EepromValues) -> None
     config_ps(t)                                  # CONF_CHANGE_PS
     chan.config_ant(t, chip, ev)                  # rt2x00lib_config_antenna
     reset_tuner(t, t.lna_gain)                    # config_antenna's reset_tuner
-    mac.start_queue_rx(t)                         # config_antenna's refcounted start_queue
+    mac.start_queue_rx(t)                         # config_antenna's start_queue
 
 
 def enable_monitor(t: RT5370Transport, chip: ChipInfo, ev: EepromValues) -> None:

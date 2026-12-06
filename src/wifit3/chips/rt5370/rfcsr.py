@@ -68,8 +68,8 @@ def init_rfcsr_5390(t: RT5370Transport, chip: ChipInfo, ev: EepromValues) -> Non
     """[SRC rt2800lib.c:8296-8392 rt2800_init_rfcsr_5390].
 
     Six entries (RFCSR 6/25/46/53/56/61) fork on REV_RT5390F; this card reads rev 0x0502
-    == REV_RT5390F so ``f`` is True. This is a USB-only driver, so ``rt2x00_is_usb()`` is
-    always True — the PCI sub-arm of the RFCSR25/61 branches is #TODO untestable here.
+    == REV_RT5390F so ``f`` is True. ``rt2x00_is_usb()`` is always true here, so the PCI arms of
+    RFCSR25/61 are not ported.
     """
     rf_init_calibration(t, 2)
 

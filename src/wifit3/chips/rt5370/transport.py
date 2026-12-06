@@ -197,11 +197,8 @@ class RT5370Transport:
         reg = 0
         for _ in range(count):
             raw = self.register_multiread(offset, 4)
-            # A read that returns no value can't prove the busy bit cleared, so keep
-            # polling — the kernel only exits on a positive busy=0 read. (One RF_CSR_CFG
-            # busy poll in the cold-boot capture records an empty completion for its
-            # first, still-busy iteration; collapsing that to 0 would falsely read
-            # "not busy" and skip the second poll the kernel did.)
+            # TODO: a read shorter than 4 bytes polls again; the C copies all 4 bytes from csr.cache,
+            # stale tail included (rt2x00usb.c:101-108).
             if len(raw) >= 4:
                 reg = int.from_bytes(raw, "little")
                 if not get_field(reg, field_mask):
