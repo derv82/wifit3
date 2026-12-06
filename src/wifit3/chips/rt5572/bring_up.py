@@ -60,12 +60,12 @@ class BringUpState:
     xtal_40mhz: bool
 
 
-def bring_up(t: RT5572Transport, *, progress: ProgressCb = None) -> BringUpState:
+def bring_up(t: RT5572Transport, init_queues: Callable[[ChipId], None], *,
+             progress: ProgressCb = None) -> BringUpState:
     """Run the full cold register bring-up against ``t`` and return the decoded state.
 
-    Pure register I/O — no USB claim, no threads, no async — so both the live
-    driver (via an executor) and the offline gate (via a ReplayDevice) drive the
-    identical sequence."""
+    Register I/O plus one ``init_queues(chip)`` call, the RX bulk-IN start of
+    rt2x00queue_init_queues (rt2x00dev.c:57). No USB claim, no async."""
     def _p(pct: float, msg: str) -> None:
         if progress is not None:
             progress(pct, msg)
@@ -84,8 +84,10 @@ def bring_up(t: RT5572Transport, *, progress: ProgressCb = None) -> BringUpState
     load_firmware(t, load_firmware_blob(), silicon_id=sil, progress_cb=None)
     _p(0.60, "firmware + MCU boot")
 
-    # rt2x00lib_enable_radio → set_device_state(RADIO_ON) → rt2800usb_enable_radio.
     set_radio_led(t, ev.word(EEPROM_OFFSET_FREQ))          # leds-class radio LED on
+
+    # rt2x00lib_enable_radio → init_queues, then set_device_state(RADIO_ON) → rt2800usb_enable_radio.
+    init_queues(chip)
     mcu_request(t, MCU_WAKEUP, token=0xFF, arg0=0, arg1=2)  # STATE_AWAKE
     time.sleep(0.001)
     usb_enable_radio_dma(t)                                 # USB_DMA_CFG bulk agg
@@ -104,6 +106,7 @@ def bring_up(t: RT5572Transport, *, progress: ProgressCb = None) -> BringUpState
                         txpath=ev.txpath, rxpath=ev.rxpath)
 
     enable_radio_finish(t, ev)                             # MAC/WPDMA enable + LED
+    t.device_started = True                                # rt2x00lib_start, rt2x00dev.c:1303
     _p(1.00, "radio enabled")
 
     return BringUpState(chip=chip, eeprom=ev, rf=rf, rf_cal=rf_cal, xtal_40mhz=xtal)

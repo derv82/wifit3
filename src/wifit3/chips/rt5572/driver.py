@@ -3,8 +3,8 @@
 Standalone RF5592 port, split from the rt2800usb parent (see RT5572.md for why).
 The cold register bring-up is ``bring_up.bring_up(transport)`` — ONE function shared
 with the acceptance gate (``scripts/chips/rt5572/verify_pcap.py``), so the gate exercises
-exactly what ``connect()`` runs on hardware. connect() = claim → bring_up() →
-write MAC + monitor filter → set_channel(1) → RX loop + link tuner.
+exactly what ``connect()`` runs on hardware. connect() = claim → bring_up() (RX reader
+starts at its enable_radio) → monitor filter → set_channel(1) → link tuner.
 """
 from __future__ import annotations
 
@@ -152,13 +152,21 @@ class RT5572Driver(Driver):
             _progress(0.10, "Claiming USB interface")
             await loop.run_in_executor(None, self._claim)
 
+            def init_queues(chip: ChipId) -> None:
+                self._rxwi_size = rxwi_size_for_silicon(chip.silicon_id)
+                self._bulk_in_ep = probe_endpoints(self.dev).primary_bulk_in
+                self._rx_reader = RxReaderThread(
+                    loop, self._rx_read_once, self._rx_dispatch, name="rt2800usb-rx",
+                    on_fatal=lambda e: self._on_lost and self._on_lost(e))
+                self._rx_reader.start()
+
             # THE cold register bring-up — one call to the shared bring_up(), the
             # exact sequence the acceptance gate (scripts/chips/rt5572/verify_pcap.py)
             # replays byte-for-byte. No inline step list here: connect() and the
             # gate run the same code, so they cannot drift.
             state = await loop.run_in_executor(
                 None,
-                lambda: bring_up(self.transport,
+                lambda: bring_up(self.transport, init_queues,
                                  progress=lambda p, m: _progress(0.10 + 0.85 * p, m)),
             )
             self.chip_id = state.chip
@@ -205,12 +213,10 @@ class RT5572Driver(Driver):
             )
 
             _progress(0.99, "Tuning to default channel 1")
-            self.transport.device_started = True   # rt2x00lib_start, before mac80211's first config
             try:
                 # Full hop_channel bracket (stop RX → survey → reconfig → start RX) —
                 # the same per-hop unit set_channel() uses, so the default tune matches
-                # the capture's first channel change. The RX reader isn't running yet,
-                # so the bare register bracket needs no reader pause here.
+                # the capture's first channel change.
                 await loop.run_in_executor(
                     None,
                     lambda: hop_channel(
@@ -222,15 +228,7 @@ class RT5572Driver(Driver):
             except (ValueError, NotImplementedError) as e:
                 logger.warning("default-channel tune failed: %s", e)
 
-            _progress(1.00, "Probing endpoints + starting RX loop")
-            self._rxwi_size = rxwi_size_for_silicon(self.chip_id.silicon_id)
-            eps = probe_endpoints(self.dev)
-            self._bulk_in_ep = eps.primary_bulk_in
-            self._rx_reader = RxReaderThread(
-                loop, self._rx_read_once, self._rx_dispatch, name="rt2800usb-rx",
-                on_fatal=lambda e: self._on_lost and self._on_lost(e))
-            self._rx_reader.start()
-
+            _progress(1.00, "Starting the link tuner")
             # Start the RX-AGC link tuner now that the channel is tuned and
             # frames are flowing (it adapts off received-frame RSSI).
             self._link_tuner.reset()

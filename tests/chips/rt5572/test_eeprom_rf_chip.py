@@ -38,7 +38,7 @@ def test_unknown_chipset_fails_probe_before_the_eeprom_read():
     dev = MagicMock()
     dev.ctrl_transfer.return_value = (0x12340001).to_bytes(4, "little")
     with pytest.raises(BringUpError, match="Invalid RT chipset 0x1234, rev 0001 detected"):
-        bring_up(RT5572Transport(dev))
+        bring_up(RT5572Transport(dev), lambda chip: None)
     assert dev.ctrl_transfer.call_count == 1
 
 
