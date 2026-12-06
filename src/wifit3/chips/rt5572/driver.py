@@ -250,7 +250,7 @@ class RT5572Driver(Driver):
 
     def _rx_read_once(self) -> Optional[bytes]:
         """One blocking bulk-IN read; None on a benign timeout."""
-        return read_rx_burst(self.dev, self._rx_usb_endpoint)
+        return read_rx_burst(self.dev, self._rx_usb_endpoint, self._rxwi_size)
 
     def _rx_dispatch(self, buf: bytes) -> None:
         """Decode one RX URB → parse → rx callback (on the loop)."""

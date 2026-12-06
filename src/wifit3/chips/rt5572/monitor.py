@@ -35,17 +35,15 @@ filter is 0x93.
 from __future__ import annotations
 
 from .chan import config_ant, config_txpower
-from .constants import FIF_ALLMULTI, FIF_CONTROL, FIF_PSPOLL
+from .constants import FIF_ALLMULTI, FIF_CONTROL, FIF_OTHER_BSS, FIF_PSPOLL
 from .eeprom import EepromValues
 from .link_tuner import get_default_vgc, set_vgc
 from .mac import config_filter, config_ps_awake, config_retry_limit, toggle_rx
 from .transport import RT5572Transport
 
-# mac80211 always forces FIF_ALLMULTI, and — since rt2x00 advertises no separate
-# control-frame filters — FIF_CONTROL and FIF_PSPOLL imply each other. So the flags
-# that reach config_filter for a monitor vif are exactly these three.
-# [SRC] rt2x00mac.c:367-397 rt2x00mac_configure_filter.
-MON_FILTER_FLAGS = FIF_ALLMULTI | FIF_CONTROL | FIF_PSPOLL
+# A monitor vif's MONITOR_FLAG_CONTROL | MONITOR_FLAG_OTHER_BSS (iface.c:1920-1921, 1141-1143),
+# with FIF_ALLMULTI forced by rt2x00mac_configure_filter (rt2x00mac.c:380).
+MON_FILTER_FLAGS = FIF_ALLMULTI | FIF_CONTROL | FIF_OTHER_BSS | FIF_PSPOLL
 
 
 def enable_monitor(t: RT5572Transport, silicon_id: int, ev: EepromValues,
