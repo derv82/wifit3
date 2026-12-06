@@ -441,9 +441,7 @@ class RT5572Driver(Driver):
         autoresponder HW-ACKs frames to it. RX stays promiscuous and the AP's replies
         are addressed to ``mac``, so they still arrive. Reversed by exit_active_monitor."""
         loop = asyncio.get_event_loop()
-        await loop.run_in_executor(
-            None, lambda: write_mac_address(self.transport, bytes(mac), u2me_mask=0xFF),
-        )
+        await loop.run_in_executor(None, write_mac_address, self.transport, bytes(mac))
         return bytes(mac)
 
     async def exit_active_monitor(self) -> None:

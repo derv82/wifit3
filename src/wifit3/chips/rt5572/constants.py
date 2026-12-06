@@ -158,6 +158,7 @@ MAC_CSR0_CHIPSET_SHIFT = 16
 
 MAC_ADDR_DW0 = 0x1008               # bytes 0..3 of permanent MAC
 MAC_ADDR_DW1 = 0x100C               # bytes 4..5 of permanent MAC
+MAC_ADDR_DW1_UNICAST_TO_ME_MASK = 0x00FF0000
 
 # Used by M2 (FW upload, MAC init) — declared here so transport can build
 # helpers around them without a forward import.
