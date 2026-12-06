@@ -65,7 +65,7 @@ async def run(args) -> int:
     await driver._reader.stop()                 # this script reads bulk-IN itself
     bulk_in = driver._rx_usb_endpoint
     await loop.run_in_executor(None, driver._tune, args.channel)
-    ev, lna = driver._eeprom, driver._lna_gain
+    ev, lna = driver._eeprom, driver.transport.lna_gain
     print(f"[*] ch{args.channel} bulk-IN 0x{bulk_in:02x} lna_gain={lna} "
           f"rssi_off={ev.rssi_offset_bg}; watching {args.duration:g}s...")
 
