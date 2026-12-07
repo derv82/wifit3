@@ -46,10 +46,9 @@ def test_qos_data_with_order_has_a_30_byte_header():
     assert frame == header + payload
 
 
-def test_size_past_rx_pkt_len_passes_short_frame():
+def test_size_past_rx_pkt_len_dropped():
     mpdu = bytes([0x80, 0x00]) + bytes(range(2, 40))
-    frame, _ = rt2x00lib_rxdone(T, _urb(mpdu, 60), EV, 0, True)
-    assert frame == mpdu
+    assert rt2x00lib_rxdone(T, _urb(mpdu, 60), EV, 0, True) is None
 
 
 def test_crc_error_frame_kept_with_flag():
