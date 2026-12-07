@@ -142,10 +142,10 @@ def test_frames_mac80211_drops_send_nothing_and_take_no_entry():
     assert (_words(urbs[0][1])[2] & C.TXWI_W1_PACKETID_ENTRY) >> 30 == 1      # entry_idx 0
 
 
-def test_a_frame_over_4095_bytes_goes_out_with_no_bulk_out_timeout():
-    """No length cap on the C path; the URB has no timeout (rt2x00usb.c:325-330)."""
+def test_a_frame_over_4095_bytes_goes_out_with_a_1000_ms_bulk_out_timeout():
+    """No length cap on the C path; the URB has no timeout (rt2x00usb.c:325-330), wifit3 can't hang."""
     d = drv.RT2870Driver(MagicMock())
     d._tx_usb_endpoint = [0x01, 0x02, 0x03, 0x04]
     d._do_inject(bytes(24) + bytes(4096))
     ep, data, timeout = d.transport.dev.write.call_args.args
-    assert len(data) == 20 + 4120 + 4 and timeout == 0
+    assert len(data) == 20 + 4120 + 4 and timeout == 1000
