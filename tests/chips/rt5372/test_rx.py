@@ -4,11 +4,14 @@ import struct
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
+import wifit3.chips.rt5372.driver as drv
 from wifit3.chips.rt5372.constants import RX_FLAG_FAILED_FCS_CRC, RXD_W0_CRC_ERROR, RXD_W0_L2PAD
 from wifit3.chips.rt5372.rx import read_rx_burst, rt2x00lib_rxdone
 
 EV = SimpleNamespace(rssi_offset_bg=(0, 0, 0))
 T = MagicMock(device_present=True, device_enabled_radio=True)
+BEACON = (bytes([0x80, 0x00, 0, 0]) + b"\xff" * 6 + bytes.fromhex("020000000001") * 2 + bytes(2)
+          + bytes(8) + b"\x64\x00\x01\x00" + b"\x00\x04test")
 
 
 def _urb(frame: bytes, size: int, *, rxd_w0: int = 0, rxwi_w2: int = 0x28, rx_pkt_len: int | None = None) -> bytes:
@@ -43,6 +46,15 @@ def test_crc_error_frame_kept_with_flag():
     frame, rxdesc = rt2x00lib_rxdone(T, _urb(mpdu, len(mpdu), rxd_w0=RXD_W0_CRC_ERROR), EV, 0)
     assert frame == mpdu
     assert rxdesc.flags & RX_FLAG_FAILED_FCS_CRC
+
+
+def test_dispatch_drops_crc_error_frame():
+    d = drv.RT5372Driver(MagicMock(device_present=True, device_enabled_radio=True, lna_gain=0))
+    d._eeprom = EV
+    parsed = []
+    d.register_rx_callback(parsed.append)
+    d._dispatch(_urb(BEACON, len(BEACON), rxd_w0=RXD_W0_CRC_ERROR))
+    assert parsed == []
 
 
 def test_drops():
