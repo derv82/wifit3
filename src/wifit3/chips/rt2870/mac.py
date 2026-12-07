@@ -218,8 +218,8 @@ def _clear_beacon_register(t: RT2870Transport, index: int) -> None:
 
 
 def init_registers(t: RT2870Transport, chip: ChipInfo, ev: EepromValues) -> None:
-    """MAC register block [SRC rt2800lib.c:5836-6375 rt2800_init_registers], RF30xx
-    path. Opens with disable_wpdma + drv_init_registers, then the long config block."""
+    """MAC register block [SRC rt2800lib.c:5836-6375 rt2800_init_registers], the RT2860/RT2872
+    arms. Opens with disable_wpdma + drv_init_registers, then the long config block."""
     t.disable_wpdma()
     usb_init_registers(t)
 
