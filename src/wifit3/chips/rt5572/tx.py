@@ -228,7 +228,9 @@ def inject_frame(
 
     if logger.isEnabledFor(log_trace.TRACE):
         logger.trace("bulk-OUT EP 0x%02x (%dB): %s", ep, len(payload), payload.hex())
-    sent = dev.write(ep, payload, 0)     # the URB has no timeout (rt2x00usb.c:325-330); 0 is libusb's none
+    # The URB has no timeout (rt2x00usb.c:325-330); wifit3 can't hang, so a write the chip never drains
+    # times out after 1000 ms and the frame is dropped
+    sent = dev.write(ep, payload, 1000)
     if sent != len(payload):
         logger.warning(
             "bulk-OUT short write: sent=%d expected=%d", sent, len(payload)

@@ -119,12 +119,13 @@ def rt2800usb_get_tx_data_len(skb_len: int) -> int:
 
 
 def rt2x00usb_kick_tx_entry(dev: usb.core.Device, usb_endpoint: int, skb: bytes) -> None:
-    """The URB has no timeout (rt2x00usb.c:325-330); 0 is libusb's none."""
+    """The URB has no timeout (rt2x00usb.c:325-330); wifit3 can't hang, so a write the chip never drains
+    times out after 1000 ms and the frame is dropped."""
     length = rt2800usb_get_tx_data_len(len(skb))
     skb = skb + bytes(length - len(skb))          # skb_padto
     if logger.isEnabledFor(log_trace.TRACE):
         logger.trace("bulk-OUT EP 0x%02x (%dB): %s", usb_endpoint, length, skb.hex())
-    dev.write(usb_endpoint, skb, 0)
+    dev.write(usb_endpoint, skb, 1000)
 
 
 def rt2x00queue_write_tx_frame(dev: usb.core.Device, usb_endpoint: int, frame: bytes, no_ack: bool, qid: int,

@@ -95,6 +95,13 @@ async def test_mac80211_drops_frames_shorter_than_2_b_their_header_or_10_b():
         assert await _urb(frame) is None
 
 
+async def test_the_bulk_out_write_has_a_1000_ms_timeout():
+    """The URB has no timeout (rt2x00usb.c:324-330), wifit3 can't hang."""
+    d = drv.RT5372Driver(MagicMock())
+    await d.inject_frame(bytes(24))
+    assert d.transport.dev.write.call_args.args[2] == 1000
+
+
 async def test_qos_ack_policy_noack_clears_txwi_ack():
     """ieee80211_set_qos_hdr takes an injected frame's NoAck (wme.c:208-211) into TXWI_W1_ACK (rt2800lib.c:828-829)."""
     acked = await _urb(_qos_data(0, 0x00, 24))
