@@ -45,6 +45,9 @@ IEEE80211_QOS_CTL_TAG1D_MASK = 0x0007
 IEEE80211_QOS_CTL_ACK_POLICY_NOACK = 0x0020
 IEEE80211_HT_CTL_LEN = 4                 # ieee80211-ht.h in v6.19, not in driver_sources (v6.18.12 ieee80211.h:307)
 
+# rt2800usb.c RX descriptor trailer: one __le32 RXD after the frame (rt2800usb.c:520-525).
+RXD_DESC_SIZE = 4
+
 # rt2800_agc_to_rssi base offset on everything but RT6352.
 RSSI_BASE_VAL = -12
 

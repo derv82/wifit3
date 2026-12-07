@@ -70,6 +70,15 @@ def test_dispatch_drops_crc_error_frame():
     assert len(parsed) == 1
 
 
+def test_dispatch_drops_short_urb():
+    d = drv.RT2870Driver(MagicMock(device_present=True, device_enabled_radio=True, lna_gain=0))
+    d._eeprom = EV
+    parsed = []
+    d.register_rx_callback(parsed.append)
+    d._dispatch(_urb(BEACON, len(BEACON))[:-8])        # ends before the RXD
+    assert parsed == []
+
+
 def test_drops():
     assert rt2x00lib_rxdone(T, bytes(3), EV, 0, True) is None
     assert rt2x00lib_rxdone(T, _urb(bytes(24), 0), EV, 0, True) is None
