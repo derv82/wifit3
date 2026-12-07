@@ -492,14 +492,13 @@ def hw_beacon_base(index: int) -> int:
 #  rt2x00link.c, rt2x00mac.c; rt2800.h field masks]
 # =====================================================================
 
-# RX-filter flags — the subset of mac80211 FIF_* the driver honors [SRC
-# rt2x00mac.c:366-372]. The bit values are ours; only membership in the
-# filter_flags set matters (config_filter maps each to a DROP_* field).
-FIF_ALLMULTI = 0x01
-FIF_FCSFAIL = 0x02
-FIF_PLCPFAIL = 0x04
-FIF_CONTROL = 0x08
-FIF_PSPOLL = 0x10
+# enum ieee80211_filter_flags, the rt2x00mac_configure_filter subset (mac80211.h:3688-3694, rt2x00mac.c:366-372)
+FIF_ALLMULTI = 1 << 1
+FIF_FCSFAIL = 1 << 2
+FIF_PLCPFAIL = 1 << 3
+FIF_CONTROL = 1 << 5
+FIF_OTHER_BSS = 1 << 6
+FIF_PSPOLL = 1 << 7
 
 # Channel-survey counters (cleared-on-read) [SRC rt2800.h:1012-1022]
 CH_IDLE_STA = 0x1130
@@ -620,15 +619,43 @@ TXWI_DESC_SIZE_4WORDS = 16              # [SRC rt2800.h:3052] (already used for 
 
 # RXINFO / RXWI / RXD fields [SRC rt2800usb.h:61-97, rt2800.h:3139-3159]
 RXINFO_W0_USB_DMA_RX_PKT_LEN = 0x0000FFFF
+RXWI_W0_UDF = 0x0000E000
 RXWI_W0_MPDU_TOTAL_BYTE_COUNT = 0x0FFF0000
 RXWI_W1_MCS = 0x007F0000
+RXWI_W1_BW = 0x00800000
+RXWI_W1_SHORT_GI = 0x01000000
 RXWI_W1_PHYMODE = 0xC0000000
 RXWI_W2_RSSI0 = 0x000000FF
 RXWI_W2_RSSI1 = 0x0000FF00
 RXWI_W2_RSSI2 = 0x00FF0000
 RXD_W0_MY_BSS = 0x00000080
 RXD_W0_CRC_ERROR = 0x00000100
+RXD_W0_CIPHER_ERROR = 0x00000600
 RXD_W0_L2PAD = 0x00004000
+RXD_W0_DECRYPTED = 0x00010000
+
+# enum rx_crypto (rt2x00reg.h:19-24)
+RX_CRYPTO_SUCCESS = 0
+RX_CRYPTO_FAIL_MIC = 2
+# enum rate_modulation (rt2x00reg.h:124-129)
+RATE_MODE_HT_MIX = 2
+RATE_MODE_HT_GREENFIELD = 3
+# enum rxdone_entry_desc_flags (rt2x00queue.h:133-141)
+RXDONE_SIGNAL_MCS = 1 << 2
+RXDONE_MY_BSS = 1 << 3
+RXDONE_L2PAD = 1 << 6
+# enum mac80211_rx_flags (mac80211.h:1534-1540), mac80211_rx_encoding_flags (1586), mac80211_rx_encoding
+# (1595-1597); enum rate_info_bw (cfg80211.h:1932-1936)
+RX_FLAG_MMIC_ERROR = 1 << 0
+RX_FLAG_DECRYPTED = 1 << 1
+RX_FLAG_MMIC_STRIPPED = 1 << 3
+RX_FLAG_IV_STRIPPED = 1 << 4
+RX_FLAG_FAILED_FCS_CRC = 1 << 5
+RX_ENC_FLAG_SHORT_GI = 1 << 2
+RX_ENC_LEGACY = 0
+RX_ENC_HT = 1
+RATE_INFO_BW_20 = 0
+RATE_INFO_BW_40 = 3
 
 # TXINFO / TXWI fields [SRC rt2800usb.h:46-51, rt2800.h:3087-3117]
 TXINFO_W0_USB_DMA_TX_PKT_LEN = 0x0000FFFF

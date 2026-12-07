@@ -6,6 +6,7 @@ ACKs, so ``_enable_rx_acks`` is a documented no-op; the tally + arming live on t
 from unittest.mock import MagicMock
 
 import wifit3.chips.rt3070.driver as drv
+from wifit3.chips.rt3070.rx import rxdone_entry_desc
 
 
 def _ack_mpdu(ra: bytes) -> bytes:
@@ -24,7 +25,7 @@ def _mgmt_frame(ta: bytes = bytes.fromhex("020000000001")) -> bytes:
 
 def _driver(monkeypatch, ra: bytes) -> drv.RT3070Driver:
     d = drv.RT3070Driver(MagicMock())
-    monkeypatch.setattr(drv, "iter_frames", lambda buf, ev, lna: [(_ack_mpdu(ra), -40)])
+    monkeypatch.setattr(drv, "rt2x00lib_rxdone", lambda t, buf, ev, lna: (_ack_mpdu(ra), rxdone_entry_desc(rssi=-40)))
     d._parsed = []
     d.register_rx_callback(d._parsed.append)
     return d
