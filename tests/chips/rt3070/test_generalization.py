@@ -184,3 +184,23 @@ def test_ant_diversity_antenna_b_sets_eesk0_gpio1():
     assert C.get_field(mbox, C.H2M_MAILBOX_CSR_ARG0) == 0        # eesk_pin
     gpio = dev.value_at(C.GPIO_CTRL)
     assert C.get_field(gpio, C.GPIO_CTRL_VAL3) == 1
+
+
+# --- reset_tuner (set_vgc) ----------------------------------------------------
+
+@pytest.mark.parametrize("lna_bg, bbp66", [(0x72, []), (0x00, [0x1C, 0x1C])])
+def test_set_channel_reset_tuner_skips_a_default_vgc_of_0(lna_bg, bbp66):
+    """set_vgc writes BBP66 only when the u8 VGC differs from the zeroed qual->vgc_level
+    [SRC rt2800lib.c:5737, 5762, rt2x00link.c:268]."""
+    buf = bytearray(_eeprom())
+    buf[C.EEPROM_LNA * 2] = lna_bg
+    ev = parse_eeprom(bytes(buf), 0)
+    dev = RecordingDev()
+    t = RT3070Transport(dev)
+    chip = C.ChipInfo(rt=C.RT3070, rev=C.REV_RT3070F)
+    drv = DrvData(calibration_bw20=8, calibration_bw40=139, bbp25=128, bbp26=0)
+    chan.set_channel(t, chip, ev, drv, 1)
+    writes = [C.get_field(v, C.BBP_CSR_CFG_VALUE) for a, v in dev.writes
+              if a == C.BBP_CSR_CFG and not C.get_field(v, C.BBP_CSR_CFG_READ_CONTROL)
+              and C.get_field(v, C.BBP_CSR_CFG_REGNUM) == 66]
+    assert writes == bbp66
