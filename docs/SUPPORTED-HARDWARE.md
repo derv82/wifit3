@@ -509,15 +509,14 @@ Excellent 2.4 GHz front-end (external LNA): strong range, signal, and TX rate.
 
 | Capability | Status | Date | Notes |
 |---|:--:|---|---|
-| **Grade** | **80% (B)** | 2026-07-25 | Kernel-parity RX, nano 1T1R front-end is limited (1/2 good card); WPS flaky. Not re-graded after the 2026-12-06 driver fixes. |
-| RX | ✅ | 2026-07-08 | ref AP 8.6 vs 9.1/s (95%); breadth 50 vs 57; RSSI +0.8 dB (accurate). After the 2026-12-06 fixes: ref AP ch1 8.6/s; 2-min soak ch1-14: 31 APs active. |
-| TX | ⬜ | | tx_lab not run after the 2026-12-06 TX descriptor and queue fixes. |
+| **Grade** | **80% (B)** | 2026-07-25 | Kernel-parity RX, nano 1T1R front-end is limited (1/2 good card); WPS flaky. |
+| RX | ✅ | 2026-07-08 | ref AP 8.6 vs 9.1/s (95%); breadth 50 vs 57; RSSI +0.8 dB (accurate). |
 | Port | ✅ | 2026-07-08 | Matches rt2800usb: beacon rate + RSSI parity; accurate RSSI (+0.8 dB). |
 | Handshake | ✅ | 2026-07-25 | Deauth → 4-way. |
 | PMKID | ✅ | 2026-07-25 | Capture + active extract. |
 | WEP | ✅ | 2026-07-25 | 2.4 GHz ChopChop + ARP replay ~200 IVs/s. |
 | WPS | ⚠️ | 2026-07-25 | PIN → M7 but flaky (3-4/5, ~7.6 s median), imperfect stop-on-ACK. |
-| ACKs | ✅ | 2026-07-25 | Auto-ACK forged MAC via active monitor (stop-on-ACK imperfect). Not re-run after the 2026-12-06 fixes. |
+| ACKs | ✅ | 2026-07-25 | Auto-ACK forged MAC via active monitor (stop-on-ACK imperfect). |
 | AP | ✅ | 2026-11-28 | beacons and completes auth/assoc/m2 (2G) |
 | Stress | ✅ | 2026-07-30 | 30-min 14-ch soak, flat (trend 1.02, no death-detect). |
 
@@ -530,15 +529,15 @@ Excellent 2.4 GHz front-end (external LNA): strong range, signal, and TX rate.
 
 | Capability | Status | Date | Notes |
 |---|:--:|---|---|
-| **Grade** | **92% (A)** | 2026-07-25 | Faithful port, linux-parity RX, full attack suite, flat soak. Not re-graded after the 2026-12-06 driver fixes. |
-| RX | ✅ | 2026-07-06 | 2G 6.6 vs 7.1/s (93%); breadth 75/79; RSSI +0.7 dB. After the 2026-12-06 fixes: ref AP ch1 6.1/s (pre-fix code 7.6/s earlier that day; one fixed build read 7.7 then 6.6/s hours apart); 2-min soak ch1-14: 36-39 APs active per minute. |
+| **Grade** | **92% (A)** | 2026-07-25 | Faithful port, linux-parity RX, full attack suite, flat soak. |
+| RX | ✅ | 2026-07-06 | 2G 6.6 vs 7.1/s (93%); breadth 75/79; RSSI +0.7 dB. |
 | Port | ✅ | 2026-07-06 | Matches linux (rt2800usb); accurate RSSI (+0.7 dB). |
-| TX | ✅ | 2026-07-25 | Live → reconnect; byte-match w/ aireplay-ng. tx_lab not run after the 2026-12-06 TX descriptor and queue fixes. |
+| TX | ✅ | 2026-07-25 | Live → reconnect; byte-match w/ aireplay-ng. |
 | Handshake | ✅ | 2026-07-25 | Deauth → 4-way (~27 EAPOL/30 s). |
 | PMKID | ✅ | 2026-07-25 | Capture + active extract. |
 | WEP | ✅ | 2026-07-25 | ARP replay + ChopChop. |
 | WPS | ✅ | 2026-07-25 | PIN + PBC. |
-| ACKs | ✅ | 2026-07-25 | WPS PIN/PBC → auto-ACK. Not re-run after the 2026-12-06 fixes. |
+| ACKs | ✅ | 2026-07-25 | WPS PIN/PBC → auto-ACK. |
 | AP | ✅ | 2026-11-28 | beacons and completes auth/assoc/m2 (2G) |
 | Stress | ✅ | 2026-07-30 | 30-min 14-ch soak, flat (PAU05 1.13, PAU06 0.91). |
 
@@ -554,15 +553,15 @@ Excellent 2.4 GHz front-end (external LNA): strong range, signal, and TX rate.
 
 | Capability | Status | Date | Notes |
 |---|:--:|---|---|
-| **Grade** | **85% (B)** | 2026-07-25 | Matches Linux RX/TX, auto-ACK; 2GHz TX is fine but 5 GHz TX is flaky on *nearby* APs. Not re-graded after the 2026-12-06 driver fixes. |
+| **Grade** | **85% (B)** | 2026-07-25 | Matches Linux RX/TX, auto-ACK; 2GHz TX is fine but 5 GHz TX is flaky on *nearby* APs. |
 | RX | ✅ | 2026-07-09 | 2G: 7.7/7.7 (100%), 5G: 8.6/9.7 (89%); breadth 103/109 2G, 38/38 5G; RSSI +0.3 dB. |
-| TX | ⚠️ | 2026-12-06 | tx_lab, MT7925AU sniffer. ch1: broadcast 99-100/100, unicast 100/100, flood 500/500. ch149: broadcast 7-19/100, unicast 90-98/100, flood 176-248/500. |
+| TX | ⚠️ | 2026-07-25 | 2G TX good, 5G TX unreliable on nearby strong APs (TX's to distant APs fine). |
 | Port | ✅ | 2026-07-25 | Matches linux (rt2800usb) both bands; accurate RSSI. |
 | Handshake | ✅ | 2026-07-25 | 2.4 deauth → 4-way. |
 | PMKID | ✅ | 2026-07-25 | Passive + active 2.4; 5 GHz nearby harvest limited by weak TX (a few retries). |
 | WEP | ✅ | 2026-07-25 | 2.4 ChopChop + ARP replay ~200 IVs/s. |
 | WPS | ✅ | 2026-07-25 | PIN → M7 (5/5); 5 GHz nearby assoc limited by TX. |
-| ACKs | ✅ | 2026-12-06 | Auto-ACK forged MAC via active monitor, 2G + 5G. Own silicon MAC not ACKed: no MAC is programmed in monitor mode, as in rt2800usb. |
+| ACKs | ✅ | 2026-07-25 | Auto-ACK forged MAC via active monitor. |
 | AP | ✅ | 2026-11-28 | beacons and completes auth/assoc/m2 (2G+5G) |
 | Stress | ✅ | 2026-07-29 | 30-min 22-ch soak, flat (trend 1.04). |
 
@@ -570,23 +569,10 @@ Excellent 2.4 GHz front-end (external LNA): strong range, signal, and TX rate.
 
 ## Unsupported
 
-### RT3572
-*ALFA AWUS051NH v2 · 2.4 / 5 GHz · 1T1R (EFUSE NIC_CONF0)*
+### RT3572 (ALFA AWUS051NH v2): untested
 
-> **2.4 GHz TX loss**: on ch1 a sniffer hears about a fifth of the broadcast frames; 5 GHz TX lands.
-
-| Capability | Status | Date | Notes |
-|---|:--:|---|---|
-| **Grade** | — | 2026-12-06 | Not graded: no Linux / wifit3 baseline, TX attacks or 20-min soak yet. |
-| RX | ⬜ | 2026-12-06 | No baseline. Reference-AP beacons: ch1 9.5/s, ch149 9.7/s; 2-min soak over 23 channels: 23 APs active. |
-| TX | ⚠️ | 2026-12-06 | tx_lab, MT7925AU sniffer. ch1: broadcast 22/100, flood 101/500, beacons 49/281. ch149: broadcast 98/100, flood 499/500, beacons 269/280. Not re-run after the later TX descriptor fixes. |
-| Port | ⬜ | | No baseline_linux / baseline_wifit3 / baseline_diff run. verify_pcap passes 3 Linux captures byte-for-byte to rmmod. |
-| Handshake | ⬜ | | Not run. |
-| PMKID | ⬜ | | Not run. |
-| WEP | ⬜ | | Not run. |
-| WPS | ⬜ | | Not run. |
-| ACKs | ✅ | 2026-12-06 | Auto-ACK forged MAC via active monitor, 2G + 5G. Own silicon MAC not ACKed: no MAC is programmed in monitor mode, as in rt2800usb. |
-| Stress | ⬜ | | 2-min soaks only; the 20-min soak not run. |
+Our only unit (bought 2015) has a blank EFUSE (no factory RF calibration), so it can't
+validate the chip.
 
 → [RT3572.md](../src/wifit3/chips/rt3572/RT3572.md)
 
