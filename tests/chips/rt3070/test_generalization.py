@@ -192,7 +192,7 @@ def test_ant_diversity_antenna_b_sets_eesk0_gpio1():
 @pytest.mark.parametrize("lna_bg, bbp66", [(0x72, []), (0x00, [0x1C, 0x1C])])
 def test_set_channel_reset_tuner_skips_a_default_vgc_of_0(lna_bg, bbp66):
     """set_vgc writes BBP66 only when the u8 VGC differs from the zeroed qual->vgc_level
-    [SRC rt2800lib.c:5737, 5762, rt2x00link.c:268]."""
+    [SRC rt2800lib.c:5737, 5762, rt2x00link.c:269]."""
     buf = bytearray(_eeprom())
     buf[C.EEPROM_LNA * 2] = lna_bg
     ev = parse_eeprom(bytes(buf), 0)
@@ -208,8 +208,8 @@ def test_set_channel_reset_tuner_skips_a_default_vgc_of_0(lna_bg, bbp66):
 
 
 def test_set_channel_caps_tx_power_at_0xc_only():
-    """No regulatory domain: rt2800_compensate_txpower's reg_limit is 0 under CAPABILITY_POWER_LIMIT
-    too, so each TX_PWR_CFG nibble is min(txpower + delta, 0xc) [SRC rt2800lib.c:4795-4796]."""
+    """No regulatory domain: rt2800_compensate_txpower's reg_limit is 0, so each TX_PWR_CFG nibble
+    is min(txpower + delta, 0xc) [SRC rt2800lib.c:4795-4796]."""
     buf = bytearray(_eeprom())
     for i in range(C.EEPROM_TXPOWER_BYRATE_SIZE + 1):
         buf[(C.EEPROM_TXPOWER_BYRATE + i) * 2:(C.EEPROM_TXPOWER_BYRATE + i) * 2 + 2] = b"__"

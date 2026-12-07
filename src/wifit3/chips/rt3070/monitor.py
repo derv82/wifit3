@@ -1,4 +1,4 @@
-"""Monitor-mode entry for the RT3070 / RT3071 — the ``airmon-ng start`` register sequence.
+"""Monitor-mode entry for the RT3070 / RT3071: ``iw set type monitor`` then ``ip link set up``.
 
 Reproduces, in wire order, the mac80211 callbacks the kernel runs when a monitor
 interface comes up:
@@ -31,7 +31,7 @@ from .transport import RT3070Transport
 # main.c:59-66), with FIF_ALLMULTI forced by rt2x00mac_configure_filter (rt2x00mac.c:380).
 MONITOR_FILTER = C.FIF_ALLMULTI | C.FIF_CONTROL | C.FIF_OTHER_BSS | C.FIF_PSPOLL
 
-# mac80211 hw->conf retry defaults (IEEE80211 short=7 / long=4) [SRC mac80211 conf].
+# mac80211 hw->conf retry defaults (IEEE80211 short=7 / long=4).
 DEFAULT_SHORT_RETRY = 7
 DEFAULT_LONG_RETRY = 4
 
@@ -74,8 +74,8 @@ def initial_config(t: RT3070Transport, chip: ChipInfo, ev: EepromValues) -> None
 
 def enable_monitor(t: RT3070Transport, chip: ChipInfo, ev: EepromValues,
                    drv: DrvData) -> None:
-    """Bring up monitor mode: interface-up filter (0x97) → initial config →
-    monitor filter (0x93). Mirrors the ``airmon-ng start`` callback order."""
+    """Bring up monitor mode: interface-up filter (0x97) → initial config → monitor
+    filter (0x93), the mac80211 callback order of a monitor interface coming up."""
     mac.config_filter(t, MONITOR_FILTER, monitoring=False)   # 0x97
     initial_config(t, chip, ev)
     mac.config_filter(t, MONITOR_FILTER, monitoring=True)    # 0x93

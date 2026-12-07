@@ -77,8 +77,8 @@ def init_rx_filter(t: RT3070Transport, bw40: bool, filter_target: int) -> int:
 def rx_filter_calibration(t: RT3070Transport, chip: ChipInfo) -> DrvData:
     """Calibrate both the 20 MHz and 40 MHz RX filters [SRC rt2800lib.c:7398-7442
     rt2800_rx_filter_calibration]. Both run at init regardless of operating width
-    (we only ever *tune* 20 MHz channels). The two ``init_rx_filter`` results become
-    ``calibration_bw20``/``calibration_bw40``, consumed by ``config_channel_rf3xxx``."""
+    (we only ever *tune* 20 MHz channels). ``config_channel_rf3xxx`` reads ``calibration_bw20``;
+    ``calibration_bw40`` is for its HT40 arm (rt2800lib.c:2594-2596), not ported."""
     if chip.is_rt(C.RT3070):
         filter_tgt_bw20, filter_tgt_bw40 = 0x16, 0x19
     else:

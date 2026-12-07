@@ -47,7 +47,7 @@ def txpower_to_dev(channel: int, txpower: int) -> int:
     different silicon (out of scope)."""
     if channel <= 14:
         return _clamp(txpower, C.MIN_G_TXPOWER, C.MAX_G_TXPOWER)
-    # #TODO untestable: 5 GHz — this card is 2.4 GHz only.
+    # Unreachable: SUPPORTED_CHANNELS is 1-14.
     return _clamp(txpower, C.MIN_A_TXPOWER, C.MAX_A_TXPOWER)
 
 
@@ -62,8 +62,7 @@ def _get_gain_calibration_delta(t: RT3070Transport, ev: EepromValues) -> int:
     """TSSI-based temperature compensation, 2.4 GHz [SRC rt2800lib.c:4566-4681].
 
     Gated on EEPROM EXTERNAL_TX_ALC; bails to 0 when the TSSI reference / AGC step
-    are unprogrammed (0xff) — which is this card (so BBP49 is never read). Ported;
-    the per-step adjustment is #TODO untestable here (no TSSI table)."""
+    are unprogrammed (0xff). #TODO untestable: needs a card with EXTERNAL_TX_ALC and TSSI bounds."""
     if not ev.external_tx_alc:
         return 0
     tssi_bounds = [
@@ -222,19 +221,19 @@ def config_channel_rf3xxx(t: RT3070Transport, ev: EepromValues, drv: DrvData,
 def config_channel(t: RT3070Transport, chip: ChipInfo, ev: EepromValues,
                    drv: DrvData, channel: int, lna_gain: int) -> None:
     """Program the radio + baseband for ``channel`` [SRC rt2800lib.c:4161-4564
-    rt2800_config_channel], RF3020 / 2.4 GHz / 1T1R path."""
+    rt2800_config_channel], RT3070/RT3071 / 2.4 GHz path."""
     power1 = txpower_to_dev(channel, ev.power_byte(C.EEPROM_TXPOWER_BG1, channel - 1))
     power2 = txpower_to_dev(channel, ev.power_byte(C.EEPROM_TXPOWER_BG2, channel - 1))
-    # tx_chain_num <= 2 here ⇒ no default_power3.
+    # default_power3 (rt2800lib.c:4174-4177) has no rf3xxx consumer.
 
     rf = C.RF_VALS_3X_2G[channel]
     # config_channel RF dispatch (rt2800lib.c:4185-4227): only the config_channel_rf3xxx arm is ported.
     config_channel_rf3xxx(t, ev, drv, rf, power1, power2)
 
-    # RF3020 is NOT in the RF3070/RF3290/RF53xx VCO list, so the rfcsr30/rfcsr3
-    # VCO-cal block [SRC 4228-4255] is not taken on this card.
+    # The rfcsr30/rfcsr3 VCO-cal block [SRC 4228-4255] is for RF3070/RF3290/RF3322/RF53xx,
+    # which RT3070/RT3071 don't carry; not ported.
 
-    # BBP settings [SRC 4298-4306]: this card is the generic (non-RT3352/3593/3883/
+    # BBP settings [SRC 4298-4306]: RT3070/RT3071 take the generic (non-RT3352/3593/3883/
     # 6352) arm — gain-track BBP62/63/64 and clear BBP86.
     t.bbp_write(62, 0x37 - lna_gain)
     t.bbp_write(63, 0x37 - lna_gain)

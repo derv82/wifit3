@@ -56,11 +56,9 @@ RT_SUPPORTED = (RT3070, RT3071)
 REV_RT3070F = 0x0201
 REV_RT3071E = 0x0211
 
-# RF companion-chip ids [SRC rt2800.h:49-73]. On RT30xx silicon the RF id is the 4-bit
-# NIC_CONF0.RF_TYPE field, so only 0x1-0xF are reachable for the cards this driver claims;
-# RF3070 (0x3070) is an EEPROM_CHIP_ID-encoded id on OTHER silicon. LANDMINE: this card's
-# word0 (EEPROM_CHIP_ID) reads 0x3070, so RT3070 silicon MUST resolve its RF from RF_TYPE
-# (0x05=RF3020), never EEPROM_CHIP_ID [SRC rt2800lib.c:11187-11201].
+# RF companion-chip ids [SRC rt2800.h:49-73]. RT3070/RT3071 take the RF from the 4-bit
+# NIC_CONF0.RF_TYPE field, never EEPROM_CHIP_ID [SRC rt2800lib.c:11187-11201], so ids
+# above 0xF are unreachable.
 RF2820 = 0x0001                          # blank-EEPROM NIC_CONF0 default [SRC rt2800lib.c:11053]
 RF2850 = 0x0002
 RF2720 = 0x0003
@@ -440,7 +438,6 @@ AUTO_RSP_CFG_ACK_CTS_PSM_BIT = 0x00000080
 LEGACY_BASIC_RATE = 0x1408               # [SRC rt2800.h:1797-1802]
 HT_BASIC_RATE = 0x140C
 
-TX_STA_FIFO = 0x1718                     # [SRC rt2800.h:1931] TX status FIFO (aireplay polls)
 RX_STA_CNT0 = 0x1700                     # [SRC rt2800.h:1868-1903] cleared-on-read
 RX_STA_CNT1 = 0x1704
 RX_STA_CNT2 = 0x1708
@@ -529,7 +526,6 @@ TX_PIN_CFG_PA_PE_A2_EN = 0x01000000
 TX_PIN_CFG_PA_PE_G2_EN = 0x02000000
 TX_PIN_CFG_LNA_PE_A2_EN = 0x10000000
 TX_PIN_CFG_LNA_PE_G2_EN = 0x20000000
-TX_PIN_CFG_PA_PE_DISABLE = 0xFCFFFFF0   # VCO-cal PA mask [SRC rt2800.h:1242]
 
 # Power-save autowake [SRC rt2800.h:1044-1047]
 AUTOWAKEUP_CFG_AUTO_LEAD_TIME = 0x000000FF
@@ -564,9 +560,6 @@ MIN_G_TXPOWER = 0
 MAX_G_TXPOWER = 31
 MIN_A_TXPOWER = -7
 MAX_A_TXPOWER = 15
-
-# RX FCS-error counter field (link stats) [SRC rt2800.h:1869]
-RX_STA_CNT0_CRC_ERR = 0x0000FFFF
 
 # EEPROM words / fields for the txpower + gain decode [SRC rt2800lib.c:308-347 map,
 # rt2800.h:2807-2877]. Word numbers are the mapped offsets (non-ext map / RT3070).
@@ -701,8 +694,8 @@ IEEE80211_QOS_CTL_TAG1D_MASK = 0x0007
 IEEE80211_QOS_CTL_ACK_POLICY_NOACK = 0x0020
 IEEE80211_HT_CTL_LEN = 4                 # ieee80211-ht.h in v6.19, not in driver_sources (v6.18.12 ieee80211.h:307)
 
-# RF3020 2.4 GHz channel table {rf1, rf2, rf3} [SRC rt2800lib.c:11435 rf_vals_3x].
-# This card is 2.4 GHz only (RF3020); chs 1-14. rf2 is 2 for every 2.4 GHz channel.
+# rf_vals_3x {rf1, rf2, rf3} [SRC rt2800lib.c:11435], the 2.4 GHz channels 1-14.
+# rf2 is 2 for every 2.4 GHz channel.
 RF_VALS_3X_2G = {
     1: (241, 2, 2), 2: (241, 2, 7), 3: (242, 2, 2), 4: (242, 2, 7),
     5: (243, 2, 2), 6: (243, 2, 7), 7: (244, 2, 2), 8: (244, 2, 7),

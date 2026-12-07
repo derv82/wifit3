@@ -22,6 +22,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent.parent.parent / "src"))
 import libusb_package
 import usb.core
 
+from wifit3.chips.rt3070 import SUPPORTED_IDS
 from wifit3.chips.rt3070 import constants as C
 from wifit3.chips.rt3070.driver import RT3070Driver
 from wifit3.chips.rt3070.transport import RT3070Transport
@@ -40,7 +41,7 @@ async def main() -> int:
     except usb.core.USBError:
         pass
 
-    driver = RT3070Driver.from_usb_device(dev, RT3070Driver.SUPPORTED_IDS[0])
+    driver = RT3070Driver.from_usb_device(dev, SUPPORTED_IDS[0])
     rx = {"n": 0}
     driver.register_rx_callback(lambda p: rx.__setitem__("n", rx["n"] + 1))
     if not await driver.connect(lambda p, m: None):
