@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 
 from wifit3.chips.rt3070 import chan, mac, constants as C
+from wifit3.chips.rt3070.driver import RT3070Driver
 from wifit3.chips.rt3070.eeprom import parse_eeprom, validate_eeprom
 from wifit3.chips.rt3070.state import DrvData
 from wifit3.chips.rt3070.transport import RT3070Transport
@@ -204,3 +205,16 @@ def test_set_channel_reset_tuner_skips_a_default_vgc_of_0(lna_bg, bbp66):
               if a == C.BBP_CSR_CFG and not C.get_field(v, C.BBP_CSR_CFG_READ_CONTROL)
               and C.get_field(v, C.BBP_CSR_CFG_REGNUM) == 66]
     assert writes == bbp66
+
+
+async def test_set_channel_identical_channel_is_a_no_op():
+    """ieee80211_set_monitor_channel returns on an identical chandef [SRC mac80211 cfg.c:1068-1070]."""
+    dev = RecordingDev()
+    d = RT3070Driver(RT3070Transport(dev))
+    d._chip = C.ChipInfo(rt=C.RT3070, rev=C.REV_RT3070F)
+    d._eeprom = parse_eeprom(_eeprom(), 0)
+    d._drv = DrvData(calibration_bw20=8, calibration_bw40=139, bbp25=128, bbp26=0)
+    await d.set_channel(6)
+    writes = len(dev.writes)
+    await d.set_channel(6)
+    assert len(dev.writes) == writes

@@ -5,8 +5,7 @@ and on ``struct rt2x00_dev`` (lna_gain, curr_band). We carry the init-derived
 calibration here so channel tuning can consume it [SRC rt2800lib.c
 rt2800_rx_filter_calibration → drv_data->calibration_bw20].
 
-``lna_gain`` is recomputed from the EEPROM on every config (``config_lna_gain``),
-so it lives on the per-config call, not here.
+``lna_gain`` is rt2x00dev->lna_gain, on the transport (rt2800lib.c:2437).
 """
 from __future__ import annotations
 

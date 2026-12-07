@@ -390,12 +390,12 @@ def set_channel(t: RT3070Transport, chip: ChipInfo, ev: EepromValues,
     mac.stop_queue_rx(t)
     with t.conf_mutex:
         try:
-            lna_gain = config_lna_gain(ev, channel)
+            t.lna_gain = config_lna_gain(ev, channel)
             update_survey(t)
-            config_channel(t, chip, ev, drv, channel, lna_gain)
+            config_channel(t, chip, ev, drv, channel, t.lna_gain)
             config_txpower(t, chip, ev)
-            reset_tuner(t, chip, lna_gain)        # rt2x00lib_config (CHANGE_CHANNEL) tail
+            reset_tuner(t, chip, t.lna_gain)      # rt2x00lib_config (CHANGE_CHANNEL) tail
             config_ant(t, chip, ev)               # rt2x00lib_config_antenna
-            reset_tuner(t, chip, lna_gain)        # config_antenna's reset_tuner(antenna=true)
+            reset_tuner(t, chip, t.lna_gain)      # config_antenna's reset_tuner(antenna=true)
         finally:
             mac.start_queue_rx(t)                 # config_antenna's refcounted start_queue

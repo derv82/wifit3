@@ -55,7 +55,6 @@ class RT3070Driver(Driver):
         self._eeprom: Optional[eeprom.EepromValues] = None
         self._drv = None                 # DrvData (RX-filter calibration) from init
         self._channel: Optional[int] = None
-        self._lna_gain: int = 0          # current-channel LNA gain (RSSI conversion)
         self._rx_usb_endpoint = 0
         self._tx_usb_endpoint: list[int] = [0] * (C.QID_AC_BK + 1)   # queue->usb_endpoint by TX qid
         self._q_index: list[int] = [0] * (C.QID_AC_BK + 1)   # queue->index[Q_INDEX] by TX qid
@@ -131,8 +130,10 @@ class RT3070Driver(Driver):
 
     def _tune(self, channel: int) -> None:
         with self._wiphy_mtx:
+            if channel == self._channel:         # mac80211 cfg.c:1068-1070
+                return
             chan.set_channel(self.transport, self._chip, self._eeprom, self._drv, channel)
-            self._lna_gain = chan.config_lna_gain(self._eeprom, channel)
+            self._channel = channel
 
     async def connect(self, progress_cb: Optional[ProgressCallback] = None) -> bool:
         loop = asyncio.get_running_loop()
@@ -164,7 +165,7 @@ class RT3070Driver(Driver):
         return read_rx_burst(self.transport.dev, self._rx_usb_endpoint)
 
     def _dispatch(self, buf: bytes) -> None:
-        rx = rt2x00lib_rxdone(self.transport, buf, self._eeprom, self._lna_gain)
+        rx = rt2x00lib_rxdone(self.transport, buf, self._eeprom, self.transport.lna_gain)
         if rx is None:
             return
         frame, rxdesc = rx
@@ -187,7 +188,6 @@ class RT3070Driver(Driver):
             raise SetChannelError(f"rt3070: channel {channel} not supported")
         loop = asyncio.get_running_loop()
         await loop.run_in_executor(None, self._tune, channel)
-        self._channel = channel
 
     async def _inject_frame(self, frame_bytes: bytes) -> None:
         """Transmit one 802.11 frame (e.g. deauth / WEP replay) on its AC queue's bulk-OUT endpoint.
