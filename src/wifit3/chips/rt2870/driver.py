@@ -23,6 +23,7 @@ from wifit3.errors import BringUpError, SetChannelError, is_device_gone
 
 from ..rx_reader import RxReaderThread
 from . import bbp, chan, eeprom, firmware, mac, monitor, tx
+from . import constants as C
 from .rx import iter_frames, probe_endpoints, read_rx_burst
 from .transport import RT2870Transport
 
@@ -101,8 +102,12 @@ class RT2870Driver(Driver):
         mac.probe_hw_gpio(t)
 
         # rt2x00lib_start → rt2x00lib_enable_radio → rt2800usb_set_device_state(RADIO_ON)
-        firmware.upload(t, firmware.load_firmware_blob(chip))
-        mac.set_radio_led(t, ev)
+        # rt2x00lib_load_firmware (rt2x00firmware.c:84-111): led_assoc(false) whatever load_firmware returned
+        fw = firmware.request_firmware(chip.rt)
+        try:
+            firmware.load_firmware(t, chip.rt, fw)
+        finally:
+            mac.brightness_set(t, ev, self._conf.curr_band_2ghz, C.LED_TYPE_ASSOC, False)
         mac.wakeup(t)
         mac.usb_enable_radio_dma(t)
         if not t.wait_wpdma_ready():
@@ -111,7 +116,7 @@ class RT2870Driver(Driver):
         mac.enable_radio_boot(t)
         bbp.init_bbp(t, chip, ev)            # rt2800_init_rfcsr has no RT2860/RT2872 arm
         mac.enable_radio_finish(t, chip, ev)
-        mac.set_radio_led(t, ev)
+        mac.brightness_set(t, ev, self._conf.curr_band_2ghz, C.LED_TYPE_RADIO, True)   # rt2x00leds_led_radio
         mac.start_queue_rx(t)
 
         monitor.enable_monitor(t, chip, ev, self._conf, self.power_level, self.power_level)

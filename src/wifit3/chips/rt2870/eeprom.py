@@ -57,7 +57,10 @@ def read_eeprom_efuse(t: RT2870Transport) -> bytes:
 
 def efuse_detect_usb(t: RT2870Transport) -> bool:
     """[SRC rt2800usb.c:582-592 rt2800usb_efuse_detect]: an AutoRun NIC reads its EFUSE."""
-    if t.autorun_detect():
+    retval = t.autorun_detect()
+    if retval is None:
+        raise IOError("rt2870: autorun detect failed")
+    if retval:
         return True
     return efuse_detect(t)
 

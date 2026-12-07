@@ -18,6 +18,9 @@ from .regs import (EEPROM_TXPOWER_BYRATE_RATE0, EEPROM_TXPOWER_BYRATE_RATE1,
 USB_VENDOR_REQUEST_IN = 0xC0
 USB_VENDOR_REQUEST_OUT = 0x40
 
+LED_TYPE_RADIO = 0    # enum led_type, rt2x00leds.h:16-21
+LED_TYPE_ASSOC = 1
+
 # rt2800usb_queue_init (rt2800usb.c) RX entry count, used by the USB_DMA_CFG bulk-agg limit.
 RX_QUEUE_LIMIT = 128
 IEEE80211_MAX_RTS_THRESHOLD = 2353       # include/linux/ieee80211.h

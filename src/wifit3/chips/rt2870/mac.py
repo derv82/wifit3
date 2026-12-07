@@ -57,14 +57,18 @@ def read_mac_address_regs(t: RT2870Transport) -> bytes:
 
 # --- radio-on sequence (rt2x00lib_enable_radio + rt2800usb_set_device_state) ---
 
-def set_radio_led(t: RT2870Transport, ev: EepromValues) -> None:
-    """Radio LED on — ``rt2800_brightness_set(LED_TYPE_RADIO, enabled)`` [SRC
-    rt2800lib.c:1636-1638]. The kernel emits this via the leds-class/rfkill trigger
-    as the interface comes up (before STATE_AWAKE on the wire); reproduced here with
-    EEPROM-derived args (ledmode from EEPROM_FREQ) so the byte tracks the EEPROM, not
-    hardcoded. arg1=0x20 = radio enabled."""
+def brightness_set(t: RT2870Transport, ev: EepromValues, curr_band_2ghz: bool, led_type: int,
+                   enabled: bool) -> None:
+    """USB arms of rt2800_brightness_set (rt2800lib.c:1597-1642) for the radio and assoc LEDs."""
+    bg_mode = enabled and curr_band_2ghz
     ledmode = get_field(ev.led_mcu_reg, C.EEPROM_FREQ_LED_MODE)
-    t.mcu_request(C.MCU_LED, 0xFF, ledmode, 0x20)
+    if led_type == C.LED_TYPE_RADIO:
+        t.mcu_request(C.MCU_LED, 0xFF, ledmode, 0x20 if enabled else 0)
+    elif led_type == C.LED_TYPE_ASSOC:
+        if enabled:
+            t.mcu_request(C.MCU_LED, 0xFF, ledmode, 0x60 if bg_mode else 0xA0)
+        else:
+            t.mcu_request(C.MCU_LED, 0xFF, ledmode, 0x20)
 
 
 def wakeup(t: RT2870Transport) -> None:
