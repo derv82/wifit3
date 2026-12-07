@@ -1,6 +1,8 @@
+import asyncio
 import errno
 import logging
 import struct
+import time
 from unittest.mock import MagicMock
 
 import pytest
@@ -129,3 +131,22 @@ async def test_rts_and_more_fragments_set_tx_burst_and_more_fragments_sets_frag(
         txinfo, txwi_w0 = struct.unpack_from("<2I", urb)
         assert txinfo & C.TXINFO_W0_USB_DMA_TX_BURST
         assert txwi_w0 & C.TXWI_W0_FRAG == frag_bit
+
+
+async def test_an_inject_called_during_a_slow_tune_is_written_after_the_tune(monkeypatch):
+    """wifit3 serializes set_channel and inject in call order: a frame never goes out mid-hop."""
+    usb_writes = []
+
+    def slow_set_channel(t, _chip, _ev, _channel):
+        time.sleep(0.2)
+        t.register_write(C.MAC_SYS_CTRL, 0)     # start_queue_rx, the tune's last write
+
+    monkeypatch.setattr(drv.chan, "set_channel", slow_set_channel)
+    d = drv.RT5372Driver(MagicMock())
+    d.transport.register_write.side_effect = lambda *_a: usb_writes.append("register_write")
+    d.transport.dev.write.side_effect = lambda _ep, data, _timeout: usb_writes.append("bulk-OUT") or len(data)
+    tune = asyncio.create_task(d.set_channel(6))
+    await asyncio.sleep(0)
+    await d.inject_frame(bytes(24))
+    await tune
+    assert usb_writes == ["register_write", "bulk-OUT"]
