@@ -10,7 +10,9 @@ MCU command channel. Dev card is `0e8d:7610` (Sabrent / MediaTek MT7610U).
 - 2.4 GHz monitor RX: working.
 - 5 GHz monitor RX: at kernel parity (per-channel LNA-gain fix; see Gotchas). 2026-06-28 wifit3-vs-`mt76x0u` A/B: 5 GHz breadth 33=33, per-channel ~9.09/s incl. CH157 (~93% ceiling).
 - Full attack suite HW-confirmed (2026-06-28): deauth / handshake / PMKID / WPS-PBC (36 EAPOL, auto-ACK) live-fired on 5 GHz; WEP chopchop + ARP-replay ~300 IVs/s on the 2.4 GHz router.
-- `verify_pcap`: clean against the cold-boot pcap (capture-2).
+- `verify_pcap` (2026-12-05): FRONTIER on `captures_mt76x0u_2` capture-1/2 at op #1378 (`rd 0x1134`, then an MCU
+  bulk-OUT where the kernel reads `0x1720..`); 2026-12-05 re-captures stop at the same step (op #1232).
+- Capture on a USB 3 VM controller: under EHCI the kernel's firmware upload times out (`req:06 off:0800 -110`).
 - Not ported: the periodic RSSI-driven AGC tracker (`mt76x0_phy_update_channel_gain` / `calibration_work`) — dynamic gain isn't re-seeded, lower-priority gap. RSSI-display (`rssi_offset[]`) half of `read_rx_gain` also unported (display-only).
 
 ## EEPROM / strap variants (cross-card generalization)
