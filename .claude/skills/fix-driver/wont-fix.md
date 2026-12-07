@@ -39,6 +39,7 @@ or when it sets shared state.
 - RX delivers the MPDU without FCS.
 - inject_frame writes each frame at once: no holding a BURST entry for the next frame's kick.
 - RX reader stops after 5 consecutive read errors of any kind (shared chips/rx_reader.py).
+- RX backlog overflow drops on the host: the shared reader discards whole batches when 256 buffers wait.
 - Active monitor writes the self-MAC only: `bssid` is ignored (no BSSID, TSF or TBTT sync).
 - Never write EFUSE/EEPROM, even where the C has a write path.
 
