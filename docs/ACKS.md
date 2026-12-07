@@ -60,7 +60,7 @@ A row with only a 2G figure is a 2.4 GHz-only radio.
 | RT3070     | yes, needs active monitor | 2G 7 | 2G 1 | 2G ~8 |
 | RT5370     | yes, needs active monitor | 2G 7 | 2G ~2 | 2G ~8 |
 | RT5372     | yes, needs active monitor | 2G 7 | 2G 1 | 2G ~8 |
-| RT5572     | yes, needs active monitor | 2G 7 | 2G 1 (5G: no ACK seen) | 2G ~8, 5G ~8 |
+| RT5572     | yes, needs active monitor | 2G 7, 5G 5 | 2G 1, 5G 1 | 2G ~8, 5G ~8 |
 | RTL8187L   | only its own silicon MAC | silicon 1, spoofed 5-6 | N/A (no AM) | ~6 |
 | RT2500USB | yes, keyed on self-MAC | 2G 1/~15 (ack=off/on) | 2G 1 | 2G 1/~15 (ack=off/on) |
 
@@ -98,11 +98,11 @@ Does the card's hardware answer a frame addressed to it with an ACK? Numbers are
 | MT7610U    | yes (2G 100, 5G 100)   | 0   | yes (2G 100, 5G 100) | 0 |
 | MT7921AU   | yes (2G 102, 5G 100)   | 0   | no (2G 0)            | 0 |
 | MT7925AU   | yes (2G 100, 5G 99)    | 0   | no (2G 0, 5G 0)      | 0 |
-| RT3070     | yes (2G 100)           | 0   | yes (2G 101)         | 0 |
-| RT5370     | yes (2G 102)           | 0   | yes (2G 100)         | 0 |
-| RT5372     | yes (2G 100)           | 0   | yes (2G 101)         | 0 |
-| RT5572     | yes (2G 102, 5G 100)   | 0   | yes (2G 101, 5G 100) | 0 |
-| RT3572     | yes (2G 103)           | 0   | yes (2G 102)         | 0 |
+| RT3070     | yes (2G 100)           | 0   | no (2G 0)            | 0 |
+| RT5370     | yes (2G 102)           | 0   | no (2G 0)            | 0 |
+| RT5372     | yes (2G 100)           | 0   | no (2G 0)            | 0 |
+| RT5572     | yes (2G 102, 5G 100)   | 0   | no (2G 0, 5G 0)      | 0 |
+| RT3572     | yes (2G 103)           | 0   | no (2G 0, 5G 0)      | 0 |
 | RTL8187L   | n/a (no active monitor) | n/a | yes (2G 111)        | 0 |
 | RT2500USB  | n/a (no active monitor) | n/a | no (2G 0)           | 0 |
 

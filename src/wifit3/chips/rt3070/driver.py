@@ -52,7 +52,9 @@ class RT3070Driver(Driver):
         self._on_lost: Optional[Callable[[Exception], None]] = None
         self._reader: Optional[RxReaderThread] = None
         self._tx_lock = [threading.Lock() for _ in range(C.QID_AC_BK + 1)]   # queue->tx_lock by TX qid
-        self._inject_lock = asyncio.Lock()
+        self._io_lock = asyncio.Lock()   # serializes the set_channel / inject / active-monitor coroutines
+        # A coroutine cancelled mid-run_in_executor releases _io_lock while its thread still runs.
+        self._hw_lock = threading.Lock()
         self._wiphy_mtx = threading.Lock()   # wiphy->mtx: mac80211 holds it over drv_config (driver-ops.h:153)
 
     @classmethod
@@ -119,7 +121,7 @@ class RT3070Driver(Driver):
         monitor.enable_monitor(t, chip, ev, self._drv)         # monitor interface up
 
     def _tune(self, channel: int) -> None:
-        with self._wiphy_mtx:
+        with self._hw_lock, self._wiphy_mtx:
             if channel == self._channel:         # mac80211 cfg.c:1068-1070
                 return
             chan.set_channel(self.transport, self._chip, self._eeprom, self._drv, channel)
@@ -179,12 +181,13 @@ class RT3070Driver(Driver):
         if channel not in self.SUPPORTED_CHANNELS:
             raise SetChannelError(f"rt3070: channel {channel} not supported")
         loop = asyncio.get_running_loop()
-        await loop.run_in_executor(None, self._tune, channel)
+        async with self._io_lock:
+            await loop.run_in_executor(None, self._tune, channel)
 
     async def _inject_frame(self, frame_bytes: bytes) -> None:
         """Transmit one 802.11 frame on its AC queue's bulk-OUT endpoint (rt2x00mac_tx, rt2x00mac.c:89-159)."""
         loop = asyncio.get_running_loop()
-        async with self._inject_lock:    # call order: executor threads race for queue->tx_lock
+        async with self._io_lock:
             await loop.run_in_executor(None, self._do_inject, frame_bytes)
 
     async def _enable_rx_acks(self) -> None:
@@ -215,7 +218,7 @@ class RT3070Driver(Driver):
             no_ack = True
         if not self.transport.device_present:   # rt2x00mac.c:104-105
             raise usb.core.USBError("device not present", errno=errno.ENODEV)
-        with self._tx_lock[qid]:                # rt2x00queue.c:661-716
+        with self._hw_lock, self._tx_lock[qid]:   # queue->tx_lock: rt2x00queue.c:661-716
             entry_idx = self._q_index[qid]      # rt2x00queue_get_entry(queue, Q_INDEX)
             # rt2x00queue_index_inc; queue->limit is 16 (rt2800usb.c:738)
             self._q_index[qid] += 1
@@ -250,17 +253,19 @@ class RT3070Driver(Driver):
         """Program ``mac`` as the self-MAC so the autoresponder HW-ACKs frames to it.
         Reversed by exit_active_monitor."""
         loop = asyncio.get_running_loop()
-        await loop.run_in_executor(None, self._set_self_mac, bytes(mac))
+        async with self._io_lock:
+            await loop.run_in_executor(None, self._set_self_mac, bytes(mac))
         return bytes(mac)
 
     async def exit_active_monitor(self) -> None:
         """Clear the self-MAC to zero, the C's no-address state (rt2x00config.c:45-53,
         rt2x00mac.c:299-303) and the monitor bring-up state."""
         loop = asyncio.get_running_loop()
-        await loop.run_in_executor(None, self._set_self_mac, bytes(6))
+        async with self._io_lock:
+            await loop.run_in_executor(None, self._set_self_mac, bytes(6))
 
     def _set_self_mac(self, mac_bytes: bytes) -> None:
-        with self._wiphy_mtx:                    # drv_add/remove_interface (mac80211 driver-ops.c:63, 112)
+        with self._hw_lock, self._wiphy_mtx:     # wiphy->mtx: drv_add/remove_interface (mac80211 driver-ops.c:63, 112)
             mac.write_mac_address(self.transport, mac_bytes)
 
     async def close(self) -> None:

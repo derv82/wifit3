@@ -1,5 +1,7 @@
+import asyncio
 import errno
 import logging
+import time
 from unittest.mock import MagicMock
 
 import pytest
@@ -142,10 +144,48 @@ def test_frames_mac80211_drops_send_nothing_and_take_no_entry():
     assert (_words(urbs[0][1])[2] & C.TXWI_W1_PACKETID_ENTRY) >> 30 == 1      # entry_idx 0
 
 
-def test_a_frame_over_4095_bytes_goes_out_with_no_bulk_out_timeout():
-    """No length cap on the C path; the URB has no timeout (rt2x00usb.c:325-330)."""
+def test_a_frame_over_4095_bytes_goes_out_with_a_1000_ms_bulk_out_timeout():
+    """No length cap on the C path; the URB has no timeout (rt2x00usb.c:325-330), wifit3 can't hang."""
     d = drv.RT3070Driver(MagicMock())
     d._tx_usb_endpoint = [0x01, 0x02, 0x03, 0x04]
     d._do_inject(bytes(24) + bytes(4096))
     ep, data, timeout = d.transport.dev.write.call_args.args
-    assert len(data) == 20 + 4120 + 4 and timeout == 0
+    assert len(data) == 20 + 4120 + 4 and timeout == 1000
+
+
+async def test_an_inject_called_during_a_slow_tune_is_written_after_the_tune(monkeypatch):
+    """wifit3 serializes set_channel and inject in call order: a frame never goes out mid-hop."""
+    usb_writes = []
+
+    def slow_set_channel(t, _chip, _ev, _drv, _channel):
+        time.sleep(0.2)
+        t.register_write(C.MAC_SYS_CTRL, 0)     # start_queue_rx, the tune's last write
+
+    monkeypatch.setattr(drv.chan, "set_channel", slow_set_channel)
+    d = drv.RT3070Driver(MagicMock())
+    d.transport.register_write.side_effect = lambda *_a: usb_writes.append("register_write")
+    d.transport.dev.write.side_effect = lambda _ep, data, _timeout: usb_writes.append("bulk-OUT") or len(data)
+    tune = asyncio.create_task(d.set_channel(6))
+    await asyncio.sleep(0)
+    await d.inject_frame(bytes(24))
+    await tune
+    assert usb_writes == ["register_write", "bulk-OUT"]
+
+
+async def test_an_inject_after_a_cancelled_slow_tune_is_written_after_the_tune_thread_finishes(monkeypatch):
+    """Cancelling set_channel releases _io_lock while its executor thread still tunes."""
+    usb_writes = []
+
+    def slow_set_channel(t, _chip, _ev, _drv, _channel):
+        time.sleep(0.2)
+        t.register_write(C.MAC_SYS_CTRL, 0)     # start_queue_rx, the tune's last write
+
+    monkeypatch.setattr(drv.chan, "set_channel", slow_set_channel)
+    d = drv.RT3070Driver(MagicMock())
+    d.transport.register_write.side_effect = lambda *_a: usb_writes.append("register_write")
+    d.transport.dev.write.side_effect = lambda _ep, data, _timeout: usb_writes.append("bulk-OUT") or len(data)
+    tune = asyncio.create_task(d.set_channel(6))
+    await asyncio.sleep(0.05)
+    tune.cancel()
+    await d.inject_frame(bytes(24))
+    assert usb_writes == ["register_write", "bulk-OUT"]

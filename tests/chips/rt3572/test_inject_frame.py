@@ -156,9 +156,9 @@ async def test_frames_mac80211_drops_send_nothing_and_take_no_entry():
     assert (_words(urbs[0])[2] & C.TXWI_W1_PACKETID_ENTRY) >> 30 == 1      # entry_idx 0
 
 
-async def test_a_frame_over_4095_bytes_goes_out_with_no_bulk_out_timeout():
-    """No length cap on the TX path; the URB has no timeout (rt2x00usb.c:325-330)."""
+async def test_a_frame_over_4095_bytes_goes_out_with_a_1000_ms_bulk_out_timeout():
+    """No length cap on the TX path; the URB has no timeout (rt2x00usb.c:325-330), wifit3 can't hang."""
     d, urbs = _wire_driver()
     await d._inject_frame(bytes(4200))
     assert len(urbs[0]) == 4 + 16 + 4200 + 4
-    assert d.dev.write.call_args.args[2] == 0
+    assert d.dev.write.call_args.args[2] == 1000

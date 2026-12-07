@@ -136,4 +136,6 @@ def send_frame(dev: usb.core.Device, ep: int, frame: bytes, qid: int, entry_idx:
     payload = build_frame(frame, qid, entry_idx, use_no_ack=use_no_ack)
     if logger.isEnabledFor(log_trace.TRACE):
         logger.trace("bulk-OUT EP 0x%02x (%dB): %s", ep, len(payload), payload.hex())
-    return dev.write(ep, payload, 0)     # the URB has no timeout (rt2x00usb.c:324-330); 0 is libusb's none
+    # The URB has no timeout (rt2x00usb.c:324-330); wifit3 can't hang, so a write the chip never drains
+    # times out after 1000 ms and the frame is dropped
+    return dev.write(ep, payload, 1000)

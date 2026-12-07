@@ -521,7 +521,7 @@ Excellent 2.4 GHz front-end (external LNA): strong range, signal, and TX rate.
 | WEP | ✅ | 2026-07-25 | ChopChop + ARP replay ~136 IVs/s. |
 | WPS | ✅ | 2026-07-25 | PIN → M7 (5/5). |
 | AP | ✅ | 2026-11-28 | beacons and completes auth/assoc/m2 (2G) |
-| Stress | ✅ | 2026-07-29 | 30-min 14-ch soak, flat (trend 1.01). |
+| Stress | ✅ | 2026-12-07 | 30-min 14-ch soak, flat (trend 1.03; RT3072 1.13). |
 
 → [RT3070.md](../src/wifit3/chips/rt3070/RT3070.md)
 
@@ -536,11 +536,11 @@ Excellent 2.4 GHz front-end (external LNA): strong range, signal, and TX rate.
 | Port | ✅ | 2026-07-08 | Matches rt2800usb: beacon rate + RSSI parity; accurate RSSI (+0.8 dB). |
 | Handshake | ✅ | 2026-07-25 | Deauth → 4-way. |
 | PMKID | ✅ | 2026-07-25 | Capture + active extract. |
-| WEP | ✅ | 2026-07-25 | 2.4 GHz ChopChop + ARP replay ~200 IVs/s. |
+| WEP | ✅ | 2026-12-07 | 2.4 GHz ARP replay ~125 IVs/s. ChopChop. |
 | WPS | ⚠️ | 2026-07-25 | PIN → M7 but flaky (3-4/5, ~7.6 s median), imperfect stop-on-ACK. |
 | ACKs | ✅ | 2026-07-25 | Auto-ACK forged MAC via active monitor (stop-on-ACK imperfect). |
 | AP | ✅ | 2026-11-28 | beacons and completes auth/assoc/m2 (2G) |
-| Stress | ✅ | 2026-07-30 | 30-min 14-ch soak, flat (trend 1.02, no death-detect). |
+| Stress | ✅ | 2026-12-07 | 30-min 14-ch soak, flat (trend 1.09, no death-detect). |
 
 → [RT5370.md](../src/wifit3/chips/rt5370/RT5370.md)
 
@@ -557,11 +557,11 @@ Excellent 2.4 GHz front-end (external LNA): strong range, signal, and TX rate.
 | TX | ✅ | 2026-07-25 | Live → reconnect; byte-match w/ aireplay-ng. |
 | Handshake | ✅ | 2026-07-25 | Deauth → 4-way (~27 EAPOL/30 s). |
 | PMKID | ✅ | 2026-07-25 | Capture + active extract. |
-| WEP | ✅ | 2026-07-25 | ARP replay + ChopChop. |
+| WEP | ✅ | 2026-12-07 | ARP replay ~141 IVs/s. ChopChop. |
 | WPS | ✅ | 2026-07-25 | PIN + PBC. |
 | ACKs | ✅ | 2026-07-25 | WPS PIN/PBC → auto-ACK. |
 | AP | ✅ | 2026-11-28 | beacons and completes auth/assoc/m2 (2G) |
-| Stress | ✅ | 2026-07-30 | 30-min 14-ch soak, flat (PAU05 1.13, PAU06 0.91). |
+| Stress | ✅ | 2026-12-07 | 30-min 14-ch soak, flat (PAU05 1.17, PAU06 1.01). |
 
 → [RT5372.md](../src/wifit3/chips/rt5372/RT5372.md) 
 
@@ -585,7 +585,7 @@ Excellent 2.4 GHz front-end (external LNA): strong range, signal, and TX rate.
 | WPS | ✅ | 2026-07-25 | PIN → M7 (5/5); 5 GHz nearby assoc limited by TX. |
 | ACKs | ✅ | 2026-07-25 | Auto-ACK forged MAC via active monitor. |
 | AP | ✅ | 2026-11-28 | beacons and completes auth/assoc/m2 (2G+5G) |
-| Stress | ✅ | 2026-07-29 | 30-min 22-ch soak, flat (trend 1.04). |
+| Stress | ✅ | 2026-12-07 | 30-min 38-ch dual-band soak, flat (trend 1.12). |
 
 → [RT5572.md](../src/wifit3/chips/rt5572/RT5572.md)
 
