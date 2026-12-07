@@ -18,10 +18,6 @@ from .regs import (EEPROM_TXPOWER_BYRATE_RATE0, EEPROM_TXPOWER_BYRATE_RATE1,
 USB_VENDOR_REQUEST_IN = 0xC0
 USB_VENDOR_REQUEST_OUT = 0x40
 
-# PBF_SYS_CTRL bit 13: set on a cold plug, cleared by rt2800usb_init_registers
-# (rt2800usb.c:281-282 writes ``reg & ~0x00002000``); clear + READY means already initialised.
-PBF_SYS_CTRL_PRE_INIT = 0x00002000
-
 # rt2800usb_queue_init (rt2800usb.c) RX entry count, used by the USB_DMA_CFG bulk-agg limit.
 RX_QUEUE_LIMIT = 128
 IEEE80211_MAX_RTS_THRESHOLD = 2353       # include/linux/ieee80211.h

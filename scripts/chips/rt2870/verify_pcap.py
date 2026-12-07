@@ -32,9 +32,7 @@ from wifit3.dot11.parser import WlanFrameParser  # noqa: E402
 
 CAP_DIR = REPO / "driver_captures" / "captures_rt2800usb"
 
-_WARM_CHECK = "driver warm check (runtime-only PBF_SYS_CTRL read, not in the kernel sequence): answered cold"
-_TEARDOWN = ("airmon-ng stop + rmmod: rt2800usb_disable_radio + MCU sleep/radio-off "
-             "(wifit3 leaves the radio up on close for a warm reattach)")
+_TEARDOWN = "airmon-ng stop + rmmod: rt2800usb_disable_radio + MCU sleep/radio-off"
 _AIREPLAY_TAIL = "aireplay --test: TX_STA_FIFO polling (TX-status reads of the human-fired TX)"
 
 
@@ -130,7 +128,6 @@ async def _walk(w: Walk, out: dict) -> dict | None:
         drv = RT2870Driver(None)
         out["drv"] = drv
         w.run(drv, drv._bringup, "bringup")
-        w.waived[_WARM_CHECK] += 0
         while w.i < len(w.ops):
             o = w.peek()
             if o["dir"] == "IN" and o["addr"] == C.MAC_SYS_CTRL:
@@ -206,7 +203,6 @@ def validate_rx(pcap: Path, dev: int, ev, channel_of_frame) -> tuple[int, int, i
 
 def run(cap: str | None = None) -> int:
     time.sleep = lambda *a, **k: None
-    mac.is_chip_warm = lambda t: False
     name = Path(cap or "capture-1").stem
     pcap = CAP_DIR / f"{name}.pcap"
     if not pcap.exists():

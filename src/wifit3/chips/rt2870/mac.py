@@ -45,13 +45,6 @@ def read_mac_address_regs(t: RT2870Transport) -> bytes:
     return t.register_multiread(C.MAC_ADDR_DW0, 8)
 
 
-def is_chip_warm(t: RT2870Transport) -> bool:
-    """A prior bring-up already ran: PBF_SYS_CTRL READY set and the pre-init bit clear. Not
-    part of the kernel sequence (the kernel always cold-inits); a garbage read means cold."""
-    reg = t.register_read(C.PBF_SYS_CTRL)
-    return bool(reg & C.PBF_SYS_CTRL_READY) and not (reg & C.PBF_SYS_CTRL_PRE_INIT)
-
-
 # --- radio-on sequence (rt2x00lib_enable_radio + rt2800usb_set_device_state) ---
 
 def set_radio_led(t: RT2870Transport, ev: EepromValues) -> None:

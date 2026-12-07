@@ -2,9 +2,8 @@
 USB, ported from the kernel's rt2800usb / rt2800lib (Linux v7.0).
 
 ``connect()`` claims the interface and runs ``_bringup``: the rt2800_probe_hw + rt2x00lib_start
-cold sequence (probe → EEPROM → firmware → MAC/BBP init → radio on → monitor entry), or a warm
-reattach when a previous session left the chip running. It then tunes channel 1 and starts the
-bulk-IN reader. ``scripts/porting/verify_pcap.py rt2870`` replays the cold path, the channel
+sequence (probe → EEPROM → firmware → MAC/BBP init → radio on → monitor entry) on every call.
+It then tunes channel 1 and starts the bulk-IN reader. ``scripts/porting/verify_pcap.py rt2870`` replays the cold path, the channel
 hops and the TX descriptors against the capture.
 """
 from __future__ import annotations
@@ -90,7 +89,8 @@ class RT2870Driver(Driver):
         except (NotImplementedError, usb.core.USBError) as e:
             logger.debug("rt2870: kernel-driver detach skipped: %s", e)
 
-        # rt2800_probe_hw [SRC rt2800lib.c:12033-12067]
+        # rt2800_probe_hw [SRC rt2800lib.c:12033-12067], then rt2x00lib_start (rt2x00dev.c:1274-1305):
+        # every call loads firmware and enables the radio.
         chip = self._chip = mac.probe_rt(t)
         buf = eeprom.validate_eeprom(eeprom.read_eeprom(t), chip)
         ev = self._eeprom = eeprom.init_eeprom(buf, chip)
@@ -101,15 +101,6 @@ class RT2870Driver(Driver):
                     "ext_lna_bg=%s ext_lna_a=%s ext_tx_alc=%s",
                     chip.rt, chip.rev, eeprom.rf_name(ev.rf), ev.tx_chain_num, ev.rx_chain_num,
                     ev.freq_offset, ev.external_lna_bg, ev.external_lna_a, ev.external_tx_alc)
-
-        if mac.is_chip_warm(t):
-            # The chip is still initialised and in monitor from a previous session (close()
-            # leaves the radio up): reassert the steady-state RX filter and RX enable only.
-            self.is_warm = True
-            mac.config_filter(t, monitor.MONITOR_FILTER, monitoring=True)
-            mac.start_queue_rx(t)
-            return
-        self.is_warm = False
 
         mac.probe_hw_gpio(t)
 
@@ -152,11 +143,9 @@ class RT2870Driver(Driver):
         # Management frames ride the first TX queue = the lowest bulk-OUT endpoint
         # (rt2x00usb assigns endpoints to queues in descriptor order).
         self._bulk_out_ep = min(eps.bulk_out) if eps.bulk_out else None
-        mode = "warm reattach" if self.is_warm else "cold bring-up"
-        logger.info("RT2870 %s: mac=%s rf=%s", mode, self.mac_address, eeprom.rf_name(self._eeprom.rf))
+        logger.info("RT2870: mac=%s rf=%s", self.mac_address, eeprom.rf_name(self._eeprom.rf))
 
         if progress_cb:
-            progress_cb(0.5, f"RT2870: {mode}")
             progress_cb(0.9, f"Tuning to channel {_SCAN_START_CHANNEL}")
         self.transport.device_started = True
         await self.set_channel(_SCAN_START_CHANNEL)

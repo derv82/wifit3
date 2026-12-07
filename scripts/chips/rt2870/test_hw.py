@@ -1,7 +1,6 @@
 """RT2870 (RT2872/RF2750, ALFA AWUS051NH v1) hardware test, driving RT2870Driver directly.
 
-  1. finds the card (any rt2870 SUPPORTED_IDS VID:PID) and runs connect(): cold bring-up, or a
-     warm reattach when a previous run left the chip up
+  1. finds the card (any rt2870 SUPPORTED_IDS VID:PID) and runs connect()
   2. RX on 2.4 GHz and 5 GHz channels: frames, beacons, APs seen, strongest RSSI
   3. with --bssid/--channel: an aireplay-style injection test against YOUR AP: directed probe
      requests from the card's MAC, counting the AP's hardware ACKs and probe responses
@@ -13,7 +12,7 @@ The default run transmits nothing. Exit 0 on a clean bring-up, 1 on a hard failu
     uv run python scripts/chips/rt2870/test_hw.py --bssid AA:BB:CC:DD:EE:FF --channel 1 --active-monitor
     uv run python scripts/chips/rt2870/test_hw.py --channels 1,6,11,36,112 --dwell 5 --debug
 
-Run it twice in a row to exercise the warm reattach. BSSIDs stay on your terminal; never commit them.
+BSSIDs stay on your terminal; never commit them.
 """
 from __future__ import annotations
 
@@ -128,7 +127,7 @@ async def main(args) -> int:
     except Exception as e:  # noqa: BLE001
         _fail(f"connect() raised {type(e).__name__}: {e}")
     ev = driver._eeprom
-    print(f"[PASS] connect() in {time.monotonic() - start:.1f}s, {'warm' if driver.is_warm else 'cold'}: "
+    print(f"[PASS] connect() in {time.monotonic() - start:.1f}s: "
           f"MAC {driver.mac_address}, chip 0x{driver._chip.rt:04x} rev 0x{driver._chip.rev:04x}, "
           f"{eeprom.rf_name(ev.rf)} {ev.tx_chain_num}T{ev.rx_chain_num}R")
 
