@@ -8,6 +8,7 @@ import usb.core
 
 import wifit3.chips.rt2870.transport as transport_module
 from wifit3.chips.rt2870 import constants as C
+from wifit3.chips.rt2870 import eeprom
 from wifit3.chips.rt2870.transport import RT2870Transport
 from wifit3.errors import is_device_gone
 
@@ -93,3 +94,32 @@ def test_a_failed_vendor_request_logs_the_negative_errno(caplog):
     RT2870Transport(dev).register_write(0x1000, 1)
     assert [r.getMessage() for r in caplog.records] == [
         "Vendor Request 0x06 failed for offset 0x1000 with error -32"]
+
+
+def _requests(dev):
+    return [c.args[1] for c in dev.ctrl_transfer.call_args_list]
+
+
+def test_no_efuse_reads_the_eeprom_with_usb_eeprom_read_and_zero_fills_a_short_read():
+    """rt2x00usb_eeprom_read into the kzalloc'd eeprom (rt2800usb.c:604-605, rt2x00usb.c:779)."""
+    def ctrl_transfer(requesttype, request, value, index, data_or_length, timeout):
+        if request == C.USB_EEPROM_READ:
+            return bytes([0x72, 0x28])
+        return bytes(4)
+    dev = MagicMock()
+    dev.ctrl_transfer.side_effect = ctrl_transfer
+    assert eeprom.read_eeprom(RT2870Transport(dev)) == bytes([0x72, 0x28]) + bytes(C.EEPROM_SIZE - 2)
+    assert _requests(dev) == [C.USB_DEVICE_MODE, C.USB_MULTI_READ, C.USB_EEPROM_READ]
+    assert dev.ctrl_transfer.call_args.args[4] == C.EEPROM_SIZE
+
+
+def test_a_failed_usb_eeprom_read_fails_the_probe():
+    """rt2800usb_read_eeprom returns rt2x00usb_eeprom_read's error (rt2800usb.c:604-607)."""
+    def ctrl_transfer(requesttype, request, value, index, data_or_length, timeout):
+        if request == C.USB_EEPROM_READ:
+            raise usb.core.USBError("pipe", errno=errno.EPIPE)
+        return bytes(4)
+    dev = MagicMock()
+    dev.ctrl_transfer.side_effect = ctrl_transfer
+    with pytest.raises(IOError):
+        eeprom.read_eeprom(RT2870Transport(dev))

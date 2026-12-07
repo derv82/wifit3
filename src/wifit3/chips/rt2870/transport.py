@@ -174,11 +174,13 @@ class RT2870Transport:
         return False, 0xFFFFFFFF
 
     def eeprom_read(self, length: int) -> bytes:
-        """One-shot EEPROM read (wValue=wIndex=0) [SRC rt2x00usb.h:170-176
-        rt2x00usb_eeprom_read]; the path an EEPROM (non-EFUSE) RT2870 card takes."""
+        """rt2x00usb_eeprom_read (rt2x00usb.h:170-176): one transfer from byte 0. A failure fails the
+        probe (rt2800usb.c:604-607); a short read leaves the kzalloc'd tail zero (rt2x00usb.c:779)."""
         data = self._vendor_request(C.USB_VENDOR_REQUEST_IN, C.USB_EEPROM_READ,
                                     0, 0, length, C.EEPROM_TIMEOUT)
-        return bytes(length) if data is None else bytes(data)
+        if data is None:
+            raise IOError("rt2870: EEPROM read failed")
+        return bytes(data).ljust(length, b"\x00")
 
     def autorun_detect(self) -> int:
         """1 if the NIC is in AutoRun mode (skip FW upload), else 0 [SRC
