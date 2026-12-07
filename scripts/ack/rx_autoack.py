@@ -104,6 +104,7 @@ async def main(a) -> None:
         return
     await dut.set_channel(a.channel)
     await prober.set_channel(a.channel)
+    await prober.driver.enter_active_monitor(mac_bytes(PROBE_SRC))
     try:
         await prober.driver.enable_rx_acks()
     except Exception as e:                            # noqa: BLE001
@@ -181,9 +182,6 @@ async def main(a) -> None:
     bog = await probe(prober, mac_bytes(BOGUS), a.count, a.interval)
     print(f"[#] bogus MAC {BOGUS} (control): {bog}/{a.count} ACKed")
 
-    if on is not None and on > a.count * 2:
-        print(f"[*] counts exceed {a.count}: this prober's HW retransmits each inject (it stops "
-              f"only when active-monitoring the source), and every on-air copy is ACKed")
     if can_am and on is not None and on > max(off or 0, bog) + margin:
         verdict = "auto-ACKs a SPOOFED MAC via active monitor"
     elif sil is not None and sil > bog + margin:

@@ -1,19 +1,20 @@
 """RFCSR init for the RT5372 (RT5392).
 
 ``init_rfcsr_5392`` reproduces ``rt2800_init_rfcsr_5392`` [SRC rt2800lib.c:8394-8460]:
-a one-shot RFCSR2 calibration kick, a 56-entry static RFCSR table, then
+a one-shot RFCSR2 calibration kick, a 58-entry static RFCSR table, then
 ``rt2800_normal_mode_setup_5xxx`` + ``rt2800_led_open_drain_enable``.
 
 Unlike RT3070, RT5392 runs **no** RX-filter loopback calibration (no ``init_rx_filter`` /
 BBP55 feedback loop) and writes no per-channel RFCSR24/31 from a cal result — the table
-values are final. So there is no init-derived calibration state threaded into the tune;
-``init_rfcsr_5392`` returns ``None``.
+values are final. So there is no init-derived calibration state threaded into the tune.
 """
 from __future__ import annotations
 
+import time
+
 from . import constants as C
 from .bbp import bbp4_mac_if_ctrl
-from .constants import ChipInfo, set_field
+from .constants import set_field
 from .eeprom import EepromValues
 from .transport import RT5372Transport
 
@@ -37,7 +38,7 @@ def rf_init_calibration(t: RT5372Transport, rf_reg: int) -> None:
     rfcsr = t.rfcsr_read(rf_reg)
     rfcsr = set_field(rfcsr, 0x80, 1)
     t.rfcsr_write(rf_reg, rfcsr)
-    # kernel msleep(1)
+    time.sleep(0.001)
     rfcsr = set_field(rfcsr, 0x80, 0)
     t.rfcsr_write(rf_reg, rfcsr)
 
@@ -75,12 +76,10 @@ def normal_mode_setup_5xxx(t: RT5372Transport, ev: EepromValues) -> None:
     t.rfcsr_write(30, reg)
 
 
-def init_rfcsr_5392(t: RT5372Transport, chip: ChipInfo, ev: EepromValues) -> None:
-    """[SRC rt2800lib.c:8394-8460 rt2800_init_rfcsr_5392]. Returns None — RT5392 has no
-    init-derived per-tune calibration (no RX-filter loopback)."""
+def init_rfcsr_5392(t: RT5372Transport, ev: EepromValues) -> None:
+    """[SRC rt2800lib.c:8394-8460 rt2800_init_rfcsr_5392]."""
     rf_init_calibration(t, 2)
     for regnum, value in _RFCSR_5392:
         t.rfcsr_write(regnum, value)
     normal_mode_setup_5xxx(t, ev)
     led_open_drain_enable(t)
-    return None

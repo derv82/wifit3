@@ -121,9 +121,8 @@ Master vs branch, alternating, 5-min soaks, 4 runs (20 min). APs seen on
 - A subagent fact-checks every claim in the chip doc and the driver's docstrings against the
   code: fix or delete the false ones; the Debug log keeps open findings only. Delete scripts
   that only served removed code.
-- docs/ACKS.md: update the driver's rows with this run's ACK lab numbers, same format as the
-  other rows. docs/SUPPORTED-HARDWARE.md: update the driver's entry per docs/GRADING.md, and
-  list what GRADING.md requires that wasn't run.
+- Don't edit docs/ACKS.md or docs/SUPPORTED-HARDWARE.md: the user updates them after the fixes
+  land, with hand-run TX labs.
 - Report to the user, short: batches committed, won't-fix count, parked
   questions, paths without test coverage, A/B/A/B numbers.
 - The user's list: fake_ap (agents never run it), TX gauntlet, review the

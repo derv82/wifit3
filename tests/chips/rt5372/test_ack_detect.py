@@ -6,6 +6,7 @@ ACKs, so ``_enable_rx_acks`` is a documented no-op; the tally + arming live on t
 from unittest.mock import MagicMock
 
 import wifit3.chips.rt5372.driver as drv
+from wifit3.chips.rt5372.rx import rxdone_entry_desc
 
 
 def _ack_mpdu(ra: bytes) -> bytes:
@@ -24,7 +25,7 @@ def _mgmt_frame(ta: bytes = bytes.fromhex("020000000001")) -> bytes:
 
 def _driver(monkeypatch, ra: bytes) -> drv.RT5372Driver:
     d = drv.RT5372Driver(MagicMock())
-    monkeypatch.setattr(drv, "iter_frames", lambda buf, ev, lna: [(_ack_mpdu(ra), -40)])
+    monkeypatch.setattr(drv, "rt2x00lib_rxdone", lambda t, buf, ev, lna: (_ack_mpdu(ra), rxdone_entry_desc(rssi=-40)))
     d._parsed = []
     d.register_rx_callback(d._parsed.append)
     return d
@@ -79,11 +80,10 @@ def test_stamp_tx_seq_increments_and_copies():
 
 async def test_inject_sets_ack_bit_and_stamps_seq(monkeypatch):
     d = drv.RT5372Driver(MagicMock())
-    d._bulk_out_ep = 0x01
     sent: list = []
     monkeypatch.setattr(
         drv.tx, "send_frame",
-        lambda dev, ep, frame, *, use_no_ack=True, timeout_ms=1000: sent.append((frame, use_no_ack)),
+        lambda dev, ep, frame, qid, entry_idx, *, use_no_ack: sent.append((frame, use_no_ack)),
     )
     await d.inject_frame(_mgmt_frame())   # base -> _stamp_tx_seq -> _inject_frame
     assert len(sent) == 1

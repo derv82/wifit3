@@ -3,7 +3,9 @@ ride unmodified behind the TX descriptor, a sequence number is stamped, and the 
 addr1's group bit."""
 from __future__ import annotations
 
+import asyncio
 import struct
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional
@@ -40,7 +42,7 @@ from wifit3.chips.mt7925au.constants import MT_TXD3_NO_ACK as MT7925AU_TXD3_NO_A
 from wifit3.chips.mt7925au.driver import MT7925AUDriver
 from wifit3.chips.rt2500usb.constants import TXD_W0_NEW_SEQ as RT2500USB_TXD_W0_NEW_SEQ
 from wifit3.chips.rt2500usb.driver import RT2500USBDriver
-from wifit3.chips.rt3572.constants import RT_RT5390 as RT3572_RT5390
+from wifit3.chips.rt3572.constants import RT_RT3572
 from wifit3.chips.rt3572.constants import TXWI_W1_ACK as RT3572_TXWI_W1_ACK
 from wifit3.chips.rt3572.driver import RT3572Driver
 from wifit3.chips.rt3572.mac import ChipId as RT3572ChipId
@@ -183,8 +185,8 @@ def build_rt2500usb(dev: RecordingUsbDevice) -> Driver:
 
 def build_rt3572(dev: RecordingUsbDevice) -> Driver:
     driver = RT3572Driver.from_usb_device(dev, first_id(rt3572.SUPPORTED_IDS))
-    driver.chip_id = RT3572ChipId(raw=RT3572_RT5390 << 16, silicon_id=RT3572_RT5390,
-                                     revision=0, name="RT5390", is_supported=True)
+    driver.chip_id = RT3572ChipId(raw=RT_RT3572 << 16, silicon_id=RT_RT3572,
+                                     revision=0, name="RT3572", is_supported=True)
     return driver
 
 
@@ -209,7 +211,7 @@ def build_rt5372(dev: RecordingUsbDevice) -> Driver:
 def build_rt5572(dev: RecordingUsbDevice) -> Driver:
     driver = RT5572Driver.from_usb_device(dev, first_id(rt5572.SUPPORTED_IDS))
     driver.chip_id = RT5572ChipId(raw=RT5572_RT5592 << 16, silicon_id=RT5572_RT5592,
-                                  revision=0, name="RT5592", is_supported=True)
+                                  revision=0, name="RT5592")
     return driver
 
 
@@ -417,3 +419,21 @@ async def test_inject_frame_wire_bytes(package_name: str, frame_name: str) -> No
         assert case.ack_request_bit.is_set(first_payload) != is_group_addr1, (
             f"ACK-request bit {'set' if is_group_addr1 else 'clear'} for "
             f"{'group' if is_group_addr1 else 'unicast'} addr1")
+
+
+@pytest.mark.parametrize("package_name", ["rt3070", "rt3572", "rt5372"])
+async def test_concurrent_inject_frame_writes_in_call_order(package_name: str) -> None:
+    case = DRIVER_CASES[package_name]
+    dev = RecordingUsbDevice()
+    driver = case.build(dev)
+    record_write = dev.write.side_effect
+
+    def slow_deauth_write(endpoint: int, data: bytes, timeout: Optional[int] = None) -> int:
+        if data[case.payload_offset] == FRAMES["unicast_deauth"][0]:
+            time.sleep(0.2)
+        return record_write(endpoint, data, timeout)
+
+    dev.write.side_effect = slow_deauth_write
+    await asyncio.gather(driver.inject_frame(FRAMES["unicast_deauth"]), driver.inject_frame(NULL_DATA_TO_AP))
+    frame_control_bytes = [w[case.payload_offset] for w in dev.bulk_writes if w]
+    assert frame_control_bytes == [FRAMES["unicast_deauth"][0], NULL_DATA_TO_AP[0]]

@@ -129,7 +129,7 @@ sibling driver). Key files:
 - `mac.c` `rtw89_mac_read_xtal_si_ax`, the power-on sequence.
 - `reg.h` / `mac.h` register addresses and bitfields (paste verbatim, cite `file:line`).
 
-`0b05:1d84` was added to `rtw8922au.c`'s id table so the kernel driver binds; the card runs as
+`0b05:1d84` and `2357:0152` (TP-Link) were added to `rtw8922au.c`'s id table so the kernel driver binds; the card runs as
 a `wlan` interface under `rtw89_8922au_git` for hardware testing and re-captures later.
 
 ## Capture

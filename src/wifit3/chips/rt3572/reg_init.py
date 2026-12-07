@@ -1,18 +1,7 @@
-"""rt2800_init_registers — the bulk MAC configuration step.
+"""rt2800_init_registers — the bulk MAC configuration step (rt2800lib.c:5836-6374), RT3572 arms.
 
-Ported verbatim from rt2800lib.c:5836-6374 (M2b-2). RT5392 path only;
-other chip variants land later.
-
-Skipped for now (deferred to later milestones):
-  * EEPROM-dependent branches (TX_SW_CFG2 DAC_TEST, antenna diversity,
-    Bluetooth coex) — need EFUSE bring-up first (see
-    [[feedback_defer_efuse_on_bring_up]]).
-  * Beacon-slot clears — beaconing not needed for capture.
-  * BBP21 reset (RT6352 only, not our chip).
-
-We use a small ``_set_field32(reg, mask, value)`` helper to mirror the
-kernel ``rt2x00_set_field32`` so the port reads almost identically to
-the C source.
+A small ``_set_field32(reg, mask, value)`` helper mirrors the kernel
+``rt2x00_set_field32``.
 """
 from __future__ import annotations
 
@@ -46,7 +35,6 @@ from .constants import (
     PBF_CFG,
     PBF_MAX_PCNT,
     PWR_PIN_CFG,
-    RT_RT5592,
     RX_STA_CNT0,
     RX_STA_CNT1,
     RX_STA_CNT2,
@@ -59,16 +47,19 @@ from .constants import (
     TX_STA_CNT2,
     TX_SW_CFG0,
     TX_SW_CFG1,
-    TX_SW_CFG2,
     TX_TIMEOUT_CFG,
     TXOP_CTRL_CFG,
     TXOP_HLDR_ET,
+    TXWI_DESC_SIZE_4WORDS,
     US_CYC_CNT,
     USB_MAX_PSDU,
     WPDMA_GLO_CFG,
+    WPDMA_GLO_CFG_BIG_ENDIAN,
     WPDMA_GLO_CFG_ENABLE_RX_DMA,
     WPDMA_GLO_CFG_ENABLE_TX_DMA,
+    WPDMA_GLO_CFG_HDR_SEG_LEN,
     WPDMA_GLO_CFG_RX_DMA_BUSY,
+    WPDMA_GLO_CFG_RX_HDR_SCATTER,
     WPDMA_GLO_CFG_TX_DMA_BUSY,
     WPDMA_GLO_CFG_TX_WRITEBACK_DONE,
     XIFS_TIME_CFG,
@@ -89,9 +80,7 @@ def _set_field32(reg: int, mask: int, value: int) -> int:
     return ((reg & ~mask) | ((value << shift) & mask)) & 0xFFFFFFFF
 
 
-# Bit-field masks needed by init_registers (one mask per kernel
-# `rt2x00_set_field32` call we'll port). Direct copies of FIELD32 defs
-# from rt2800.h — addresses already moved to constants.py.
+# FIELD32 masks from rt2800.h that init_registers sets; register addresses are in constants.py.
 
 # BCN_TIME_CFG
 _BCN_TIME_CFG_BEACON_INTERVAL = 0x0000FFFF
@@ -193,7 +182,7 @@ _XIFS_TIME_CFG_BB_RXEND_ENABLE = 0x20000000
 # US_CYC_CNT
 _US_CYC_CNT_CLOCK_CYCLE = 0x000000FF
 
-# WPDMA_GLO_CFG (M2b-2 sets the full word)
+# WPDMA_GLO_CFG
 _WPDMA_GLO_CFG_WP_DMA_BURST_SIZE = 0x00000030
 
 # HT/LG FBK_CFG — masks are nibble-aligned per-MCS
@@ -270,31 +259,10 @@ def init_registers(t: RT3572Transport, silicon_id: int) -> None:
     reg = _set_field32(reg, _BKOFF_SLOT_CFG_CC_DELAY_TIME, 2)
     t.write32(BKOFF_SLOT_CFG, reg)
 
-    # 7) TX_SW_CFG0/1/2 — silicon-specific vendor-magic TX timing regs.
-    # Each silicon has different values; using the wrong values causes
-    # the chip to misconfigure TX timings, sometimes producing
-    # TX_SUCCESS=1 in TX_STA_FIFO but no actual on-air RF emission.
-    # Discovered 2026-05-22: had previously hardcoded the RT5390/RT5392
-    # values for ALL silicons, which is wrong for RT3572 (TX_SW_CFG0
-    # bit 2 differs) — broke deauth/PMKID injection on AWUS051NH v2.
-    # [SRC] rt2800lib.c:5965-5994
-    from .constants import RT_RT3572, RT_RT5390, RT_RT5392
+    # 7) TX_SW_CFG0/1: the chip.rt chain's RT3572 arm, no TX_SW_CFG2 write. [SRC] rt2800lib.c:5965-5967
+    from .constants import RT_RT3572
     if silicon_id == RT_RT3572:
-        t.write32(TX_SW_CFG0, 0x00000400)   # bit 2 = 0, NOT 0x404
-        t.write32(TX_SW_CFG1, 0x00080606)
-        # Kernel deliberately does NOT write TX_SW_CFG2 for RT3572 —
-        # it falls through the else-if chain after the SW_CFG1 write.
-    elif silicon_id in (RT_RT5390, RT_RT5392):
-        t.write32(TX_SW_CFG0, 0x00000404)
-        t.write32(TX_SW_CFG1, 0x00080606)
-        t.write32(TX_SW_CFG2, 0x00000000)
-    elif silicon_id == RT_RT5592:
-        t.write32(TX_SW_CFG0, 0x00000404)
-        t.write32(TX_SW_CFG1, 0x00000000)
-        t.write32(TX_SW_CFG2, 0x00000000)
-    else:
-        # Fallback — generic chip (kernel rt2800lib.c:6026-6028).
-        t.write32(TX_SW_CFG0, 0x00000000)
+        t.write32(TX_SW_CFG0, 0x00000400)
         t.write32(TX_SW_CFG1, 0x00080606)
 
     # 8) TX_LINK_CFG
@@ -383,8 +351,9 @@ def init_registers(t: RT3572Transport, silicon_id: int) -> None:
         | WPDMA_GLO_CFG_ENABLE_RX_DMA
         | WPDMA_GLO_CFG_RX_DMA_BUSY
         | WPDMA_GLO_CFG_TX_WRITEBACK_DONE
-        | (0xFF << 7)       # BIG_ENDIAN + RX_HDR_SCATTER
-        | (0xFFFF << 16)    # HDR_SEG_LEN
+        | WPDMA_GLO_CFG_BIG_ENDIAN
+        | WPDMA_GLO_CFG_RX_HDR_SCATTER
+        | WPDMA_GLO_CFG_HDR_SEG_LEN
     )
     reg = _set_field32(reg, _WPDMA_GLO_CFG_WP_DMA_BURST_SIZE, 3)
     t.write32(WPDMA_GLO_CFG, reg & 0xFFFFFFFF)
@@ -403,8 +372,8 @@ def init_registers(t: RT3572Transport, silicon_id: int) -> None:
     reg = _set_field32(reg, _TXOP_CTRL_CFG_EXT_CWMIN, 0)
     t.write32(TXOP_CTRL_CFG, reg)
 
-    # 18) TXOP_HLDR_ET — value differs for RT5592.
-    t.write32(TXOP_HLDR_ET, 0x00000082 if silicon_id == RT_RT5592 else 0x00000002)
+    # 18) TXOP_HLDR_ET: 0x82 only on RT5592. [SRC] rt2800lib.c:6205-6206
+    t.write32(TXOP_HLDR_ET, 0x00000002)
 
     # 19) TX_RTS_CFG
     reg = t.read32(TX_RTS_CFG)
@@ -428,35 +397,20 @@ def init_registers(t: RT3572Transport, silicon_id: int) -> None:
     # 22) PWR_PIN_CFG
     t.write32(PWR_PIN_CFG, 0x00000003)
 
-    # 23) Crypto-table reset. Kernel rt2800_init_registers zeros THREE
-    # tables before any key is programmed (rt2800lib.c:6241-6257); each
-    # gates the TX crypto engine, so leaving any one set leaves the
-    # engine armed for a key we never install. On a Protected (WEP)
-    # inject the chip then runs its crypto path and overwrites the
-    # frame's IV with a zeroed descriptor IV, so the AP's ICV check
-    # drops every frame even though TX_STA_FIFO still flags TX_SUCCESS.
-    # [HW] without the SHARED_KEY_MODE clear the RT5572 puts WEP
-    # ARP-replay frames on air with IV=00:00:00 and the AP never relays.
-    #
-    #   (a) SHARED_KEY_MODE[0..3] = 0 — cipher type per BSS index; THE
-    #       table that gates WEP (shared-key) replay. [SRC] :6242-6243
+    # 23) Crypto-table reset (rt2800lib.c:6241-6257):
+    #   (a) SHARED_KEY_MODE[0..3] = 0 — cipher type per BSS index.
+    #       [SRC] :6242-6243
     #   (b) WCID (8B = 0xFF "no station" sentinel) + WCID_ATTR (4B = 0,
     #       cipher NONE) per entry. [SRC] :6245-6253, rt2800_config_wcid
     #   (c) IVEIV[0..255] = 0 — the per-WCID IV the engine inserts.
     #       [SRC] :6256-6257
-    # ~520 one-shot ~1ms control writes; acceptable startup cost.
     for i in range(4):
         t.write32(SHARED_KEY_MODE_BASE + i * 4, 0)
     _MAC_WCID_BASE = 0x1800
     _MAC_WCID_ATTRIBUTE_BASE = 0x6800
     for i in range(256):
-        # 0xFF, not zeros: 0xFF is the "no real station" sentinel; zeros
-        # claim MAC 00:00:00:00:00:00 and can skew rate/PA-gain lookups
-        # even though TX_STA_FIFO still flags TX_SUCCESS. The 4-byte attr
-        # = 0 clears the CIPHER bits (no per-station crypto on this WCID).
-        # [SRC] rt2800lib.c:1671-1686. The kernel writes the 8-byte WCID entry as ONE
-        # register_multiwrite (rt2800_config_wcid), then delete_wcid_attr zeroes the
-        # 4-byte attribute — not two 4-byte WCID writes.
+        # rt2800_config_wcid writes the 8-byte 0xFF entry as ONE register_multiwrite, then
+        # delete_wcid_attr zeroes the 4-byte attribute (rt2800lib.c:1671-1686).
         t.write_multi(_MAC_WCID_BASE + i * 8, b"\xff" * 8)
         t.write32(_MAC_WCID_ATTRIBUTE_BASE + i * 4, 0)
     for i in range(256):
@@ -465,11 +419,10 @@ def init_registers(t: RT3572Transport, silicon_id: int) -> None:
 
     # 23b) Clear all 8 hardware beacon slots — zeroing the whole TXWI invalidates
     # each beacon. Bases are the non-linear HW_BEACON_BASE0..7; each is cleared over
-    # winfo_size (the TXWI descriptor size: 5 words on RT5592, 4 elsewhere).
+    # winfo_size, rt2800_get_txwi_rxwi_size's default case (rt2800lib.c:620-623).
     # [SRC] rt2800lib.c:6259-6263 + rt2800_clear_beacon_register.
-    from .tx import txwi_size_for_silicon
     _HW_BEACON_BASE = (0x7800, 0x7A00, 0x7C00, 0x7E00, 0x7200, 0x7400, 0x5DC0, 0x5BC0)
-    winfo_size = txwi_size_for_silicon(silicon_id)
+    winfo_size = TXWI_DESC_SIZE_4WORDS
     for base in _HW_BEACON_BASE:
         for off in range(0, winfo_size, 4):
             t.write32(base + off, 0)

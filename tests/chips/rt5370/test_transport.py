@@ -8,6 +8,7 @@ import usb.core
 
 import wifit3.chips.rt5370.transport as transport_module
 from wifit3.chips.rt5370 import constants as C
+from wifit3.chips.rt5370 import eeprom, firmware, mac
 from wifit3.chips.rt5370.transport import RT5370Transport
 from wifit3.errors import is_device_gone
 
@@ -73,7 +74,8 @@ def test_eio_during_bring_up_never_marks_the_device_gone():
 
 
 def test_a_register_stuck_busy_is_polled_20_times_then_logged(monkeypatch, caplog):
-    """rt2x00usb_regbusy_read: udelay(REGISTER_BUSY_DELAY) per try, then rt2x00_err (rt2x00usb.c:155-163)."""
+    """rt2x00usb_regbusy_read: 20 tries, udelay(REGISTER_BUSY_DELAY) is sub-ms (no sleep), then rt2x00_err
+    (rt2x00usb.c:155-163)."""
     sleeps = []
     monkeypatch.setattr(transport_module.time, "sleep", sleeps.append)
     dev = MagicMock()
@@ -81,7 +83,7 @@ def test_a_register_stuck_busy_is_polled_20_times_then_logged(monkeypatch, caplo
     transport = RT5370Transport(dev)
     assert transport.regbusy_read(C.BBP_CSR_CFG, C.BBP_CSR_CFG_BUSY) == (False, 0xFFFFFFFF)
     assert dev.ctrl_transfer.call_count == C.REGISTER_USB_BUSY_COUNT
-    assert sleeps == [C.REGISTER_BUSY_DELAY / 1_000_000] * C.REGISTER_USB_BUSY_COUNT
+    assert sleeps == []
     assert [r.levelno for r in caplog.records] == [logging.ERROR]
     assert caplog.records[0].getMessage() == "Indirect register access failed: offset=0x0000101c, value=0x00020000"
 
@@ -93,3 +95,151 @@ def test_a_failed_vendor_request_logs_the_negative_errno(caplog):
     RT5370Transport(dev).register_write(0x1000, 1)
     assert [r.getMessage() for r in caplog.records] == [
         "Vendor Request 0x06 failed for offset 0x1000 with error -32"]
+
+
+def _requests(dev):
+    return [c.args[1] for c in dev.ctrl_transfer.call_args_list]
+
+
+def test_an_autorun_nic_reads_the_eeprom_from_efuse():
+    """rt2800usb_efuse_detect: AutoRun returns 1 before EFUSE_CTRL_PRESENT is read (rt2800usb.c:582-592)."""
+    def ctrl_transfer(requesttype, request, value, index, data_or_length, timeout):
+        if request == C.USB_DEVICE_MODE:
+            return (2).to_bytes(4, "little")
+        if request == C.USB_MULTI_READ:
+            return bytes(4)
+        return len(data_or_length)
+    dev = MagicMock()
+    dev.ctrl_transfer.side_effect = ctrl_transfer
+    assert eeprom.usb_read_eeprom(RT5370Transport(dev)) == bytes(C.EEPROM_SIZE)
+    requests = _requests(dev)
+    assert requests[:3] == [C.USB_DEVICE_MODE, C.USB_MULTI_READ, C.USB_MULTI_WRITE]
+    assert requests.count(C.USB_MULTI_WRITE) == C.EEPROM_SIZE // 16
+    assert C.USB_EEPROM_READ not in requests
+
+
+def test_no_efuse_reads_the_eeprom_with_usb_eeprom_read_and_zero_fills_a_short_read():
+    """rt2x00usb_eeprom_read into the kzalloc'd eeprom (rt2800usb.c:604-605, rt2x00usb.c:779)."""
+    def ctrl_transfer(requesttype, request, value, index, data_or_length, timeout):
+        if request == C.USB_EEPROM_READ:
+            return bytes([0x70, 0x53])
+        return bytes(4)
+    dev = MagicMock()
+    dev.ctrl_transfer.side_effect = ctrl_transfer
+    assert eeprom.usb_read_eeprom(RT5370Transport(dev)) == bytes([0x70, 0x53]) + bytes(C.EEPROM_SIZE - 2)
+    assert _requests(dev) == [C.USB_DEVICE_MODE, C.USB_MULTI_READ, C.USB_EEPROM_READ]
+    assert dev.ctrl_transfer.call_args.args[4] == C.EEPROM_SIZE
+
+
+def test_a_failed_usb_eeprom_read_fails_the_probe():
+    """rt2800usb_read_eeprom returns rt2x00usb_eeprom_read's error (rt2800usb.c:604-607)."""
+    def ctrl_transfer(requesttype, request, value, index, data_or_length, timeout):
+        if request == C.USB_EEPROM_READ:
+            raise usb.core.USBError("pipe", errno=errno.EPIPE)
+        return bytes(4)
+    dev = MagicMock()
+    dev.ctrl_transfer.side_effect = ctrl_transfer
+    with pytest.raises(IOError):
+        eeprom.usb_read_eeprom(RT5370Transport(dev))
+
+
+def _firmware_device(fail_request: int, fail_value: int):
+    """Answers MAC_CSR0 non-zero and PBF_SYS_CTRL ready; fails the one vendor request named."""
+    def ctrl_transfer(requesttype, request, value, index, data_or_length, timeout):
+        if request == fail_request and value == fail_value:
+            raise usb.core.USBError("pipe", errno=errno.EPIPE)
+        if requesttype == C.USB_VENDOR_REQUEST_OUT:
+            return len(data_or_length)
+        if request == C.USB_MULTI_READ and index == C.MAC_CSR0:
+            return (C.RT5390 << 16).to_bytes(4, "little")
+        if request == C.USB_MULTI_READ and index == C.PBF_SYS_CTRL:
+            return C.PBF_SYS_CTRL_READY.to_bytes(4, "little")
+        return bytes(4)
+    dev = MagicMock()
+    dev.ctrl_transfer.side_effect = ctrl_transfer
+    return dev
+
+
+def _writes(dev):
+    return [(c.args[1], c.args[2], c.args[3]) for c in dev.ctrl_transfer.call_args_list
+            if c.args[0] == C.USB_VENDOR_REQUEST_OUT]
+
+
+def test_a_failed_autorun_detect_skips_the_upload_and_goes_on_to_the_pbf_poll():
+    """rt2800usb_write_firmware returns retval < 0; rt2800_load_firmware ignores it
+    (rt2800usb.c:234-236, rt2800lib.c:757-767)."""
+    dev = _firmware_device(C.USB_DEVICE_MODE, C.USB_MODE_AUTORUN)
+    firmware.load_firmware(RT5370Transport(dev), C.RT5390, firmware.request_firmware(C.RT5390))
+    writes = _writes(dev)
+    assert (C.USB_MULTI_WRITE, 0, C.FIRMWARE_IMAGE_BASE) not in writes
+    assert (C.USB_MULTI_WRITE, 0, C.H2M_MAILBOX_CID) not in writes
+    assert (C.USB_DEVICE_MODE, C.USB_MODE_FIRMWARE, 0) not in writes
+    assert (C.USB_MULTI_WRITE, 0, C.H2M_BBP_AGENT) in writes
+
+
+def test_a_failed_usb_mode_firmware_is_logged_and_the_pbf_poll_decides(caplog):
+    """rt2800usb_write_firmware returns before msleep(10) and H2M_MAILBOX_CSR
+    (rt2800usb.c:250-259, rt2800lib.c:757-767)."""
+    dev = _firmware_device(C.USB_DEVICE_MODE, C.USB_MODE_FIRMWARE)
+    firmware.load_firmware(RT5370Transport(dev), C.RT5390, firmware.request_firmware(C.RT5390))
+    writes = _writes(dev)
+    after_kick = [w for w in writes[writes.index((C.USB_MULTI_WRITE, 0, C.H2M_MAILBOX_STATUS)) + 1:]
+                  if w[0] == C.USB_MULTI_WRITE]
+    assert after_kick[0][2] == C.WPDMA_GLO_CFG
+    assert "Failed to write Firmware to device" in [r.getMessage() for r in caplog.records]
+
+
+def test_the_usb_half_alone_is_rejected_for_rt5390():
+    """FW_BAD_VERSION: USB chips other than RT2860/RT2872/RT3070 need the 8 KB file (rt2800lib.c:686-697)."""
+    data = firmware.request_firmware(C.RT5390)
+    assert firmware.check_firmware(C.RT5390, data[4096:]) == C.FW_BAD_VERSION
+
+
+def test_a_bad_crc_in_the_unused_section_is_rejected():
+    """rt2800_check_firmware checks every 4 KB section (rt2800lib.c:703-708)."""
+    data = bytearray(firmware.request_firmware(C.RT5390))
+    data[0] ^= 0xFF
+    assert firmware.check_firmware(C.RT5390, bytes(data)) == C.FW_BAD_CRC
+
+
+def test_wpdma_busy_fails_usb_enable_radio_with_eio(caplog):
+    """rt2800usb_enable_radio returns -EIO when rt2800_wait_wpdma_ready fails (rt2800usb.c:300-301, rt2800lib.c:585)."""
+    busy = C.WPDMA_GLO_CFG_TX_DMA_BUSY | C.WPDMA_GLO_CFG_RX_DMA_BUSY
+    dev = MagicMock()
+    dev.ctrl_transfer.return_value = busy.to_bytes(4, "little")
+    with pytest.raises(OSError) as raised:
+        mac.usb_enable_radio_dma(RT5370Transport(dev))
+    assert raised.value.errno == errno.EIO
+    assert dev.ctrl_transfer.call_count == C.REGISTER_BUSY_COUNT
+    assert [r.getMessage() for r in caplog.records] == ["WPDMA TX/RX busy [0x0000000a]"]
+
+
+def test_bbp_rf_busy_fails_enable_radio_with_eio(caplog):
+    """rt2800_enable_radio returns -EIO when rt2800_wait_bbp_rf_ready fails (rt2800lib.c:2239, 10804-10805)."""
+    dev = MagicMock()
+    dev.ctrl_transfer.return_value = C.MAC_STATUS_CFG_BBP_RF_BUSY.to_bytes(4, "little")
+    with pytest.raises(OSError) as raised:
+        mac.enable_radio_boot(RT5370Transport(dev))
+    assert raised.value.errno == errno.EIO
+    assert dev.ctrl_transfer.call_count == C.REGISTER_BUSY_COUNT
+    assert [r.getMessage() for r in caplog.records] == ["BBP/RF register access failed, aborting"]
+
+
+def _usb_device(*endpoints: tuple[int, int]) -> MagicMock:
+    dev = MagicMock()
+    dev.get_active_configuration.return_value = {(0, 0): [
+        MagicMock(bEndpointAddress=address, bmAttributes=attributes) for address, attributes in endpoints]}
+    return dev
+
+
+def test_find_endpoints_takes_the_last_bulk_in_and_gives_tx_queues_without_one_the_last_bulk_out():
+    """rt2x00usb.c:616-623, 640-644; the interrupt endpoint is neither."""
+    dev = _usb_device((0x81, 0x02), (0x01, 0x02), (0x83, 0x03), (0x82, 0x02), (0x02, 0x02))
+    assert transport_module.rt2x00usb_find_endpoints(dev) == (0x82, [0x01, 0x02, 0x02, 0x02])
+
+
+def test_find_endpoints_without_a_bulk_out_fails_with_epipe():
+    """rt2x00usb.c:629-634."""
+    with pytest.raises(IOError) as excinfo:
+        transport_module.rt2x00usb_find_endpoints(_usb_device((0x81, 0x02)))
+    assert excinfo.value.errno == errno.EPIPE

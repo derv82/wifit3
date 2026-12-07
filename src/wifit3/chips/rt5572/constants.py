@@ -2,19 +2,14 @@
 
 Ported from:
 
-    driver_sources/rt2x00-source-v6.18/rt2x00.h        (chipset IDs)
-    driver_sources/rt2x00-source-v6.18/rt2x00usb.h     (vendor request codes)
-    driver_sources/rt2x00-source-v6.18/rt2800.h        (register addresses)
-
-This module starts small (just what M1 needs to identify the chip) and
-grows as later milestones land — same shape as rtl8187's constants.py.
+    driver_sources/rt2x00-source-v6.19.14/rt2x00.h        (chipset IDs)
+    driver_sources/rt2x00-source-v6.19.14/rt2x00usb.h     (vendor request codes)
+    driver_sources/rt2x00-source-v6.19.14/rt2800.h        (register addresses)
 """
 from __future__ import annotations
 
 # ----------------------------------------------------------------------
-# USB device identity (rt2800usb VID is always 0x148F for Ralink-branded
-# variants; OEM rebrands have their own VIDs but we don't claim those
-# yet — easy to extend SUPPORTED_IDS later).
+# USB device identity. This driver claims 148f:5572 only (__init__.SUPPORTED_IDS).
 # ----------------------------------------------------------------------
 USB_VID_RALINK = 0x148F
 USB_PID_RT3572 = 0x3572  # ALFA AWUS051NH v2          (silicon: RT3572)
@@ -62,6 +57,7 @@ EEPROM_TIMEOUT_MS = 2000
 # ----------------------------------------------------------------------
 RT_RT2860 = 0x2860
 RT_RT2872 = 0x2872  # WSOC
+RT_RT2883 = 0x2883  # WSOC
 RT_RT3070 = 0x3070
 RT_RT3071 = 0x3071
 RT_RT3090 = 0x3090
@@ -97,19 +93,9 @@ RT_NAMES = {
     RT_RT6352: "RT6352",
 }
 
-# Chips currently driven by wifit3. Anything outside this set is read but
-# rejected with a clear "M-future" message at connect() time.
-#
-# RT5392 is included alongside RT5390 because the RT5372 chip family
-# ships with both silicon revisions (the user's Panda PAU05 reports
-# 0x5392 rev 0x0223, not 0x5390 as you might guess from the marketing
-# name). Kernel `rt2800_probe_rt` treats them both as valid and the
-# RF init dispatches to rt2800_init_bbp_5390 for RT5390 and
-# rt2800_init_bbp_5392 for RT5392 — same family, different RF init.
-RT_SUPPORTED = (RT_RT3572, RT_RT5390, RT_RT5392, RT_RT5592)
 
 # ----------------------------------------------------------------------
-# Register addresses (subset for M1).  [SRC] rt2800.h
+# Register addresses.  [SRC] rt2800.h
 # ----------------------------------------------------------------------
 WLAN_FUN_CTRL = 0x0080
 WLAN_FUN_CTRL_WLAN_EN = 1 << 0
@@ -146,6 +132,7 @@ FIF_ALLMULTI = 0x00000002    # mac80211 filter flags (subset the driver reads)
 FIF_FCSFAIL = 0x00000004
 FIF_PLCPFAIL = 0x00000008
 FIF_CONTROL = 0x00000020
+FIF_OTHER_BSS = 0x00000040
 FIF_PSPOLL = 0x00000080
 USB_DMA_CFG_RX_BULK_AGG_TIMEOUT_MASK = 0x000000FF
 USB_DMA_CFG_RX_BULK_AGG_LIMIT_MASK = 0x0000FF00   # [SRC] rt2800.h:543
@@ -164,11 +151,11 @@ MAC_CSR0_REVISION_MASK = 0x0000FFFF
 MAC_CSR0_CHIPSET_MASK = 0xFFFF0000
 MAC_CSR0_CHIPSET_SHIFT = 16
 
-MAC_ADDR_DW0 = 0x1008               # bytes 0..3 of permanent MAC
-MAC_ADDR_DW1 = 0x100C               # bytes 4..5 of permanent MAC
+MAC_ADDR_DW0 = 0x1008               # MAC address bytes 0..3
+MAC_ADDR_DW1 = 0x100C               # MAC address bytes 4..5 + UNICAST_TO_ME_MASK
+MAC_ADDR_DW1_UNICAST_TO_ME_MASK = 0x00FF0000
 
-# Used by M2 (FW upload, MAC init) — declared here so transport can build
-# helpers around them without a forward import.
+# Firmware upload and MCU mailbox.
 H2M_MAILBOX_CSR = 0x7010
 H2M_MAILBOX_CID = 0x7014
 H2M_INT_SRC = 0x7024
@@ -213,8 +200,29 @@ MCU_BOOT_SIGNAL = 0x72
 # EEPROM_FREQ LED config fields — the kernel's led_mcu_reg (rt2800.h:2727-2729)
 EEPROM_FREQ_LED_MODE = 0x7F00      # bits[14:8]
 EEPROM_FREQ_LED_POLARITY = 0x1000  # bit 12
+EEPROM_FREQ_OFFSET = 0x00FF
+LED_MODE_TXRX_ACTIVITY = 1         # rt2x00reg.h:41
 
-# MAC_SYS_CTRL bit-fields (used in M2b)
+EEPROM_NIC_CONF0_RXPATH = 0x000F
+EEPROM_NIC_CONF0_TXPATH = 0x00F0
+EEPROM_NIC_CONF0_RF_TYPE = 0x0F00
+
+EEPROM_NIC_CONF1_HW_RADIO = 0x0001
+EEPROM_NIC_CONF1_EXTERNAL_TX_ALC = 0x0002
+EEPROM_NIC_CONF1_EXTERNAL_LNA_2G = 0x0004
+EEPROM_NIC_CONF1_EXTERNAL_LNA_5G = 0x0008
+EEPROM_NIC_CONF1_CARDBUS_ACCEL = 0x0010
+EEPROM_NIC_CONF1_BW40M_SB_2G = 0x0020
+EEPROM_NIC_CONF1_BW40M_SB_5G = 0x0040
+EEPROM_NIC_CONF1_WPS_PBC = 0x0080
+EEPROM_NIC_CONF1_BW40M_2G = 0x0100
+EEPROM_NIC_CONF1_BW40M_5G = 0x0200
+EEPROM_NIC_CONF1_BROADBAND_EXT_LNA = 0x0400
+EEPROM_NIC_CONF1_INTERNAL_TX_ALC = 0x2000
+EEPROM_NIC_CONF1_BT_COEXIST = 0x4000
+EEPROM_NIC_CONF1_DAC_TEST = 0x8000
+
+# MAC_SYS_CTRL bit-fields
 MAC_SYS_CTRL_RESET_CSR = 1 << 0
 MAC_SYS_CTRL_RESET_BBP = 1 << 1
 MAC_SYS_CTRL_ENABLE_TX = 1 << 2
@@ -226,7 +234,7 @@ REGISTER_USB_BUSY_COUNT = 20
 REGISTER_BUSY_DELAY = 100       # us
 
 # ----------------------------------------------------------------------
-# Register addresses used by M2b-2 (rt2800_init_registers).  All from
+# Register addresses used by rt2800_init_registers.  All from
 # rt2800.h.
 # ----------------------------------------------------------------------
 US_CYC_CNT = 0x02A4
@@ -287,8 +295,7 @@ AGGREGATION_SIZE = 3840                 # rt2x00queue.h
 USB_MAX_PSDU = 3                        # USB-specific max_psdu from drv_data
 
 # ----------------------------------------------------------------------
-# WPDMA_GLO_CFG extra bit-fields (M2b-2 uses these on top of the basic
-# ones already defined above for M2a's disable_wpdma).
+# WPDMA_GLO_CFG bit-fields cleared by init_registers, on top of the ones above.
 # ----------------------------------------------------------------------
 WPDMA_GLO_CFG_BIG_ENDIAN = 1 << 7
 WPDMA_GLO_CFG_RX_HDR_SCATTER = 0xFF << 8
@@ -348,7 +355,7 @@ POWER_BOUND = 0x27          # 2.4 GHz
 POWER_BOUND_5G = 0x2b       # 5 GHz
 
 # ----------------------------------------------------------------------
-# RF_CSR_CFG indirect access (M2c).  [SRC] rt2800.h:626-632
+# RF_CSR_CFG indirect access.  [SRC] rt2800.h:626-632
 # Different bit layout from BBP_CSR_CFG — DATA in low byte, REGNUM in
 # bits[13:8] (only 6 bits since RF has 64 registers), WRITE in bit 16,
 # BUSY in bit 17.
@@ -391,7 +398,7 @@ MAC_DEBUG_INDEX_XTAL = 0x80000000
 EEPROM_NIC_CONF1_ANT_DIVERSITY_MASK = 0x1800
 EEPROM_NIC_CONF1_ANT_DIVERSITY_SHIFT = 11
 
-# RFCSR bit-fields used by M2c.
+# RFCSR bit-fields.
 RFCSR30_RF_CALIBRATION = 0x80
 RFCSR30_RX_VCM = 0x18         # bits[4:3], value 2 = 0x10
 RFCSR30_TX_H20M = 0x02
@@ -474,8 +481,7 @@ RFCSR23_FREQ_OFFSET = 0x7F
 # [SRC] rt2800.h:2501
 RFCSR31_RX_H20M = 0x20
 
-# RFCSR49/50 TX power (low 6 bits) — referenced by config_channel_rf53xx
-# but we leave these alone in our M4 minimal port (no EEPROM TX power yet).
+# RFCSR49/50 TX power (low 6 bits).
 RFCSR49_TX = 0x3F
 RFCSR50_TX = 0x3F
 
@@ -492,7 +498,7 @@ RFCSR17_CODE = 0x7F
 FREQ_OFFSET_BOUND = 0x5F        # rt2800lib.c:2445
 
 # ----------------------------------------------------------------------
-# RX descriptor sizes (M3).  [SRC] rt2800usb.h:61 + rt2800.h
+# RX descriptor sizes.  [SRC] rt2800usb.h:61 + rt2800.h
 #
 # RX URB layout (rt2800usb_fill_rxdone at rt2800usb.c:481-518):
 #     [RXINFO (4B)] [RXWI (16/24B)] [hdr] [L2 pad] [payload] [pad] [RXD (4B)] [USB pad]
@@ -512,7 +518,8 @@ RXD_DESC_SIZE = 4
 # RXINFO_W0 bit-fields
 RXINFO_W0_USB_DMA_RX_PKT_LEN = 0x0000FFFF
 
-# RXWI_W0 — MPDU byte count
+# RXWI_W0
+RXWI_W0_UDF = 0x0000E000
 RXWI_W0_MPDU_TOTAL_BYTE_COUNT = 0x0FFF0000
 
 # RXWI_W1 — rate / PHY mode
@@ -521,45 +528,44 @@ RXWI_W1_BW = 0x00800000
 RXWI_W1_SHORT_GI = 0x01000000
 RXWI_W1_PHYMODE = 0xC0000000
 
+RATE_MODE_CCK = 0                       # rt2x00reg.h
+
 # RXWI_W2 — per-path RSSI (bytes 0/1/2 are signed)
 RXWI_W2_RSSI0 = 0x000000FF
 RXWI_W2_RSSI1 = 0x0000FF00
 RXWI_W2_RSSI2 = 0x00FF0000
 
 # RXD_W0 trailing flags
+RXD_W0_MY_BSS = 0x00000080
 RXD_W0_CRC_ERROR = 0x00000100
-RXD_W0_L2PAD = 0x00004000      # [SRC] rt2800usb.h:91 — 2B hdr/body align pad
+RXD_W0_CIPHER_ERROR = 0x00000600
+RXD_W0_L2PAD = 0x00004000
+RXD_W0_DECRYPTED = 0x00010000
 
-# ----------------------------------------------------------------------
-# USB endpoint addresses (re-stated here for the rx/tx modules).
-# Per the kernel rt2800usb_probe + endpoint enumeration:
-#   bulk-IN  data : 0x84
-#   bulk-OUT data : 0x01..0x06 (EDCA QSEL prio queues; 0x05 = EDCA Q0)
-# ----------------------------------------------------------------------
-# Already defined above as USB_EP_BULK_IN / USB_EP_BULK_OUT.
+# enum data_queue_qid, the TX queues (rt2x00queue.h:46-50)
+QID_AC_VO = 0
+QID_AC_VI = 1
+QID_AC_BE = 2
+QID_AC_BK = 3
 
-# ----------------------------------------------------------------------
-# Default RX/TX bulk endpoint addresses.  Probed at runtime by
-# rx.probe_endpoints (M3) — these are fallback values for tests.
-#
-# Kernel TX EP-to-queue mapping (rt2800usb.c):
-#   0x01 = AC_BK,  0x02 = AC_BE,  0x03 = AC_VI,  0x04 = AC_VO,
-#   0x05 = HCCA,   0x06 = MGMT
-#
-# For broadcast mgmt-style inject (deauth) we use the MGMT endpoint
-# (0x06).  Real driver picks per-queue based on AC; our injects all go
-# out the MGMT queue since they're spoofed/no-ACK.
-# ----------------------------------------------------------------------
-USB_EP_BULK_IN = 0x84      # RXdata
-USB_EP_BULK_OUT_MGMT = 0x06
-USB_EP_BULK_OUT_AC_BE = 0x02
-# Kernel rt2x00usb_assign_endpoint maps queues to bulk-OUT EPs in
-# descriptor order: 1st bulk-OUT (= 0x01) is AC_VO. Mgmt frames in
-# mac80211 default to the highest-priority queue (AC_VO), so kernel
-# inject (aireplay-ng deauths) all go through EP 0x01. Verified from
-# driver_captures/captures_rt2800usb_rt3572/capture-1.pcap frame 43087.
-# [SRC] rt2x00usb.c:579-595
-USB_EP_BULK_OUT_AC_VO = 0x01
+# include/linux/ieee80211.h
+IEEE80211_FCTL_FTYPE = 0x000c
+IEEE80211_FCTL_STYPE = 0x00f0
+IEEE80211_FCTL_TODS = 0x0100
+IEEE80211_FCTL_FROMDS = 0x0200
+IEEE80211_FCTL_MOREFRAGS = 0x0400
+IEEE80211_FCTL_ORDER = 0x8000
+IEEE80211_FTYPE_MGMT = 0x0000
+IEEE80211_FTYPE_CTL = 0x0004
+IEEE80211_FTYPE_DATA = 0x0008
+IEEE80211_FTYPE_EXT = 0x000c
+IEEE80211_STYPE_RTS = 0x00B0
+IEEE80211_STYPE_CTS = 0x00C0
+IEEE80211_STYPE_QOS_DATA = 0x0080
+IEEE80211_QOS_CTL_LEN = 2
+IEEE80211_QOS_CTL_TAG1D_MASK = 0x0007
+IEEE80211_QOS_CTL_ACK_POLICY_NOACK = 0x0020
+IEEE80211_HT_CTL_LEN = 4             # ieee80211-ht.h in v6.19 (not in driver_sources; v6.18.12 ieee80211.h:307)
 
 # ----------------------------------------------------------------------
 # TX_BAND_CFG + TX_PIN_CFG (used by config_channel_rf3052 + rf53xx).
@@ -576,8 +582,6 @@ TX_BAND_CFG_BG_BIT = 0x00000004   # 1 = 2.4 GHz routing (already used by chan.py
 # modulation rate to determine final TX power. Each register holds 8 ×
 # 4-bit power values across rates. Kernel populates these from EEPROM
 # TXPOWER_BYRATE in rt2800_config_txpower_rt28xx (rt2800lib.c:5407+).
-# With unburned EEPROM these stay at chip reset value (~0) and gate
-# emit to near-zero RF regardless of RFCSR12/13.TX_POWER.
 # [SRC] rt2800.h:1115-1235
 TX_PWR_CFG_0 = 0x1314    # CCK 1/2/5.5/11 Mbps + OFDM 6/9/12/18 Mbps
 TX_PWR_CFG_1 = 0x1318    # OFDM 24/36/48/54 + MCS 0..3
@@ -596,12 +600,14 @@ TX_PIN_CFG_LNA_PE_A1_EN = 0x00000400       # 2T2R 5 GHz secondary LNA
 TX_PIN_CFG_LNA_PE_G1_EN = 0x00000800       # 2T2R 2.4 GHz secondary LNA
 TX_PIN_CFG_RFTR_EN_BIT = 0x00010000
 TX_PIN_CFG_TRSW_EN_BIT = 0x00040000
+TX_PIN_CFG_PA_PE_A2_EN = 0x01000000
+TX_PIN_CFG_PA_PE_G2_EN = 0x02000000
+TX_PIN_CFG_LNA_PE_A2_EN = 0x10000000
+TX_PIN_CFG_LNA_PE_G2_EN = 0x20000000
 
-# Default for inject_frame.
-USB_EP_BULK_OUT = USB_EP_BULK_OUT_MGMT
 
 # ----------------------------------------------------------------------
-# TX descriptor sizes + bit-fields (M5).  [SRC] rt2800.h + rt2800usb.h
+# TX descriptor sizes + bit-fields.  [SRC] rt2800.h + rt2800usb.h
 # ----------------------------------------------------------------------
 TXINFO_DESC_SIZE = 4
 TXWI_DESC_SIZE_4WORDS = 16
@@ -610,29 +616,20 @@ TXWI_DESC_SIZE_5WORDS = 20    # RT5592
 # TXINFO_W0 fields
 TXINFO_W0_USB_DMA_TX_PKT_LEN = 0x0000FFFF
 TXINFO_W0_WIV = 0x01000000
-TXINFO_W0_QSEL = 0x06000000           # 2 bits — 2 = EDCA, 0 = MGMT
+TXINFO_W0_QSEL = 0x06000000
 TXINFO_W0_SW_USE_LAST_ROUND = 0x08000000
 TXINFO_W0_USB_DMA_NEXT_VALID = 0x40000000
 TXINFO_W0_USB_DMA_TX_BURST = 0x80000000
 
-TXINFO_QSEL_EDCA = 2
-TXINFO_QSEL_MGMT = 0
-
 # TXWI_W0 fields
 TXWI_W0_FRAG = 0x00000001
-TXWI_W0_TX_OP = 0x00000300            # 0=HT_TXOP_RTS, 1=PIFS, 2=SIFS, 3=NONE
+TXWI_W0_TX_OP = 0x00000300
 TXWI_W0_MCS = 0x007F0000
 TXWI_W0_BW = 0x00800000
 TXWI_W0_PHYMODE = 0xC0000000          # 0 = CCK, 1 = OFDM, 2 = HT/MM, 3 = HT/GF
 
-# Kernel uses HT_TXOP_NONE (3) for mgmt frames — chip skips RTS/CTS
-# handshake. With our default 0 (HT_TXOP_RTS), chip tries to acquire
-# TXOP via RTS first; for spoofed-srcMAC mgmt frames the RTS handshake
-# fails silently and the actual data frame never goes on air, even
-# though TX_STA_FIFO reports TX_SUCCESS=1 for the queue dequeue.
-# Diagnosed 2026-05-22 by comparing kernel pcap aireplay-ng deauth TXWI
-# against ours. [SRC] rt2x00reg.h:78 (HT_TXOP_NONE=3)
-TXWI_TX_OP_NONE = 3
+# enum txop (rt2x00reg.h:90-95)
+TXOP_BACKOFF = 3
 
 TXWI_PHYMODE_CCK = 0
 TXWI_PHYMODE_OFDM = 1

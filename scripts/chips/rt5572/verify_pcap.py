@@ -1,222 +1,211 @@
-"""Acceptance gate: replay-diff the rt5572 (Ralink RT5592 / RF5592) port against its
-cold-boot capture. Byte-for-byte, fail-closed, one cursor.
+"""Replay the rt5572 driver against captures of the Linux rt2800usb driver on an RT5592 card.
 
-The point of this gate — and the whole reason chips/rt5572 exists apart from the
-rt2800usb imitation port — is that it drives the driver's REAL code. The cold phase
-is a single call to ``bring_up.bring_up()``, the exact function ``driver.connect()``
-runs on hardware. There is no hand-written step list to keep in sync: change the
-bring-up and this gate re-tests precisely what connect() does. (Contrast rt2800usb's
-old recipe, which reproduced a kernel-ordered walk that connect() never followed —
-100% green while the driver diverged.)
+One ReplayDevice cursor; each main.log step drives the driver entry point it implies:
+plug-in -> RT5572Driver.connect() minus the USB claim; ``iw set channel N`` -> mac80211's
+two tunes, set_channel(1) + set_channel(N); each captured bulk-OUT URB of a step ->
+_inject_frame() of its 802.11 frame, byte-diffed; rmmod -> close(), where the walk ends
+(the driver restart after it is not modelled). Exit 0 only if every op up to there matched
+or was absorbed by a named waiver.
 
-Modelled on scripts/chips/rt5372/verify_pcap.py (the rt2x00-family "done right" shape):
-
-  * matched   — the driver's real handler reproduces the op byte-for-byte at the cursor.
-  * waived    — a named, counted boundary for a producer that is NOT the kernel driver
-                (aireplay-ng's TX_STA_FIFO status polling from human-fired injection;
-                bulk-OUT TX frames are on their own endpoints, out of the control stream).
-  * frontier  — anything else STOPS the walk and names the op: the next op to reproduce.
-
-RULES:
-  * NEVER edit this file to make it print PASS.
-  * The cursor only advances by reproducing the wire or by an explicit named waiver.
-  * The gate calls the DRIVER's functions. If a fix belongs in the port, it goes in
-    chips/rt5572, never here.
-
-    uv run python scripts/porting/verify_pcap.py rt5572 [capture-1]
+    uv run python scripts/chips/rt5572/verify_pcap.py <capture dir | capture-N.pcap>
 """
 from __future__ import annotations
 
+import asyncio
+import bisect
+import logging
+import re
 import sys
 import time
-from collections import Counter
 from pathlib import Path
+from types import SimpleNamespace
 
 REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO / "src"))
 sys.path.insert(0, str(REPO / "scripts" / "porting"))
 
 import rt2x00_pcap_replay as rp
-from wifit3.chips.rt5572 import chan
-from wifit3.chips.rt5572 import constants as C
-from wifit3.chips.rt5572.bring_up import bring_up
-from wifit3.chips.rt5572.monitor import enable_monitor, reapply_filter
-from wifit3.chips.rt5572.transport import RT5572Transport
+from pcap_slicer import parse_log
+from wifit3.chips.rt5572 import driver as driver_module
+from wifit3.chips.rt5572.driver import RT5572Driver
 
-CAP_DIR = REPO / "driver_captures" / "captures_rt2800usb_rt5572_2"
-MAC_CSR0 = 0x1000
-TX_STA_FIFO = 0x1718
+PLUG_IN = "<hardware_plugin_and_initialization>"
+SET_CHANNEL = re.compile(r"\biw dev \S+ set channel (\d+)$")
+RMMOD = re.compile(r"\brmmod\b")
+# Steps whose kernel work connect() already does (ifup + monitor entry) or that only TX.
+NO_DRIVER_CALL = re.compile(r"\bip link set \S+ (down|up)$|\biw dev \S+ set type monitor$"
+                            r"|\bairmon-ng start\b|\baireplay-ng\b")
 
-_AIREPLAY_TAIL = ("aireplay-ng TX_STA_FIFO polling (human-fired injection; "
-                  "bulk-OUT TX frames are out of the control stream)")
+# mac80211 dflt_chandef: first channel of the first band (mac80211 main.c:1248-1269).
+MAC80211_DEFAULT_CHANNEL = 1
+WAIVERS = (rp.TX_STATUS_READ,)
+CONNECT_TUNE_WAIVER = (
+    "connect() ends tuned to channel 1",
+    "wont-fix.md. The kernel's ifup tunes nothing (hw.conf.chandef is already dflt_chandef, "
+    "mac80211 main.c:1269); its first tune is the first iw set channel's release to "
+    "dflt_chandef (main.c:126-150). connect()'s channel-1 tune is byte-diffed against that "
+    "tune, so that step drives set_channel(N) only.")
+
+
+def _absorb(ops: list[dict], i: int) -> tuple[str, int] | None:
+    for w in WAIVERS:
+        n = w.match(ops, i)
+        if n:
+            return w.name, n
+    return None
 
 
 class Walk:
-    """One cursor over the capture. ``run`` drives a real driver handler against the
-    wire from the cursor (a fresh ReplayDevice over the remaining ops wrapped in the
-    real transport); ``waive`` consumes one op of a named non-driver producer."""
-
-    def __init__(self, ops: list[dict]):
-        self.ops = ops
-        self.i = 0
-        self.waived: Counter = Counter()
-
-    def run(self, fn):
-        rd = rp.ReplayDevice(self.ops[self.i:])
-        result = fn(RT5572Transport(rd))
-        self.i += rd.i
-        return result
-
-    def peek(self) -> dict | None:
-        return self.ops[self.i] if self.i < len(self.ops) else None
-
-    def waive(self, reason: str) -> None:
-        self.waived[reason] += 1
-        self.i += 1
+    def __init__(self, dev: rp.ReplayDevice):
+        self.dev = dev
+        self.driver: RT5572Driver | None = None
+        self.steps_done = 0
+        self.monitor_channel = MAC80211_DEFAULT_CHANNEL
+        self.connect_tune_unclaimed = False
+        self.connect_tune_waived = 0
+        self.rejected: list[int] = []
 
 
-def run(cap: str | None = None) -> int:
-    time.sleep = lambda *a, **k: None        # replay needs no real settle delays
-    name = Path(cap or "capture-1").stem
-    pcap = CAP_DIR / f"{name}.pcap"
-    if not pcap.exists():
-        print(f"FAIL: no such capture {pcap}")
+async def _run_step(w: Walk, cmd: str, urbs: list[dict]) -> bool:
+    """Drive the driver call ``cmd`` implies, then inject the step's TX URBs. False on rmmod."""
+    tune = SET_CHANNEL.search(cmd)
+    if cmd == PLUG_IN:
+        w.driver = RT5572Driver(w.dev)
+        w.driver._claim = lambda: None
+        await w.driver.connect()
+        w.connect_tune_unclaimed = True
+    elif tune:
+        ch = int(tune.group(1))
+        if ch not in w.driver.SUPPORTED_CHANNELS:
+            w.rejected.append(ch)                   # unregistered channel: iw fails, no tune
+        elif ch != w.monitor_channel:               # cfg.c:1068-1070 skips an identical chandef
+            if w.connect_tune_unclaimed:
+                w.connect_tune_unclaimed = False
+                w.connect_tune_waived += 1
+            else:
+                await w.driver.set_channel(MAC80211_DEFAULT_CHANNEL)
+            await w.driver.set_channel(ch)
+            w.monitor_channel = ch
+    elif RMMOD.search(cmd):
+        await w.driver.close()
+        return False
+    elif not NO_DRIVER_CALL.search(cmd):
+        raise LookupError(f"no driver call for main.log step: {cmd}")
+    for urb in urbs:
+        await w.driver._inject_frame(rp.captured_mpdu(urb))
+    return True
+
+
+async def _walk(w: Walk, steps: list[dict], urbs_per_step: list[list[dict]]) -> None:
+    for step, urbs in zip(steps, urbs_per_step):
+        more = await _run_step(w, step["cmd"], urbs)
+        w.dev.drain()
+        if w.dev.divergence is not None:            # raised inside the driver and swallowed there
+            raise w.dev.divergence
+        w.steps_done += 1
+        if not more:
+            return
+
+
+def _verify(pcap: Path) -> int:
+    log_dir = pcap.parent / f"{pcap.stem}_logs"
+    if not (log_dir / "main.log").is_file():
+        print(f"FAIL: no {log_dir / 'main.log'}")
         return 1
+    card = rp.find_card_device(pcap)
+    audit_ok = rp.audit_coverage(pcap, card)
+    ops = rp.extract_ops(pcap, card)
+    tx_urbs = rp.extract_bulk_out(pcap, card)
+    steps = parse_log(str(log_dir / "main.log"))
+    nums, epochs = rp.frame_epochs(pcap)
+    starts = [nums[min(bisect.bisect_left(epochs, s["epoch"]), len(nums) - 1)] for s in steps]
+    ends = starts[1:] + [nums[-1] + 1]
+    urbs_per_step = [[u for u in tx_urbs if a <= u["frame"] < b] for a, b in zip(starts, ends)]
+    print(f"{pcap.name}: card dev{card}, {len(ops)} control ops, {len(tx_urbs)} bulk-OUT URBs, "
+          f"{len(steps)} main.log steps")
 
-    dev = rp.find_card_device(pcap)
-    rp.audit_coverage(pcap, dev)
-    full = rp.extract_ops(pcap, dev)
-    csr0 = next((o for o in full if o["dir"] == "IN" and o["addr"] == MAC_CSR0), None)
-    silicon = (int.from_bytes(csr0["data"], "little") >> 16) & 0xFFFF if csr0 else 0
-    anchor = next((i for i, o in enumerate(full) if o is csr0), 0)
-    ops = full[anchor:]
-    print(f"{name}: card=dev{dev}, {len(full)} vendor ops -> walk {len(ops)} "
-          f"(silicon=0x{silicon:04x})")
+    def step_of(frame: int) -> str:
+        k = bisect.bisect_right(starts, frame) - 1
+        return f"step {k + 1} '{steps[k]['cmd']}'" if k >= 0 else "before the first step"
 
-    w = Walk(ops)
-
-    # ---- cold bring-up: ONE call to the driver's real bring_up() ----
+    bulk_eps = {int(r[0], 0) for r in rp._tshark(
+        pcap, f"usb.device_address=={card} && usb.transfer_type==0x03", ["usb.endpoint_address"])}
+    dev = rp.Rt2800ReplayDevice(ops, absorb=_absorb, tx_urbs=tx_urbs)
+    dev.get_active_configuration = lambda: {(0, 0): [
+        SimpleNamespace(bEndpointAddress=ep, bmAttributes=0x02) for ep in sorted(bulk_eps)]}
+    w = Walk(dev)
+    real_rx_reader = driver_module.RxReaderThread
+    driver_module.RxReaderThread = rp.RxReaderStub
+    error = None
     try:
-        state = w.run(lambda t: bring_up(t))
-    except rp.Divergence as e:
-        fr = w.peek()
-        print(f"\nFAIL (cold bring-up divergence) after {w.i} ops:\n  {e}")
-        if fr:
-            print(f"  frontier op = {rp.ReplayDevice._fmt(fr)} @f{fr.get('frame')}")
-        print("  ^ the driver's bring_up() diverges from the kernel here. Fix it in "
-              "chips/rt5572/, never in this gate.")
+        asyncio.run(_walk(w, steps, urbs_per_step))
+    except rp.Divergence:
+        pass
+    except Exception as e:  # noqa: BLE001 -- a port exception ends the walk; reported below
+        error = e
+    finally:
+        driver_module.RxReaderThread = real_rx_reader
+
+    rmmod = next((k for k, s in enumerate(steps) if RMMOD.search(s["cmd"])), None)
+    end_frame = ends[rmmod] if rmmod is not None else nums[-1] + 1
+    end_op = next((i for i, o in enumerate(ops) if o["frame"] >= end_frame), len(ops))
+    end_tx = sum(1 for u in tx_urbs if u["frame"] < end_frame)
+    complete = (error is None and dev.divergence is None and dev.i == end_op
+                and dev.tx_i == end_tx)
+    if not complete:
+        driving = steps[w.steps_done]["cmd"] if w.steps_done < len(steps) else "after the last step"
+        print(f"\nFRONTIER at op {dev.i}, TX URB {dev.tx_i}, driving step "
+              f"{w.steps_done + 1}/{len(steps)} '{driving}'")
+        if dev.divergence is not None:
+            print(f"  {dev.divergence}")
+        elif error is not None:
+            print(f"  {type(error).__name__}: {error}")
+        else:
+            print(f"  capture ops the driver did not emit, before op {end_op}")
+        if dev.i < len(ops):
+            print(f"  capture op: {rp.ReplayDevice._fmt(ops[dev.i])}, {step_of(ops[dev.i]['frame'])}")
+
+    waived = sum(dev.waived_ops.values())
+    print(f"\nops: {dev.matched} matched by the driver, {waived} waived, {end_op - dev.i} not "
+          f"reached, of {end_op} up to the walk's end; {len(ops) - end_op} after it not replayed")
+    print(f"TX URBs: {dev.tx_i} rebuilt byte-identical, {end_tx - dev.tx_i} not reached, of "
+          f"{end_tx}; {len(tx_urbs) - end_tx} after the walk's end not replayed")
+    if rmmod is not None:
+        print(f"walk ends at step {rmmod + 1} '{steps[rmmod]['cmd']}' (op {end_op}); "
+              "the driver restart after it is not modelled")
+    print(f"steps driven: {w.steps_done}/{len(steps)}; iw channels rejected: {w.rejected or 'none'}")
+    print("waivers:")
+    for wv in WAIVERS:
+        print(f"  {wv.name}: {dev.waived_hits[wv.name]} hits, {dev.waived_ops[wv.name]} ops. "
+              f"{wv.reason}")
+    print(f"  {CONNECT_TUNE_WAIVER[0]}: {w.connect_tune_waived}. {CONNECT_TUNE_WAIVER[1]}")
+    print(f"  {rp.INJECTOR_NOACK_WAIVER[0]}: {dev.injector_noack_waived} TX URBs. "
+          f"{rp.INJECTOR_NOACK_WAIVER[1]}")
+    if not audit_ok:
+        print("FAIL: the coverage audit found a blind spot")
         return 1
-    print(f"  OK  cold bring-up: driver.bring_up() reproduced {w.i} ops byte-for-byte "
-          "(one call, no hand-written step list).")
-    ev, xtal, sil = state.eeprom, state.xtal_40mhz, state.chip.silicon_id
-
-    # ---- operational phase ----
-    # The gate DRIVES the driver's real operational code byte-for-byte: enable_monitor()
-    # (the mac80211/airmon monitor bring-up — the same function connect() runs) then
-    # hop_channel() per channel hop (the same function Driver.set_channel runs — an
-    # RX-quiesced config_channel bracket). The only interleave allowed between hops is
-    # mac80211's periodic configure_filter re-push (driven via reapply_filter, still
-    # byte-checked). aireplay-ng's TX_STA_FIFO status polling is the one named waiver
-    # (human-fired injection — its bulk-OUT TX frames are off the control stream).
-    # GREEN ⇔ monitor entry + every hop's RF reconfig match the kernel to the byte.
-    table = chan._RF_VALS_5592_XTAL40 if xtal else chan._RF_VALS_5592_XTAL20
-    AIR = _AIREPLAY_TAIL
-
-    def sc_kwargs(ch):
-        p1, p2 = chan.default_power(ev, sil, ch, xtal)
-        lna = ev.lna_gain_bg if ch <= 14 else ev.lna_gain_a
-        return dict(freq_offset=ev.freq_offset, lna_gain=lna, tx_chain_num=ev.txpath,
-                    rx_chain_num=ev.rxpath, has_cap_bt_coexist=ev.has_cap_bt_coexist,
-                    has_cap_external_lna_a=ev.has_cap_external_lna_a,
-                    has_cap_external_lna_bg=ev.has_cap_external_lna_bg, xtal_40mhz=xtal,
-                    iq_cal=ev.iq_cal, default_power1=p1, default_power2=p2, eeprom=ev)
-
-    def rfcsr8_n(o):
-        if o["dir"] != "OUT" or o["addr"] != C.RF_CSR_CFG or len(o.get("data", b"")) != 4:
-            return None
-        v = int.from_bytes(o["data"], "little")
-        if not (v & C.RF_CSR_CFG_WRITE) or ((v >> 8) & 0x3F) != 8:
-            return None
-        return v & 0xFF
-
-    def is_ldo(o):
-        return o is not None and o["dir"] == "IN" and o["addr"] == C.LDO_CFG0
-
-    def detect_ch(rem):
-        """Identify the channel a hop tunes to. ``rem`` starts at the hop boundary
-        (stop_queue(RX) → update_survey → config_channel), so skip forward to the
-        LDO_CFG0 read that opens config_channel, then trial each candidate channel
-        and keep the one whose set_channel reproduces the most ops."""
-        off = next((j for j in range(min(8, len(rem))) if is_ldo(rem[j])), None)
-        if off is None:
-            return None
-        sub = rem[off:]
-        if len(sub) < 8 or sub[1]["dir"] != "OUT" or sub[1]["addr"] != C.LDO_CFG0:
-            return None
-        band = (int.from_bytes(sub[1]["data"], "little") >> 26) & 0x7
-        n = next((r for j in range(2, 8) if (r := rfcsr8_n(sub[j])) is not None), None)
-        if n is None:
-            return None
-        best, bc = None, -1
-        for ch in [c for c, v in table.items() if (c <= 14) == (band == 0) and (v[0] & 0xFF) == n]:
-            rd = rp.ReplayDevice(sub)
-            try:
-                chan.set_channel(RT5572Transport(rd), sil, ch, **sc_kwargs(ch))
-            except rp.Divergence:
-                pass
-            if rd.i > bc:
-                best, bc = ch, rd.i
-        return best
-
-    # ---- monitor entry: the driver's real enable_monitor(), byte-for-byte ----
-    try:
-        w.run(lambda t: enable_monitor(t, sil, ev, xtal))
-    except rp.Divergence as e:
-        fr = w.peek()
-        print(f"\nFAIL (monitor-entry divergence) at op {w.i}:\n  {e}")
-        if fr:
-            print(f"  frontier = {rp.ReplayDevice._fmt(fr)} @f{fr.get('frame')}")
-        print("  ^ enable_monitor() diverges from the kernel. Fix chips/rt5572/monitor.py.")
+    if not complete:
+        print("FAIL")
         return 1
-    print(f"  OK  monitor entry: enable_monitor() reproduced {w.i - 1781} ops "
-          "byte-for-byte (config_filter 0x97→0x93 + txpower/retry/ps/ant/vgc).")
-
-    # ---- channel hops: each is a full hop_channel bracket (stop RX → update_survey
-    # → reconfig_channel → start RX). Between hops mac80211 occasionally re-pushes the
-    # monitor filter (reapply_filter, 0x93→0x93). Stop at the aireplay TX region. ----
-    hops = []
-    while w.peek() is not None and w.peek()["addr"] != C.TX_STA_FIFO:
-        if w.peek()["addr"] == C.RX_FILTER_CFG:
-            try:
-                w.run(lambda t: reapply_filter(t))
-            except rp.Divergence as e:
-                print(f"\nFAIL (filter re-push divergence) at op {w.i}:\n  {e}")
-                return 1
-            continue
-        ch = detect_ch(w.ops[w.i:])
-        if ch is None:
-            break
-        try:
-            w.run(lambda t, c=ch: chan.hop_channel(t, sil, c, **sc_kwargs(c)))
-        except rp.Divergence as e:
-            fr = w.peek()
-            print(f"\nFAIL (hop divergence) at op {w.i} (ch{ch}):\n  {e}")
-            if fr:
-                print(f"  frontier = {rp.ReplayDevice._fmt(fr)} @f{fr.get('frame')}")
-            print("  ^ hop_channel() diverges from the kernel per-hop. Fix chips/rt5572.")
-            return 1
-        hops.append(ch)
-
-    # ---- aireplay TX-injection region (waived — human-fired injection) ----
-    while w.peek() is not None:
-        w.waive(AIR)
-
-    print(f"  OK  hops: {len(hops)} hop_channel calls byte-for-byte "
-          f"(channels {sorted(set(hops))})")
-    for reason, n in w.waived.most_common():
-        print(f"  waived {n:6} ops — {reason}")
-    print(f"\nPASS: reproduced {w.i} of {len(ops)} ops — every op matched or explicitly waived.")
+    print("PASS")
     return 0
+
+
+def run(cap: str | None) -> int:
+    if cap is None:
+        print(__doc__)
+        return 2
+    logging.getLogger("wifit3").setLevel(logging.CRITICAL)
+    path = Path(cap)
+    pcaps = sorted(path.glob("capture-*.pcap")) if path.is_dir() else [path]
+    if not pcaps or not all(p.is_file() for p in pcaps):
+        print(f"FAIL: no captures at {path}")
+        return 1
+    real_sleep, time.sleep = time.sleep, lambda *a, **k: None
+    try:
+        return max(_verify(p) for p in pcaps)
+    finally:
+        time.sleep = real_sleep
 
 
 def main() -> int:

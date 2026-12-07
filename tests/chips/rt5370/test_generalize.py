@@ -5,19 +5,21 @@ scripts/chips/rt5370/verify_pcap.py; these cover the runtime-EEPROM branches it 
 capture only ever shows the one card)."""
 from __future__ import annotations
 
-from wifit3.chips.rt5370 import chan
+import pytest
+
+from wifit3.chips.rt5370 import chan, mac
 from wifit3.chips.rt5370 import constants as C
 from wifit3.chips.rt5370.constants import ChipInfo, get_field
-from wifit3.chips.rt5370.eeprom import (
-    RfChip, parse_eeprom, resolve_rf_chip,
-)
+from wifit3.chips.rt5370.driver import RT5370Driver
+from wifit3.chips.rt5370.eeprom import parse_eeprom, validate_eeprom
+from wifit3.errors import BringUpError
 
 # rev of the reference card + a pre-F stand-in for the pre-rev arms.
 REV_F = ChipInfo(rt=C.RT5390, rev=C.REV_RT5390F)
 REV_PRE_F = ChipInfo(rt=C.RT5390, rev=0x0500)
 
 
-def _eeprom(*, chip_id=0x5370, nic_conf0=0xFF11, nic_conf1=0x0000):
+def _eeprom(*, chip_id=0x5370, nic_conf0=0xFF11, nic_conf1=0x0000, lna=0x0000):
     """A minimal burned EEPROM image with the words the tune/resolve read.
     Defaults reproduce the reference: RF5370, 1T1R (NIC_CONF0 low byte 0x11),
     non-BT (NIC_CONF1=0)."""
@@ -30,7 +32,8 @@ def _eeprom(*, chip_id=0x5370, nic_conf0=0xFF11, nic_conf1=0x0000):
     w(C.EEPROM_CHIP_ID, chip_id)
     w(C.EEPROM_NIC_CONF0, nic_conf0)
     w(C.EEPROM_NIC_CONF1, nic_conf1)
-    return parse_eeprom(bytes(buf))
+    w(C.EEPROM_LNA, lna)
+    return parse_eeprom(bytes(buf), 0)
 
 
 class RecordingTransport:
@@ -70,49 +73,48 @@ class RecordingTransport:
 
 
 # ---------------------------------------------------------------------------
-# resolve_rf_chip — the EEPROM RF discriminator [SRC rt2800lib.c:11187-11201]
+# rt2800_probe_rt / rt2800_init_eeprom -ENODEV [SRC rt2800lib.c:12001-12024, 11203-11233]
 # ---------------------------------------------------------------------------
 
-def test_resolve_rf_chip_reference_is_rf5370_ported():
-    rf = resolve_rf_chip(C.RT5390, _eeprom(chip_id=0x5370))
-    assert rf == RfChip(rf_id=C.RF5370, name="RF5370", ported=True)
+def test_probe_rt_reads_rt5390():
+    t = RecordingTransport({C.MAC_CSR0: 0x53900502})
+    assert mac.probe_rt(t) == ChipInfo(rt=C.RT5390, rev=C.REV_RT5390F)
 
 
-def test_resolve_rf_chip_rf5372_2t2r_sibling_is_ported():
-    """Same RT5390 silicon, EEPROM_CHIP_ID=RF5372 → the 2T2R sibling. Ported (the
-    RT5392-silicon chain-2 writes are silicon-gated, but the rf53xx tune covers it)."""
-    rf = resolve_rf_chip(C.RT5390, _eeprom(chip_id=0x5372, nic_conf0=0xFF22))
-    assert rf.rf_id == C.RF5372 and rf.name == "RF5372" and rf.ported is True
+@pytest.mark.parametrize("rt", [0x5392, 0x3572, 0x1234])
+def test_probe_rt_fails_outside_rt_supported(rt):
+    t = RecordingTransport({C.MAC_CSR0: (rt << 16) | 0x0222})
+    with pytest.raises(BringUpError, match=f"Invalid RT chipset 0x{rt:04x}, rev 0222 detected"):
+        mac.probe_rt(t)
 
 
-def test_resolve_rf_chip_rf5390_and_rf5392_ported():
-    assert resolve_rf_chip(C.RT5390, _eeprom(chip_id=0x5390)).ported is True
-    assert resolve_rf_chip(C.RT5392, _eeprom(chip_id=0x5392)).ported is True
+@pytest.mark.parametrize("rf", [C.RF5370, C.RF5372, C.RF5592, C.RF2820, C.RF7620])
+def test_init_eeprom_takes_rf_from_chip_id(rf):
+    assert _eeprom(chip_id=rf).rf == rf
 
 
-def test_resolve_rf_chip_rf5592_named_but_unported():
-    """RF5592 → the kernel dispatches to config_channel_rf55xx; this driver has no
-    rf55xx path, so it's flagged unported (caller logs 'untested variant' + runs rf53xx)."""
-    rf = resolve_rf_chip(C.RT5390, _eeprom(chip_id=0x000F))
-    assert rf.rf_id == C.RF5592 and rf.name == "RF5592" and rf.ported is False
+@pytest.mark.parametrize("rf", [0x0000, 0x000A, 0xFFFF, 0xABCD])   # 0x000A = RF2853, not in the switch
+def test_init_eeprom_unknown_rf_fails_probe(rf):
+    with pytest.raises(BringUpError, match=f"Invalid RF chipset 0x{rf:04x} detected"):
+        _eeprom(chip_id=rf)
 
 
-def test_resolve_rf_chip_unburned_is_zero_not_fail():
-    """Erased EEPROM (all zero) → EEPROM_CHIP_ID=0, rf_id=0, unported. The kernel
-    -ENODEVs; we return rf_id=0 so the caller still brings the card up."""
-    rf = resolve_rf_chip(C.RT5390, _eeprom(chip_id=0x0000, nic_conf0=0x0000))
-    assert rf.rf_id == 0 and rf.ported is False
+@pytest.mark.parametrize("mac", [bytes(6), bytes([0x01, 0, 0, 0, 0, 0x01])])
+def test_validate_eeprom_invalid_mac_gets_random_local_unicast(mac):
+    buf = bytearray(C.EEPROM_SIZE)
+    buf[C.EEPROM_MAC_ADDR_0 * 2:C.EEPROM_MAC_ADDR_0 * 2 + 6] = mac
+    out, _ = validate_eeprom(bytes(buf))
+    new = out[C.EEPROM_MAC_ADDR_0 * 2:C.EEPROM_MAC_ADDR_0 * 2 + 6]
+    assert any(new) and new[0] & 0x01 == 0 and new[0] & 0x02 == 0x02   # eth_random_addr
 
 
-def test_resolve_rf_chip_unknown_id_hex_named():
-    rf = resolve_rf_chip(C.RT5390, _eeprom(chip_id=0xABCD))
-    assert rf.rf_id == 0xABCD and rf.name == "0xabcd" and rf.ported is False
-
-
-def test_looks_unburned_flag():
-    assert _eeprom(nic_conf0=0x0000).looks_unburned is True
-    assert _eeprom(nic_conf0=0xFFFF).looks_unburned is True
-    assert _eeprom(nic_conf0=0xFF11).looks_unburned is False   # reference
+def test_validate_eeprom_txmixer_gain_24g_before_rssi_bg2_clamp():
+    buf = bytearray(C.EEPROM_SIZE)
+    buf[C.EEPROM_MAC_ADDR_0 * 2] = 0x02
+    buf[C.EEPROM_TXMIXER_GAIN_BG * 2] = 0x0B            # OFFSET2 11 > 10: clamped to 0 after the read
+    out, txmixer_gain_24g = validate_eeprom(bytes(buf))
+    assert txmixer_gain_24g == 0x0B & C.EEPROM_TXMIXER_GAIN_BG_VAL
+    assert out[C.EEPROM_RSSI_BG2 * 2] == 0
 
 
 # ---------------------------------------------------------------------------
@@ -140,12 +142,51 @@ def test_config_ant_2t2r_selects_second_chain():
     assert get_field(t2.bbp[3], C.BBP3_RX_ANTENNA) == 0
 
 
+@pytest.mark.parametrize("nic_conf0", [0xFF00, 0xFF44])
+def test_config_ant_chain_count_outside_1_to_3_leaves_bbp1_bbp3(nic_conf0):
+    """rt2800_config_ant's switches have no default [SRC rt2800lib.c:2338-2386]."""
+    t = RecordingTransport()
+    t.bbp[1] = 0xFF
+    t.bbp[3] = 0xFF
+    chan.config_ant(t, REV_F, _eeprom(nic_conf0=nic_conf0))
+    assert t.bbp_writes == [(3, 0xFF), (1, 0xFF)]
+
+
+@pytest.mark.parametrize("nic_conf0", [0xFF00, 0xFF44])
+def test_config_channel_chain_count_outside_1_to_3_sets_no_pa_lna(nic_conf0):
+    """TX_PIN_CFG's PA/LNA switches have no default [SRC rt2800lib.c:4363-4406]."""
+    t = RecordingTransport()
+    chan.config_channel(t, REV_F, _eeprom(nic_conf0=nic_conf0), 6, 8)
+    tx_pin = dict(t.reg_writes)[C.TX_PIN_CFG]
+    assert tx_pin == C.TX_PIN_CFG_RFTR_EN | C.TX_PIN_CFG_TRSW_EN
+
+
+@pytest.mark.parametrize("lna_bg, bbp66", [(0x08, [0x1C + 2 * 0x08] * 2), (0x72, [])])
+def test_set_channel_reset_tuner_writes_bbp66_only_for_a_non_zero_default_vgc(lna_bg, bbp66):
+    """qual->vgc_level is zeroed before rt2800_set_vgc compares the u8 default VGC
+    [SRC rt2x00link.c:269, rt2800lib.c:5725, 5762]."""
+    t = RecordingTransport()
+    chan.set_channel(t, REV_F, _eeprom(lna=lna_bg), 6)
+    assert [v for n, v in t.bbp_writes if n == 66] == bbp66
+
+
+async def test_set_channel_identical_channel_is_a_no_op():
+    """ieee80211_set_monitor_channel returns on an identical chandef [SRC mac80211 cfg.c:1068-1070]."""
+    t = RecordingTransport()
+    d = RT5370Driver(t)
+    d._chip, d._eeprom = REV_F, _eeprom()
+    await d.set_channel(6)
+    writes = len(t.reg_writes) + len(t.bbp_writes) + len(t.rfcsr_writes)
+    await d.set_channel(6)
+    assert len(t.reg_writes) + len(t.bbp_writes) + len(t.rfcsr_writes) == writes
+
+
 # ---------------------------------------------------------------------------
 # config_channel_rf53xx BT-coex arm — ported, not fail-loud [SRC rt2800lib.c:3431-3482]
 # ---------------------------------------------------------------------------
 
 def _tune_rf53xx(t, chip, ev, channel):
-    chan.config_channel_rf53xx(t, chip, ev, C.RF_VALS_3X_2G[channel], 0, 0, channel)
+    chan.config_channel_rf53xx(t, chip, ev, C.RF_VALS_3X_2G[channel], 0, channel)
 
 
 def _r55_r59(writes):

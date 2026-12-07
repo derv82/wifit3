@@ -26,6 +26,8 @@ dist/
 captures/
 driver_sources/
 driver_captures*/
+src/wifit3/scripts/captures_*/
+src/wifit3/scripts/captures_*.zip
 kali/
 scripts/baseline/*.json
 scripts/baseline/history/

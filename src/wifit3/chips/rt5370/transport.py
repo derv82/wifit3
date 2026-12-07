@@ -1,7 +1,6 @@
 """Chip-access transport for the Ralink RT5370 (RT5390).
 
-Two layers, both ported line-by-line from the mainline kernel and confirmed
-against this card's cold-boot capture by ``scripts/porting/verify_pcap.py rt5370``:
+Two layers, both ported from the Linux rt2x00 sources:
 
 * the **rt2x00usb USB layer** [SRC rt2x00usb.c / rt2x00usb.h] — the vendor
   control-transfer register access (``register_read``/``register_write`` and
@@ -10,11 +9,8 @@ against this card's cold-boot capture by ``scripts/porting/verify_pcap.py rt5370
   access and the small wait/disable helpers built on top of the USB layer.
 
 The kernel keeps these in two files (rt2x00usb.c is the bus, rt2800lib.c the
-chip). We co-locate them on one object because every bring-up module is handed
-this one ``t`` and talks to the chip only through it — a thin shared base for a
-future rt2x00 family extraction. The object is transport-agnostic: ``dev`` is a
-real ``usb.core.Device`` at runtime and a replay shim under the pcap gate, and
-the same code drives both.
+chip). They share one object here because every bring-up module is handed this
+one ``t`` and talks to the chip only through it.
 
 Wire format (rt2x00usb, NOT Realtek's bRequest 0x05): the register *address*
 rides in ``wIndex`` and ``wValue`` is 0; ``bRequest`` 6/7 = MULTI write/read,
@@ -73,11 +69,41 @@ def _trace_xfer(request, requesttype, value, index, data, result) -> None:
         logger.trace("[%-20s] EEPROM <%dB>", caller, len(bytes(result)))
 
 
+def rt2x00usb_find_endpoints(dev: usb.core.Device) -> tuple[int, list[int]]:
+    """rx->usb_endpoint and the TX queues' usb_endpoint by qid (QID_AC_VO..QID_AC_BK), as endpoint
+    addresses [SRC rt2x00usb.c:599-647]."""
+    rx_usb_endpoint = 0
+    tx_usb_endpoint = [0] * (C.QID_AC_BK + 1)
+    queue = 0
+    tx_ep_desc = 0
+    for ep_desc in dev.get_active_configuration()[(0, 0)]:
+        if ep_desc.bmAttributes & 0x03 != 0x02:
+            continue
+        if ep_desc.bEndpointAddress & 0x80:
+            rx_usb_endpoint = ep_desc.bEndpointAddress
+        elif queue != len(tx_usb_endpoint):
+            # The 5th bulk-OUT goes to the beacon queue (rt2x00queue.c:1245, 1256), which the port has none of.
+            tx_usb_endpoint[queue] = ep_desc.bEndpointAddress
+            queue += 1
+            tx_ep_desc = ep_desc.bEndpointAddress
+
+    if not rx_usb_endpoint or not tx_usb_endpoint[0]:
+        logger.error("Bulk-in/Bulk-out endpoints not found")
+        raise IOError(errno.EPIPE, os.strerror(errno.EPIPE))
+
+    for queue in range(len(tx_usb_endpoint)):
+        if not tx_usb_endpoint[queue]:
+            tx_usb_endpoint[queue] = tx_ep_desc
+    return rx_usb_endpoint, tx_usb_endpoint
+
+
 class RT5370Transport:
     def __init__(self, dev: usb.core.Device):
         self.dev = dev
         self.device_present = True   # DEVICE_STATE_PRESENT
+        self.device_enabled_radio = False  # DEVICE_STATE_ENABLED_RADIO
         self.device_started = False  # DEVICE_STATE_STARTED, set once bring-up is done
+        self.lna_gain = 0            # rt2x00dev->lna_gain, set by rt2800_config_lna_gain
         self.num_proto_errs = 0
 
     # =====================================================================
@@ -171,42 +197,32 @@ class RT5370Transport:
         reg = 0
         for _ in range(count):
             raw = self.register_multiread(offset, 4)
-            # A read that returns no value can't prove the busy bit cleared, so keep
-            # polling — the kernel only exits on a positive busy=0 read. (One RF_CSR_CFG
-            # busy poll in the cold-boot capture records an empty completion for its
-            # first, still-busy iteration; collapsing that to 0 would falsely read
-            # "not busy" and skip the second poll the kernel did.)
+            # TODO: a read shorter than 4 bytes polls again; the C copies all 4 bytes from csr.cache,
+            # stale tail included (rt2x00usb.c:101-108).
             if len(raw) >= 4:
                 reg = int.from_bytes(raw, "little")
                 if not get_field(reg, field_mask):
                     return True, reg
-            time.sleep(C.REGISTER_BUSY_DELAY / 1_000_000)   # udelay(us)
+            # udelay(REGISTER_BUSY_DELAY): sub-ms, re-read with no sleep
         logger.error("Indirect register access failed: offset=0x%.08x, value=0x%.08x", offset, reg)
         return False, 0xFFFFFFFF
 
     def eeprom_read(self, length: int) -> bytes:
-        """One-shot EEPROM read (wValue=wIndex=0) [SRC rt2x00usb.h:170-176].
-
-        #TODO untestable: this card is an EFUSE card, so the chip never takes
-        the USB_EEPROM_READ path (see eeprom.read_eeprom_efuse). Ported
-        for a future 93C66-EEPROM rt2x00 member; no wire exercises it.
-        """
+        """rt2x00usb_eeprom_read (rt2x00usb.h:170-176): one transfer from byte 0. A failure fails the
+        probe (rt2800usb.c:604-607); a short read leaves the kzalloc'd tail zero (rt2x00usb.c:779)."""
         data = self._vendor_request(C.USB_VENDOR_REQUEST_IN, C.USB_EEPROM_READ,
                                     0, 0, length, C.EEPROM_TIMEOUT)
-        return bytes(length) if data is None else bytes(data)
+        if data is None:
+            raise IOError("rt5370: EEPROM read failed")
+        return bytes(data).ljust(length, b"\x00")
 
-    def autorun_detect(self) -> int:
-        """1 if the NIC is in AutoRun mode (skip FW upload), else 0 [SRC
-        rt2800usb.c:176-203 rt2800usb_autorun_detect].
-
-        Uses USB_DEVICE_MODE with the magic USB_MODE_AUTORUN in wValue — a
-        different request than register_read, so it cannot be expressed through
-        it.
-        """
+    def autorun_detect(self) -> int | None:
+        """1 if the NIC is in AutoRun mode, 0 if not, None where the C returns ret < 0
+        [SRC rt2800usb.c:176-203 rt2800usb_autorun_detect]."""
         data = self._vendor_request(C.USB_VENDOR_REQUEST_IN, C.USB_DEVICE_MODE,
                                     C.USB_MODE_AUTORUN, 0, 4, C.REGISTER_TIMEOUT_FIRMWARE)
         if data is None:
-            raise IOError("rt5370: autorun detect failed")   # rt2800usb.c:196-197
+            return None
         fw_mode = int.from_bytes(bytes(data), "little")
         return 1 if (fw_mode & 0x00000003) == 2 else 0
 
@@ -299,6 +315,8 @@ class RT5370Transport:
             reg = self.register_read(C.MAC_CSR0)
             if reg and reg != 0xFFFFFFFF:
                 return True
+            time.sleep(0.001)
+        logger.error("Unstable hardware")
         return False
 
     def wait_wpdma_ready(self) -> bool:
@@ -309,6 +327,8 @@ class RT5370Transport:
             if (not get_field(reg, C.WPDMA_GLO_CFG_TX_DMA_BUSY)
                     and not get_field(reg, C.WPDMA_GLO_CFG_RX_DMA_BUSY)):
                 return True
+            time.sleep(0.010)
+        logger.error("WPDMA TX/RX busy [0x%08x]", reg)
         return False
 
     def wait_bbp_rf_ready(self) -> bool:
@@ -318,6 +338,7 @@ class RT5370Transport:
             reg = self.register_read(C.MAC_STATUS_CFG)
             if not get_field(reg, C.MAC_STATUS_CFG_BBP_RF_BUSY):
                 return True
+        logger.error("BBP/RF register access failed, aborting")
         return False
 
     def wait_bbp_ready(self) -> bool:
@@ -325,10 +346,12 @@ class RT5370Transport:
         rt2800_wait_bbp_ready]. Returns True once BBP0 reads a sane value."""
         self.register_write(C.H2M_BBP_AGENT, 0)
         self.register_write(C.H2M_MAILBOX_CSR, 0)
+        time.sleep(0.001)
         for _ in range(C.REGISTER_BUSY_COUNT):
             value = self.bbp_read(0)
             if value != 0xFF and value != 0x00:
                 return True
+        logger.error("BBP register access failed, aborting")
         return False
 
     def disable_wpdma(self) -> None:

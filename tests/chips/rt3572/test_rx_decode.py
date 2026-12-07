@@ -8,12 +8,14 @@ import wifit3.chips.rt3572.rx as rx
 from wifit3.chips.rt3572.constants import RXD_W0_CRC_ERROR, RXD_W0_L2PAD
 
 
-def _urb(frame_region: bytes, *, mpdu_len: int, rxd_w0: int = 0) -> bytes:
+def _urb(frame_region: bytes, *, mpdu_len: int, rxd_w0: int = 0, rxwi_w1: int = 0,
+         rxwi_w2: int = 0, rx_pkt_len: int | None = None) -> bytes:
     """Assemble a bulk-IN URB: 4B RXINFO + 16B RXWI + frame region + 4B RXD.
     MPDU_TOTAL_BYTE_COUNT sits in RXWI_W0 bits 27:16; RXINFO_W0 low bits carry
     rx_pkt_len (RXWI + frame region); RXD_W0 trails after rx_pkt_len bytes."""
-    rxwi = struct.pack("<I", mpdu_len << 16) + bytes(12)   # W0 + W1/W2/W3
-    rx_pkt_len = len(rxwi) + len(frame_region)
+    rxwi = struct.pack("<4I", mpdu_len << 16, rxwi_w1, rxwi_w2, 0)
+    if rx_pkt_len is None:
+        rx_pkt_len = len(rxwi) + len(frame_region)
     return (
         struct.pack("<I", rx_pkt_len)        # RXINFO_W0
         + rxwi
@@ -85,3 +87,56 @@ def test_eeprom_rssi_offset_and_lna_sanitized():
     assert _sanitize_lna(0x00, 5) == 5         # unburned -> default (LNA_A0)
     assert _sanitize_lna(0xFF, 5) == 5
     assert _sanitize_lna(3, 5) == 3
+
+
+# The captures never replay bulk-IN: expected values below follow rt2800usb_fill_rxdone,
+# rt2800_process_rxwi and rt2x00lib_rxdone.
+def test_qos_data_htc_l2pad_after_30_byte_header():
+    header = bytes([0x88, 0x80]) + bytes(range(2, 30))       # Order bit: +HT Control (util.c:444)
+    payload = bytes(range(100, 140))
+    frame = rx.parse_rx_urb(_urb(header + b"\xee\xee" + payload, mpdu_len=70, rxd_w0=RXD_W0_L2PAD))
+    assert frame.mpdu == header + payload
+
+
+def test_24_byte_header_has_no_l2pad():
+    region = bytes([0x80, 0x00]) + bytes(range(2, 60))
+    frame = rx.parse_rx_urb(_urb(region, mpdu_len=len(region), rxd_w0=RXD_W0_L2PAD))
+    assert frame.mpdu == region
+
+
+def test_size_past_rx_pkt_len_dropped():
+    region = bytes([0x80, 0x00]) + bytes(range(2, 40))
+    assert rx.parse_rx_urb(_urb(region, mpdu_len=60)) is None
+
+
+def test_one_byte_mpdu_kept():
+    frame = rx.parse_rx_urb(_urb(b"\x80", mpdu_len=1))
+    assert frame.mpdu == b"\x80"
+
+
+def test_drops():
+    assert rx.parse_rx_urb(b"\x00\x00\x00") is None
+    assert rx.parse_rx_urb(_urb(bytes(24), mpdu_len=0)) is None
+    assert rx.parse_rx_urb(_urb(bytes(24), mpdu_len=3841)) is None
+    assert rx.parse_rx_urb(_urb(bytes(24), mpdu_len=24, rx_pkt_len=0)) is None
+    assert rx.parse_rx_urb(_urb(bytes(24), mpdu_len=24, rx_pkt_len=3841)) is None
+
+
+def test_rssi_wraps_as_s8():
+    # base_val -12 - offset0 0 - lna_gain 0 - rssi0 127 = -139, s8 117; rssi1/rssi2 raw 0 -> -128.
+    frame = rx.parse_rx_urb(_urb(bytes(24), mpdu_len=24, rxwi_w2=0x7F))
+    assert frame.rssi_dbm == 117
+
+
+def test_cck_signal_drops_short_preamble_bit():
+    frame = rx.parse_rx_urb(_urb(bytes(24), mpdu_len=24, rxwi_w1=0x0B << 16))   # PHYMODE 0 = CCK
+    assert frame.mcs == 0x03
+    frame = rx.parse_rx_urb(_urb(bytes(24), mpdu_len=24, rxwi_w1=(1 << 30) | (0x0B << 16)))
+    assert frame.mcs == 0x0B
+
+
+def test_read_rx_burst_reads_frame_size(mocker):
+    dev = mocker.Mock()
+    dev.read.return_value = b""
+    rx.read_rx_burst(dev, 0x81, 16)
+    assert dev.read.call_args.args[1] == 3840 + 4 + 16     # AGGREGATION_SIZE + RXINFO + RXWI

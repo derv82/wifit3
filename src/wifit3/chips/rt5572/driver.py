@@ -1,14 +1,12 @@
-"""rt5572 driver — Panda PAU09 N600 (silicon RT5592 / RF5592), 2.4 + 5 GHz, 2T2R.
+"""rt5572 driver: Panda PAU09 N600 (silicon RT5592 / RF5592), 2.4 + 5 GHz, 2T2R.
 
-Standalone RF5592 port, split from the rt2800usb parent (see RT5572.md for why).
-The cold register bring-up is ``bring_up.bring_up(transport)`` — ONE function shared
-with the acceptance gate (``scripts/chips/rt5572/verify_pcap.py``), so the gate exercises
-exactly what ``connect()`` runs on hardware. connect() = claim → bring_up() →
-write MAC + monitor filter → set_channel(1) → RX loop + link tuner.
+connect() = claim → bring_up() (RX reader starts at its enable_radio) → enable_monitor() →
+rt2x00mac_config to channel 1.
 """
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import errno
 import logging
 from typing import Callable, Optional
@@ -20,6 +18,8 @@ from wifit3.chips.driver import DeviceID, Driver, FakeMacSupport, ProgressCallba
 from wifit3.errors import BringUpError, SetChannelError, is_device_gone
 
 from .constants import (
+    IEEE80211_QOS_CTL_ACK_POLICY_NOACK,
+    QID_AC_BK,
     RT_RT5592,
     TXWI_PHYMODE_CCK,
     TXWI_PHYMODE_OFDM,
@@ -27,23 +27,24 @@ from .constants import (
 from wifit3.dot11.parser import WlanFrameParser
 
 from .chan import (
-    default_power as _default_power, hop_channel,
+    default_power as _default_power, reconfig_channel,
 )
-from .eeprom import resolve_rf_chip
-from .link_tuner import LINK_TUNE_SECONDS, LinkTuner, compute_link_vgc, set_vgc
 from .mac import (
-    ChipId, write_mac_address,
+    ChipId, toggle_rx, update_survey, write_mac_address,
 )
 from .monitor import enable_monitor
 from .bring_up import bring_up
 from .rfcsr import RfFilterCal
 from .rx import (
-    RssiCal, parse_rx_urb, probe_endpoints, read_rx_burst, rssi_cal_for_channel,
+    RssiCal, parse_rx_urb, read_rx_burst, rssi_cal_for_channel,
     rxwi_size_for_silicon,
 )
 from ..rx_reader import RxReaderThread
-from .transport import RT5572Transport
-from .tx import inject_frame as _tx_inject_frame, txwi_size_for_silicon
+from .transport import RT5572Transport, find_endpoints
+from .tx import (
+    ieee80211_get_qos_ctl, ieee80211_hdrlen, ieee80211_is_data_qos, ieee80211_select_queue_80211,
+    inject_frame as _tx_inject_frame, txwi_size_for_silicon,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -51,7 +52,7 @@ logger = logging.getLogger(__name__)
 class RT5572Driver(Driver):
     """Driver for the Panda PAU09 N600 (silicon RT5592 / RF5592), 2.4 + 5 GHz 2T2R."""
 
-    # RF5592 has no ch144 row (chan.CHANNELS_5G_DFS stops at 140).
+    # rf_vals_5592 has no ch144 row (rt2800lib.c:11578-11707).
     SUPPORTED_CHANNELS = Driver.CHANNELS_2G + Driver.CHANNELS_5G + [c for c in Driver.CHANNELS_DFS if c != 144]
     FAKE_MAC = FakeMacSupport.SPOOFABLE
 
@@ -66,38 +67,25 @@ class RT5572Driver(Driver):
         self._rx_callback: Optional[Callable[[dict], None]] = None
         self._on_lost: Optional[Callable[[Exception], None]] = None
         self._rx_reader: Optional[RxReaderThread] = None
-        self._bulk_in_ep: Optional[int] = None
-        # Periodic RX-AGC adaptation (rt2x00 link tuner). The accumulator is
-        # fed from RX dispatch; a background task re-seeds BBP66 once a second.
-        # _conf_lock serialises the tuner's register I/O against set_channel,
-        # the way the kernel's conf_mutex guards the tuner vs rt2x00mac_config.
-        self._link_tuner = LinkTuner()
-        self._link_tuner_task: Optional[asyncio.Task] = None
-        self._conf_lock = asyncio.Lock()
+        self._rx_usb_endpoint = 0
+        self._tx_usb_endpoint: list[int] = [0] * (QID_AC_BK + 1)   # queue->usb_endpoint by TX qid
+        self._conf_lock = asyncio.Lock()   # conf_mutex around rt2x00mac_config
         self._tx_lock = asyncio.Lock()
+        self._q_index: list[int] = [0] * (QID_AC_BK + 1)   # queue->index[Q_INDEX] by TX qid
         self._rxwi_size: int = 16          # set at connect-time from silicon_id
         self._claimed = False
         self._eeprom = None                 # EepromValues post-EFUSE-read
         # RT3572-only: filter calibration values + saved BBP25/26 from
         # init_rfcsr_3572, replayed on every channel tune.
         self._rf_cal: Optional[RfFilterCal] = None
-        # Debug instrumentation: snapshot TX-side regs on first inject + on
-        # every inject (TX_STA_CNT0/1 are read-to-clear so we get TX-event
-        # deltas across the burst). One-shot snapshot covers TX_PIN_CFG,
-        # TX_BAND_CFG, RFCSR1/12/13 — these don't change frame-to-frame.
-        self._first_inject_dumped: bool = False
 
         # Driver Protocol surface area.
         self.mac_address: Optional[str] = None
         self.is_warm: bool = False
         self.current_channel: int = 1
-        self._rssi_cal = RssiCal()   # refreshed per channel once EEPROM is parsed
+        self._rssi_cal = RssiCal()   # rt2x00dev->lna_gain + curr_band's offsets, set per config
         self.chip_id: Optional[ChipId] = None
-        # Probed at connect() time from MAC_DEBUG_INDEX.XTAL; picks which of
-        # rf_vals_5592_xtal20 / xtal40 the channel tune consults (PAU09 N600's
-        # actual xtal isn't documented).
-        # Picks which of rf_vals_5592_xtal20 / xtal40 the channel tune
-        # consults (PAU09 N600's actual xtal isn't documented).
+        # MAC_DEBUG_INDEX.XTAL: rf_vals_5592_xtal40 or xtal20 (rt2800lib.c:11844-11852).
         self._xtal_40mhz: bool = False
         self._tx_seq: int = 0            # running 802.11 seq stamped into injected frames
 
@@ -138,10 +126,7 @@ class RT5572Driver(Driver):
 
     # ---- connect --------------------------------------------------------
     async def connect(self, progress_cb: Optional[ProgressCallback] = None) -> bool:
-        """M1 connect: claim → identify → exit.
-
-        M2 will wire in the real cold_bring_up.
-        """
+        """Claim, cold bring-up, monitor entry, tune to channel 1."""
         loop = asyncio.get_event_loop()
 
         def _progress(pct: float, msg: str) -> None:
@@ -153,13 +138,19 @@ class RT5572Driver(Driver):
             _progress(0.10, "Claiming USB interface")
             await loop.run_in_executor(None, self._claim)
 
-            # THE cold register bring-up — one call to the shared bring_up(), the
-            # exact sequence the acceptance gate (scripts/chips/rt5572/verify_pcap.py)
-            # replays byte-for-byte. No inline step list here: connect() and the
-            # gate run the same code, so they cannot drift.
+            def init_queues(chip: ChipId) -> None:
+                # rt2x00lib_initialize → rt2x00usb_initialize (rt2x00usb.c:722), then rt2x00queue_init_queues
+                self._rx_usb_endpoint, self._tx_usb_endpoint = find_endpoints(self.dev)
+                self._q_index = [0] * (QID_AC_BK + 1)   # rt2x00queue_reset
+                self._rxwi_size = rxwi_size_for_silicon(chip.silicon_id)
+                self._rx_reader = RxReaderThread(
+                    loop, self._rx_read_once, self._rx_dispatch, name="rt2800usb-rx",
+                    on_fatal=lambda e: self._on_lost and self._on_lost(e))
+                self._rx_reader.start()
+
             state = await loop.run_in_executor(
                 None,
-                lambda: bring_up(self.transport,
+                lambda: bring_up(self.transport, init_queues,
                                  progress=lambda p, m: _progress(0.10 + 0.85 * p, m)),
             )
             self.chip_id = state.chip
@@ -173,36 +164,15 @@ class RT5572Driver(Driver):
                 state.eeprom.lna_gain_bg, state.eeprom.freq_offset,
                 "40" if self._xtal_40mhz else "20",
             )
-            if not self.chip_id.is_supported:
-                raise BringUpError(
-                    "chip-id",
-                    f"silicon ID 0x{self.chip_id.silicon_id:04x} not supported "
-                    "(rt5572 expects RT5592)",
-                )
-
-            # Kernel rt2800_init_eeprom RF-chip identification, ported so this
-            # driver runs on ANY 148f:5572 card regardless of the EEPROM's
-            # antenna/cal contents. RT5592 silicon hardcodes RF5592, so the
-            # decode confirms (not infers) the RF; the antenna path + all
-            # per-unit cal (freq_offset/lna/iq/xtal/txpower) are already read
-            # from the runtime EEPROM and threaded through bring_up + the tune.
-            # [SRC] rt2800lib.c:11182-11243.
-            rf = resolve_rf_chip(self.chip_id.silicon_id, self._eeprom)
             logger.info(
-                "detected config: silicon=%s rf=%s antenna=%dT%dR freq_off=%d "
+                "detected config: silicon=%s rf=0x%04x antenna=%dT%dR freq_off=%d "
                 "ext_lna(bg/a)=%s/%s bt_coex=%s xtal=%sMHz eeprom=%s",
-                self.chip_id.name, rf.name, self._eeprom.txpath, self._eeprom.rxpath,
+                self.chip_id.name, state.rf, self._eeprom.txpath, self._eeprom.rxpath,
                 self._eeprom.freq_offset, self._eeprom.has_cap_external_lna_bg,
                 self._eeprom.has_cap_external_lna_a, self._eeprom.has_cap_bt_coexist,
                 "40" if self._xtal_40mhz else "20",
                 "unburned" if self._eeprom.looks_unburned else "burned",
             )
-            if not rf.ported and rf.rf_id != 0:
-                logger.warning(
-                    "untested variant: EEPROM RF chip %s on %s silicon has no "
-                    "ported config_channel path — running the silicon default "
-                    "tune (kernel would too)", rf.name, self.chip_id.name,
-                )
 
             if self._rf_cal is not None:
                 logger.debug(
@@ -211,18 +181,8 @@ class RT5572Driver(Driver):
                     self._rf_cal.bbp25, self._rf_cal.bbp26,
                 )
 
-            # Program the EEPROM MAC so the RX matching engine has identity.
-            await loop.run_in_executor(
-                None, write_mac_address, self.transport, state.eeprom.mac_address,
-            )
-
-            # Kernel-faithful monitor entry — the mac80211/airmon monitor bring-up
-            # (configure_filter 0x97→0x93 + config_txpower/retry/ps/ant + reset_tuner),
-            # the exact sequence the acceptance gate replays byte-for-byte. Replaces the
-            # old RX_FILTER_CFG=0x11 monitor-first shortcut: 0x93 is still promiscuous
-            # (DROP_NOT_TO_ME clear) but additionally drops PHY-error + duplicate frames,
-            # and this path also lands TX_RTY_CFG (retry 7/4) which the 0x11 shortcut
-            # left at the init default (2/2). RX only, no TX. [[feedback_passive_by_default]]
+            # mac80211 monitor-interface start: configure_filter, rt2x00mac_config without
+            # CHANGE_CHANNEL, configure_filter (RX_FILTER_CFG 0x97 then 0x93).
             await loop.run_in_executor(
                 None,
                 lambda: enable_monitor(
@@ -232,36 +192,9 @@ class RT5572Driver(Driver):
             )
 
             _progress(0.99, "Tuning to default channel 1")
-            self.transport.device_started = True   # rt2x00lib_start, before mac80211's first config
-            try:
-                # Full hop_channel bracket (stop RX → survey → reconfig → start RX) —
-                # the same per-hop unit set_channel() uses, so the default tune matches
-                # the capture's first channel change. The RX reader isn't running yet,
-                # so the bare register bracket needs no reader pause here.
-                await loop.run_in_executor(
-                    None,
-                    lambda: hop_channel(
-                        self.transport, self.chip_id.silicon_id, 1,
-                        **self._channel_kwargs(1),
-                    ),
-                )
-                self.current_channel = 1
-            except (ValueError, NotImplementedError) as e:
-                logger.warning("default-channel tune failed: %s", e)
-
-            _progress(1.00, "Probing endpoints + starting RX loop")
-            self._rxwi_size = rxwi_size_for_silicon(self.chip_id.silicon_id)
-            eps = probe_endpoints(self.dev)
-            self._bulk_in_ep = eps.primary_bulk_in
-            self._rx_reader = RxReaderThread(
-                loop, self._rx_read_once, self._rx_dispatch, name="rt2800usb-rx",
-                on_fatal=lambda e: self._on_lost and self._on_lost(e))
-            self._rx_reader.start()
-
-            # Start the RX-AGC link tuner now that the channel is tuned and
-            # frames are flowing (it adapts off received-frame RSSI).
-            self._link_tuner.reset()
-            self._link_tuner_task = loop.create_task(self._link_tuner_loop())
+            await loop.run_in_executor(
+                None, self._rt2x00mac_config, 1, self._channel_kwargs(1))
+            self.current_channel = 1
 
             self.is_warm = True
             return True
@@ -275,7 +208,7 @@ class RT5572Driver(Driver):
 
     def _rx_read_once(self) -> Optional[bytes]:
         """One blocking bulk-IN read; None on a benign timeout."""
-        return read_rx_burst(self.dev, self._bulk_in_ep)
+        return read_rx_burst(self.dev, self._rx_usb_endpoint, self._rxwi_size)
 
     def _rx_dispatch(self, buf: bytes) -> None:
         """Decode one RX URB → parse → rx callback (on the loop)."""
@@ -287,9 +220,6 @@ class RT5572Driver(Driver):
         if len(rx.mpdu) == 10 and rx.mpdu[0] == 0xD4:
             self.record_ack(rx.mpdu)
             return
-        # Feed the link tuner's RSSI average (good frames only — the kernel
-        # likewise only counts successfully-received frames).
-        self._link_tuner.feed(rx.rssi_dbm)
         parsed = WlanFrameParser.parse_80211_frame(rx.mpdu, rx.rssi_dbm)
         if parsed is not None and self._rx_callback is not None:
             try:
@@ -297,52 +227,7 @@ class RT5572Driver(Driver):
             except Exception as e:
                 logger.exception("rx_callback raised: %s", e)
 
-    # ---- RX-AGC link tuner ----------------------------------------------
-    async def _link_tuner_loop(self) -> None:
-        """Re-seed BBP66 (RX VGC) once a second from averaged RSSI.
-
-        Ports the rt2x00 link-tuner work (see ``link_tuner.py`` for the
-        algorithm + the monitor-mode deviation). A USB hiccup on one tick is
-        non-fatal — we log and try again next second.
-        """
-        try:
-            while True:
-                await asyncio.sleep(LINK_TUNE_SECONDS)
-                try:
-                    await self._link_tuner_tick()
-                except (IOError, usb.core.USBError) as e:
-                    logger.debug("link tuner tick skipped: %s", e)
-        except asyncio.CancelledError:
-            pass
-
-    async def _link_tuner_tick(self) -> None:
-        if self._eeprom is None or self.chip_id is None:
-            return
-        rssi = self._link_tuner.avg_rssi()
-        self._link_tuner.end_interval()
-        channel = self.current_channel
-        silicon = self.chip_id.silicon_id
-        lna_gain = (
-            self._eeprom.lna_gain_bg if channel <= 14 else self._eeprom.lna_gain_a
-        )
-        vgc = compute_link_vgc(silicon, channel, lna_gain, rssi)
-        if vgc == self._link_tuner.vgc_level:
-            return
-        async with self._conf_lock:
-            await asyncio.get_event_loop().run_in_executor(
-                None,
-                lambda: set_vgc(
-                    self.transport, silicon, vgc,
-                    rx_chain_num=self._eeprom.rxpath, rssi=rssi,
-                ),
-            )
-        self._link_tuner.vgc_level = vgc
-        logger.debug(
-            "link tuner: ch=%d avg_rssi=%ddBm → BBP66 vgc=0x%02x",
-            channel, rssi, vgc,
-        )
-
-    # ---- channel tune (M4) ----------------------------------------------
+    # ---- channel tune ---------------------------------------------------
     def _channel_kwargs(self, channel: int = 1) -> dict:
         """Bundle the per-silicon kwargs that set_channel needs.
 
@@ -350,13 +235,12 @@ class RT5572Driver(Driver):
         the filter calibration + chain counts + per-band LNA gain +
         external-LNA flags from NIC_CONF1. RT5592 needs chain counts +
         BT-coex + xtal selection (but NOT cal_result — RF5592 has no
-        rt2800_rx_filter_calibration step). The ``channel`` arg lets us
-        pick the right per-band fields (lna_a vs lna_bg).
+        rt2800_rx_filter_calibration step). lna_gain is rt2800_config_lna_gain's
+        for ``channel`` (rt2800lib.c:2401-2437, via rssi_cal_for_channel).
         """
         if self._eeprom is None:
             return {"lna_gain": 0, "freq_offset": 0}
-        is_2g = channel <= 14
-        lna_gain = self._eeprom.lna_gain_bg if is_2g else self._eeprom.lna_gain_a
+        lna_gain = rssi_cal_for_channel(self._eeprom, channel).lna_gain
         kwargs = {
             "lna_gain": lna_gain,
             "freq_offset": self._eeprom.freq_offset,
@@ -370,10 +254,8 @@ class RT5572Driver(Driver):
             # chain-1=0 (single TX chain); 5 GHz at 12 pending a burned-unit 5 GHz
             # capture. [WIRE] captures_rt3572_tx_diff/aireplay.pcap.
             is_2g = channel <= 14
-            # Chain count from the EEPROM default (the unburned fallback returns
-            # txpath=1). The in-tree driver transmits on this card with a single
-            # TX chain: [WIRE] aireplay.pcap configures RFCSR1/13 + TX_PIN_CFG for
-            # one chain (RFCSR13 TX_POWER=0). Match it — 2T2R is not used here.
+            # Raw NIC_CONF0 TXPATH: validate_eeprom rewrites only a 0xFFFF word
+            # (rt2800lib.c:11049-11055), so NIC_CONF0=0x0000 gives txpath 0.
             txpath = self._eeprom.txpath
             if self._eeprom.looks_unburned:
                 default_power1, default_power2 = (11, 0) if is_2g else (12, 12)
@@ -391,12 +273,8 @@ class RT5572Driver(Driver):
                 default_power2=default_power2,
             )
         elif self.chip_id is not None and self.chip_id.silicon_id == RT_RT5592:
-            # RF55xx analog PA gain (RFCSR49/50) comes from the per-channel EEPROM
-            # TXPOWER_BG1/BG2 (2.4 GHz) / A1/A2 (5 GHz), clamped to the device
-            # range. The PAU09's EFUSE is always burned; if a future unburned
-            # RF55xx unit appears this decodes to ~0 (the pre-fix behaviour) and
-            # would need its own wire-derived fallback. Passing ``eeprom`` also
-            # arms the per-rate config_txpower (TX_PWR_CFG_0..4) in set_channel.
+            # RFCSR49/50 power from TXPOWER_BG1/BG2 (2.4 GHz) or A1/A2 (5 GHz)
+            # (rt2800lib.c:11924-11957); ``eeprom`` makes set_channel run config_txpower.
             default_power1, default_power2 = _default_power(
                 self._eeprom, RT_RT5592, channel, self._xtal_40mhz
             )
@@ -414,20 +292,18 @@ class RT5572Driver(Driver):
             )
         return kwargs
 
-    def _tune_bracketed(self, channel: int, kwargs: dict) -> None:
-        """Channel change via the shared hop_channel bracket (runs on the executor
-        thread). hop_channel is the gate-verified per-hop unit — stop_queue(RX) →
-        update_survey → reconfig_channel → start_queue(RX). The kernel disables RX
-        around config_channel or the RF/BBP writes don't latch (the focus-mode
-        dead-radio / band-transition bug); we additionally pause the RX reader
-        thread across it so no URB is in flight during the quiesce. Mirrors the
-        8821cu 'serialize + pause RX reader across deliberate tunes' fix."""
-        paused = self._rx_reader.pause() if self._rx_reader is not None else False
+    def _rt2x00mac_config(self, channel: int, kwargs: dict) -> None:
+        """Channel change with RX stopped (rt2x00mac.c:325-347): config_lna_gain, update_survey,
+        the tune, then curr_band's offsets (rt2800lib.c:5682-5691, rt2x00config.c:252)."""
+        rssi_cal = rssi_cal_for_channel(self._eeprom, channel)
+        toggle_rx(self.transport, False)
         try:
-            hop_channel(self.transport, self.chip_id.silicon_id, channel, **kwargs)
+            self._rssi_cal = dataclasses.replace(self._rssi_cal, lna_gain=rssi_cal.lna_gain)
+            update_survey(self.transport)
+            reconfig_channel(self.transport, self.chip_id.silicon_id, channel, **kwargs)
+            self._rssi_cal = rssi_cal
         finally:
-            if paused:
-                self._rx_reader.resume()
+            toggle_rx(self.transport, True)
 
     async def set_channel(self, channel: int, scan: bool = False) -> None:
         if self.chip_id is None:
@@ -436,17 +312,16 @@ class RT5572Driver(Driver):
             raise SetChannelError(f"rt5572: channel {channel} not supported")
         kwargs = self._channel_kwargs(channel)
         async with self._conf_lock:
-            await asyncio.get_event_loop().run_in_executor(
-                None, self._tune_bracketed, channel, kwargs)
-        self.current_channel = channel
-        if self._eeprom is not None:
-            self._rssi_cal = rssi_cal_for_channel(self._eeprom, channel)
-        # _set_channel just rewrote BBP66 to the per-channel AGC seed, so the
-        # tuner must re-establish from scratch on the new channel (and not
-        # carry the old channel's averaged RSSI across the hop).
-        self._link_tuner.reset()
+            if channel == self.current_channel:   # mac80211 cfg.c:1068-1070
+                return
+            try:
+                await asyncio.get_event_loop().run_in_executor(
+                    None, self._rt2x00mac_config, channel, kwargs)
+            except (ValueError, NotImplementedError) as e:
+                raise SetChannelError(f"rt5572: {e}") from e
+            self.current_channel = channel
 
-    # ---- TX inject (M5) -------------------------------------------------
+    # ---- TX inject ------------------------------------------------------
     def _stamp_tx_seq(self, frame: bytes) -> bytes:
         """Stamp the next running sequence number into the frame's seqctl (bytes 22-23,
         ``seqnum << 4`` little-endian). The TXWI sets NSEQ=0, so the chip transmits the
@@ -472,35 +347,49 @@ class RT5572Driver(Driver):
         # 5 GHz has no CCK modulation, so a CCK-tagged frame is armed but never
         # emitted; 5 GHz TX must be OFDM (MCS 0 = 6 Mbps OFDM).
         phymode = TXWI_PHYMODE_OFDM if self.current_channel > 14 else TXWI_PHYMODE_CCK
+        if len(frame_bytes) < 2:                         # tx.c:2346-2347
+            return
+        fc = int.from_bytes(frame_bytes[0:2], "little")
+        if len(frame_bytes) < ieee80211_hdrlen(fc):      # tx.c:2349-2353
+            return
+        qid = ieee80211_select_queue_80211(frame_bytes)   # skb_get_queue_mapping (rt2x00mac.c:95)
+        no_ack = False
+        # ieee80211_set_qos_hdr keeps an injected frame's QoS field but takes its Ack Policy (wme.c:202-211)
+        if ieee80211_is_data_qos(fc) and ieee80211_get_qos_ctl(frame_bytes) & IEEE80211_QOS_CTL_ACK_POLICY_NOACK:
+            no_ack = True
+        if len(frame_bytes) < 10:                        # tx.c:1945-1948
+            return
+        if frame_bytes[4] & 0x01:                        # is_multicast_ether_addr (tx.c:1275-1277)
+            no_ack = True
         if not self.transport.device_present:   # rt2x00mac.c:104-105
             raise usb.core.USBError("device not present", errno=errno.ENODEV)
         loop = asyncio.get_event_loop()
-        if logger.isEnabledFor(logging.DEBUG) and not self._first_inject_dumped:
-            await loop.run_in_executor(None, self._dump_tx_state, "pre-first-inject")
-            self._first_inject_dumped = True
         try:
             async with self._tx_lock:    # one write at a time: concurrent writes race executor threads
+                entry_idx = self._q_index[qid]   # rt2x00queue_get_entry(queue, Q_INDEX)
+                # rt2x00queue_index_inc; queue->limit is 16 (rt2800usb.c:738)
+                self._q_index[qid] += 1
+                if self._q_index[qid] >= 16:
+                    self._q_index[qid] = 0
                 sent = await loop.run_in_executor(
                     None,
                     lambda: _tx_inject_frame(
-                        self.dev, frame_bytes,
-                        txwi_size=txwi_sz, use_no_ack=bool(frame_bytes[4] & 0x01),
+                        self.dev, frame_bytes, qid=qid, entry_idx=entry_idx,
+                        ep=self._tx_usb_endpoint[qid],
+                        txwi_size=txwi_sz, use_no_ack=no_ack,
                         phymode=phymode,
                     ),
                 )
-        except ValueError as e:
-            logger.warning("rt5572 inject_frame bad frame: %s", e)
-            return
         except usb.core.USBError as e:
-            if is_device_gone(e):              # rt2x00usb.c:330-333
+            # A sync bulk-OUT error is a URB completion status: the C only flags the entry
+            # (rt2x00usb.c:278-279); a missing device or endpoint is gone (rt2x00usb.c:25-26).
+            if is_device_gone(e) or e.errno == errno.ENOENT:
                 self.transport.device_present = False
-                raise
+                raise usb.core.USBError("device not present", errno=errno.ENODEV) from e
             logger.debug("rt5572 inject_frame USBError: %s", e)
             return
         logger.trace("inject_frame: ch=%d len=%d txwi=%dB phymode=%d bulk-OUT accepted %d bytes",
                      self.current_channel, len(frame_bytes), txwi_sz, phymode, sent)
-        if logger.isEnabledFor(logging.DEBUG):
-            await loop.run_in_executor(None, self._dump_tx_counters, "post-inject")
 
     async def _enable_rx_acks(self) -> None:
         """No-op: the Ralink monitor RX filter (RX_FILTER_CFG=0x93, DROP_ACK + DROP_NOT_TO_ME
@@ -513,106 +402,21 @@ class RT5572Driver(Driver):
         """No-op, matching ``_enable_rx_acks``: the monitor RX filter is left untouched."""
         return
 
-    def _dump_tx_state(self, tag: str) -> None:
-        """One-shot dump of TX-side register state. Called on the first
-        inject_frame so we can see what the chip thinks PA enables / band
-        config / chain power-down state look like AFTER channel tune."""
-        from .bbp import bbp_read
-        from .constants import (
-            LDO_CFG0, MAC_STATUS_CFG, MAC_SYS_CTRL, TX_BAND_CFG_REG,
-            TX_PIN_CFG_REG, TX_PWR_CFG_0, TX_SW_CFG0, WPDMA_GLO_CFG,
-        )
-        from .rfcsr import rfcsr_read
-        try:
-            mac_sys = self.transport.read32(MAC_SYS_CTRL)
-            tx_pin = self.transport.read32(TX_PIN_CFG_REG)
-            tx_band = self.transport.read32(TX_BAND_CFG_REG)
-            tx_sw0 = self.transport.read32(TX_SW_CFG0)
-            mac_status = self.transport.read32(MAC_STATUS_CFG)
-            wpdma = self.transport.read32(WPDMA_GLO_CFG)
-            tx_pwr_cfg_0 = self.transport.read32(TX_PWR_CFG_0)
-            ldo_cfg0 = self.transport.read32(LDO_CFG0)
-            rfcsr1 = rfcsr_read(self.transport, 1)
-            rfcsr2 = rfcsr_read(self.transport, 2)
-            rfcsr3 = rfcsr_read(self.transport, 3)
-            rfcsr6 = rfcsr_read(self.transport, 6)
-            rfcsr12 = rfcsr_read(self.transport, 12)
-            rfcsr13 = rfcsr_read(self.transport, 13)
-            bbp1 = bbp_read(self.transport, 1)
-            logger.debug(
-                "[%s] MAC_SYS=0x%08x MAC_STATUS=0x%08x WPDMA=0x%08x "
-                "TX_PIN=0x%08x TX_BAND=0x%08x TX_SW0=0x%08x "
-                "TX_PWR_0=0x%08x LDO_CFG0=0x%08x BBP1=0x%02x "
-                "RFCSR1=0x%02x RFCSR2=0x%02x RFCSR3=0x%02x RFCSR6=0x%02x "
-                "RFCSR12=0x%02x RFCSR13=0x%02x",
-                tag, mac_sys, mac_status, wpdma,
-                tx_pin, tx_band, tx_sw0, tx_pwr_cfg_0, ldo_cfg0, bbp1,
-                rfcsr1, rfcsr2, rfcsr3, rfcsr6, rfcsr12, rfcsr13,
-            )
-        except (IOError, usb.core.USBError) as e:
-            logger.debug("[%s] register read failed: %s", tag, e)
-
-    def _dump_tx_counters(self, tag: str) -> None:
-        """Read TX_STA_CNT0/1 + drain TX_STA_FIFO. CNT0/1 are read-to-clear
-        aggregates. TX_STA_FIFO is the per-frame status FIFO — each read
-        pops one entry. VALID bit (0x1) set means a real entry; if we get
-        all-zero entries, the FIFO is empty (= no frames actually TX'd by
-        chip). Drain up to 8 entries per call."""
-        from .constants import TX_STA_CNT0, TX_STA_CNT1, TX_STA_FIFO
-        try:
-            cnt0 = self.transport.read32(TX_STA_CNT0)
-            cnt1 = self.transport.read32(TX_STA_CNT1)
-            # TX_STA_CNT0: bits[15:0] = TX_FAIL_COUNT, bits[31:16] = TX_BEACON_COUNT
-            # TX_STA_CNT1: bits[15:0] = TX_SUCCESS_COUNT, bits[31:16] = TX_RETRANSMIT_COUNT
-            # [SRC] rt2800.h:1889-1898
-            tx_fail = cnt0 & 0xFFFF
-            tx_beacon = (cnt0 >> 16) & 0xFFFF
-            tx_ok = cnt1 & 0xFFFF
-            tx_retry = (cnt1 >> 16) & 0xFFFF
-            fifo_entries = []
-            for _ in range(8):
-                entry = self.transport.read32(TX_STA_FIFO)
-                if not (entry & 0x1):
-                    break
-                fifo_entries.append(entry)
-            logger.debug(
-                "[%s] CNT0=0x%08x CNT1=0x%08x "
-                "→ ok=%d fail=%d retry=%d beacon=%d | FIFO drained %d: %s",
-                tag, cnt0, cnt1, tx_ok, tx_fail, tx_retry, tx_beacon,
-                len(fifo_entries),
-                " ".join(f"0x{e:08x}" for e in fifo_entries) or "(empty)",
-            )
-        except (IOError, usb.core.USBError) as e:
-            logger.debug("[%s] TX counter read failed: %s", tag, e)
-
     async def enter_active_monitor(self, mac: bytes, bssid: Optional[bytes] = None) -> bytes:
         """Program ``mac`` as the self-MAC with UNICAST_TO_ME_MASK=0xff so the
         autoresponder HW-ACKs frames to it. RX stays promiscuous and the AP's replies
         are addressed to ``mac``, so they still arrive. Reversed by exit_active_monitor."""
         loop = asyncio.get_event_loop()
-        await loop.run_in_executor(
-            None, lambda: write_mac_address(self.transport, bytes(mac), u2me_mask=0xFF),
-        )
+        await loop.run_in_executor(None, write_mac_address, self.transport, bytes(mac))
         return bytes(mac)
 
     async def exit_active_monitor(self) -> None:
-        """Restore the monitor baseline: re-program the real MAC with
-        UNICAST_TO_ME_MASK=0 (promiscuous capture, autoresponder matches nothing)."""
-        if self._eeprom is None:
-            return
+        """Clear the self-MAC to zero, the C's no-address state (rt2x00config.c:45-51,
+        rt2x00mac.c:299-303) and the monitor bring-up state."""
         loop = asyncio.get_event_loop()
-        await loop.run_in_executor(
-            None, lambda: write_mac_address(self.transport, self._eeprom.mac_address),
-        )
+        await loop.run_in_executor(None, write_mac_address, self.transport, bytes(6))
 
     async def close(self) -> None:
-        if self._link_tuner_task is not None:
-            self._link_tuner_task.cancel()
-            try:
-                await self._link_tuner_task
-            except asyncio.CancelledError:
-                pass
-            self._link_tuner_task = None
         if self._rx_reader is not None:
             await self._rx_reader.stop()
             self._rx_reader = None

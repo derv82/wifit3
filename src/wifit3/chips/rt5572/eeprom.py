@@ -1,11 +1,9 @@
-"""EFUSE-backed EEPROM reader for rt2800usb.
+"""EEPROM reader for rt2800usb: EFUSE, else USB_EEPROM_READ (rt2800usb.c:594-608).
 
-The rt2800 chips store per-unit calibration data (MAC address, RF cal,
-LNA gain, TX power per channel, antenna config, etc.) in an embedded
-fuse (EFUSE) array. The kernel reads all 512 bytes at the very start
-of bring-up via EFUSE_CTRL's bit-bang protocol — without these values
-loaded, downstream BBP/RFCSR writes use chip defaults that often gate
-RX.
+The 512-byte EEPROM image holds the per-unit data (MAC address, RF cal, LNA gain,
+per-channel TX power, antenna config). rt2800usb_read_eeprom reads it from the EFUSE
+through EFUSE_CTRL when efuse_detect finds one or the NIC is in AutoRun, else in one
+USB_EEPROM_READ.
 
 EFUSE_CTRL protocol (rt2800lib.c:10909-10963). ADDRESS_IN is a u16-WORD
 index (the kernel loops i += 8 words), so the fetched fuse address is
@@ -42,12 +40,23 @@ Each 16-bit "word" is 2 bytes, LE.
 from __future__ import annotations
 
 import logging
+import os
 import struct
-import time
 from dataclasses import dataclass
 
-from .constants import REGISTER_BUSY_DELAY, REGISTER_USB_BUSY_COUNT
+from .constants import (
+    EEPROM_FREQ_LED_MODE, EEPROM_FREQ_LED_POLARITY, EEPROM_FREQ_OFFSET,
+    EEPROM_NIC_CONF0_RF_TYPE, EEPROM_NIC_CONF0_RXPATH, EEPROM_NIC_CONF0_TXPATH,
+    EEPROM_NIC_CONF1_ANT_DIVERSITY_MASK, EEPROM_NIC_CONF1_BROADBAND_EXT_LNA,
+    EEPROM_NIC_CONF1_BT_COEXIST, EEPROM_NIC_CONF1_BW40M_2G, EEPROM_NIC_CONF1_BW40M_5G,
+    EEPROM_NIC_CONF1_BW40M_SB_2G, EEPROM_NIC_CONF1_BW40M_SB_5G, EEPROM_NIC_CONF1_CARDBUS_ACCEL,
+    EEPROM_NIC_CONF1_DAC_TEST, EEPROM_NIC_CONF1_EXTERNAL_LNA_2G, EEPROM_NIC_CONF1_EXTERNAL_LNA_5G,
+    EEPROM_NIC_CONF1_EXTERNAL_TX_ALC, EEPROM_NIC_CONF1_HW_RADIO, EEPROM_NIC_CONF1_INTERNAL_TX_ALC,
+    EEPROM_NIC_CONF1_WPS_PBC, LED_MODE_TXRX_ACTIVITY,
+    REGISTER_USB_BUSY_COUNT,
+)
 from .transport import RT5572Transport
+from wifit3.errors import BringUpError
 
 logger = logging.getLogger(__name__)
 
@@ -83,7 +92,6 @@ EEPROM_OFFSET_RSSI_A2 = 0x26     # A2 OFFSET2 (low) + LNA_A2 (high)
 # non-ext format — RT3572/RT5572 are not RT3593/RT3883). Each array is
 # indexed by BYTE (kernel `s8 *default_power1; default_power1[i]`), so the
 # byte offset into the EFUSE dump is (word << 1). [SRC] rt2800lib.c:308-347
-EEPROM_OFFSET_EIRP_MAX_TX_POWER = 0x27
 EEPROM_OFFSET_TXPOWER_DELTA = 0x28
 EEPROM_OFFSET_TXPOWER_BG1 = 0x29     # byte 0x52: 2.4 GHz chain-0 power, ch1..14
 EEPROM_OFFSET_TXPOWER_BG2 = 0x30     # byte 0x60: 2.4 GHz chain-1 power, ch1..14
@@ -99,11 +107,6 @@ MAX_G_TXPOWER = 31
 MIN_A_TXPOWER = -7
 MAX_A_TXPOWER = 15
 
-# EIRP power-limit gate [SRC] rt2800lib.c:11318-11322 rt2800_init_eeprom:
-# CAPABILITY_POWER_LIMIT is set when EEPROM_EIRP_MAX_TX_POWER_2GHZ < 0x50.
-EEPROM_EIRP_MAX_TX_POWER_2GHZ = 0x00FF   # low byte of the EIRP_MAX word
-EEPROM_EIRP_MAX_TX_POWER_5GHZ = 0xFF00   # high byte
-EIRP_MAX_TX_POWER_LIMIT = 0x50
 EEPROM_TXPOWER_BYRATE_RATE = tuple(0x000F << (4 * n) for n in range(4))  # nibble RATE0..3
 
 # RT5592 IQ calibration byte offsets — kernel uses rt2x00_eeprom_byte()
@@ -145,51 +148,66 @@ def _efuse_read_chunk(t: RT5572Transport, byte_offset: int) -> bytes:
     Mirrors rt2800_efuse_read (rt2800lib.c:10909-10953) — request,
     poll, read 4 data regs in HIGH→LOW order, each LE.
     """
-    reg = t.read32(EFUSE_CTRL)
-    # ADDRESS_IN is a u16-word index, not a byte address: rt2800_efuse_read
-    # loops in word units (i += 8) and EFUSE_CTRL_ADDRESS_IN = FIELD32(0x03fe0000).
-    # The 16-byte result is stored at byte_offset in the buffer, but the fuse
-    # itself must be addressed by word. [SRC] rt2800lib.c:10955
-    reg = _set_field32(reg, EFUSE_CTRL_ADDRESS_IN, byte_offset // 2)
-    reg = _set_field32(reg, EFUSE_CTRL_MODE, 0)
-    reg = _set_field32(reg, EFUSE_CTRL_KICK, 1)
-    t.write32(EFUSE_CTRL, reg)
+    with t.csr_mutex:
+        reg = t.read32_lock(EFUSE_CTRL)
+        # ADDRESS_IN is a u16-word index, not a byte address: rt2800_efuse_read
+        # loops in word units (i += 8) and EFUSE_CTRL_ADDRESS_IN = FIELD32(0x03fe0000).
+        # The 16-byte result is stored at byte_offset in the buffer, but the fuse
+        # itself must be addressed by word. [SRC] rt2800lib.c:10955
+        reg = _set_field32(reg, EFUSE_CTRL_ADDRESS_IN, byte_offset // 2)
+        reg = _set_field32(reg, EFUSE_CTRL_MODE, 0)
+        reg = _set_field32(reg, EFUSE_CTRL_KICK, 1)
+        t.write32_lock(EFUSE_CTRL, reg)
 
-    # Poll until KICK clears; on timeout the C logs and reads the data regs anyway
-    # (rt2800lib.c:10940, rt2x00usb.c:154-163).
-    for _ in range(REGISTER_USB_BUSY_COUNT):
-        cur = t.read32(EFUSE_CTRL)
-        if not (cur & EFUSE_CTRL_KICK):
-            break
-        time.sleep(REGISTER_BUSY_DELAY / 1_000_000)   # udelay(us)
-    else:
-        logger.error("Indirect register access failed: offset=0x%.08x, value=0x%.08x", EFUSE_CTRL, cur)
+        # Poll until KICK clears; on timeout the C logs and reads the data regs anyway
+        # (rt2800lib.c:10940, rt2x00usb.c:154-163).
+        for _ in range(REGISTER_USB_BUSY_COUNT):
+            cur = t.read32_lock(EFUSE_CTRL)
+            if not (cur & EFUSE_CTRL_KICK):
+                break
+        else:
+            logger.error("Indirect register access failed: offset=0x%.08x, value=0x%.08x", EFUSE_CTRL, cur)
 
-    # Read 4 dwords. Kernel comment: "Apparently the data is read from
-    # end to start" — DATA3 first, then DATA2, DATA1, DATA0.
-    # Each dword is 4 bytes LE.
-    chunk = bytearray(16)
-    for i, addr in enumerate((EFUSE_DATA3, EFUSE_DATA2, EFUSE_DATA1, EFUSE_DATA0)):
-        v = t.read32(addr)
-        chunk[i * 4: i * 4 + 4] = struct.pack("<I", v)
-    return bytes(chunk)
+        # Read 4 dwords. Kernel comment: "Apparently the data is read from
+        # end to start" — DATA3 first, then DATA2, DATA1, DATA0.
+        # Each dword is 4 bytes LE.
+        chunk = bytearray(16)
+        for i, addr in enumerate((EFUSE_DATA3, EFUSE_DATA2, EFUSE_DATA1, EFUSE_DATA0)):
+            v = t.read32_lock(addr)
+            chunk[i * 4: i * 4 + 4] = struct.pack("<I", v)
+        return bytes(chunk)
 
 
 def read_eeprom_efuse(t: RT5572Transport) -> bytes:
-    """Dump all 512 bytes of EFUSE-backed EEPROM.
-
-    Wire order mirrors rt2800usb_read_eeprom (rt2800usb.c:594-608): autorun_detect
-    (skips FW/EEPROM read in AutoRun mode) → efuse_detect → the 32-block loop. The
-    autorun probe is the first vendor op after the MAC_CSR0 chip-id read."""
-    if t.autorun_detect():
-        raise NotImplementedError(
-            "NIC reported AutoRun mode — no wire path validated on this card")
-    if not efuse_detect(t):
-        raise IOError("EFUSE_CTRL.PRESENT bit not set — no EFUSE on this chip")
+    """rt2800_read_eeprom_efuse (rt2800lib.c:10955-10963): all 512 bytes, 16 per EFUSE read."""
     buf = bytearray(EEPROM_SIZE)
     for offset in range(0, EEPROM_SIZE, EFUSE_READ_CHUNK):
         buf[offset: offset + EFUSE_READ_CHUNK] = _efuse_read_chunk(t, offset)
     return bytes(buf)
+
+
+def usb_efuse_detect(t: RT5572Transport) -> int | None:
+    """rt2800usb_efuse_detect (rt2800usb.c:582-592): AutoRun counts as EFUSE present.
+    None where the C returns retval < 0."""
+    retval = t.autorun_detect()
+    if retval is None:
+        return None
+    if retval:
+        return 1
+    return int(efuse_detect(t))
+
+
+def usb_read_eeprom(t: RT5572Transport) -> bytes:
+    """rt2800usb_read_eeprom (rt2800usb.c:594-608): EFUSE, else USB_EEPROM_READ."""
+    retval = usb_efuse_detect(t)
+    if retval is None:
+        raise IOError("rt5572: autorun detect failed")
+    if retval:
+        return read_eeprom_efuse(t)
+    eeprom = t.read_eeprom(EEPROM_SIZE)
+    if eeprom is None:
+        raise IOError("rt5572: USB_EEPROM_READ failed")
+    return eeprom
 
 
 # ----------------------------------------------------------------------
@@ -197,10 +215,7 @@ def read_eeprom_efuse(t: RT5572Transport) -> bytes:
 # reads 6 bytes per tune from the EEPROM dump: 2 each (gain, phase) for
 # TX0 and TX1, plus 2 global IQ compensation/imbalance bytes. The 2 G/
 # 5 G byte addresses differ per band, hence the helper that maps a
-# channel to the right offsets.
-#
-# Kernel convention: 0xFF means "unprogrammed" → use 0 instead. We
-# materialise that here so the channel-tune code path stays simple.
+# channel to the right offsets. Only the 2 global bytes map 0xFF to 0.
 # ----------------------------------------------------------------------
 @dataclass(frozen=True)
 class IqCalibration:
@@ -279,8 +294,7 @@ class IqCalibration:
 @dataclass(frozen=True)
 class IqCalChannel:
     """Resolved-for-this-channel IQ cal bytes (kernel rt2x00_eeprom_byte
-    on the per-band offset). All bytes have already been mapped through
-    the kernel's `0xFF → 0` unprogrammed-fallback convention."""
+    on the per-band offset); rf_iq_comp/rf_iq_imbal already have 0xFF mapped to 0."""
     tx0_gain: int
     tx0_phase: int
     tx1_gain: int
@@ -323,8 +337,8 @@ class EepromValues:
     rssi_a_offset2: int = 0
     lna_gain_a1: int = 0      # 5 GHz ch 65–128 LNA (RSSI_BG2 high byte)
     lna_gain_a2: int = 0      # 5 GHz ch > 128 LNA (RSSI_A2 high byte)
-    iq_cal: "IqCalibration | None" = None    # RT5592-only; None for other chips
-    raw: bytes = b""          # full 512-byte EFUSE dump, for TX-power byte/word access
+    iq_cal: "IqCalibration | None" = None    # RT5592 IQ cal bytes (rt2800.h:2963-2988)
+    raw: bytes = b""          # full 512-byte EEPROM image, for TX-power byte/word access
 
     # NIC_CONF1 capability bits — kernel `rt2x00_has_cap_*`, set from the
     # EEPROM_NIC_CONF1 fields in rt2800_init_eeprom (rt2800lib.c:11280-11296).
@@ -343,37 +357,13 @@ class EepromValues:
 
     @property
     def rxpath(self) -> int:
-        """RX chain count, from NIC_CONF0 RXPATH field (bits[3:0]).
-
-        Special case: when EFUSE looks unburned, return kernel's
-        documented default of 2 RX paths. Kernel rt2800_validate_eeprom
-        (rt2800lib.c:11050) only applies this default when the read is
-        0xFFFF; we extend it to additional patterns we've observed on
-        unburned dongles in the wild:
-
-          * NIC_CONF0 = 0x0000 — RT3572 (AWUS051NH v2) reads zeros.
-          * NIC_CONF0 = 0x0F0F — RT5572 (Panda PAU09 N600) reads this
-            "0xF per nibble" factory pattern; gives txpath=0 (impossible)
-            and rxpath=15 (impossible, max is 3T3R).
-
-        Robust check: if either field is outside [1, 3], the entire word
-        is unburned. The kernel runs an unburned RT3572 as a single RX
-        chain — [WIRE] aireplay.pcap on this card writes RFCSR1=0xf1
-        (RX1 + RX2 powered down) — so the validated default is 1 RX.
-        [SRC] rt2800.h:2681
-        """
-        if self._nic_conf0_looks_unburned():
-            return 1
-        return self.nic_conf0 & 0x000F
+        """default_ant.rx_chain_num (rt2800lib.c:11241-11242)."""
+        return self.nic_conf0 & EEPROM_NIC_CONF0_RXPATH
 
     @property
     def txpath(self) -> int:
-        """TX chain count, from NIC_CONF0 TXPATH field (bits[7:4]).
-        Same unburned-EFUSE handling as ``rxpath``: kernel's default
-        is 1 TX path. [SRC] rt2800.h:2682, rt2800lib.c:11052"""
-        if self._nic_conf0_looks_unburned():
-            return 1
-        return (self.nic_conf0 & 0x00F0) >> 4
+        """default_ant.tx_chain_num (rt2800lib.c:11239-11240)."""
+        return (self.nic_conf0 & EEPROM_NIC_CONF0_TXPATH) >> 4
 
     def _nic_conf0_looks_unburned(self) -> bool:
         """True if NIC_CONF0 looks unprogrammed: all-zero, all-set, or
@@ -386,15 +376,12 @@ class EepromValues:
 
     @property
     def looks_unburned(self) -> bool:
-        """Public gate for the TX-power fallback: an unburned EFUSE has no
-        per-channel calibration, so the driver keeps its wire-derived
-        hardcoded TX power (see driver._channel_kwargs) instead of decoding
-        garbage bytes. Same signal as the txpath/rxpath unburned handling —
-        the user's AWUS051NH v2 (RT3572) reads NIC_CONF0=0x0000."""
+        """Gate for the RT3572 TX-power fallback in driver._channel_kwargs and the
+        connect() config log; the C has no such check."""
         return self._nic_conf0_looks_unburned()
 
     def word(self, word_index: int) -> int:
-        """16-bit LE word at ``word_index`` of the raw EFUSE dump."""
+        """16-bit LE word at ``word_index`` of the EEPROM image."""
         off = word_index * 2
         return self.raw[off] | (self.raw[off + 1] << 8)
 
@@ -404,14 +391,6 @@ class EepromValues:
         Stored as s8 in the EEPROM."""
         b = self.raw[word_index * 2 + i]
         return b - 0x100 if b >= 0x80 else b
-
-    @property
-    def power_limit(self) -> bool:
-        """CAPABILITY_POWER_LIMIT — set when the burned EIRP max is below the
-        regulatory limit, which switches on the per-rate EIRP compensation.
-        [SRC] rt2800lib.c:11318-11322 rt2800_init_eeprom."""
-        eirp = self.word(EEPROM_OFFSET_EIRP_MAX_TX_POWER) & EEPROM_EIRP_MAX_TX_POWER_2GHZ
-        return eirp < EIRP_MAX_TX_POWER_LIMIT
 
     @property
     def rf_type(self) -> int:
@@ -459,37 +438,61 @@ def txpower_to_dev(channel: int, txpower: int) -> int:
     return max(MIN_A_TXPOWER, min(txpower, MAX_A_TXPOWER))
 
 
-# Default crystal-compensation value to use when EFUSE freq_offset is
-# unburned (0x00 or 0xFF). The kernel only checks 0xFFFF in
-# rt2800_validate_eeprom (rt2800lib.c:11088) and falls through with
-# freq_offset=0; we extend the check to 0x00 because freq_offset=0
-# with an unburned chip puts the synth several MHz off-center for the
-# requested channel and yields 0 URBs of decodable RX on our test hw.
-#
-# Picking the value:
-#   * Kernel pcap evidence — `driver_captures/captures_rt2800usb_rt3572/`:
-#       - rt2800lib.c:7929 init_rfcsr_3572 writes a hardcoded 0x3C to
-#         RFCSR23 as the chip's post-init magic value (NOT a freq trim).
-#       - rt2800lib.c:2722 (config_channel_rf3052) does the real RMW:
-#         read RFCSR23, set FREQ_OFFSET field from EFUSE, write back.
-#         Pcap captures-1/2/3 all show 0x35 → that dongle's burned
-#         EFUSE FREQ low byte = 0x35 = 53 decimal.
-#   * Sweep on USER's unburned AWUS051NH v2 (M-A1, 2026-05-20):
-#         freq_offset 0/20/40/60 → 0 / 27% / 41% / 48% parse rate.
-#         Monotonically increasing across the tested range → best of
-#         the sweep is 60 (838 parsed / 18 BSSIDs / 10 s).
-#
-# 60 is the empirical peak on the user's hw, 53 is one other dongle's
-# burn value. Per-unit crystal varies, so neither is universal.
-# UNBURNED_FREQ_OFFSET_DEFAULT below picks 60 (sweep peak on user's
-# tested chip); future runtime auto-scan would be per-chip principled
-# but adds ~1 s startup latency. Tracked in the
-# "deferred-from-M-A1" list in project_rt2800usb_rt3572 memory.
-UNBURNED_FREQ_OFFSET_DEFAULT = 60
+def _eeprom_write(eeprom: bytearray, word_offset: int, word: int) -> None:
+    """rt2800_eeprom_write: the in-RAM EEPROM copy only."""
+    struct.pack_into("<H", eeprom, word_offset * 2, word)
+
+
+def validate_eeprom(eeprom: bytearray) -> None:
+    """rt2800_validate_eeprom (rt2800lib.c:11043-11102) after the read; parse_eeprom does
+    its RSSI/LNA half (11104-11166)."""
+    mac = eeprom[EEPROM_OFFSET_MAC_ADDR_0 * 2:EEPROM_OFFSET_MAC_ADDR_0 * 2 + 6]
+    if mac[0] & 0x01 or not any(mac):           # rt2x00lib_set_mac_address: !is_valid_ether_addr
+        mac = bytearray(os.urandom(6))          # eth_random_addr
+        mac[0] &= 0xFE
+        mac[0] |= 0x02
+        eeprom[EEPROM_OFFSET_MAC_ADDR_0 * 2:EEPROM_OFFSET_MAC_ADDR_0 * 2 + 6] = mac
+        logger.debug("MAC: %s", mac.hex(":"))
+
+    word = _word(eeprom, EEPROM_OFFSET_NIC_CONF0)
+    if word == 0xFFFF:
+        word = _set_field32(word, EEPROM_NIC_CONF0_RXPATH, 2)
+        word = _set_field32(word, EEPROM_NIC_CONF0_TXPATH, 1)
+        word = _set_field32(word, EEPROM_NIC_CONF0_RF_TYPE, RF2820)
+        _eeprom_write(eeprom, EEPROM_OFFSET_NIC_CONF0, word)
+        logger.debug("Antenna: 0x%04x", word)
+
+    word = _word(eeprom, EEPROM_OFFSET_NIC_CONF1)
+    if word == 0xFFFF:
+        for field in (EEPROM_NIC_CONF1_HW_RADIO, EEPROM_NIC_CONF1_EXTERNAL_TX_ALC,
+                      EEPROM_NIC_CONF1_EXTERNAL_LNA_2G, EEPROM_NIC_CONF1_EXTERNAL_LNA_5G,
+                      EEPROM_NIC_CONF1_CARDBUS_ACCEL, EEPROM_NIC_CONF1_BW40M_SB_2G,
+                      EEPROM_NIC_CONF1_BW40M_SB_5G, EEPROM_NIC_CONF1_WPS_PBC,
+                      EEPROM_NIC_CONF1_BW40M_2G, EEPROM_NIC_CONF1_BW40M_5G,
+                      EEPROM_NIC_CONF1_BROADBAND_EXT_LNA, EEPROM_NIC_CONF1_ANT_DIVERSITY_MASK,
+                      EEPROM_NIC_CONF1_INTERNAL_TX_ALC, EEPROM_NIC_CONF1_BT_COEXIST,
+                      EEPROM_NIC_CONF1_DAC_TEST):
+            word = _set_field32(word, field, 0)
+        _eeprom_write(eeprom, EEPROM_OFFSET_NIC_CONF1, word)
+        logger.debug("NIC: 0x%04x", word)
+
+    word = _word(eeprom, EEPROM_OFFSET_FREQ)
+    if (word & 0x00FF) == 0x00FF:
+        word = _set_field32(word, EEPROM_FREQ_OFFSET, 0)
+        _eeprom_write(eeprom, EEPROM_OFFSET_FREQ, word)
+        logger.debug("Freq: 0x%04x", word)
+    if (word & 0xFF00) == 0xFF00:
+        word = _set_field32(word, EEPROM_FREQ_LED_MODE, LED_MODE_TXRX_ACTIVITY)
+        word = _set_field32(word, EEPROM_FREQ_LED_POLARITY, 0)
+        _eeprom_write(eeprom, EEPROM_OFFSET_FREQ, word)
+        _eeprom_write(eeprom, EEPROM_OFFSET_LED_AG_CONF, 0x5555)
+        _eeprom_write(eeprom, EEPROM_OFFSET_LED_ACT_CONF, 0x2221)
+        _eeprom_write(eeprom, EEPROM_OFFSET_LED_POLARITY, 0xA9F8)
+        logger.debug("Led Mode: 0x%04x", word)
 
 
 def parse_eeprom(eeprom: bytes) -> EepromValues:
-    """Extract the subset of EEPROM values that monitor-mode RX needs."""
+    """Decode the EEPROM words the port reads (after validate_eeprom)."""
     mac0 = _word(eeprom, EEPROM_OFFSET_MAC_ADDR_0)
     mac1 = _word(eeprom, EEPROM_OFFSET_MAC_ADDR_0 + 1)
     mac2 = _word(eeprom, EEPROM_OFFSET_MAC_ADDR_0 + 2)
@@ -500,19 +503,7 @@ def parse_eeprom(eeprom: bytes) -> EepromValues:
     ))
     nic0 = _word(eeprom, EEPROM_OFFSET_NIC_CONF0)
     nic1 = _word(eeprom, EEPROM_OFFSET_NIC_CONF1)
-    freq = _word(eeprom, EEPROM_OFFSET_FREQ) & 0xFF
-    # Unburned-EFUSE handling: 0x00 and 0xFF both indicate "no crystal
-    # calibration was burned at the factory". Apply a sensible default
-    # so the chip is approximately on-frequency. See module-level
-    # UNBURNED_FREQ_OFFSET_DEFAULT comment for the experimental basis.
-    if freq in (0x00, 0xFF):
-        logger.warning(
-            "EFUSE freq_offset=0x%02x looks unburned — applying default %d "
-            "(sweep peak on M-A1 test hw; kernel-pcap evidence on a "
-            "burned RT3572 used 53). Override via --freq-offset if poor.",
-            freq, UNBURNED_FREQ_OFFSET_DEFAULT,
-        )
-        freq = UNBURNED_FREQ_OFFSET_DEFAULT
+    freq = _word(eeprom, EEPROM_OFFSET_FREQ) & EEPROM_FREQ_OFFSET
     lna_word = _word(eeprom, EEPROM_OFFSET_LNA)
     lna_bg = lna_word & 0xFF
     lna_a0 = (lna_word >> 8) & 0xFF          # LNA_A0; also the default for A1/A2
@@ -521,8 +512,7 @@ def parse_eeprom(eeprom: bytes) -> EepromValues:
     rssi_a = _word(eeprom, EEPROM_OFFSET_RSSI_A)
     rssi_a2 = _word(eeprom, EEPROM_OFFSET_RSSI_A2)
 
-    # RT5592 IQ cal bytes. Always parsed (only RT5572 uses them; other
-    # chips just get an unused IqCalibration struct full of zeros).
+    # RT5592 IQ cal bytes; parsed for every silicon, read only on RT5592.
     iq_cal = IqCalibration(
         tx0_gain_2g=_eeprom_byte_raw(eeprom, EEPROM_BYTE_IQ_GAIN_CAL_TX0_2G),
         tx0_phase_2g=_eeprom_byte_raw(eeprom, EEPROM_BYTE_IQ_PHASE_CAL_TX0_2G),
@@ -564,29 +554,20 @@ def parse_eeprom(eeprom: bytes) -> EepromValues:
     )
 
 
-# ----------------------------------------------------------------------
-# RF companion-chip identification — the Ralink discriminator.
-#
-# The rt2800 family separates two ids: the RT *MAC silicon* (read from
-# MAC_CSR0, drives rt2800_init_bbp / rt2800_init_rfcsr) and the *RF chip*
-# (encoded in the EEPROM, drives rt2800_config_channel). For most RT28xx/
-# RT30xx the RF chip is NIC_CONF0.RF_TYPE; RT5390/RT5392/RT3290/RT6352 read
-# EEPROM_CHIP_ID; RT5350/RT5592/RT3352/RT3883 hardcode their sole RF. This
-# driver's only SUPPORTED_ID (148f:5572) reports RT5592 silicon, which
-# hardcodes RF5592 — so for every card this driver admits the RF chip is
-# fixed, not EEPROM-derived. resolve_rf_chip makes that decode EXPLICIT
-# (byte-faithful to the kernel) rather than inferring it from the silicon.
-#
-# RF chip ids [SRC] rt2800.h:49-73.
-# ----------------------------------------------------------------------
+# RF chipset ids. [SRC] rt2800.h:49-73
+RF2820 = 0x0001
+RF2850 = 0x0002
+RF2720 = 0x0003
+RF2750 = 0x0004
 RF3020 = 0x0005
+RF2020 = 0x0006
 RF3021 = 0x0007
 RF3022 = 0x0008
 RF3052 = 0x0009
-RF3053 = 0x000D
-RF5592 = 0x000F
 RF3320 = 0x000B
 RF3322 = 0x000C
+RF3053 = 0x000D
+RF5592 = 0x000F
 RF3070 = 0x3070
 RF3290 = 0x3290
 RF3853 = 0x3853
@@ -597,50 +578,17 @@ RF5370 = 0x5370
 RF5372 = 0x5372
 RF5390 = 0x5390
 RF5392 = 0x5392
-
-RF_NAMES = {
-    RF3020: "RF3020", RF3021: "RF3021", RF3022: "RF3022", RF3052: "RF3052",
-    RF3053: "RF3053", RF5592: "RF5592", RF3320: "RF3320", RF3322: "RF3322",
-    RF3070: "RF3070", RF3290: "RF3290", RF3853: "RF3853", RF5350: "RF5350",
-    RF5360: "RF5360", RF5362: "RF5362", RF5370: "RF5370", RF5372: "RF5372",
-    RF5390: "RF5390", RF5392: "RF5392",
-}
-
-# RF chips this port has a config_channel path for. The 148f:5572 card this
-# driver claims only ever reaches RF5592 (RT5592 silicon); the RF3052/RF5390/
-# RF5392 entries cover the RT3572/RT5392 config_channel branches inherited from
-# the rt2800usb parent (dead for this PID, retained for now). [SRC] chan.py
-# set_channel (RF3052→_set_channel_3572, RF539x→_set_channel_5392,
-# RF5592→_set_channel_5592) + rt2800lib.c:4185-4220.
-_PORTED_RF_CHIPS = frozenset({RF3052, RF5390, RF5392, RF5592})
+RF7620 = 0x7620
 
 
-@dataclass(frozen=True)
-class RfChip:
-    """RF companion chip resolved from the runtime EEPROM.
-
-    ``rf_id`` is the raw kernel RF constant (0 when the EEPROM read is
-    unburned/unreadable). ``ported`` says whether this driver has a
-    config_channel path for it. An unrecognised/unburned read is NOT ported
-    but is still run on the silicon's default tune (the kernel -ENODEVs on an
-    unknown RF; we do not, so an odd/erased-EEPROM card still comes up)."""
-    rf_id: int
-    name: str
-    ported: bool
-
-
-def resolve_rf_chip(silicon_id: int, ev: EepromValues) -> RfChip:
-    """1:1 port of the RF-chipset identification block of rt2800_init_eeprom
-    (rt2800lib.c:11182-11235): RT5390/RT5392/RT3290/RT6352 take the RF id from
-    EEPROM_CHIP_ID; RT3352/RT3883/RT5350/RT5592 hardcode their sole RF; all
-    others (incl. RT3572) read NIC_CONF0.RF_TYPE. For this driver the reachable
-    case is RT5592 → hardcoded RF5592. Unlike the kernel this does NOT fail on
-    an unknown RF — the caller runs it on the silicon default."""
+def resolve_rf_chip(silicon_id: int, ev: EepromValues) -> int:
+    """The RF identification of rt2800_init_eeprom (rt2800lib.c:11179-11235); an unknown RF
+    fails the probe (-ENODEV)."""
     from .constants import (
         RT_RT3290, RT_RT3352, RT_RT3883, RT_RT5350, RT_RT5390, RT_RT5392,
         RT_RT5592, RT_RT6352,
     )
-    if silicon_id in (RT_RT5390, RT_RT5392, RT_RT3290, RT_RT6352):
+    if silicon_id in (RT_RT3290, RT_RT5390, RT_RT5392, RT_RT6352):
         rf = ev.chip_id_word
     elif silicon_id == RT_RT3352:
         rf = RF3322
@@ -652,4 +600,10 @@ def resolve_rf_chip(silicon_id: int, ev: EepromValues) -> RfChip:
         rf = RF5592
     else:
         rf = ev.rf_type
-    return RfChip(rf_id=rf, name=RF_NAMES.get(rf, f"0x{rf:04x}"), ported=rf in _PORTED_RF_CHIPS)
+
+    if rf not in (RF2820, RF2850, RF2720, RF2750, RF3020, RF2020, RF3021, RF3022, RF3052,
+                  RF3053, RF3070, RF3290, RF3320, RF3322, RF3853, RF5350, RF5360, RF5362,
+                  RF5370, RF5372, RF5390, RF5392, RF5592, RF7620):
+        raise BringUpError("probe", f"Invalid RF chipset 0x{rf:04x} detected")
+
+    return rf

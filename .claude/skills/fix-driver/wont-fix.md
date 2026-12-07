@@ -23,12 +23,24 @@ or when it sets shared state.
   uses time.sleep; asyncio.sleep rounds to the 15.6 ms Windows tick.
 - No hardware key table use. Init-time writes that clear it are ported.
 - No rate adaptation; injected frames use a fixed rate. RA init is ported.
+- No per-frame no-ACK: the ACK request follows addr1's group bit.
+- inject_frame stamps the sequence number and keeps the caller's Duration; mac80211's
+  injected-frame Duration/seq handling is not ported.
+- One tune per set_channel: mac80211's release to the default channel before a monitor
+  channel change is not ported.
+- No rfkill: hardware radio-switch polling is not ported.
+- No TX status: inject_frame doesn't wait for or report a frame's TX result, so the C's TX status
+  reads (polled registers, status events) are not ported.
 - No hardware AP or beacon slots.
 - No BT-coex: the port follows the C built with BT-coex off, so it runs the C's
   WiFi-only coex path on every card.
 - No power save, LPS, suspend/resume or WoWLAN.
 - USB only: mmio, PCIe and SDIO branches are not ported.
 - RX delivers the MPDU without FCS.
+- inject_frame writes each frame at once: no holding a BURST entry for the next frame's kick.
+- RX reader stops after 5 consecutive read errors of any kind (shared chips/rx_reader.py).
+- RX backlog overflow drops on the host: the shared reader discards whole batches when 256 buffers wait.
+- Active monitor writes the self-MAC only: `bssid` is ignored (no BSSID, TSF or TBTT sync).
 - Never write EFUSE/EEPROM, even where the C has a write path.
 
 Not divergences (the C does these): firmware shipped unmodified and parsed as

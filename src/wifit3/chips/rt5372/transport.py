@@ -1,7 +1,6 @@
 """Chip-access transport for the Ralink RT5372 (RT5392).
 
-Two layers, both ported line-by-line from the mainline kernel and confirmed
-against this card's cold-boot capture by ``scripts/porting/verify_pcap.py rt5372``:
+Two layers, both ported from the Linux rt2x00 sources:
 
 * the **rt2x00usb USB layer** [SRC rt2x00usb.c / rt2x00usb.h] — the vendor
   control-transfer register access (``register_read``/``register_write`` and
@@ -10,11 +9,8 @@ against this card's cold-boot capture by ``scripts/porting/verify_pcap.py rt5372
   access and the small wait/disable helpers built on top of the USB layer.
 
 The kernel keeps these in two files (rt2x00usb.c is the bus, rt2800lib.c the
-chip). We co-locate them on one object because every bring-up module is handed
-this one ``t`` and talks to the chip only through it — a thin shared base for a
-future rt2x00 family extraction. The object is transport-agnostic: ``dev`` is a
-real ``usb.core.Device`` at runtime and a replay shim under the pcap gate, and
-the same code drives both.
+chip). They share one object here because every bring-up module is handed this
+one ``t`` and talks to the chip only through it.
 
 Wire format (rt2x00usb, NOT Realtek's bRequest 0x05): the register *address*
 rides in ``wIndex`` and ``wValue`` is 0; ``bRequest`` 6/7 = MULTI write/read,
@@ -28,6 +24,7 @@ import errno
 import logging
 import os
 import sys
+import threading
 import time
 
 import usb.core
@@ -73,24 +70,56 @@ def _trace_xfer(request, requesttype, value, index, data, result) -> None:
         logger.trace("[%-20s] EEPROM <%dB>", caller, len(bytes(result)))
 
 
+def rt2x00usb_find_endpoints(dev: usb.core.Device) -> tuple[int, list[int]]:
+    """rx->usb_endpoint and the TX queues' usb_endpoint by qid (QID_AC_VO..QID_AC_BK), as endpoint
+    addresses [SRC rt2x00usb.c:599-647]."""
+    rx_usb_endpoint = 0
+    tx_usb_endpoint = [0] * (C.QID_AC_BK + 1)
+    queue = 0
+    tx_ep_desc = 0
+    for ep_desc in dev.get_active_configuration()[(0, 0)]:
+        if ep_desc.bmAttributes & 0x03 != 0x02:
+            continue
+        if ep_desc.bEndpointAddress & 0x80:
+            rx_usb_endpoint = ep_desc.bEndpointAddress
+        elif queue != len(tx_usb_endpoint):
+            # The 5th bulk-OUT goes to the beacon queue (rt2x00queue.c:1245, 1256); the port has none.
+            tx_usb_endpoint[queue] = ep_desc.bEndpointAddress
+            queue += 1
+            tx_ep_desc = ep_desc.bEndpointAddress
+
+    if not rx_usb_endpoint or not tx_usb_endpoint[0]:
+        logger.error("Bulk-in/Bulk-out endpoints not found")
+        raise IOError(errno.EPIPE, os.strerror(errno.EPIPE))
+
+    for queue in range(len(tx_usb_endpoint)):
+        if not tx_usb_endpoint[queue]:
+            tx_usb_endpoint[queue] = tx_ep_desc
+    return rx_usb_endpoint, tx_usb_endpoint
+
+
 class RT5372Transport:
     def __init__(self, dev: usb.core.Device):
         self.dev = dev
         self.device_present = True   # DEVICE_STATE_PRESENT
+        self.device_enabled_radio = False  # DEVICE_STATE_ENABLED_RADIO
         self.device_started = False  # DEVICE_STATE_STARTED, set once bring-up is done
+        self.lna_gain = 0            # rt2x00dev->lna_gain, set by rt2800_config_lna_gain
         self.num_proto_errs = 0
+        self.csr_cache = bytearray(C.CSR_CACHE_SIZE)   # csr.cache, kzalloc'd (rt2x00usb.c:775)
+        self.csr_mutex = threading.Lock()               # rt2x00dev.c:1396
+        self.conf_mutex = threading.Lock()              # rt2x00dev.c:1397
 
     # =====================================================================
     # rt2x00usb USB layer  [SRC rt2x00usb.c, rt2x00usb.h]
     # =====================================================================
     def rt2x00usb_check_usb_error(self, error: usb.core.USBError) -> bool:
-        """[SRC rt2x00usb.c:23-40]. libusb has no kernel -ENOENT (its NOT_FOUND is a transient
-        Windows stale handle) and reports -EPROTO as EIO."""
-        if is_device_gone(error):
+        """[SRC rt2x00usb.c:23-40]. libusb reports -EPROTO as EIO."""
+        if is_device_gone(error) or error.errno == errno.ENOENT:
             return True
         if not self.device_started:
             return False
-        if getattr(error, "errno", None) in (errno.EIO, errno.ETIMEDOUT):
+        if error.errno in (errno.EIO, errno.ETIMEDOUT):
             self.num_proto_errs += 1
         else:
             self.num_proto_errs = 0
@@ -124,82 +153,102 @@ class RT5372Transport:
             raise usb.core.USBError("device not present", errno=errno.ENODEV) from error
         return None
 
-    def register_multiread(self, offset: int, length: int) -> bytes:
-        """MULTI_READ chunked to CSR_CACHE_SIZE [SRC rt2x00usb.c:114-143
-        rt2x00usb_vendor_request_buff]."""
-        out = bytearray()
-        off = offset
-        remaining = length
-        while remaining > 0:
-            bsize = min(C.CSR_CACHE_SIZE, remaining)
-            data = self._vendor_request(C.USB_VENDOR_REQUEST_IN, C.USB_MULTI_READ,
-                                        0, off, bsize)
-            if data is None:          # the C stops; register_read's reg stays 0 (rt2x00usb.c:107-108, rt2x00usb.h:189)
-                out += bytes(remaining)
-                break
-            out += bytes(data)
-            off += bsize
-            remaining -= bsize
-        return bytes(out)
+    def rt2x00usb_vendor_req_buff_lock(self, request: int, requesttype: int, offset: int,
+                                       buffer: memoryview, timeout: int) -> bool:
+        """[SRC rt2x00usb.c:84-112] Caller holds csr_mutex. An IN copies buffer_length bytes out of
+        csr.cache, so a short completion keeps the cache's stale tail. False where the C returns < 0."""
+        buffer_length = len(buffer)
+        if requesttype == C.USB_VENDOR_REQUEST_OUT:
+            self.csr_cache[:buffer_length] = buffer
+            data_or_length = bytes(self.csr_cache[:buffer_length])
+        else:
+            data_or_length = buffer_length
+        result = self._vendor_request(requesttype, request, 0, offset, data_or_length, timeout)
+        if result is None:
+            return False
+        if requesttype == C.USB_VENDOR_REQUEST_IN:
+            received = bytes(result)
+            self.csr_cache[:len(received)] = received
+            buffer[:] = self.csr_cache[:buffer_length]
+        return True
 
-    def register_multiwrite(self, offset: int, data: bytes) -> None:
-        data = bytes(data)
-        off = offset
-        pos = 0
-        remaining = len(data)
-        while remaining > 0:
-            bsize = min(C.CSR_CACHE_SIZE, remaining)
-            if self._vendor_request(C.USB_VENDOR_REQUEST_OUT, C.USB_MULTI_WRITE,
-                                    0, off, data[pos:pos + bsize]) is None:
-                break
-            off += bsize
-            pos += bsize
-            remaining -= bsize
+    def rt2x00usb_vendor_request_buff(self, request: int, requesttype: int, offset: int,
+                                      buffer: memoryview) -> bool:
+        """[SRC rt2x00usb.c:114-143]"""
+        ok = True
+        with self.csr_mutex:
+            tb = 0
+            off = offset
+            length = len(buffer)
+            while length and ok:
+                bsize = min(C.CSR_CACHE_SIZE, length)
+                ok = self.rt2x00usb_vendor_req_buff_lock(request, requesttype, off,
+                                                         buffer[tb:tb + bsize], C.REGISTER_TIMEOUT)
+                tb += bsize
+                length -= bsize
+                off += bsize
+        return ok
 
     def register_read(self, offset: int) -> int:
-        """32-bit register read [SRC rt2x00usb.h:186-194 rt2x00usb_register_read]."""
-        return int.from_bytes(self.register_multiread(offset, 4), "little")
+        """[SRC rt2x00usb.h:186-194 rt2x00usb_register_read]"""
+        reg = bytearray(4)
+        self.rt2x00usb_vendor_request_buff(C.USB_MULTI_READ, C.USB_VENDOR_REQUEST_IN, offset,
+                                           memoryview(reg))
+        return int.from_bytes(reg, "little")
+
+    def register_read_lock(self, offset: int) -> int:
+        """[SRC rt2x00usb.h:204-212 rt2x00usb_register_read_lock]"""
+        reg = bytearray(4)
+        self.rt2x00usb_vendor_req_buff_lock(C.USB_MULTI_READ, C.USB_VENDOR_REQUEST_IN, offset,
+                                            memoryview(reg), C.REGISTER_TIMEOUT)
+        return int.from_bytes(reg, "little")
 
     def register_write(self, offset: int, value: int) -> None:
-        """32-bit register write [SRC rt2x00usb.h:242-250 rt2x00usb_register_write]."""
-        self.register_multiwrite(offset, (value & 0xFFFFFFFF).to_bytes(4, "little"))
+        """[SRC rt2x00usb.h:242-250 rt2x00usb_register_write]"""
+        reg = (value & 0xFFFFFFFF).to_bytes(4, "little")
+        self.rt2x00usb_vendor_request_buff(C.USB_MULTI_WRITE, C.USB_VENDOR_REQUEST_OUT, offset,
+                                           memoryview(reg))
+
+    def register_write_lock(self, offset: int, value: int) -> None:
+        """[SRC rt2x00usb.h:261-269 rt2x00usb_register_write_lock]"""
+        reg = (value & 0xFFFFFFFF).to_bytes(4, "little")
+        self.rt2x00usb_vendor_req_buff_lock(C.USB_MULTI_WRITE, C.USB_VENDOR_REQUEST_OUT, offset,
+                                            memoryview(reg), C.REGISTER_TIMEOUT)
+
+    def register_multiwrite(self, offset: int, value: bytes) -> None:
+        """[SRC rt2x00usb.h:281-289 rt2x00usb_register_multiwrite]"""
+        self.rt2x00usb_vendor_request_buff(C.USB_MULTI_WRITE, C.USB_VENDOR_REQUEST_OUT, offset,
+                                           memoryview(bytes(value)))
 
     def regbusy_read(self, offset: int, field_mask: int,
                      count: int = C.REGISTER_USB_BUSY_COUNT) -> tuple[bool, int]:
-        """Poll ``offset`` until ``field_mask`` clears [SRC rt2x00usb.c:145-168
-        rt2x00usb_regbusy_read]. Returns (not_busy, last_value)."""
+        """Caller holds csr_mutex [SRC rt2x00usb.c:145-168 rt2x00usb_regbusy_read].
+        Returns (not_busy, last_value)."""
         reg = 0
         for _ in range(count):
-            reg = self.register_read(offset)
+            reg = self.register_read_lock(offset)
             if not get_field(reg, field_mask):
                 return True, reg
-            time.sleep(C.REGISTER_BUSY_DELAY / 1_000_000)   # udelay(us)
+            # udelay(REGISTER_BUSY_DELAY): sub-ms, re-read with no sleep
         logger.error("Indirect register access failed: offset=0x%.08x, value=0x%.08x", offset, reg)
         return False, 0xFFFFFFFF
 
     def eeprom_read(self, length: int) -> bytes:
-        """One-shot EEPROM read (wValue=wIndex=0) [SRC rt2x00usb.h:170-176].
-
-        #TODO untestable: PAU05/PAU06 are EFUSE cards, so the chip never takes
-        the USB_EEPROM_READ path (see eeprom.read_eeprom_efuse). Ported
-        for a future 93C66-EEPROM rt2x00 member; no wire exercises it.
-        """
+        """rt2x00usb_eeprom_read (rt2x00usb.h:170-176): one transfer from byte 0. A failure fails the
+        probe (rt2800usb.c:604-607); a short read leaves the kzalloc'd tail zero (rt2x00usb.c:779)."""
         data = self._vendor_request(C.USB_VENDOR_REQUEST_IN, C.USB_EEPROM_READ,
                                     0, 0, length, C.EEPROM_TIMEOUT)
-        return bytes(length) if data is None else bytes(data)
+        if data is None:
+            raise IOError("rt5372: EEPROM read failed")
+        return bytes(data).ljust(length, b"\x00")
 
-    def autorun_detect(self) -> int:
-        """1 if the NIC is in AutoRun mode (skip FW upload), else 0 [SRC
-        rt2800usb.c:176-203 rt2800usb_autorun_detect].
-
-        Uses USB_DEVICE_MODE with the magic USB_MODE_AUTORUN in wValue — a
-        different request than register_read, so it cannot be expressed through
-        it.
-        """
+    def autorun_detect(self) -> int | None:
+        """rt2800usb_autorun_detect (rt2800usb.c:176-203): 1 in AutoRun mode, 0 if not, None where
+        the C returns ret < 0."""
         data = self._vendor_request(C.USB_VENDOR_REQUEST_IN, C.USB_DEVICE_MODE,
                                     C.USB_MODE_AUTORUN, 0, 4, C.REGISTER_TIMEOUT_FIRMWARE)
         if data is None:
-            raise IOError("rt5372: autorun detect failed")   # rt2800usb.c:196-197
+            return None
         fw_mode = int.from_bytes(bytes(data), "little")
         return 1 if (fw_mode & 0x00000003) == 2 else 0
 
@@ -215,57 +264,59 @@ class RT5372Transport:
     # =====================================================================
     def bbp_write(self, word: int, value: int) -> None:
         """[SRC rt2800lib.c:83-106 rt2800_bbp_write]"""
-        ok, reg = self.regbusy_read(C.BBP_CSR_CFG, C.BBP_CSR_CFG_BUSY)
-        if ok:
-            reg = 0
-            reg = set_field(reg, C.BBP_CSR_CFG_VALUE, value)
-            reg = set_field(reg, C.BBP_CSR_CFG_REGNUM, word)
-            reg = set_field(reg, C.BBP_CSR_CFG_BUSY, 1)
-            reg = set_field(reg, C.BBP_CSR_CFG_READ_CONTROL, 0)
-            reg = set_field(reg, C.BBP_CSR_CFG_BBP_RW_MODE, 1)
-            self.register_write(C.BBP_CSR_CFG, reg)
+        with self.csr_mutex:
+            ok, reg = self.regbusy_read(C.BBP_CSR_CFG, C.BBP_CSR_CFG_BUSY)
+            if ok:
+                reg = 0
+                reg = set_field(reg, C.BBP_CSR_CFG_VALUE, value)
+                reg = set_field(reg, C.BBP_CSR_CFG_REGNUM, word)
+                reg = set_field(reg, C.BBP_CSR_CFG_BUSY, 1)
+                reg = set_field(reg, C.BBP_CSR_CFG_READ_CONTROL, 0)
+                reg = set_field(reg, C.BBP_CSR_CFG_BBP_RW_MODE, 1)
+                self.register_write_lock(C.BBP_CSR_CFG, reg)
 
     def bbp_read(self, word: int) -> int:
         """[SRC rt2800lib.c:108-140 rt2800_bbp_read]"""
-        ok, reg = self.regbusy_read(C.BBP_CSR_CFG, C.BBP_CSR_CFG_BUSY)
-        if ok:
-            reg = 0
-            reg = set_field(reg, C.BBP_CSR_CFG_REGNUM, word)
-            reg = set_field(reg, C.BBP_CSR_CFG_BUSY, 1)
-            reg = set_field(reg, C.BBP_CSR_CFG_READ_CONTROL, 1)
-            reg = set_field(reg, C.BBP_CSR_CFG_BBP_RW_MODE, 1)
-            self.register_write(C.BBP_CSR_CFG, reg)
+        with self.csr_mutex:
             ok, reg = self.regbusy_read(C.BBP_CSR_CFG, C.BBP_CSR_CFG_BUSY)
-        return get_field(reg, C.BBP_CSR_CFG_VALUE)
+            if ok:
+                reg = 0
+                reg = set_field(reg, C.BBP_CSR_CFG_REGNUM, word)
+                reg = set_field(reg, C.BBP_CSR_CFG_BUSY, 1)
+                reg = set_field(reg, C.BBP_CSR_CFG_READ_CONTROL, 1)
+                reg = set_field(reg, C.BBP_CSR_CFG_BBP_RW_MODE, 1)
+                self.register_write_lock(C.BBP_CSR_CFG, reg)
+                ok, reg = self.regbusy_read(C.BBP_CSR_CFG, C.BBP_CSR_CFG_BUSY)
+            value = get_field(reg, C.BBP_CSR_CFG_VALUE)
+        return value
 
     def rfcsr_write(self, word: int, value: int) -> None:
         """RFCSR write, default (non-MT7620) path [SRC rt2800lib.c:142-181
         rt2800_rfcsr_write]."""
-        ok, reg = self.regbusy_read(C.RF_CSR_CFG, C.RF_CSR_CFG_BUSY)
-        if ok:
-            reg = 0
-            reg = set_field(reg, C.RF_CSR_CFG_DATA, value)
-            reg = set_field(reg, C.RF_CSR_CFG_REGNUM, word)
-            reg = set_field(reg, C.RF_CSR_CFG_WRITE, 1)
-            reg = set_field(reg, C.RF_CSR_CFG_BUSY, 1)
-            self.register_write(C.RF_CSR_CFG, reg)
+        with self.csr_mutex:
+            ok, reg = self.regbusy_read(C.RF_CSR_CFG, C.RF_CSR_CFG_BUSY)
+            if ok:
+                reg = 0
+                reg = set_field(reg, C.RF_CSR_CFG_DATA, value)
+                reg = set_field(reg, C.RF_CSR_CFG_REGNUM, word)
+                reg = set_field(reg, C.RF_CSR_CFG_WRITE, 1)
+                reg = set_field(reg, C.RF_CSR_CFG_BUSY, 1)
+                self.register_write_lock(C.RF_CSR_CFG, reg)
 
     def rfcsr_read(self, word: int) -> int:
         """RFCSR read, default (non-MT7620) path [SRC rt2800lib.c:223-273
         rt2800_rfcsr_read]."""
-        ok, reg = self.regbusy_read(C.RF_CSR_CFG, C.RF_CSR_CFG_BUSY)
-        if ok:
-            reg = 0
-            reg = set_field(reg, C.RF_CSR_CFG_REGNUM, word)
-            reg = set_field(reg, C.RF_CSR_CFG_WRITE, 0)
-            reg = set_field(reg, C.RF_CSR_CFG_BUSY, 1)
-            self.register_write(C.RF_CSR_CFG, reg)
+        with self.csr_mutex:
             ok, reg = self.regbusy_read(C.RF_CSR_CFG, C.RF_CSR_CFG_BUSY)
-        return get_field(reg, C.RF_CSR_CFG_DATA)
-
-    def rfcsr_write_bank(self, bank: int, reg: int, value: int) -> None:
-        """[SRC rt2800lib.c:183-187 rt2800_rfcsr_write_bank]"""
-        self.rfcsr_write(reg | (bank << 6), value)
+            if ok:
+                reg = 0
+                reg = set_field(reg, C.RF_CSR_CFG_REGNUM, word)
+                reg = set_field(reg, C.RF_CSR_CFG_WRITE, 0)
+                reg = set_field(reg, C.RF_CSR_CFG_BUSY, 1)
+                self.register_write_lock(C.RF_CSR_CFG, reg)
+                ok, reg = self.regbusy_read(C.RF_CSR_CFG, C.RF_CSR_CFG_BUSY)
+            value = get_field(reg, C.RF_CSR_CFG_DATA)
+        return value
 
     def mcu_request(self, command: int, token: int, arg0: int, arg1: int) -> None:
         """Host->MCU mailbox command [SRC rt2800lib.c:515-546 rt2800_mcu_request].
@@ -273,17 +324,18 @@ class RT5372Transport:
         Note the OWNER-clear poll's last value is carried into the mailbox
         write (the kernel does not zero ``reg`` before setting the fields).
         """
-        ok, reg = self.regbusy_read(C.H2M_MAILBOX_CSR, C.H2M_MAILBOX_CSR_OWNER)
-        if ok:
-            reg = set_field(reg, C.H2M_MAILBOX_CSR_OWNER, 1)
-            reg = set_field(reg, C.H2M_MAILBOX_CSR_CMD_TOKEN, token)
-            reg = set_field(reg, C.H2M_MAILBOX_CSR_ARG0, arg0)
-            reg = set_field(reg, C.H2M_MAILBOX_CSR_ARG1, arg1)
-            self.register_write(C.H2M_MAILBOX_CSR, reg)
+        with self.csr_mutex:
+            ok, reg = self.regbusy_read(C.H2M_MAILBOX_CSR, C.H2M_MAILBOX_CSR_OWNER)
+            if ok:
+                reg = set_field(reg, C.H2M_MAILBOX_CSR_OWNER, 1)
+                reg = set_field(reg, C.H2M_MAILBOX_CSR_CMD_TOKEN, token)
+                reg = set_field(reg, C.H2M_MAILBOX_CSR_ARG0, arg0)
+                reg = set_field(reg, C.H2M_MAILBOX_CSR_ARG1, arg1)
+                self.register_write_lock(C.H2M_MAILBOX_CSR, reg)
 
-            reg = 0
-            reg = set_field(reg, C.HOST_CMD_CSR_HOST_COMMAND, command)
-            self.register_write(C.HOST_CMD_CSR, reg)
+                reg = 0
+                reg = set_field(reg, C.HOST_CMD_CSR_HOST_COMMAND, command)
+                self.register_write_lock(C.HOST_CMD_CSR, reg)
 
     def wait_csr_ready(self) -> bool:
         """Wait for stable MAC_CSR0 [SRC rt2800lib.c:549-563 rt2800_wait_csr_ready].
@@ -292,6 +344,8 @@ class RT5372Transport:
             reg = self.register_read(C.MAC_CSR0)
             if reg and reg != 0xFFFFFFFF:
                 return True
+            time.sleep(0.001)
+        logger.error("Unstable hardware")
         return False
 
     def wait_wpdma_ready(self) -> bool:
@@ -302,6 +356,8 @@ class RT5372Transport:
             if (not get_field(reg, C.WPDMA_GLO_CFG_TX_DMA_BUSY)
                     and not get_field(reg, C.WPDMA_GLO_CFG_RX_DMA_BUSY)):
                 return True
+            time.sleep(0.010)
+        logger.error("WPDMA TX/RX busy [0x%08x]", reg)
         return False
 
     def wait_bbp_rf_ready(self) -> bool:
@@ -311,6 +367,7 @@ class RT5372Transport:
             reg = self.register_read(C.MAC_STATUS_CFG)
             if not get_field(reg, C.MAC_STATUS_CFG_BBP_RF_BUSY):
                 return True
+        logger.error("BBP/RF register access failed, aborting")
         return False
 
     def wait_bbp_ready(self) -> bool:
@@ -318,10 +375,12 @@ class RT5372Transport:
         rt2800_wait_bbp_ready]. Returns True once BBP0 reads a sane value."""
         self.register_write(C.H2M_BBP_AGENT, 0)
         self.register_write(C.H2M_MAILBOX_CSR, 0)
+        time.sleep(0.001)
         for _ in range(C.REGISTER_BUSY_COUNT):
             value = self.bbp_read(0)
             if value != 0xFF and value != 0x00:
                 return True
+        logger.error("BBP register access failed, aborting")
         return False
 
     def disable_wpdma(self) -> None:

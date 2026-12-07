@@ -1,8 +1,8 @@
-"""BBP (baseband processor) init for the RT3070 — RF30xx family path.
+"""BBP (baseband processor) init for the RT3070 / RT3071.
 
 Ported from ``rt2800_init_bbp`` dispatch [SRC rt2800lib.c:7247-7309] →
 ``rt2800_init_bbp_30xx`` [SRC rt2800lib.c:6521-6561], followed by the common
-EEPROM-BBP-array overlay loop. Confirmed against capture-1 by verify_pcap.
+EEPROM-BBP-array overlay loop.
 """
 from __future__ import annotations
 
@@ -13,10 +13,7 @@ from .transport import RT3070Transport
 
 
 def _disable_unused_dac_adc(t: RT3070Transport, ev: EepromValues) -> None:
-    """Turn off the 2nd DAC/ADC on 1T/1R parts [SRC rt2800lib.c:6434-6446].
-
-    #TODO untestable: only reached for RT3071/RT3090; this RT3070 never calls it.
-    """
+    """Turn off the 2nd DAC/ADC on 1T/1R parts [SRC rt2800lib.c:6434-6446]."""
     value = t.bbp_read(138)
     if ev.tx_chain_num == 1:
         value |= 0x20
@@ -42,24 +39,21 @@ def init_bbp_30xx(t: RT3070Transport, chip: ChipInfo, ev: EepromValues) -> None:
     t.bbp_write(91, 0x04)
     t.bbp_write(92, 0x00)
 
-    if (chip.rt_rev_gte(C.RT3070, C.REV_RT3070F)
-            or chip.rt_rev_gte(C.RT3071, C.REV_RT3071E)
-            or chip.rt_rev_gte(C.RT3090, C.REV_RT3070E)):
-        t.bbp_write(103, 0xC0)            # this card (REV_RT3070F)
+    if chip.rt_rev_gte(C.RT3070, C.REV_RT3070F) or chip.rt_rev_gte(C.RT3071, C.REV_RT3071E):
+        t.bbp_write(103, 0xC0)
     else:
         t.bbp_write(103, 0x00)
 
     t.bbp_write(105, 0x05)
     t.bbp_write(106, 0x35)
 
-    if chip.is_rt(C.RT3071) or chip.is_rt(C.RT3090):
-        _disable_unused_dac_adc(t, ev)   # #TODO untestable: RT3071/3090 only
+    if chip.is_rt(C.RT3071):
+        _disable_unused_dac_adc(t, ev)
 
 
 def init_bbp(t: RT3070Transport, chip: ChipInfo, ev: EepromValues) -> None:
     """Full BBP init [SRC rt2800lib.c:7247-7309]: per-chip table (RF30xx) then the
-    EEPROM-BBP overlay loop. This card's EEPROM-BBP array is empty (all 0xffff/0),
-    so the loop emits no writes — but it is ported, not assumed."""
+    EEPROM-BBP overlay loop."""
     init_bbp_30xx(t, chip, ev)
 
     for i in range(C.EEPROM_BBP_SIZE):
