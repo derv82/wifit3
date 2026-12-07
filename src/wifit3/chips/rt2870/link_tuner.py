@@ -19,7 +19,7 @@ def get_default_vgc(lna_gain: int, curr_band_2ghz: bool) -> int:
 
 def reset_tuner(t: RT2870Transport, lna_gain: int, curr_band_2ghz: bool) -> None:
     """rt2800_reset_tuner -> rt2800_set_vgc (rt2800lib.c:5759-5784): qual->vgc_level is 0 after
-    rt2x00link_reset_tuner's memset (rt2x00link.c:268), so a default VGC of 0 writes nothing."""
+    rt2x00link_reset_tuner's memset (rt2x00link.c:269), so a default VGC of 0 writes nothing."""
     vgc_level = get_default_vgc(lna_gain, curr_band_2ghz)
     if vgc_level != 0:
         t.bbp_write(66, vgc_level)
