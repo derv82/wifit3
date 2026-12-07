@@ -6,6 +6,7 @@ import pytest
 
 from wifit3 import chips
 from wifit3.chips.driver import Driver
+from wifit3.chips.rt2870.driver import RT2870Driver
 from wifit3.chips.rt3572.driver import RT3572Driver
 from wifit3.chips.rt5572.driver import RT5572Driver
 
@@ -37,6 +38,6 @@ def test_every_5g_driver_supports_5g_and_dfs_channels(driver_class):
     expected_dfs = set(Driver.CHANNELS_DFS)
     if driver_class in DRIVERS_WITHOUT_DFS:
         expected_dfs = set()
-    if driver_class is RT5572Driver:
+    if driver_class in (RT2870Driver, RT5572Driver):   # rf_vals has no channel 144
         expected_dfs.discard(144)
     assert set(Driver.CHANNELS_5G) | expected_dfs <= supported

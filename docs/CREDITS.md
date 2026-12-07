@@ -48,12 +48,12 @@ The people who wrote and maintained these drivers in `drivers/net/wireless/`, ac
 Ralink (`rt2x00`), MediaTek (`mt76`), Atheros (`ath9k`), and Realtek (`rtl818x`, `rtw88`, `rtl8xxxu`, `rtlwifi`)
 trees.
 
-- **Stanislaw Gruszka** ([@sgruszka](https://github.com/sgruszka)) — RT2500USB, RT2800USB, RT3070, RT5370, RT5372, RT5572, MT7610U, MT7612U, MT7921AU, MT7925AU, AR9271
+- **Stanislaw Gruszka** ([@sgruszka](https://github.com/sgruszka)) — RT2500USB, RT2800USB, RT2870, RT3070, RT5370, RT5372, RT5572, MT7610U, MT7612U, MT7921AU, MT7925AU, AR9271
 - **Lorenzo Bianconi** ([@LorenzoBianconi](https://github.com/LorenzoBianconi)) — MT7610U, MT7612U, MT7921AU, MT7925AU, AR9271
 - **Felix Fietkau** ([@nbd168](https://github.com/nbd168)) — MT7610U, MT7612U, MT7921AU, MT7925AU, AR9271
-- **Ivo van Doorn** — RT2500USB, RT2800USB, RT3070, RT5370, RT5372, RT5572
-- **Gertjan van Wingerde** — RT2500USB, RT2800USB, RT3070, RT5370, RT5372, RT5572
-- **Helmut Schaa** — RT2500USB, RT2800USB, RT3070, RT5370, RT5372, RT5572
+- **Ivo van Doorn** — RT2500USB, RT2800USB, RT2870, RT3070, RT5370, RT5372, RT5572
+- **Gertjan van Wingerde** — RT2500USB, RT2800USB, RT2870, RT3070, RT5370, RT5372, RT5572
+- **Helmut Schaa** — RT2500USB, RT2800USB, RT2870, RT3070, RT5370, RT5372, RT5572
 - **Jes Sorensen** — RTL8188EUS, RTL8192FU, RTL8192EU
 - **Sujith Manoharan** — AR9271
 - **Bitterblue Smith** — RTL8812AU, RTL8821AU, RTL8814AU, RTL8822BU, RTL8188EUS, RTL8192FU, RTL8192CU, RTL8192EU
@@ -62,8 +62,8 @@ trees.
 - **Yan-Hsuan Chuang** — RTL8812AU, RTL8821AU, RTL8814AU, RTL8822BU
 - **Ping-Ke Shih** — RTL8812AU, RTL8821AU, RTL8814AU, RTL8822BU, RTL8188EUS, RTL8192FU, RTL8192CU
 - **Martin Kaistra** ([@djfun](https://github.com/djfun)) — RTL8188EUS, RTL8192FU, RTL8192EU
-- **Gabor Juhos** ([@juhosg](https://github.com/juhosg)) — RT2800USB, RT3070, RT5370, RT5372, RT5572, AR9271
-- **John W. Linville** ([@linvjw](https://github.com/linvjw)) — RT2500USB, RT2800USB, RT3070, RT5370, RT5372, RT5572, AR9271, RTL8187, RTL8192CU
+- **Gabor Juhos** ([@juhosg](https://github.com/juhosg)) — RT2800USB, RT2870, RT3070, RT5370, RT5372, RT5572, AR9271
+- **John W. Linville** ([@linvjw](https://github.com/linvjw)) — RT2500USB, RT2800USB, RT2870, RT3070, RT5370, RT5372, RT5572, AR9271, RTL8187, RTL8192CU
 - **Luis R. Rodriguez** ([@mcgrof](https://github.com/mcgrof)) — AR9271
 - **Shayne Chen** ([@csyuanc](https://github.com/csyuanc)) — MT7610U, MT7612U, MT7921AU, MT7925AU
 - **Po-Hao Huang** — RTL8812AU, RTL8821AU, RTL8814AU, RTL8822BU
@@ -72,7 +72,7 @@ trees.
 - **Larry Finger** ([@lwfinger](https://github.com/lwfinger)) — RTL8187, RTL8822BU, RTL8192CU
 - **Chris Chiu** ([@mschiu77](https://github.com/mschiu77)) — RTL8188EUS, RTL8192FU
 - **Michael Wu** — RTL8187
-- **Bartlomiej Zolnierkiewicz** — RT2800USB, RT3070, RT5370, RT5372, RT5572
+- **Bartlomiej Zolnierkiewicz** — RT2800USB, RT2870, RT3070, RT5370, RT5372, RT5572
 - **Ming Yen Hsieh** — MT7610U, MT7612U, MT7921AU, MT7925AU
 - **Zong-Zhe Yang** — RTL8812AU, RTL8821AU, RTL8814AU, RTL8822BU
 - **Chin-Yen Lee** — RTL8812AU, RTL8821AU, RTL8814AU, RTL8822BU
@@ -80,9 +80,9 @@ trees.
 - **Oleksij Rempel** ([@olerem](https://github.com/olerem)) — AR9271
 - **Rajkumar Manoharan** — AR9271
 - **Peter Chiu** — MT7610U, MT7612U, MT7921AU, MT7925AU
-- **Daniel Golle** ([@dangowrt](https://github.com/dangowrt)) — RT2800USB, RT3070, RT5370, RT5372, RT5572
-- **Tomislav Požega** ([@psyborg55](https://github.com/psyborg55)) — RT2800USB, RT3070, RT5370, RT5372, RT5572
-- **Xose Vazquez Perez** ([@xosevp](https://github.com/xosevp)) — RT2800USB, RT3070, RT5370, RT5372, RT5572
+- **Daniel Golle** ([@dangowrt](https://github.com/dangowrt)) — RT2800USB, RT2870, RT3070, RT5370, RT5372, RT5572
+- **Tomislav Požega** ([@psyborg55](https://github.com/psyborg55)) — RT2800USB, RT2870, RT3070, RT5370, RT5372, RT5572
+- **Xose Vazquez Perez** ([@xosevp](https://github.com/xosevp)) — RT2800USB, RT2870, RT3070, RT5370, RT5372, RT5572
 - **Andrey Skvortsov** ([@AndreySV](https://github.com/AndreySV)) — RTL8812AU, RTL8821AU, RTL8814AU, RTL8822BU
 - **Chih-Kang Chang** — RTL8812AU, RTL8821AU, RTL8814AU, RTL8822BU
 - **Sascha Hauer** ([@saschahauer](https://github.com/saschahauer)) — RTL8812AU, RTL8821AU, RTL8814AU, RTL8822BU

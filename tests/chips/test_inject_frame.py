@@ -46,6 +46,9 @@ from wifit3.chips.rt3572.constants import RT_RT3572
 from wifit3.chips.rt3572.constants import TXWI_W1_ACK as RT3572_TXWI_W1_ACK
 from wifit3.chips.rt3572.driver import RT3572Driver
 from wifit3.chips.rt3572.mac import ChipId as RT3572ChipId
+from wifit3.chips.rt2870.constants import TXWI_W1_ACK as RT2870_TXWI_W1_ACK
+from wifit3.chips.rt2870.driver import RT2870Driver
+from wifit3.chips.rt2870.transport import RT2870Transport
 from wifit3.chips.rt3070.constants import TXWI_W1_ACK as RT3070_TXWI_W1_ACK
 from wifit3.chips.rt3070.driver import RT3070Driver
 from wifit3.chips.rt3070.transport import RT3070Transport
@@ -190,6 +193,12 @@ def build_rt3572(dev: RecordingUsbDevice) -> Driver:
     return driver
 
 
+def build_rt2870(dev: RecordingUsbDevice) -> Driver:
+    driver = RT2870Driver(RT2870Transport(dev))
+    driver._bulk_out_ep = 0x01
+    return driver
+
+
 def build_rt3070(dev: RecordingUsbDevice) -> Driver:
     driver = RT3070Driver(RT3070Transport(dev))
     driver._bulk_out_ep = 0x01
@@ -324,6 +333,8 @@ DRIVER_CASES: dict[str, DriverCase] = {
                             hw_seq_bit=DescriptorBit(0, RT2500USB_TXD_W0_NEW_SEQ)),
     "rt3572": DriverCase(build_rt3572, 20, 20, hw_seq_bit=None,
                             ack_request_bit=DescriptorBit(8, RT3572_TXWI_W1_ACK)),
+    "rt2870": DriverCase(build_rt2870, 20, 20, hw_seq_bit=None,
+                         ack_request_bit=DescriptorBit(8, RT2870_TXWI_W1_ACK)),
     "rt3070": DriverCase(build_rt3070, 20, 20, hw_seq_bit=None,
                          ack_request_bit=DescriptorBit(8, RT3070_TXWI_W1_ACK)),
     "rt5370": DriverCase(build_rt5370, 20, 20, hw_seq_bit=None,
