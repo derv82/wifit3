@@ -37,6 +37,8 @@ or when it sets shared state.
 - No power save, LPS, suspend/resume or WoWLAN.
 - USB only: mmio, PCIe and SDIO branches are not ported.
 - RX delivers the MPDU without FCS.
+- inject_frame writes each frame at once: no holding a BURST entry for the next frame's kick.
+- RX reader stops after 5 consecutive read errors of any kind (shared chips/rx_reader.py).
 - Never write EFUSE/EEPROM, even where the C has a write path.
 
 Not divergences (the C does these): firmware shipped unmodified and parsed as
