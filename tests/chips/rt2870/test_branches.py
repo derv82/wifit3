@@ -356,7 +356,7 @@ def test_agc_to_rssi_uses_the_band_offsets():
 
 
 def test_tx_rate_follows_the_band():
-    w0 = struct.unpack_from("<I", tx.build_frame(bytes(24), C.QID_AC_VO, 0, phymode=tx.phymode_for(36)), 4)[0]
+    w0 = struct.unpack_from("<I", tx.rt2800_write_tx_data(24, False, True, C.QID_AC_VO, 0, tx.phymode_for(36)), 0)[0]
     assert C.get_field(w0, C.TXWI_W0_PHYMODE) == C.RATE_MODE_OFDM
     assert tx.phymode_for(14) == C.RATE_MODE_CCK
 

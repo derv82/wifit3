@@ -77,15 +77,20 @@ def test_stamp_tx_seq_increments_and_copies():
     assert second[22:24] == b"\x10\x00"         # seq 1 -> (1 << 4) little-endian
 
 
+def test_stamp_tx_seq_keeps_the_fragment_number():
+    """A monitor vif leaves seq_ctrl as injected (tx.c:832-833); only the sequence number is stamped."""
+    d = drv.RT2870Driver(MagicMock())
+    frame = _mgmt_frame()[:22] + b"\x03\x00"
+    d._stamp_tx_seq(frame)
+    assert d._stamp_tx_seq(frame)[22:24] == b"\x13\x00"
+
+
 async def test_inject_sets_ack_bit_and_stamps_seq(monkeypatch):
     d = drv.RT2870Driver(MagicMock())
     sent: list = []
-    monkeypatch.setattr(
-        drv.tx, "send_frame",
-        lambda dev, ep, frame, qid, entry_idx, *, use_no_ack=True, phymode=0, timeout_ms=1000: sent.append((frame, use_no_ack)),
-    )
+    d.transport.dev.write.side_effect = lambda ep, data, timeout: sent.append(bytes(data))
     await d.inject_frame(_mgmt_frame())   # base -> _stamp_tx_seq -> _inject_frame
     assert len(sent) == 1
-    frame, use_no_ack = sent[0]
-    assert use_no_ack is False                  # TXWI ACK bit ON (frame requests the AP's ACK)
-    assert frame[22:24] == b"\x00\x00"          # base stamped the seq before the send
+    urb = sent[0]
+    assert urb[8] & 0x01                        # TXWI_W1_ACK ON (frame requests the AP's ACK)
+    assert urb[20 + 22:20 + 24] == b"\x00\x00"  # base stamped the seq before the send

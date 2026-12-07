@@ -184,10 +184,8 @@ class RT2870Driver(Driver):
         self._channel = channel
 
     async def _inject_frame(self, frame_bytes: bytes) -> None:
-        """One 802.11 frame on its AC queue's bulk-OUT endpoint. ACK is requested for unicast, so
-        the chip retries up to TX_RTY_CFG's limit."""
-        if not frame_bytes:
-            return
+        """One 802.11 frame on its AC queue's bulk-OUT endpoint. The TXWI ACK bit is set unless addr1 is a
+        group address or QoS Ack Policy is NoAck; the chip retries up to TX_RTY_CFG's limit."""
         loop = asyncio.get_running_loop()
         await loop.run_in_executor(None, self._do_inject, frame_bytes)
 
@@ -199,7 +197,20 @@ class RT2870Driver(Driver):
         return
 
     def _do_inject(self, frame: bytes) -> None:
+        if len(frame) < 2:                      # tx.c:2346-2347
+            return
+        fc = int.from_bytes(frame[0:2], "little")
+        if len(frame) < tx.ieee80211_hdrlen(fc):   # tx.c:2349-2353
+            return
         qid = tx.ieee80211_select_queue_80211(frame)   # skb_get_queue_mapping (rt2x00mac.c:95)
+        no_ack = False
+        # ieee80211_set_qos_hdr keeps an injected frame's QoS field but takes its Ack Policy (wme.c:202-211)
+        if tx.ieee80211_is_data_qos(fc) and tx.ieee80211_get_qos_ctl(frame) & C.IEEE80211_QOS_CTL_ACK_POLICY_NOACK:
+            no_ack = True
+        if len(frame) < 10:                     # tx.c:1945-1948
+            return
+        if frame[4] & 0x01:                     # is_multicast_ether_addr(hdr->addr1) (tx.c:1275-1277)
+            no_ack = True
         if not self.transport.device_present:   # rt2x00mac.c:104-105
             raise usb.core.USBError("device not present", errno=errno.ENODEV)
         with self._tx_lock[qid]:                # rt2x00queue.c:661-716
@@ -209,9 +220,8 @@ class RT2870Driver(Driver):
             if self._q_index[qid] >= 16:
                 self._q_index[qid] = 0
             try:
-                tx.send_frame(self.transport.dev, self._tx_usb_endpoint[qid], frame, qid, entry_idx,
-                              use_no_ack=bool(frame[4] & 0x01),
-                              phymode=tx.phymode_for(self._channel or _SCAN_START_CHANNEL))
+                tx.rt2x00queue_write_tx_frame(self.transport.dev, self._tx_usb_endpoint[qid], frame, no_ack, qid,
+                                              entry_idx, tx.phymode_for(self._channel or _SCAN_START_CHANNEL))
             except usb.core.USBError as error:
                 if is_device_gone(error) or error.errno == errno.ENOENT:   # rt2x00usb.c:25-26, 330-333
                     self.transport.device_present = False
@@ -219,13 +229,15 @@ class RT2870Driver(Driver):
                 logger.debug("RT2870 inject: TX failed, frame dropped: %s", error)
 
     def _stamp_tx_seq(self, frame: bytes) -> bytes:
-        """Stamp a running sequence number (TXWI NSEQ=0: the chip sends the frame's own seqctl)."""
+        """Stamp a running sequence number (TXWI NSEQ=0: the chip sends the frame's own seqctl).
+        The fragment number stays the caller's, as the C leaves seq_ctrl (tx.c:832-833)."""
         if len(frame) < 24:
             return frame
         seq = self._tx_seq & 0xFFF
         self._tx_seq = (self._tx_seq + 1) & 0xFFF
+        seq_ctrl = int.from_bytes(frame[22:24], "little")
         buf = bytearray(frame)
-        buf[22:24] = ((seq << 4) & 0xFFFF).to_bytes(2, "little")
+        buf[22:24] = ((seq << 4) | (seq_ctrl & C.IEEE80211_SCTL_FRAG)).to_bytes(2, "little")
         return bytes(buf)
 
     async def enter_active_monitor(self, mac: bytes, bssid: Optional[bytes] = None) -> bytes:

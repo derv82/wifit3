@@ -6,15 +6,27 @@ import pytest
 import usb.core
 
 import wifit3.chips.rt2870.driver as drv
+from wifit3.chips.rt2870 import constants as C
 from wifit3.errors import is_device_gone
 
 
 def _driver_with_failing_send_frame(monkeypatch, error: usb.core.USBError) -> drv.RT2870Driver:
-    def failing_send_frame(*_a, **_kw):
-        raise error
+    d = drv.RT2870Driver(MagicMock())
+    d.transport.dev.write.side_effect = error
+    return d
 
-    monkeypatch.setattr(drv.tx, "send_frame", failing_send_frame)
-    return drv.RT2870Driver(MagicMock())
+
+def _wire_driver() -> tuple[drv.RT2870Driver, list[tuple[int, bytes]]]:
+    d = drv.RT2870Driver(MagicMock())
+    d._tx_usb_endpoint = [0x01, 0x02, 0x03, 0x04]
+    urbs: list[tuple[int, bytes]] = []
+    d.transport.dev.write.side_effect = lambda ep, data, timeout: urbs.append((ep, bytes(data))) or len(data)
+    return d, urbs
+
+
+def _words(urb: bytes) -> tuple[int, int, int]:
+    """TXINFO W0, TXWI W0, TXWI W1."""
+    return tuple(int.from_bytes(urb[i:i + 4], "little") for i in (0, 4, 8))
 
 
 def test_a_failed_bulk_out_drops_the_frame(monkeypatch, caplog):
@@ -41,24 +53,19 @@ def test_enoent_during_bulk_out_marks_the_device_gone(monkeypatch):
 
 
 def test_once_the_device_is_gone_inject_raises_without_sending(monkeypatch):
-    sent = []
-    monkeypatch.setattr(drv.tx, "send_frame", lambda *a, **kw: sent.append(a))
-    d = drv.RT2870Driver(MagicMock())
+    d, urbs = _wire_driver()
     d.transport.device_present = False
     with pytest.raises(usb.core.USBError) as excinfo:
         d._do_inject(bytes(24))
     assert is_device_gone(excinfo.value)
-    assert sent == []
+    assert urbs == []
 
 
 def _qid_and_ep(monkeypatch, frames: list[bytes]) -> list[tuple[int, int]]:
-    sent = []
-    monkeypatch.setattr(drv.tx, "send_frame", lambda dev, ep, frame, qid, entry_idx, **kw: sent.append((qid, ep)))
-    d = drv.RT2870Driver(MagicMock())
-    d._tx_usb_endpoint = [0x01, 0x02, 0x03, 0x04]
+    d, urbs = _wire_driver()
     for frame in frames:
         d._do_inject(frame)
-    return sent
+    return [((_words(urb)[2] & C.TXWI_W1_PACKETID_QUEUE) >> 28, ep) for ep, urb in urbs]
 
 
 def _qos_data(tid: int, fc1: int, qos_ctl: int) -> bytes:
@@ -86,9 +93,59 @@ def test_four_address_qos_data_reads_the_tid_after_addr4(monkeypatch):
 
 def test_entry_idx_counts_per_queue(monkeypatch):
     """PACKETID_ENTRY from the queue's own Q_INDEX (rt2x00queue.c:670, 703, rt2800lib.c:839)."""
-    sent = []
-    monkeypatch.setattr(drv.tx, "send_frame", lambda dev, ep, frame, qid, entry_idx, **kw: sent.append((qid, entry_idx)))
-    d = drv.RT2870Driver(MagicMock())
+    d, urbs = _wire_driver()
     for frame in [bytes(24), bytes([0x08]) + bytes(23), bytes(24), bytes([0x08]) + bytes(23)]:
         d._do_inject(frame)
-    assert sent == [(0, 0), (2, 0), (0, 1), (2, 1)]
+    assert [((w1 & C.TXWI_W1_PACKETID_QUEUE) >> 28, (w1 & C.TXWI_W1_PACKETID_ENTRY) >> 30)
+            for _, _, w1 in (_words(urb) for _, urb in urbs)] == [(0, 1), (2, 1), (0, 2), (2, 2)]
+
+
+def test_qos_data_with_noack_policy_clears_txwi_ack():
+    """wme.c:208-211 -> IEEE80211_TX_CTL_NO_ACK -> no ENTRY_TXD_ACK (rt2x00queue.c:406-407, rt2800lib.c:828-829)."""
+    d, urbs = _wire_driver()
+    d._do_inject(_qos_data(0x20, 0x00, 24))
+    d._do_inject(_qos_data(0x00, 0x00, 24))
+    assert [_words(urb)[2] & C.TXWI_W1_ACK for _, urb in urbs] == [0, 1]
+
+
+def test_l2pad_is_the_header_tail_between_a_qos_header_and_its_body():
+    """L2PAD_SIZE(26) = 2 with a body; memmove leaves header bytes 24-25 in the pad (rt2x00queue.c:154-163).
+    MPDU count is txdesc->length (rt2x00queue.c:400), TX_PKT_LEN the padded skb (rt2800usb.c:418-419)."""
+    d, urbs = _wire_driver()
+    header = _qos_data(0x05, 0x00, 24)
+    d._do_inject(header + b"\xaa\xbb\xcc\xdd")
+    d._do_inject(header)
+    (_, padded), (_, bare) = urbs
+    assert padded[20:20 + 32] == header + header[24:26] + b"\xaa\xbb\xcc\xdd"
+    assert _words(padded)[0] & C.TXINFO_W0_USB_DMA_TX_PKT_LEN == 16 + 32
+    assert (_words(padded)[2] & C.TXWI_W1_MPDU_TOTAL_BYTE_COUNT) >> 16 == 30
+    assert len(padded) == 20 + 32 + 4
+    assert bare[20:20 + 26] == header and _words(bare)[0] & C.TXINFO_W0_USB_DMA_TX_PKT_LEN == 16 + 28
+
+
+def test_more_fragments_sets_burst_and_frag_and_rts_sets_burst():
+    """MORE_FRAG -> BURST + TXWI_W0_FRAG; RTS -> BURST (rt2x00queue.c:410-433, rt2800usb.c:425-426, rt2800lib.c:806-807)."""
+    d, urbs = _wire_driver()
+    for frame in (bytes([0x00, 0x04]) + bytes(22), bytes([0xB4, 0x00]) + bytes(14), bytes(24)):
+        d._do_inject(frame)
+    assert [(bool(w0 & C.TXINFO_W0_USB_DMA_TX_BURST), bool(t0 & C.TXWI_W0_FRAG))
+            for w0, t0, _ in (_words(urb) for _, urb in urbs)] == [(True, True), (True, False), (False, False)]
+
+
+def test_frames_mac80211_drops_send_nothing_and_take_no_entry():
+    """Under 2 B or their header (tx.c:2346-2353), under 10 B (tx.c:1945-1948)."""
+    d, urbs = _wire_driver()
+    for frame in (b"", b"\x00", bytes(23), b"\x0c" + bytes(8)):
+        d._do_inject(frame)
+    d._do_inject(bytes(24))
+    assert len(urbs) == 1
+    assert (_words(urbs[0][1])[2] & C.TXWI_W1_PACKETID_ENTRY) >> 30 == 1      # entry_idx 0
+
+
+def test_a_frame_over_4095_bytes_goes_out_with_no_bulk_out_timeout():
+    """No length cap on the C path; the URB has no timeout (rt2x00usb.c:325-330)."""
+    d = drv.RT2870Driver(MagicMock())
+    d._tx_usb_endpoint = [0x01, 0x02, 0x03, 0x04]
+    d._do_inject(bytes(24) + bytes(4096))
+    ep, data, timeout = d.transport.dev.write.call_args.args
+    assert len(data) == 20 + 4120 + 4 and timeout == 0

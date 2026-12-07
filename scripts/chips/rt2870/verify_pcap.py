@@ -4,7 +4,7 @@ One cursor over the card's vendor control ops. The driver's own ``_bringup()`` a
 ``set_channel()`` run against a ReplayDevice that answers reads from the capture and diffs every
 write; mac80211's asynchronous filter re-applies run the port's ``config_filter``. Every other op
 must be consumed by a named, counted waiver, or the walk stops there (the frontier). Then the
-captured bulk-OUT URBs are rebuilt by ``tx.build_frame`` and the bulk-IN buffers decoded by
+captured bulk-OUT URBs are rebuilt by ``tx.rt2x00queue_write_tx_frame`` and the bulk-IN buffers decoded by
 ``rx.iter_frames``.
 
     uv run python scripts/porting/verify_pcap.py rt2870 [capture-1]
@@ -183,8 +183,11 @@ def validate_tx(pcap: Path, dev: int, channel_of_frame) -> tuple[int, int]:
         d = u["data"]
         w1 = struct.unpack_from("<I", d, 8)[0]
         mpdu = d[20:20 + C.get_field(w1, C.TXWI_W1_MPDU_TOTAL_BYTE_COUNT)]
-        ours = bytearray(tx.build_frame(mpdu, tx.ieee80211_select_queue_80211(mpdu), 0, use_no_ack=bool(mpdu[4] & 1),
-                                        phymode=tx.phymode_for(channel_of_frame(u["frame"]))))
+        sink = SimpleNamespace(urb=b"")
+        sink.write = lambda ep, data, timeout, sink=sink: setattr(sink, "urb", bytes(data))
+        tx.rt2x00queue_write_tx_frame(sink, 0, mpdu, bool(mpdu[4] & 1), tx.ieee80211_select_queue_80211(mpdu), 0,
+                                      tx.phymode_for(channel_of_frame(u["frame"])))
+        ours = bytearray(sink.urb)
         cap = bytearray(d)
         for buf in (ours, cap):
             struct.pack_into("<I", buf, 0, struct.unpack_from("<I", buf, 0)[0] & ~_TXINFO_KERNEL)
