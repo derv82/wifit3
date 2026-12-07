@@ -148,6 +148,9 @@ async def _walk(w: Walk, out: dict) -> dict | None:
                 if ch is not None:
                     if _peek_power_change(w.ops, w.i):
                         drv.power_level = 43 - drv.power_level
+                    if ch == drv._channel:   # same channel, new chandef (NO_HT <-> HT20): mac80211 reconfigures it
+                        drv._channel = None
+                        out["same_ch"] = out.get("same_ch", 0) + 1
                     if ch in drv.SUPPORTED_CHANNELS:
                         await w.arun(drv, lambda ch=ch: drv.set_channel(ch), f"chan{ch}")
                     else:   # an rf_vals row airodump hops but wifit3 never asks for (38, 46, ...)
@@ -254,7 +257,7 @@ def run(cap: str | None = None) -> int:
         return 1
     matched = w.i - sum(w.waived.values())
     print(f"  ops: {len(ops)} total, {matched} matched, {sum(w.waived.values())} waived; "
-          f"{len(out.get('tune_at', []))} hops ({out.get('off_list', 0)} off wifit3's channel list, via _tune)")
+          f"{len(out.get('tune_at', []))} hops ({out.get('off_list', 0)} off wifit3's channel list, via _tune; {out.get('same_ch', 0)} same-channel chandef re-configs)")
 
     tunes = out.get("tune_at", [])
 
