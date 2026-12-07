@@ -341,11 +341,12 @@ def test_default_vgc_per_band():
     assert link_tuner.get_default_vgc(3, False) == 0x32 + 5
 
 
-def test_link_tuner_is_off_on_rt2860c():
+def test_reset_tuner_writes_bbp66_unless_the_default_vgc_is_0():
+    """rt2800_set_vgc against the memset vgc_level 0 (rt2800lib.c:5759-5784, rt2x00link.c:268); u8 vgc."""
     dev = RecordingDev()
-    assert link_tuner.link_tuner(RT2870Transport(dev), C.ChipInfo(C.RT2860, C.REV_RT2860C),
-                                 5, True, -50, 0) == 0
-    assert dev.writes == []
+    link_tuner.reset_tuner(RT2870Transport(dev), 5, True)
+    link_tuner.reset_tuner(RT2870Transport(dev), 0x100 - 0x2E, True)
+    assert dev.bbp_writes() == [(66, 0x33)]
 
 
 def test_agc_to_rssi_uses_the_band_offsets():
