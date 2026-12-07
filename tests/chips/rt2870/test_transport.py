@@ -74,7 +74,8 @@ def test_eio_during_bring_up_never_marks_the_device_gone():
 
 
 def test_a_register_stuck_busy_is_polled_20_times_then_logged(monkeypatch, caplog):
-    """rt2x00usb_regbusy_read: udelay(REGISTER_BUSY_DELAY) per try, then rt2x00_err (rt2x00usb.c:155-163)."""
+    """rt2x00usb_regbusy_read: 20 tries, udelay(REGISTER_BUSY_DELAY) is sub-ms (no sleep), then rt2x00_err
+    (rt2x00usb.c:155-163)."""
     sleeps = []
     monkeypatch.setattr(transport_module.time, "sleep", sleeps.append)
     dev = MagicMock()
@@ -82,7 +83,7 @@ def test_a_register_stuck_busy_is_polled_20_times_then_logged(monkeypatch, caplo
     transport = RT2870Transport(dev)
     assert transport.regbusy_read(C.BBP_CSR_CFG, C.BBP_CSR_CFG_BUSY) == (False, 0xFFFFFFFF)
     assert dev.ctrl_transfer.call_count == C.REGISTER_USB_BUSY_COUNT
-    assert sleeps == [C.REGISTER_BUSY_DELAY / 1_000_000] * C.REGISTER_USB_BUSY_COUNT
+    assert sleeps == []
     assert [r.levelno for r in caplog.records] == [logging.ERROR]
     assert caplog.records[0].getMessage() == "Indirect register access failed: offset=0x0000101c, value=0x00020000"
 

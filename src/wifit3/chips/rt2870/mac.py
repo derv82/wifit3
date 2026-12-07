@@ -163,7 +163,7 @@ def enable_radio_finish(t: RT2870Transport, chip: ChipInfo, ev: EepromValues) ->
     reg = set_field(reg, C.MAC_SYS_CTRL_ENABLE_TX, 1)
     reg = set_field(reg, C.MAC_SYS_CTRL_ENABLE_RX, 0)
     t.register_write(C.MAC_SYS_CTRL, reg)
-    time.sleep(50e-6)
+    # kernel udelay(50)
     reg = t.register_read(C.WPDMA_GLO_CFG)
     reg = set_field(reg, C.WPDMA_GLO_CFG_ENABLE_TX_DMA, 1)
     reg = set_field(reg, C.WPDMA_GLO_CFG_ENABLE_RX_DMA, 1)

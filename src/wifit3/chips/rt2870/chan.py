@@ -256,22 +256,18 @@ def config_channel_rf2xxx(t: RT2870Transport, ev: EepromValues, channel: int,
     t.rf_write(2, rf2)
     t.rf_write(3, rf3 & ~0x00000004)
     t.rf_write(4, rf4)
-    _udelay(200)
+    # udelay(200): sub-ms, no sleep
 
     t.rf_write(1, rf1)
     t.rf_write(2, rf2)
     t.rf_write(3, rf3 | 0x00000004)
     t.rf_write(4, rf4)
-    _udelay(200)
+    # udelay(200): sub-ms, no sleep
 
     t.rf_write(1, rf1)
     t.rf_write(2, rf2)
     t.rf_write(3, rf3 & ~0x00000004)
     t.rf_write(4, rf4)
-
-
-def _udelay(us: int) -> None:
-    time.sleep(us / 1_000_000)
 
 
 def config_channel(t: RT2870Transport, chip: ChipInfo, ev: EepromValues, channel: int,
@@ -350,7 +346,7 @@ def config_channel(t: RT2870Transport, chip: ChipInfo, ev: EepromValues, channel
         t.bbp_write(70, 0x08)
         t.bbp_write(73, 0x11)
 
-    _udelay(1000)
+    time.sleep(0.001)                               # usleep_range(1000, 1500)
 
     t.register_read(C.CH_IDLE_STA)
     t.register_read(C.CH_BUSY_STA)
