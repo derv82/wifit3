@@ -8,6 +8,7 @@ EFUSE blocks are addressed by u16-WORD index [SRC rt2800lib.c:10955-10963].
 from __future__ import annotations
 
 import logging
+import os
 from dataclasses import dataclass
 
 from wifit3.errors import BringUpError
@@ -77,13 +78,27 @@ def _write_word(buf: bytearray, index: int, value: int) -> None:
     buf[index * 2 + 1] = (value >> 8) & 0xFF
 
 
-def validate_eeprom(buf: bytes, chip: C.ChipInfo) -> bytearray:
-    """Fill defaults for blank/invalid EEPROM fields on the in-RAM image [SRC
-    rt2800lib.c:11026-11169 rt2800_validate_eeprom]."""
+def _txmixer_gain(word: int, field: int) -> int:
+    """[SRC rt2800lib.c:10996-11024 rt2800_get_txmixer_gain_24g/_5g] on RT2860/RT2872."""
+    return C.get_field(word, field) if (word & 0x00FF) != 0x00FF else 0
+
+
+def validate_eeprom(buf: bytes, chip: C.ChipInfo) -> tuple[bytearray, int, int]:
+    """rt2800_validate_eeprom (rt2800lib.c:11026-11169) after the read, on the in-RAM image.
+    Returns the image, drv_data->txmixer_gain_24g and drv_data->txmixer_gain_5g."""
     out = bytearray(buf)
 
     def word(i: int) -> int:
         return out[i * 2] | (out[i * 2 + 1] << 8)
+
+    # rt2x00lib_set_mac_address (rt2x00dev.c:999-1002)
+    mac = out[C.EEPROM_MAC_ADDR_0 * 2:C.EEPROM_MAC_ADDR_0 * 2 + 6]
+    if mac[0] & 0x01 or not any(mac):           # !is_valid_ether_addr
+        mac = bytearray(os.urandom(6))          # eth_random_addr
+        mac[0] &= 0xFE
+        mac[0] |= 0x02
+        out[C.EEPROM_MAC_ADDR_0 * 2:C.EEPROM_MAC_ADDR_0 * 2 + 6] = mac
+        logger.debug("MAC: %s", ":".join(f"{b:02x}" for b in mac))
 
     nic0 = word(C.EEPROM_NIC_CONF0)
     if nic0 == 0xFFFF:
@@ -126,13 +141,17 @@ def validate_eeprom(buf: bytes, chip: C.ChipInfo) -> bytearray:
         _write_word(out, word_idx, w)
 
     _clamp_offsets(C.EEPROM_RSSI_BG, (C.EEPROM_RSSI_BG_OFFSET0, C.EEPROM_RSSI_BG_OFFSET1))
+    # TXMIXER_GAIN_BG is the RSSI_BG2 word, read before its clamp (rt2800lib.c:11119)
+    txmixer_gain_24g = _txmixer_gain(word(C.EEPROM_TXMIXER_GAIN_BG), C.EEPROM_TXMIXER_GAIN_BG_VAL)
     _clamp_offsets(C.EEPROM_RSSI_BG2, (C.EEPROM_RSSI_BG2_OFFSET2,),
                    C.EEPROM_RSSI_BG2_LNA_A1, default_lna_gain)
+    # TXMIXER_GAIN_A is the RSSI_A2 word, read before its clamp (rt2800lib.c:11133)
+    txmixer_gain_5g = _txmixer_gain(word(C.EEPROM_TXMIXER_GAIN_A), C.EEPROM_TXMIXER_GAIN_A_VAL)
     _clamp_offsets(C.EEPROM_RSSI_A, (C.EEPROM_RSSI_A_OFFSET0, C.EEPROM_RSSI_A_OFFSET1))
     _clamp_offsets(C.EEPROM_RSSI_A2, (C.EEPROM_RSSI_A2_OFFSET2,),
                    C.EEPROM_RSSI_A2_LNA_A2, default_lna_gain)
     # EXT_LNA2 fix-up is RT3593/RT3883-only, not reached by RT2860/RT2872.
-    return out
+    return out, txmixer_gain_24g, txmixer_gain_5g
 
 
 @dataclass
@@ -146,8 +165,8 @@ class EepromValues:
     rx_chain_num: int
     freq_offset: int
     led_mcu_reg: int         # EEPROM_FREQ word, the MCU LED mode/polarity
-    txmixer_gain_24g: int
-    txmixer_gain_5g: int
+    txmixer_gain_24g: int    # drv_data->txmixer_gain_24g, set in validate_eeprom
+    txmixer_gain_5g: int     # drv_data->txmixer_gain_5g, set in validate_eeprom
     external_lna_a: bool     # CAPABILITY_EXTERNAL_LNA_A
     external_lna_bg: bool    # CAPABILITY_EXTERNAL_LNA_BG
     hw_button: bool          # CAPABILITY_HW_BUTTON
@@ -177,12 +196,7 @@ VALID_RF = frozenset({
 })
 
 
-def _txmixer_gain(word: int, field: int) -> int:
-    """[SRC rt2800lib.c:10996-11024 rt2800_get_txmixer_gain_24g/_5g] on RT2860/RT2872."""
-    return C.get_field(word, field) if (word & 0x00FF) != 0x00FF else 0
-
-
-def init_eeprom(buf: bytes, chip: C.ChipInfo) -> EepromValues:
+def init_eeprom(buf: bytes, chip: C.ChipInfo, txmixer_gain_24g: int, txmixer_gain_5g: int) -> EepromValues:
     """[SRC rt2800lib.c:11171-11330 rt2800_init_eeprom] for RT2860/RT2872, which identify the
     RF from NIC_CONF0.RF_TYPE; an RF outside the C's switch fails the probe (-ENODEV)."""
     def word(index: int) -> int:
@@ -204,8 +218,8 @@ def init_eeprom(buf: bytes, chip: C.ChipInfo) -> EepromValues:
         rx_chain_num=C.get_field(nic0, C.EEPROM_NIC_CONF0_RXPATH),
         freq_offset=C.get_field(word(C.EEPROM_FREQ), C.EEPROM_FREQ_OFFSET),
         led_mcu_reg=word(C.EEPROM_FREQ),
-        txmixer_gain_24g=_txmixer_gain(word(C.EEPROM_TXMIXER_GAIN_BG), C.EEPROM_TXMIXER_GAIN_BG_VAL),
-        txmixer_gain_5g=_txmixer_gain(word(C.EEPROM_TXMIXER_GAIN_A), C.EEPROM_TXMIXER_GAIN_A_VAL),
+        txmixer_gain_24g=txmixer_gain_24g,
+        txmixer_gain_5g=txmixer_gain_5g,
         external_lna_a=bool(C.get_field(nic1, C.EEPROM_NIC_CONF1_EXTERNAL_LNA_5G)),
         external_lna_bg=bool(C.get_field(nic1, C.EEPROM_NIC_CONF1_EXTERNAL_LNA_2G)),
         hw_button=bool(C.get_field(nic1, C.EEPROM_NIC_CONF1_HW_RADIO)),

@@ -53,7 +53,8 @@ def _image(words: dict[int, int] | None = None, bytes_at: dict[int, bytes] | Non
 
 
 def _ev(words=None, bytes_at=None, chip=RT2872) -> eeprom.EepromValues:
-    return eeprom.init_eeprom(eeprom.validate_eeprom(_image(words, bytes_at), chip), chip)
+    buf, txmixer_gain_24g, txmixer_gain_5g = eeprom.validate_eeprom(_image(words, bytes_at), chip)
+    return eeprom.init_eeprom(buf, chip, txmixer_gain_24g, txmixer_gain_5g)
 
 
 # --- probe / EEPROM -----------------------------------------------------------------------------
@@ -66,19 +67,37 @@ def test_probe_rt_rejects_silicon_without_ported_arms():
 
 def test_validate_caps_rt28x0_rxpath_at_2():
     """rt2800lib.c:11056-11064: max 2 RX streams on RT2860/RT2872."""
-    out = eeprom.validate_eeprom(_image({C.EEPROM_NIC_CONF0: 0x0433}), RT2872)
+    out, _, _ = eeprom.validate_eeprom(_image({C.EEPROM_NIC_CONF0: 0x0433}), RT2872)
     assert C.get_field(struct.unpack_from("<H", out, C.EEPROM_NIC_CONF0 * 2)[0],
                        C.EEPROM_NIC_CONF0_RXPATH) == 2
 
 
 def test_validate_blank_nic_conf0_keeps_the_other_bits_set():
     """rt2800lib.c:11049-11055 sets three fields on the 0xffff word; the rest stay 1."""
-    out = eeprom.validate_eeprom(_image({C.EEPROM_NIC_CONF0: 0xFFFF}), RT2872)
+    out, _, _ = eeprom.validate_eeprom(_image({C.EEPROM_NIC_CONF0: 0xFFFF}), RT2872)
     word = struct.unpack_from("<H", out, C.EEPROM_NIC_CONF0 * 2)[0]
     assert C.get_field(word, C.EEPROM_NIC_CONF0_RF_TYPE) == C.RF2820
     assert C.get_field(word, C.EEPROM_NIC_CONF0_RXPATH) == 2
     assert C.get_field(word, C.EEPROM_NIC_CONF0_TXPATH) == 1
     assert word & 0xF000 == 0xF000
+
+
+@pytest.mark.parametrize("mac", [bytes(6), bytes([0x01, 0, 0, 0, 0, 0x01])])
+def test_validate_eeprom_invalid_mac_gets_random_local_unicast(mac):
+    """rt2x00lib_set_mac_address (rt2x00dev.c:999-1002)."""
+    out, _, _ = eeprom.validate_eeprom(_image(bytes_at={C.EEPROM_MAC_ADDR_0: mac}), RT2872)
+    new = out[C.EEPROM_MAC_ADDR_0 * 2:C.EEPROM_MAC_ADDR_0 * 2 + 6]
+    assert any(new) and new[0] & 0x01 == 0 and new[0] & 0x02 == 0x02   # eth_random_addr
+
+
+def test_validate_eeprom_reads_txmixer_gains_before_the_rssi_clamps():
+    """TXMIXER_GAIN_BG/A share the RSSI_BG2/A2 words and are read before their OFFSET2 clamps
+    (rt2800lib.c:11119-11133)."""
+    out, txmixer_gain_24g, txmixer_gain_5g = eeprom.validate_eeprom(
+        _image({C.EEPROM_RSSI_BG2: 0x040B, C.EEPROM_RSSI_A2: 0x030D}), RT2872)
+    assert (txmixer_gain_24g, txmixer_gain_5g) == (0x0B & C.EEPROM_TXMIXER_GAIN_BG_VAL,
+                                                   0x0D & C.EEPROM_TXMIXER_GAIN_A_VAL)
+    assert out[C.EEPROM_RSSI_BG2 * 2] == 0 and out[C.EEPROM_RSSI_A2 * 2] == 0
 
 
 def test_init_eeprom_rejects_an_unknown_rf():
@@ -216,7 +235,7 @@ def test_config_channel_rt2860c_tail():
 def test_config_ant_2t_3r():
     """3R is reachable only from an unvalidated image: validate_eeprom caps RT28x0 at 2R."""
     dev = RecordingDev()
-    chan.config_ant(RT2870Transport(dev), eeprom.init_eeprom(_image({C.EEPROM_NIC_CONF0: 0x0423}), RT2872))
+    chan.config_ant(RT2870Transport(dev), eeprom.init_eeprom(_image({C.EEPROM_NIC_CONF0: 0x0423}), RT2872, 0, 0))
     writes = dict(dev.bbp_writes())
     assert C.get_field(writes[1], C.BBP1_TX_ANTENNA) == 2
     assert C.get_field(writes[3], C.BBP3_RX_ANTENNA) == 2

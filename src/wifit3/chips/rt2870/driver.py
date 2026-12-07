@@ -95,8 +95,8 @@ class RT2870Driver(Driver):
         # rt2800_probe_hw [SRC rt2800lib.c:12033-12067], then rt2x00lib_start (rt2x00dev.c:1274-1305):
         # every call loads firmware and enables the radio.
         chip = self._chip = mac.probe_rt(t)
-        buf = eeprom.validate_eeprom(eeprom.read_eeprom(t), chip)
-        ev = self._eeprom = eeprom.init_eeprom(buf, chip)
+        buf, txmixer_gain_24g, txmixer_gain_5g = eeprom.validate_eeprom(eeprom.read_eeprom(t), chip)
+        ev = self._eeprom = eeprom.init_eeprom(buf, chip, txmixer_gain_24g, txmixer_gain_5g)
         self.mac_address = ":".join(f"{b:02x}" for b in ev.mac)
         self._card_channels = frozenset(c for c in self.SUPPORTED_CHANNELS
                                         if c in chan.supported_channels(ev.rf))
