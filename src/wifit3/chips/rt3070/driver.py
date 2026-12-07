@@ -53,6 +53,8 @@ class RT3070Driver(Driver):
         self._reader: Optional[RxReaderThread] = None
         self._tx_lock = [threading.Lock() for _ in range(C.QID_AC_BK + 1)]   # queue->tx_lock by TX qid
         self._io_lock = asyncio.Lock()   # serializes the set_channel / inject / active-monitor coroutines
+        # A coroutine cancelled mid-run_in_executor releases _io_lock while its thread still runs.
+        self._hw_lock = threading.Lock()
         self._wiphy_mtx = threading.Lock()   # wiphy->mtx: mac80211 holds it over drv_config (driver-ops.h:153)
 
     @classmethod
@@ -119,7 +121,7 @@ class RT3070Driver(Driver):
         monitor.enable_monitor(t, chip, ev, self._drv)         # monitor interface up
 
     def _tune(self, channel: int) -> None:
-        with self._wiphy_mtx:
+        with self._hw_lock, self._wiphy_mtx:
             if channel == self._channel:         # mac80211 cfg.c:1068-1070
                 return
             chan.set_channel(self.transport, self._chip, self._eeprom, self._drv, channel)
@@ -216,7 +218,7 @@ class RT3070Driver(Driver):
             no_ack = True
         if not self.transport.device_present:   # rt2x00mac.c:104-105
             raise usb.core.USBError("device not present", errno=errno.ENODEV)
-        with self._tx_lock[qid]:                # rt2x00queue.c:661-716
+        with self._hw_lock, self._tx_lock[qid]:   # queue->tx_lock: rt2x00queue.c:661-716
             entry_idx = self._q_index[qid]      # rt2x00queue_get_entry(queue, Q_INDEX)
             # rt2x00queue_index_inc; queue->limit is 16 (rt2800usb.c:738)
             self._q_index[qid] += 1
@@ -263,7 +265,7 @@ class RT3070Driver(Driver):
             await loop.run_in_executor(None, self._set_self_mac, bytes(6))
 
     def _set_self_mac(self, mac_bytes: bytes) -> None:
-        with self._wiphy_mtx:                    # drv_add/remove_interface (mac80211 driver-ops.c:63, 112)
+        with self._hw_lock, self._wiphy_mtx:     # wiphy->mtx: drv_add/remove_interface (mac80211 driver-ops.c:63, 112)
             mac.write_mac_address(self.transport, mac_bytes)
 
     async def close(self) -> None:
