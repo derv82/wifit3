@@ -170,3 +170,22 @@ async def test_an_inject_called_during_a_slow_tune_is_written_after_the_tune(mon
     await d.inject_frame(bytes(24))
     await tune
     assert usb_writes == ["register_write", "bulk-OUT"]
+
+
+async def test_an_inject_after_a_cancelled_slow_tune_is_written_after_the_tune_thread_finishes(monkeypatch):
+    """Cancelling set_channel releases _io_lock while its executor thread still tunes."""
+    usb_writes = []
+
+    def slow_set_channel(t, _chip, _ev, _conf, _channel, _power_level, _max_power):
+        time.sleep(0.2)
+        t.register_write(C.MAC_SYS_CTRL, 0)     # start_queue_rx, the tune's last write
+
+    monkeypatch.setattr(drv.chan, "set_channel", slow_set_channel)
+    d = drv.RT2870Driver(MagicMock())
+    d.transport.register_write.side_effect = lambda *_a: usb_writes.append("register_write")
+    d.transport.dev.write.side_effect = lambda _ep, data, _timeout: usb_writes.append("bulk-OUT") or len(data)
+    tune = asyncio.create_task(d.set_channel(6))
+    await asyncio.sleep(0.05)
+    tune.cancel()
+    await d.inject_frame(bytes(24))
+    assert usb_writes == ["register_write", "bulk-OUT"]
