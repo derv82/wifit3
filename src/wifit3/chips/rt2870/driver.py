@@ -58,7 +58,6 @@ class RT2870Driver(Driver):
         self.power_level = _POWER_LEVEL   # mac80211 conf->power_level (== the channel max here)
         self._card_channels: frozenset[int] = frozenset(self.SUPPORTED_CHANNELS)
         self._channel: Optional[int] = None
-        self._lna_gain: int = 0
         self._rx_usb_endpoint = 0
         self._tx_usb_endpoint: list[int] = [0] * (C.QID_AC_BK + 1)   # queue->usb_endpoint by TX qid
         self._q_index: list[int] = [0] * (C.QID_AC_BK + 1)   # queue->index[Q_INDEX] by TX qid
@@ -134,8 +133,11 @@ class RT2870Driver(Driver):
 
     def _tune(self, channel: int) -> None:
         with self._wiphy_mtx:
-            self._lna_gain = chan.set_channel(self.transport, self._chip, self._eeprom, self._conf,
-                                              channel, self.power_level, self.power_level)
+            if channel == self._channel:         # mac80211 cfg.c:1068-1070
+                return
+            chan.set_channel(self.transport, self._chip, self._eeprom, self._conf,
+                             channel, self.power_level, self.power_level)
+            self._channel = channel
 
     async def connect(self, progress_cb: Optional[ProgressCallback] = None) -> bool:
         loop = asyncio.get_running_loop()
@@ -163,7 +165,7 @@ class RT2870Driver(Driver):
         return read_rx_burst(self.transport.dev, self._rx_usb_endpoint)
 
     def _dispatch(self, buf: bytes) -> None:
-        rx = rt2x00lib_rxdone(self.transport, buf, self._eeprom, self._lna_gain, self._conf.curr_band_2ghz)
+        rx = rt2x00lib_rxdone(self.transport, buf, self._eeprom, self.transport.lna_gain, self._conf.curr_band_2ghz)
         if rx is None:
             return
         frame, rxdesc = rx
@@ -186,7 +188,6 @@ class RT2870Driver(Driver):
             raise SetChannelError(f"rt2870: channel {channel} not supported")
         loop = asyncio.get_running_loop()
         await loop.run_in_executor(None, self._tune, channel)
-        self._channel = channel
 
     async def _inject_frame(self, frame_bytes: bytes) -> None:
         """One 802.11 frame on its AC queue's bulk-OUT endpoint. The TXWI ACK bit is set unless addr1 is a

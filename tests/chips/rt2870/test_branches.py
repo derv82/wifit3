@@ -133,6 +133,19 @@ async def test_set_channel_refuses_144_before_any_write():
     d.transport.dev.ctrl_transfer.assert_not_called()
 
 
+async def test_set_channel_identical_channel_is_a_no_op():
+    """ieee80211_set_monitor_channel returns on an identical chandef [SRC mac80211 cfg.c:1068-1070]."""
+    dev = RecordingDev()
+    d = RT2870Driver(RT2870Transport(dev))
+    d._chip = RT2872
+    d._eeprom = _ev()
+    await d.set_channel(36)
+    writes = len(dev.writes)
+    await d.set_channel(36)
+    assert len(dev.writes) == writes
+    assert d.transport.lna_gain == 1                # EEPROM_LNA A0 for channel 36 (rt2800lib.c:2401-2438)
+
+
 # --- BBP init -----------------------------------------------------------------------------------
 
 def test_init_bbp_28xx_rt2860c_and_d_arms():
