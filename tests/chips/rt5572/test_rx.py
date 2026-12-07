@@ -43,10 +43,9 @@ def test_24_byte_header_has_no_l2pad():
     assert rx.mpdu == frame
 
 
-def test_size_past_rx_pkt_len_passes_short_frame():
+def test_size_past_rx_pkt_len_dropped():
     frame = bytes([0x80, 0x00]) + bytes(range(2, 40))
-    rx = _parse(_urb(frame, 60))
-    assert rx.mpdu == frame
+    assert _parse(_urb(frame, 60)) is None
 
 
 def test_one_byte_mpdu_kept():

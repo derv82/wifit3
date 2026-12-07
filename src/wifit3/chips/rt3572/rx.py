@@ -177,6 +177,9 @@ def parse_rx_urb(
         l2pad_size = (-header_length & 3) if len(skb) > header_length else 0
         skb = skb[:header_length] + skb[header_length + l2pad_size:]
 
+    # skb_trim (rt2x00dev.c:806) keeps a frame shorter than the MPDU size; wifit3 drops it
+    if size > len(skb):
+        return None
     mpdu = skb[:size]
 
     return RxFrame(

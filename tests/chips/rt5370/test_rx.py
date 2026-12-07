@@ -34,10 +34,9 @@ def test_24_byte_header_has_no_l2pad():
     assert frame == mpdu
 
 
-def test_size_past_rx_pkt_len_passes_short_frame():
+def test_size_past_rx_pkt_len_dropped():
     mpdu = bytes([0x80, 0x00]) + bytes(range(2, 40))
-    frame, _ = rt2x00lib_rxdone(_urb(mpdu, 60), EV, 0)
-    assert frame == mpdu
+    assert rt2x00lib_rxdone(_urb(mpdu, 60), EV, 0) is None
 
 
 def test_crc_error_frame_kept_with_flag():

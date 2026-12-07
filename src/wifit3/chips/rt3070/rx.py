@@ -173,6 +173,9 @@ def rt2x00lib_rxdone(t: RT3070Transport, buf: bytes, ev: EepromValues,
         l2pad = (-header_length & 3) if len(skb) > header_length else 0
         skb = skb[:header_length] + skb[header_length + l2pad:]
 
+    # skb_trim (rt2x00dev.c:806) keeps a frame shorter than the MPDU size; wifit3 drops it
+    if rxdesc.size > len(skb):
+        return None
     skb = skb[:rxdesc.size]
 
     if rxdesc.rate_mode == C.RATE_MODE_HT_MIX or rxdesc.rate_mode == C.RATE_MODE_HT_GREENFIELD:

@@ -104,10 +104,9 @@ def test_24_byte_header_has_no_l2pad():
     assert frame.mpdu == region
 
 
-def test_size_past_rx_pkt_len_passes_short_frame():
+def test_size_past_rx_pkt_len_dropped():
     region = bytes([0x80, 0x00]) + bytes(range(2, 40))
-    frame = rx.parse_rx_urb(_urb(region, mpdu_len=60))
-    assert frame.mpdu == region
+    assert rx.parse_rx_urb(_urb(region, mpdu_len=60)) is None
 
 
 def test_one_byte_mpdu_kept():
