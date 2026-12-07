@@ -66,6 +66,7 @@ class RT2870Driver(Driver):
         self._on_lost: Optional[Callable[[Exception], None]] = None
         self._reader: Optional[RxReaderThread] = None
         self._tx_lock = [threading.Lock() for _ in range(C.QID_AC_BK + 1)]   # queue->tx_lock by TX qid
+        self._inject_lock = asyncio.Lock()
         self._wiphy_mtx = threading.Lock()   # wiphy->mtx: mac80211 holds it over drv_config (driver-ops.h:153)
 
     @classmethod
@@ -193,7 +194,8 @@ class RT2870Driver(Driver):
         """One 802.11 frame on its AC queue's bulk-OUT endpoint. The TXWI ACK bit is set unless addr1 is a
         group address or QoS Ack Policy is NoAck; the chip retries up to TX_RTY_CFG's limit."""
         loop = asyncio.get_running_loop()
-        await loop.run_in_executor(None, self._do_inject, frame_bytes)
+        async with self._inject_lock:    # call order: executor threads race for queue->tx_lock
+            await loop.run_in_executor(None, self._do_inject, frame_bytes)
 
     async def _enable_rx_acks(self) -> None:
         """No-op: the monitor RX filter (DROP_ACK and DROP_NOT_TO_ME clear) already admits ACKs."""

@@ -432,7 +432,7 @@ async def test_inject_frame_wire_bytes(package_name: str, frame_name: str) -> No
             f"{'group' if is_group_addr1 else 'unicast'} addr1")
 
 
-@pytest.mark.parametrize("package_name", ["rt3070", "rt3572", "rt5372"])
+@pytest.mark.parametrize("package_name", ["rt2870", "rt3070", "rt3572", "rt5372"])
 async def test_concurrent_inject_frame_writes_in_call_order(package_name: str) -> None:
     case = DRIVER_CASES[package_name]
     dev = RecordingUsbDevice()
