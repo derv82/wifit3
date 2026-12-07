@@ -45,19 +45,33 @@ IEEE80211_QOS_CTL_TAG1D_MASK = 0x0007
 IEEE80211_QOS_CTL_ACK_POLICY_NOACK = 0x0020
 IEEE80211_HT_CTL_LEN = 4                 # ieee80211-ht.h in v6.19, not in driver_sources (v6.18.12 ieee80211.h:307)
 
-# rt2800usb.c RX descriptor trailer: one __le32 RXD after the frame.
-RXD_DESC_SIZE = 4
-
-
 # rt2800_agc_to_rssi base offset on everything but RT6352.
 RSSI_BASE_VAL = -12
 
-# mac80211 FIF_* filter flags the RX filter maps; only membership matters.
-FIF_ALLMULTI = 0x01
-FIF_FCSFAIL = 0x02
-FIF_PLCPFAIL = 0x04
-FIF_CONTROL = 0x08
-FIF_PSPOLL = 0x10
+# enum ieee80211_filter_flags, the rt2x00mac_configure_filter subset (mac80211.h:3688-3694, rt2x00mac.c:366-372)
+FIF_ALLMULTI = 1 << 1
+FIF_FCSFAIL = 1 << 2
+FIF_PLCPFAIL = 1 << 3
+FIF_CONTROL = 1 << 5
+FIF_OTHER_BSS = 1 << 6
+FIF_PSPOLL = 1 << 7
+
+# enum rxdone_entry_desc_flags (rt2x00queue.h:133-141)
+RXDONE_SIGNAL_MCS = 1 << 2
+RXDONE_MY_BSS = 1 << 3
+RXDONE_L2PAD = 1 << 6
+# enum mac80211_rx_flags (mac80211.h:1534-1540), mac80211_rx_encoding_flags (1586), mac80211_rx_encoding
+# (1595-1597); enum rate_info_bw (cfg80211.h:1932-1936)
+RX_FLAG_MMIC_ERROR = 1 << 0
+RX_FLAG_DECRYPTED = 1 << 1
+RX_FLAG_MMIC_STRIPPED = 1 << 3
+RX_FLAG_IV_STRIPPED = 1 << 4
+RX_FLAG_FAILED_FCS_CRC = 1 << 5
+RX_ENC_FLAG_SHORT_GI = 1 << 2
+RX_ENC_LEGACY = 0
+RX_ENC_HT = 1
+RATE_INFO_BW_20 = 0
+RATE_INFO_BW_40 = 3
 
 # The six *_PROT_CFG registers share one layout (rt2800.h CCK_PROT_CFG_*).
 PROT_CFG_PROTECT_RATE = CCK_PROT_CFG_PROTECT_RATE                 # noqa: F405

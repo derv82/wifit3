@@ -5,7 +5,7 @@ One cursor over the card's vendor control ops. The driver's own ``_bringup()`` a
 write; mac80211's asynchronous filter re-applies run the port's ``config_filter``. Every other op
 must be consumed by a named, counted waiver, or the walk stops there (the frontier). Then the
 captured bulk-OUT URBs are rebuilt by ``tx.rt2x00queue_write_tx_frame`` and the bulk-IN buffers decoded by
-``rx.iter_frames``.
+``rx.rt2x00lib_rxdone``.
 
     uv run python scripts/porting/verify_pcap.py rt2870 [capture-1]
 """
@@ -203,12 +203,16 @@ def validate_rx(pcap: Path, dev: int, ev, channel_of_frame) -> tuple[int, int, i
     rows = rp._tshark(pcap, f"usb.device_address=={dev} && usb.endpoint_address==0x81 && "
                       "usb.transfer_type==0x03 && usb.capdata", ["frame.number", "usb.capdata"])
     frames = beacons = 0
+    t = SimpleNamespace(device_present=True, device_enabled_radio=True)
     for num, data in rows:
         ch = channel_of_frame(int(num))
-        for mpdu, rssi in rx.iter_frames(rp._hex(data), ev, chan.config_lna_gain(ev, ch), ch <= 14):
-            frames += 1
-            if mpdu[0] == 0x80 and WlanFrameParser.parse_80211_frame(mpdu, rssi) is not None:
-                beacons += 1
+        received = rx.rt2x00lib_rxdone(t, rp._hex(data), ev, chan.config_lna_gain(ev, ch), ch <= 14)
+        if received is None:
+            continue
+        mpdu, rxdesc = received
+        frames += 1
+        if mpdu[0] == 0x80 and WlanFrameParser.parse_80211_frame(mpdu, rxdesc.rssi) is not None:
+            beacons += 1
     return len(rows), frames, beacons
 
 

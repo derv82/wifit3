@@ -13,9 +13,9 @@ from .eeprom import EepromValues
 from .link_tuner import reset_tuner
 from .transport import RT2870Transport
 
-# Monitor RX filter: mac80211 masks total_flags to this set and forces ALLMULTI
-# [SRC rt2x00mac.c:366-401]. Monitor wants control + ps-poll frames too.
-MONITOR_FILTER = C.FIF_ALLMULTI | C.FIF_CONTROL | C.FIF_PSPOLL
+# A monitor vif's MONITOR_FLAG_CONTROL | MONITOR_FLAG_OTHER_BSS (iface.c:1920-1921, 1139-1143,
+# main.c:59-66), with FIF_ALLMULTI forced by rt2x00mac_configure_filter (rt2x00mac.c:380).
+MONITOR_FILTER = C.FIF_ALLMULTI | C.FIF_CONTROL | C.FIF_OTHER_BSS | C.FIF_PSPOLL
 
 # mac80211 hw->conf retry defaults (IEEE80211 short=7 / long=4) [SRC mac80211 conf].
 DEFAULT_SHORT_RETRY = 7

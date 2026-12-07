@@ -26,7 +26,7 @@ from wifit3.errors import BringUpError, SetChannelError, is_device_gone
 from ..rx_reader import RxReaderThread
 from . import bbp, chan, eeprom, firmware, mac, monitor, tx
 from . import constants as C
-from .rx import iter_frames, read_rx_burst
+from .rx import read_rx_burst, rt2x00lib_rxdone
 from .transport import RT2870Transport, rt2x00usb_find_endpoints
 
 logger = logging.getLogger(__name__)
@@ -59,7 +59,6 @@ class RT2870Driver(Driver):
         self._card_channels: frozenset[int] = frozenset(self.SUPPORTED_CHANNELS)
         self._channel: Optional[int] = None
         self._lna_gain: int = 0
-        self._band_2ghz: bool = True
         self._rx_usb_endpoint = 0
         self._tx_usb_endpoint: list[int] = [0] * (C.QID_AC_BK + 1)   # queue->usb_endpoint by TX qid
         self._q_index: list[int] = [0] * (C.QID_AC_BK + 1)   # queue->index[Q_INDEX] by TX qid
@@ -127,6 +126,7 @@ class RT2870Driver(Driver):
         bbp.init_bbp(t, chip, ev)            # rt2800_init_rfcsr has no RT2860/RT2872 arm
         mac.enable_radio_finish(t, chip, ev)
         mac.brightness_set(t, ev, self._conf.curr_band_2ghz, C.LED_TYPE_RADIO, True)   # rt2x00leds_led_radio
+        t.device_enabled_radio = True                           # rt2x00dev.c:72
         mac.start_queue_rx(t)
         t.device_started = True                                 # rt2x00lib_start, rt2x00dev.c:1303
 
@@ -136,7 +136,6 @@ class RT2870Driver(Driver):
         with self._wiphy_mtx:
             self._lna_gain = chan.set_channel(self.transport, self._chip, self._eeprom, self._conf,
                                               channel, self.power_level, self.power_level)
-            self._band_2ghz = channel <= 14
 
     async def connect(self, progress_cb: Optional[ProgressCallback] = None) -> bool:
         loop = asyncio.get_running_loop()
@@ -164,17 +163,23 @@ class RT2870Driver(Driver):
         return read_rx_burst(self.transport.dev, self._rx_usb_endpoint)
 
     def _dispatch(self, buf: bytes) -> None:
-        cb = self._rx_cb
-        if cb is None and not self._ack_detect_on:
+        rx = rt2x00lib_rxdone(self.transport, buf, self._eeprom, self._lna_gain, self._conf.curr_band_2ghz)
+        if rx is None:
             return
-        for frame, rssi in iter_frames(buf, self._eeprom, self._lna_gain, self._band_2ghz):
-            if len(frame) == 10 and frame[0] == 0xD4:     # ACK: tallied, never parsed
-                self.record_ack(frame)
-                continue
-            if cb is not None:
-                parsed = WlanFrameParser.parse_80211_frame(frame, rssi)
-                if parsed is not None:
-                    cb(parsed)
+        frame, rxdesc = rx
+        if len(frame) < 2:                                  # ieee80211_rx_monitor (mac80211 rx.c:904-911)
+            return
+        # A 10-byte 0xD4 frame is an ACK (the parser drops control frames); the base tallies
+        # it iff the ACK tap is armed and RA=frame[4:10] is a MAC we inject as.
+        if len(frame) == 10 and frame[0] == 0xD4:
+            self.record_ack(frame)
+            return
+        cb = self._rx_cb
+        if cb is None:
+            return
+        parsed = WlanFrameParser.parse_80211_frame(frame, rxdesc.rssi)
+        if parsed is not None:
+            cb(parsed)
 
     async def set_channel(self, channel: int, scan: bool = False) -> None:
         if channel not in self._card_channels:

@@ -101,6 +101,7 @@ class RT2870Transport:
     def __init__(self, dev: usb.core.Device):
         self.dev = dev
         self.device_present = True   # DEVICE_STATE_PRESENT
+        self.device_enabled_radio = False  # DEVICE_STATE_ENABLED_RADIO
         self.device_started = False  # DEVICE_STATE_STARTED, set once bring-up is done
         self.num_proto_errs = 0
         self.rf = [0, 0, 0, 0]       # rt2x00_dev.rf: shadow of RF words 1-4

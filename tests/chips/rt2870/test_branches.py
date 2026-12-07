@@ -351,8 +351,8 @@ def test_link_tuner_is_off_on_rt2860c():
 def test_agc_to_rssi_uses_the_band_offsets():
     ev = _ev({C.EEPROM_RSSI_BG: 0x0000, C.EEPROM_RSSI_A: 0x0303})
     w2 = 0x00000020
-    assert rx.agc_to_rssi(w2, ev, 0, True) == -12 - 0 - 0x20
-    assert rx.agc_to_rssi(w2, ev, 0, False) == -12 - 3 - 0x20
+    assert rx.rt2800_agc_to_rssi(w2, ev, 0, True) == -12 - 0 - 0x20
+    assert rx.rt2800_agc_to_rssi(w2, ev, 0, False) == -12 - 3 - 0x20
 
 
 def test_tx_rate_follows_the_band():
