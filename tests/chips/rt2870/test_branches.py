@@ -324,13 +324,17 @@ def test_gain_calibration_delta_steps_from_bbp49():
     assert chan.get_gain_calibration_delta(RT2870Transport(dev), ev, False) == -6
 
 
-def test_compensate_txpower_power_limit_arm():
-    """rt2800lib.c:4760-4796: EIRP above power_level lowers the rate's power."""
-    ev = _ev({C.EEPROM_EIRP_MAX_TX_POWER: 0x1010,
-              C.EEPROM_TXPOWER_BYRATE + 1: 0x0006})
+def test_set_channel_with_power_limit_caps_tx_power_at_0xc_only():
+    """No regulatory domain: rt2800_compensate_txpower's reg_limit is 0 under CAPABILITY_POWER_LIMIT
+    too, so each TX_PWR_CFG nibble is min(txpower + delta, 0xc) [SRC rt2800lib.c:4795-4796]."""
+    words = {C.EEPROM_EIRP_MAX_TX_POWER: 0x1010}
+    words.update({C.EEPROM_TXPOWER_BYRATE + i: 0x5F5F for i in range(C.EEPROM_TXPOWER_BYRATE_SIZE + 1)})
+    ev = _ev(words)
     assert ev.power_limit
-    assert chan.compensate_txpower(ev, 0, True, 18, 8, 0) == 8 - ((16 + 2) - 18)
-    assert chan.compensate_txpower(ev, 1, True, 18, 8, 0) == 4
+    dev = RecordingDev()
+    chan.set_channel(RT2870Transport(dev), RT2872, ev, chan.ConfState(), 6, 20, 20)
+    tx_pwr_cfg = (C.TX_PWR_CFG_0, C.TX_PWR_CFG_1, C.TX_PWR_CFG_2, C.TX_PWR_CFG_3, C.TX_PWR_CFG_4)
+    assert [(a, v) for a, v in dev.writes if a in tx_pwr_cfg] == [(a, 0x5C5C5C5C) for a in tx_pwr_cfg]
 
 
 def test_txpower_reg_delta():
