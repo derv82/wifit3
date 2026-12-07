@@ -172,6 +172,8 @@ class RT2870Driver(Driver):
         frame, rxdesc = rx
         if len(frame) < 2:                                  # ieee80211_rx_monitor (mac80211 rx.c:904-911)
             return
+        if rxdesc.flags & C.RX_FLAG_FAILED_FCS_CRC:        # should_drop_frame (mac80211 rx.c:101-105)
+            return
         # A 10-byte 0xD4 frame is an ACK (the parser drops control frames); the base tallies
         # it iff the ACK tap is armed and RA=frame[4:10] is a MAC we inject as.
         if len(frame) == 10 and frame[0] == 0xD4:
