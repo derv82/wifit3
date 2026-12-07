@@ -11,7 +11,7 @@ from wifit3.chips.rt2870 import bbp, chan, eeprom, link_tuner, mac, rx, tx
 from wifit3.chips.rt2870 import constants as C
 from wifit3.chips.rt2870.driver import RT2870Driver
 from wifit3.chips.rt2870.transport import RT2870Transport
-from wifit3.errors import SetChannelError
+from wifit3.errors import BringUpError, SetChannelError
 
 RT2872 = C.ChipInfo(C.RT2872, 0x0202)
 
@@ -60,7 +60,7 @@ def _ev(words=None, bytes_at=None, chip=RT2872) -> eeprom.EepromValues:
 
 def test_probe_rt_rejects_silicon_without_ported_arms():
     dev = RecordingDev({C.MAC_CSR0: 0x30700201})
-    with pytest.raises(IOError, match="not RT2860/RT2872"):
+    with pytest.raises(BringUpError, match="Invalid RT chipset 0x3070, rev 0201 detected"):
         mac.probe_rt(RT2870Transport(dev))
 
 
@@ -82,7 +82,7 @@ def test_validate_blank_nic_conf0_keeps_the_other_bits_set():
 
 
 def test_init_eeprom_rejects_an_unknown_rf():
-    with pytest.raises(IOError, match="Invalid RF chipset"):
+    with pytest.raises(BringUpError, match="Invalid RF chipset 0x0000 detected"):
         _ev({C.EEPROM_NIC_CONF0: 0x0012})
 
 

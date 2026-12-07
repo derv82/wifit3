@@ -4,22 +4,32 @@ switches are ported: the silicon behind the RT2870 USB IDs.
 """
 from __future__ import annotations
 
+import logging
 import time
+
+from wifit3.errors import BringUpError
 
 from . import constants as C
 from .constants import ChipInfo, get_field, set_field
 from .eeprom import EepromValues
 from .transport import RT2870Transport
 
+logger = logging.getLogger(__name__)
+
 
 def probe_rt(t: RT2870Transport) -> ChipInfo:
-    """Chip id + revision from MAC_CSR0 [SRC rt2800lib.c:11987-12031 rt2800_probe_rt].
-    Raises for silicon whose rt2800lib arms this port doesn't carry."""
+    """rt2800_probe_rt: read MAC_CSR0; a chipset outside RT2860/RT2872 fails the probe (-ENODEV)
+    [SRC rt2800lib.c:11988-12031, switch narrowed to the chipsets this port carries]."""
     reg = t.register_read(C.MAC_CSR0)
-    chip = ChipInfo(rt=get_field(reg, C.MAC_CSR0_CHIPSET), rev=get_field(reg, C.MAC_CSR0_REVISION))
-    if not (chip.is_rt(C.RT2860) or chip.is_rt(C.RT2872)):
-        raise IOError(f"rt2870: RT chipset 0x{chip.rt:04x}, rev {chip.rev:04x} is not RT2860/RT2872")
-    return chip
+
+    rt = get_field(reg, C.MAC_CSR0_CHIPSET)
+    rev = get_field(reg, C.MAC_CSR0_REVISION)
+
+    if rt not in (C.RT2860, C.RT2872):
+        raise BringUpError("probe", f"Invalid RT chipset 0x{rt:04x}, rev {rev:04x} detected")
+
+    logger.info("RT chipset %04x, rev %04x detected", rt, rev)   # rt2x00_set_rt (rt2x00.h:1105-1113)
+    return ChipInfo(rt=rt, rev=rev)
 
 
 def probe_hw_gpio(t: RT2870Transport) -> None:

@@ -7,10 +7,15 @@ EFUSE blocks are addressed by u16-WORD index [SRC rt2800lib.c:10955-10963].
 """
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
+
+from wifit3.errors import BringUpError
 
 from . import constants as C
 from .transport import RT2870Transport
+
+logger = logging.getLogger(__name__)
 
 
 def efuse_detect(t: RT2870Transport) -> bool:
@@ -176,14 +181,16 @@ def _txmixer_gain(word: int, field: int) -> int:
 
 def init_eeprom(buf: bytes, chip: C.ChipInfo) -> EepromValues:
     """[SRC rt2800lib.c:11171-11330 rt2800_init_eeprom] for RT2860/RT2872, which identify the
-    RF from NIC_CONF0.RF_TYPE. Raises like the C's -ENODEV on an unknown RF."""
+    RF from NIC_CONF0.RF_TYPE; an RF outside the C's switch fails the probe (-ENODEV)."""
     def word(index: int) -> int:
         return buf[index * 2] | (buf[index * 2 + 1] << 8)
 
     nic0 = word(C.EEPROM_NIC_CONF0)
     rf = C.get_field(nic0, C.EEPROM_NIC_CONF0_RF_TYPE)
     if rf not in VALID_RF:
-        raise IOError(f"Invalid RF chipset 0x{rf:04x} detected")
+        raise BringUpError("probe", f"Invalid RF chipset 0x{rf:04x} detected")
+
+    logger.info("RF chipset %04x detected", rf)   # rt2x00_set_rf (rt2x00.h:1115-1121)
     nic1 = word(C.EEPROM_NIC_CONF1)
     eirp_2g = C.get_field(word(C.EEPROM_EIRP_MAX_TX_POWER), C.EEPROM_EIRP_MAX_TX_POWER_2GHZ)
     return EepromValues(

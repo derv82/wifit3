@@ -97,10 +97,6 @@ class RT2870Driver(Driver):
         self.mac_address = ":".join(f"{b:02x}" for b in ev.mac)
         self._card_channels = frozenset(c for c in self.SUPPORTED_CHANNELS
                                         if c in chan.supported_channels(ev.rf))
-        logger.info("RT2870 config: silicon=0x%04x rev=0x%04x rf=%s %dT%dR freq_off=%d "
-                    "ext_lna_bg=%s ext_lna_a=%s ext_tx_alc=%s",
-                    chip.rt, chip.rev, eeprom.rf_name(ev.rf), ev.tx_chain_num, ev.rx_chain_num,
-                    ev.freq_offset, ev.external_lna_bg, ev.external_lna_a, ev.external_tx_alc)
 
         mac.probe_hw_gpio(t)
 
