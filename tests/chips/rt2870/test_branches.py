@@ -109,7 +109,7 @@ def test_read_eeprom_takes_efuse_on_an_autorun_nic():
     """rt2800usb.c:582-592: AutoRun ⇒ EFUSE, without reading EFUSE_CTRL_PRESENT first."""
     t = MagicMock()
     t.autorun_detect.return_value = 1
-    t.register_read.return_value = 0
+    t.register_read_lock.return_value = 0
     eeprom.read_eeprom(t)
     t.eeprom_read.assert_not_called()
 
@@ -282,7 +282,7 @@ def test_set_channel_restarts_rx_when_the_tune_raises(monkeypatch):
     monkeypatch.setattr(mac, "start_queue_rx", lambda _t: calls.append("start"))
     monkeypatch.setattr(chan, "update_survey", lambda _t: (_ for _ in ()).throw(IOError("x")))
     with pytest.raises(IOError):
-        chan.set_channel(None, RT2872, _ev(), chan.ConfState(), 6, 20, 20)
+        chan.set_channel(MagicMock(), RT2872, _ev(), chan.ConfState(), 6, 20, 20)
     assert calls == ["stop", "start"]
 
 

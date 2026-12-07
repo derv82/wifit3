@@ -370,22 +370,24 @@ def set_channel(t: RT2870Transport, chip: ChipInfo, ev: EepromValues, conf: Conf
     """Tune to ``channel`` as ``rt2x00mac_config`` does [SRC rt2x00mac.c:307-352,
     rt2x00config.c:193-264]: stop RX → rt2800_config (lna_gain → survey → config_channel →
     config_txpower, again when mac80211's power_level changed: CONF_CHANGE_POWER) →
-    reset_tuner → config_ant → reset_tuner → start RX. Returns the channel's LNA gain."""
+    reset_tuner → config_ant → reset_tuner → start RX, all but the stop under conf_mutex.
+    Returns the channel's LNA gain."""
     band_2ghz = channel <= 14
     power_changed = conf.tx_power is not None and power_level != conf.tx_power
     mac.stop_queue_rx(t)
-    try:
-        lna_gain = config_lna_gain(ev, channel)
-        update_survey(t)
-        config_channel(t, chip, ev, channel, lna_gain)
-        config_txpower(t, chip, ev, band_2ghz, conf.curr_band_2ghz, power_level, max_power)
-        if power_changed:
+    with t.conf_mutex:                              # rt2x00mac.c:326-349
+        try:
+            lna_gain = config_lna_gain(ev, channel)
+            update_survey(t)
+            config_channel(t, chip, ev, channel, lna_gain)
             config_txpower(t, chip, ev, band_2ghz, conf.curr_band_2ghz, power_level, max_power)
-        conf.curr_band_2ghz = band_2ghz
-        conf.tx_power = power_level
-        reset_tuner(t, lna_gain, band_2ghz)
-        config_ant(t, ev)
-        reset_tuner(t, lna_gain, band_2ghz)
-    finally:
-        mac.start_queue_rx(t)
+            if power_changed:
+                config_txpower(t, chip, ev, band_2ghz, conf.curr_band_2ghz, power_level, max_power)
+            conf.curr_band_2ghz = band_2ghz
+            conf.tx_power = power_level
+            reset_tuner(t, lna_gain, band_2ghz)
+            config_ant(t, ev)
+            reset_tuner(t, lna_gain, band_2ghz)
+        finally:
+            mac.start_queue_rx(t)
     return lna_gain

@@ -49,15 +49,16 @@ def initial_config(t: RT2870Transport, chip: ChipInfo, ev: EepromValues,
     [SRC rt2x00mac.c:307-352]. libconf.rf is zeroed without CHANGE_CHANNEL, so the LNA gain
     takes the BG arm; the band is mac80211's default channel 1."""
     mac.stop_queue_rx(t)
-    lna_gain = chan.config_lna_gain(ev, 0)
-    chan.config_txpower(t, chip, ev, True, conf.curr_band_2ghz, power_level, max_power)
-    conf.curr_band_2ghz = True
-    conf.tx_power = power_level
-    config_retry_limit(t)                                            # CONF_CHANGE_RETRY_LIMITS
-    config_ps(t)                                                     # CONF_CHANGE_PS
-    chan.config_ant(t, ev)                                           # rt2x00lib_config_antenna
-    reset_tuner(t, lna_gain, True)
-    mac.start_queue_rx(t)
+    with t.conf_mutex:                                                   # rt2x00mac.c:326-349
+        lna_gain = chan.config_lna_gain(ev, 0)
+        chan.config_txpower(t, chip, ev, True, conf.curr_band_2ghz, power_level, max_power)
+        conf.curr_band_2ghz = True
+        conf.tx_power = power_level
+        config_retry_limit(t)                                            # CONF_CHANGE_RETRY_LIMITS
+        config_ps(t)                                                     # CONF_CHANGE_PS
+        chan.config_ant(t, ev)                                           # rt2x00lib_config_antenna
+        reset_tuner(t, lna_gain, True)
+        mac.start_queue_rx(t)
 
 
 def enable_monitor(t: RT2870Transport, chip: ChipInfo, ev: EepromValues,
