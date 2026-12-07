@@ -192,12 +192,9 @@ class RT5572Driver(Driver):
             )
 
             _progress(0.99, "Tuning to default channel 1")
-            try:
-                await loop.run_in_executor(
-                    None, self._rt2x00mac_config, 1, self._channel_kwargs(1))
-                self.current_channel = 1
-            except (ValueError, NotImplementedError) as e:
-                logger.warning("default-channel tune failed: %s", e)
+            await loop.run_in_executor(
+                None, self._rt2x00mac_config, 1, self._channel_kwargs(1))
+            self.current_channel = 1
 
             self.is_warm = True
             return True
@@ -317,8 +314,11 @@ class RT5572Driver(Driver):
         async with self._conf_lock:
             if channel == self.current_channel:   # mac80211 cfg.c:1068-1070
                 return
-            await asyncio.get_event_loop().run_in_executor(
-                None, self._rt2x00mac_config, channel, kwargs)
+            try:
+                await asyncio.get_event_loop().run_in_executor(
+                    None, self._rt2x00mac_config, channel, kwargs)
+            except (ValueError, NotImplementedError) as e:
+                raise SetChannelError(f"rt5572: {e}") from e
             self.current_channel = channel
 
     # ---- TX inject ------------------------------------------------------

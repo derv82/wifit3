@@ -456,8 +456,11 @@ class RT3572Driver(Driver):
             if channel == self.current_channel:   # mac80211 cfg.c:1068-1070
                 return
             kwargs = self._channel_kwargs(channel)
-            await asyncio.get_event_loop().run_in_executor(
-                None, self._rt2x00mac_config, channel, kwargs)
+            try:
+                await asyncio.get_event_loop().run_in_executor(
+                    None, self._rt2x00mac_config, channel, kwargs)
+            except ValueError as e:
+                raise SetChannelError(f"rt3572: {e}") from e
             self.current_channel = channel
 
     # ---- TX inject ------------------------------------------------------
