@@ -275,6 +275,7 @@ class RT2870Transport:
             if (not get_field(reg, C.WPDMA_GLO_CFG_TX_DMA_BUSY)
                     and not get_field(reg, C.WPDMA_GLO_CFG_RX_DMA_BUSY)):
                 return True
+        logger.error("WPDMA TX/RX busy [0x%08x]", reg)
         return False
 
     def wait_bbp_rf_ready(self) -> bool:
@@ -284,6 +285,7 @@ class RT2870Transport:
             reg = self.register_read(C.MAC_STATUS_CFG)
             if not get_field(reg, C.MAC_STATUS_CFG_BBP_RF_BUSY):
                 return True
+        logger.error("BBP/RF register access failed, aborting")
         return False
 
     def wait_bbp_ready(self) -> bool:
@@ -295,6 +297,7 @@ class RT2870Transport:
             value = self.bbp_read(0)
             if value != 0xFF and value != 0x00:
                 return True
+        logger.error("BBP register access failed, aborting")
         return False
 
     def disable_wpdma(self) -> None:

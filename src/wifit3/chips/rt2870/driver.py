@@ -11,7 +11,9 @@ from __future__ import annotations
 import asyncio
 import errno
 import logging
+import os
 import threading
+import time
 from typing import Callable, ClassVar, List, Optional
 
 import usb.core
@@ -109,9 +111,10 @@ class RT2870Driver(Driver):
         finally:
             mac.brightness_set(t, ev, self._conf.curr_band_2ghz, C.LED_TYPE_ASSOC, False)
         mac.wakeup(t)
+        time.sleep(0.001)
         mac.usb_enable_radio_dma(t)
-        if not t.wait_wpdma_ready():
-            raise IOError("rt2870: WPDMA busy before init_registers")
+        if not t.wait_wpdma_ready():                             # rt2800_enable_radio prologue
+            raise IOError(errno.EIO, os.strerror(errno.EIO))
         mac.init_registers(t, chip, ev)
         mac.enable_radio_boot(t)
         bbp.init_bbp(t, chip, ev)            # rt2800_init_rfcsr has no RT2860/RT2872 arm
