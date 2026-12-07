@@ -2,8 +2,8 @@
 USB, ported from the kernel's rt2800usb / rt2800lib (Linux v7.0).
 
 ``connect()`` claims the interface and runs ``_bringup``: the rt2800_probe_hw + rt2x00lib_start
-sequence (probe → EEPROM → firmware → MAC/BBP init → radio on → monitor entry) on every call.
-It then tunes channel 1 and starts the bulk-IN reader. ``scripts/porting/verify_pcap.py rt2870`` replays the cold path, the channel
+sequence (probe → EEPROM → firmware → MAC/BBP init → radio on, the bulk-IN reader starting at
+enable_radio → monitor entry) on every call. It then tunes channel 1. ``scripts/porting/verify_pcap.py rt2870`` replays the cold path, the channel
 hops and the TX descriptors against the capture.
 """
 from __future__ import annotations
@@ -83,7 +83,7 @@ class RT2870Driver(Driver):
         self._on_lost = cb
 
     # ---- bring-up (blocking; run in an executor) --------------------------
-    def _bringup(self) -> None:
+    def _bringup(self, loop: asyncio.AbstractEventLoop) -> None:
         t = self.transport
         try:
             if t.dev.is_kernel_driver_active(0):
@@ -110,6 +110,16 @@ class RT2870Driver(Driver):
             firmware.load_firmware(t, chip.rt, fw)
         finally:
             mac.brightness_set(t, ev, self._conf.curr_band_2ghz, C.LED_TYPE_ASSOC, False)
+        eps = probe_endpoints(t.dev)
+        self._bulk_in_ep = eps.primary_bulk_in
+        # Management frames ride the first TX queue = the lowest bulk-OUT endpoint
+        # (rt2x00usb assigns endpoints to queues in descriptor order).
+        self._bulk_out_ep = min(eps.bulk_out) if eps.bulk_out else None
+
+        # rt2x00lib_enable_radio: rt2x00queue_init_queues submits the RX URBs before STATE_RADIO_ON
+        self._reader = RxReaderThread(loop, self._read_once, self._dispatch, name="rt2870-rx",
+                                      on_fatal=lambda e: self._on_lost and self._on_lost(e))
+        self._reader.start()
         mac.wakeup(t)
         time.sleep(0.001)
         mac.usb_enable_radio_dma(t)
@@ -121,6 +131,7 @@ class RT2870Driver(Driver):
         mac.enable_radio_finish(t, chip, ev)
         mac.brightness_set(t, ev, self._conf.curr_band_2ghz, C.LED_TYPE_RADIO, True)   # rt2x00leds_led_radio
         mac.start_queue_rx(t)
+        t.device_started = True                                 # rt2x00lib_start, rt2x00dev.c:1303
 
         monitor.enable_monitor(t, chip, ev, self._conf, self.power_level, self.power_level)
 
@@ -138,25 +149,16 @@ class RT2870Driver(Driver):
             # Hold interface 0 for the session: WinUSB otherwise claims and releases it around
             # every EP0 transfer, which intermittently fails with "Entity not found".
             await loop.run_in_executor(None, usb.util.claim_interface, self.transport.dev, 0)
-            await loop.run_in_executor(None, self._bringup)
+            await loop.run_in_executor(None, self._bringup, loop)
         except Exception as e:  # noqa: BLE001
             raise BringUpError("bring-up", str(e)) from e
 
-        eps = probe_endpoints(self.transport.dev)
-        self._bulk_in_ep = eps.primary_bulk_in
-        # Management frames ride the first TX queue = the lowest bulk-OUT endpoint
-        # (rt2x00usb assigns endpoints to queues in descriptor order).
-        self._bulk_out_ep = min(eps.bulk_out) if eps.bulk_out else None
         logger.info("RT2870: mac=%s rf=%s", self.mac_address, eeprom.rf_name(self._eeprom.rf))
 
         if progress_cb:
             progress_cb(0.9, f"Tuning to channel {_SCAN_START_CHANNEL}")
-        self.transport.device_started = True
         await self.set_channel(_SCAN_START_CHANNEL)
 
-        self._reader = RxReaderThread(loop, self._read_once, self._dispatch, name="rt2870-rx",
-                                      on_fatal=lambda e: self._on_lost and self._on_lost(e))
-        self._reader.start()
         if progress_cb:
             progress_cb(1.0, f"RT2870 tuned to channel {_SCAN_START_CHANNEL} @ 20 MHz")
         return True

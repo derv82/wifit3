@@ -17,6 +17,7 @@ import sys
 import time
 from collections import Counter
 from pathlib import Path
+from types import SimpleNamespace
 
 REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO / "src"))
@@ -26,6 +27,7 @@ import rt2x00_pcap_replay as rp  # noqa: E402
 
 from wifit3.chips.rt2870 import chan, mac, monitor, rx, tx  # noqa: E402
 from wifit3.chips.rt2870 import constants as C  # noqa: E402
+from wifit3.chips.rt2870 import driver as driver_module  # noqa: E402
 from wifit3.chips.rt2870.driver import RT2870Driver  # noqa: E402
 from wifit3.chips.rt2870.transport import RT2870Transport  # noqa: E402
 from wifit3.dot11.parser import WlanFrameParser  # noqa: E402
@@ -37,8 +39,13 @@ _AIREPLAY_TAIL = "aireplay --test: TX_STA_FIFO polling (TX-status reads of the h
 
 
 class _ReplayDev(rp.ReplayDevice):
+    bulk_eps: list[int] = []   # the card's bulk endpoints in the capture, set by run()
+
     def is_kernel_driver_active(self, interface: int) -> bool:
         return False
+
+    def get_active_configuration(self):
+        return {(0, 0): [SimpleNamespace(bEndpointAddress=ep, bmAttributes=0x02) for ep in self.bulk_eps]}
 
 
 class Walk:
@@ -127,7 +134,8 @@ async def _walk(w: Walk, out: dict) -> dict | None:
     while True:
         drv = RT2870Driver(None)
         out["drv"] = drv
-        w.run(drv, drv._bringup, "bringup")
+        loop = asyncio.get_running_loop()
+        w.run(drv, lambda: drv._bringup(loop), "bringup")
         while w.i < len(w.ops):
             o = w.peek()
             if o["dir"] == "IN" and o["addr"] == C.MAC_SYS_CTRL:
@@ -218,13 +226,19 @@ def run(cap: str | None = None) -> int:
     print(f"{name}: card=dev{dev}, {len(full)} vendor ops -> walk {len(ops)} "
           f"(silicon=0x{csr0 >> 16:04x} rev=0x{csr0 & 0xFFFF:04x})")
 
+    _ReplayDev.bulk_eps = sorted({int(r[0], 0) for r in rp._tshark(
+        pcap, f"usb.device_address=={dev} && usb.transfer_type==0x03", ["usb.endpoint_address"])})
     w = Walk(ops)
     out: dict = {}
+    real_rx_reader = driver_module.RxReaderThread
+    driver_module.RxReaderThread = rp.RxReaderStub
     try:
         frontier = asyncio.run(_walk(w, out))
     except rp.Divergence as e:
         print(f"\nFAIL (divergence):\n  {e}")
         return 1
+    finally:
+        driver_module.RxReaderThread = real_rx_reader
     for reason, n in w.waived.most_common():
         print(f"  waived {n:5} ops  — {reason}")
     if frontier is not None:
