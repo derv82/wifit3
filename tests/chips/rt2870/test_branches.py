@@ -226,6 +226,23 @@ def test_config_channel_tx_pin_for_2t_bt_coexist():
     assert C.get_field(pin, C.TX_PIN_CFG_PA_PE_G0_EN) == 1      # BT coexist forces G0 on 5 GHz
 
 
+@pytest.mark.parametrize("nic0", [0x0400, 0x0444])   # RF2750, tx/rx chains 0 and 4 (unvalidated image)
+def test_config_channel_chain_count_outside_1_to_3_sets_no_pa_lna(nic0):
+    """TX_PIN_CFG's PA/LNA switches have no default [SRC rt2800lib.c:4362-4406]."""
+    dev = RecordingDev()
+    ev = eeprom.init_eeprom(_image({C.EEPROM_NIC_CONF0: nic0}), RT2872, 0, 0)
+    chan.config_channel(RT2870Transport(dev), RT2872, ev, 6, 5)
+    pin = next(v for a, v in dev.writes if a == C.TX_PIN_CFG)
+    assert pin == C.TX_PIN_CFG_RFTR_EN | C.TX_PIN_CFG_TRSW_EN
+
+
+def test_config_ant_chain_count_outside_1_to_3_leaves_bbp1_bbp3():
+    """rt2800_config_ant's switches have no default [SRC rt2800lib.c:2338-2386]."""
+    dev = RecordingDev()
+    chan.config_ant(RT2870Transport(dev), eeprom.init_eeprom(_image({C.EEPROM_NIC_CONF0: 0x0444}), RT2872, 0, 0))
+    assert dev.bbp_writes() == [(3, 0), (1, 0)]
+
+
 def test_config_channel_rt2860c_tail():
     dev = RecordingDev()
     chan.config_channel(RT2870Transport(dev), C.ChipInfo(C.RT2860, C.REV_RT2860C), _ev(), 6, 5)

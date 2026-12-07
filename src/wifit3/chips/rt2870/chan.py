@@ -312,23 +312,25 @@ def config_channel(t: RT2870Transport, chip: ChipInfo, ev: EepromValues, channel
     t.register_write(C.TX_BAND_CFG, reg)
 
     is_a, is_g = int(channel > 14), int(channel <= 14)
+    # rt2800lib.c:4362-4406: case 3 falls through to 2 and 1; no default, so a chain count
+    # outside 1..3 sets no PA/LNA bits.
     tx_pin = 0
-    if ev.tx_chain_num >= 3:                        # TODO: verify, untested here, needs a 3T card
+    if ev.tx_chain_num == 3:                        # TODO: verify, untested here, needs a 3T card
         tx_pin = set_field(tx_pin, C.TX_PIN_CFG_PA_PE_A2_EN, is_a)
         tx_pin = set_field(tx_pin, C.TX_PIN_CFG_PA_PE_G2_EN, is_g)
-    if ev.tx_chain_num >= 2:                        # TODO: verify, untested here, needs a 2T card
+    if ev.tx_chain_num in (2, 3):                   # TODO: verify, untested here, needs a 2T card
         tx_pin = set_field(tx_pin, C.TX_PIN_CFG_PA_PE_A1_EN, is_a)
         tx_pin = set_field(tx_pin, C.TX_PIN_CFG_PA_PE_G1_EN, is_g)
-    if ev.tx_chain_num >= 1:
+    if ev.tx_chain_num in (1, 2, 3):
         tx_pin = set_field(tx_pin, C.TX_PIN_CFG_PA_PE_A0_EN, is_a)
         tx_pin = set_field(tx_pin, C.TX_PIN_CFG_PA_PE_G0_EN, 1 if ev.bt_coexist else is_g)
-    if ev.rx_chain_num >= 3:                        # TODO: verify, untested here, needs a 3R card
+    if ev.rx_chain_num == 3:                        # TODO: verify, untested here, needs a 3R card
         tx_pin = set_field(tx_pin, C.TX_PIN_CFG_LNA_PE_A2_EN, 1)
         tx_pin = set_field(tx_pin, C.TX_PIN_CFG_LNA_PE_G2_EN, 1)
-    if ev.rx_chain_num >= 2:
+    if ev.rx_chain_num in (2, 3):
         tx_pin = set_field(tx_pin, C.TX_PIN_CFG_LNA_PE_A1_EN, 1)
         tx_pin = set_field(tx_pin, C.TX_PIN_CFG_LNA_PE_G1_EN, 1)
-    if ev.rx_chain_num >= 1:
+    if ev.rx_chain_num in (1, 2, 3):
         tx_pin = set_field(tx_pin, C.TX_PIN_CFG_LNA_PE_A0_EN, 1)
         tx_pin = set_field(tx_pin, C.TX_PIN_CFG_LNA_PE_G0_EN, 1)
     tx_pin = set_field(tx_pin, C.TX_PIN_CFG_RFTR_EN, 1)
