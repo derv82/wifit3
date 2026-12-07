@@ -46,7 +46,7 @@ def ieee80211_select_queue_80211(frame: bytes) -> int:
     return ieee802_1d_to_ac[priority & 7]
 
 
-def build_mgmt_txdesc(frame_len: int, qid: int, *, use_no_ack: bool = True, mcs: int = 0,
+def build_mgmt_txdesc(frame_len: int, qid: int, entry_idx: int, *, use_no_ack: bool = True, mcs: int = 0,
                       phymode: int = C.RATE_MODE_CCK) -> bytes:
     """TXINFO + TXWI prefix for a management frame [SRC rt2800usb.c:401-435,
     rt2800lib.c:795-853]. Returns ``TXINFO_DESC_SIZE + TXWI_DESC_SIZE_4WORDS`` bytes."""
@@ -69,13 +69,13 @@ def build_mgmt_txdesc(frame_len: int, qid: int, *, use_no_ack: bool = True, mcs:
     txwi_w1 = set_field(txwi_w1, C.TXWI_W1_WIRELESS_CLI_ID, 0)  # broadcast / unassociated
     txwi_w1 = set_field(txwi_w1, C.TXWI_W1_MPDU_TOTAL_BYTE_COUNT, frame_len)
     txwi_w1 = set_field(txwi_w1, C.TXWI_W1_PACKETID_QUEUE, qid)
-    txwi_w1 = set_field(txwi_w1, C.TXWI_W1_PACKETID_ENTRY, 2)
+    txwi_w1 = set_field(txwi_w1, C.TXWI_W1_PACKETID_ENTRY, (entry_idx % 3) + 1)
 
     # TXWI W2/W3 are IV/EIV — zeroed (no HW crypto on an inject).
     return struct.pack("<5I", txinfo_w0, txwi_w0, txwi_w1, 0, 0)
 
 
-def build_frame(frame: bytes, qid: int, *, use_no_ack: bool = True, phymode: int = C.RATE_MODE_CCK) -> bytes:
+def build_frame(frame: bytes, qid: int, entry_idx: int, *, use_no_ack: bool = True, phymode: int = C.RATE_MODE_CCK) -> bytes:
     """Full bulk-OUT payload: ``[TXINFO|TXWI|frame|align pad|USB end pad]``.
 
     ``frame`` is the MPDU without FCS (the chip appends it). The +4 USB end pad is
@@ -84,7 +84,7 @@ def build_frame(frame: bytes, qid: int, *, use_no_ack: bool = True, phymode: int
         raise ValueError("frame is empty")
     if len(frame) > 0x0FFF:
         raise ValueError(f"frame too long for TXWI MPDU field ({len(frame)} > 4095)")
-    prefix = build_mgmt_txdesc(len(frame), qid, use_no_ack=use_no_ack, phymode=phymode)
+    prefix = build_mgmt_txdesc(len(frame), qid, entry_idx, use_no_ack=use_no_ack, phymode=phymode)
     pad = (-len(frame)) & 3
     return prefix + frame + b"\x00" * pad + b"\x00\x00\x00\x00"
 
@@ -94,10 +94,10 @@ def phymode_for(channel: int) -> int:
     return C.RATE_MODE_CCK if channel <= 14 else C.RATE_MODE_OFDM
 
 
-def send_frame(dev: usb.core.Device, ep: int, frame: bytes, qid: int, *, use_no_ack: bool = True,
+def send_frame(dev: usb.core.Device, ep: int, frame: bytes, qid: int, entry_idx: int, *, use_no_ack: bool = True,
                phymode: int = C.RATE_MODE_CCK, timeout_ms: int = 1000) -> int:
     """Build and bulk-OUT one frame on ``ep``."""
-    payload = build_frame(frame, qid, use_no_ack=use_no_ack, phymode=phymode)
+    payload = build_frame(frame, qid, entry_idx, use_no_ack=use_no_ack, phymode=phymode)
     if logger.isEnabledFor(log_trace.TRACE):
         logger.trace("bulk-OUT EP 0x%02x (%dB): %s", ep, len(payload), payload.hex())
     return dev.write(ep, payload, timeout_ms)
