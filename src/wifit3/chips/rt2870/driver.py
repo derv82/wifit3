@@ -66,7 +66,7 @@ class RT2870Driver(Driver):
         self._on_lost: Optional[Callable[[Exception], None]] = None
         self._reader: Optional[RxReaderThread] = None
         self._tx_lock = [threading.Lock() for _ in range(C.QID_AC_BK + 1)]   # queue->tx_lock by TX qid
-        self._inject_lock = asyncio.Lock()
+        self._io_lock = asyncio.Lock()   # serializes the set_channel / inject / active-monitor coroutines
         self._wiphy_mtx = threading.Lock()   # wiphy->mtx: mac80211 holds it over drv_config (driver-ops.h:153)
 
     @classmethod
@@ -190,13 +190,14 @@ class RT2870Driver(Driver):
         if channel not in self._card_channels:
             raise SetChannelError(f"rt2870: channel {channel} not supported")
         loop = asyncio.get_running_loop()
-        await loop.run_in_executor(None, self._tune, channel)
+        async with self._io_lock:
+            await loop.run_in_executor(None, self._tune, channel)
 
     async def _inject_frame(self, frame_bytes: bytes) -> None:
         """One 802.11 frame on its AC queue's bulk-OUT endpoint. The TXWI ACK bit is set unless addr1 is a
         group address or QoS Ack Policy is NoAck; the chip retries up to TX_RTY_CFG's limit."""
         loop = asyncio.get_running_loop()
-        async with self._inject_lock:    # call order: executor threads race for queue->tx_lock
+        async with self._io_lock:
             await loop.run_in_executor(None, self._do_inject, frame_bytes)
 
     async def _enable_rx_acks(self) -> None:
@@ -254,14 +255,16 @@ class RT2870Driver(Driver):
         """Program ``mac`` as the self-MAC so the autoresponder HW-ACKs frames to it.
         Reversed by exit_active_monitor."""
         loop = asyncio.get_running_loop()
-        await loop.run_in_executor(None, self._set_self_mac, bytes(mac))
+        async with self._io_lock:
+            await loop.run_in_executor(None, self._set_self_mac, bytes(mac))
         return bytes(mac)
 
     async def exit_active_monitor(self) -> None:
         """Clear the self-MAC to zero, the C's no-address state (rt2x00config.c:45-53,
         rt2x00mac.c:299-303) and the monitor bring-up state."""
         loop = asyncio.get_running_loop()
-        await loop.run_in_executor(None, self._set_self_mac, bytes(6))
+        async with self._io_lock:
+            await loop.run_in_executor(None, self._set_self_mac, bytes(6))
 
     def _set_self_mac(self, mac_bytes: bytes) -> None:
         with self._wiphy_mtx:                    # drv_add/remove_interface (mac80211 driver-ops.c:63, 112)
