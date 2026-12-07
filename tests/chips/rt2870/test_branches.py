@@ -327,7 +327,7 @@ def test_tx_rate_follows_the_band():
 
 def test_write_mac_address_is_one_8_byte_multiwrite():
     dev = MagicMock()
-    mac.write_mac_address(RT2870Transport(dev), bytes.fromhex("020000000001"), u2me_mask=0xFF)
+    mac.write_mac_address(RT2870Transport(dev), bytes.fromhex("020000000001"))
     (rt, req, val, idx, data, _), = [c.args for c in dev.ctrl_transfer.call_args_list]
     assert idx == C.MAC_ADDR_DW0 and bytes(data) == bytes.fromhex("02000000" "0001ff00")
 

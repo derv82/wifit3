@@ -42,14 +42,16 @@ def probe_hw_gpio(t: RT2870Transport) -> None:
     t.register_write(C.GPIO_CTRL, reg)
 
 
-def write_mac_address(t: RT2870Transport, mac: bytes, u2me_mask: int = 0x00) -> None:
-    """MAC_ADDR_DW0/1 as ``rt2800_config_intf``'s CONFIG_UPDATE_MAC arm writes them (one
-    8-byte multiwrite) [SRC rt2800lib.c:2046-2058]. ``u2me_mask`` is UNICAST_TO_ME_MASK, which
-    the C sets to 0xff for a non-zero MAC (active monitor) and leaves 0 for a zero one."""
-    if len(mac) != 6:
-        raise ValueError(f"MAC must be 6 bytes, got {len(mac)}")
-    dw1 = set_field(mac[4] | (mac[5] << 8), C.MAC_ADDR_DW1_UNICAST_TO_ME_MASK, u2me_mask)
-    t.register_multiwrite(C.MAC_ADDR_DW0, mac[:4] + dw1.to_bytes(4, "little"))
+def write_mac_address(t: RT2870Transport, mac: bytes) -> None:
+    """CONFIG_UPDATE_MAC arm of rt2800_config_intf (rt2800lib.c:2057-2064); conf.mac is
+    two u32 words, zero-padded (rt2x00config.c:51-53)."""
+    conf_mac = [int.from_bytes(mac[0:4], "little"), int.from_bytes(mac[4:6], "little")]
+
+    if any(mac):
+        conf_mac[1] = set_field(conf_mac[1], C.MAC_ADDR_DW1_UNICAST_TO_ME_MASK, 0xff)
+
+    t.register_multiwrite(C.MAC_ADDR_DW0,
+                          conf_mac[0].to_bytes(4, "little") + conf_mac[1].to_bytes(4, "little"))
 
 
 def read_mac_address_regs(t: RT2870Transport) -> bytes:
