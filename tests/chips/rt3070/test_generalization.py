@@ -207,6 +207,23 @@ def test_set_channel_reset_tuner_skips_a_default_vgc_of_0(lna_bg, bbp66):
     assert writes == bbp66
 
 
+def test_set_channel_with_power_limit_caps_tx_power_at_0xc_only():
+    """No regulatory domain: rt2800_compensate_txpower's reg_limit is 0 under CAPABILITY_POWER_LIMIT
+    too, so each TX_PWR_CFG nibble is min(txpower + delta, 0xc) [SRC rt2800lib.c:4795-4796]."""
+    buf = bytearray(_eeprom())
+    buf[C.EEPROM_EIRP_MAX_TX_POWER * 2] = 0x20                            # below EIRP_MAX_TX_POWER_LIMIT
+    for i in range(C.EEPROM_TXPOWER_BYRATE_SIZE + 1):
+        buf[(C.EEPROM_TXPOWER_BYRATE + i) * 2:(C.EEPROM_TXPOWER_BYRATE + i) * 2 + 2] = b"__"
+    ev = parse_eeprom(bytes(buf), 0)
+    assert ev.power_limit
+    dev = RecordingDev()
+    chip = C.ChipInfo(rt=C.RT3070, rev=C.REV_RT3070F)
+    drv = DrvData(calibration_bw20=8, calibration_bw40=139, bbp25=128, bbp26=0)
+    chan.set_channel(RT3070Transport(dev), chip, ev, drv, 6)
+    tx_pwr_cfg = (C.TX_PWR_CFG_0, C.TX_PWR_CFG_1, C.TX_PWR_CFG_2, C.TX_PWR_CFG_3, C.TX_PWR_CFG_4)
+    assert [(a, v) for a, v in dev.writes if a in tx_pwr_cfg] == [(a, 0x5C5C5C5C) for a in tx_pwr_cfg]
+
+
 async def test_set_channel_identical_channel_is_a_no_op():
     """ieee80211_set_monitor_channel returns on an identical chandef [SRC mac80211 cfg.c:1068-1070]."""
     dev = RecordingDev()
