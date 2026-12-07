@@ -1,18 +1,5 @@
-"""EFUSE reader + EEPROM-image parser for the RT3070.
-
-The AWUS036NH stores its calibration in an on-die **EFUSE** (no external 93C66),
-so the kernel reads it through the EFUSE_CTRL/EFUSE_DATA window rather than the
-one-shot USB_EEPROM_READ. The result is a 512-byte image laid out exactly like a
-real EEPROM, which ``parse_eeprom`` then decodes.
-
-**The word-offset fix** [[feedback_port_completeness]]: ``rt2800_read_eeprom_efuse``
-loops a u16-WORD index (0, 8, 16, …) into ``EFUSE_CTRL_ADDRESS_IN`` — NOT a byte
-offset. The shared ``chips/rt3572/eeprom.py`` passes a byte offset and so
-fetches from double the address on every block past the first; block 0 (the MAC)
-happens to be correct, which hid the bug behind a firmware-only gate. We read the
-word index, and ``verify_pcap.py rt3070`` catches the wrong one on block 1.
-[SRC rt2800lib.c:10955-10963]
-"""
+"""EEPROM read for the RT3070 / RT3071: rt2800usb_read_eeprom (EFUSE or USB_EEPROM_READ),
+rt2800_validate_eeprom and the rt2800_init_eeprom fields the port reads (rt2800lib.c, rt2800usb.c)."""
 from __future__ import annotations
 
 import logging
@@ -110,7 +97,7 @@ def validate_eeprom(buf: bytes) -> tuple[bytearray, int]:
         nic0 = C.set_field(nic0, C.EEPROM_NIC_CONF0_TXPATH, 1)
         nic0 = C.set_field(nic0, C.EEPROM_NIC_CONF0_RF_TYPE, C.RF2820)
         _write_word(out, C.EEPROM_NIC_CONF0, nic0)
-    # The RT2860/RT2872 RXPATH>2 clamp is a different (non-RF30xx) silicon — N/A here.
+    # RT2860/RT2872 RXPATH clamp arm (rt2800lib.c:11056-11064) not ported: RT_SUPPORTED is RT3070, RT3071.
 
     if word(C.EEPROM_NIC_CONF1) == 0xFFFF:
         _write_word(out, C.EEPROM_NIC_CONF1, 0)   # zeroing every field == word 0
@@ -174,7 +161,6 @@ class EepromValues:
     external_lna_bg: bool   # NIC_CONF1 EXTERNAL_LNA_2G [rt2800lib.c:11282]
     lna_gain_bg: int        # EEPROM_LNA BG byte [rt2800lib.c:2408 config_lna_gain]
     external_tx_alc: bool    # NIC_CONF1 EXTERNAL_TX_ALC [rt2800lib.c:4578 gain cal gate]
-    power_limit: bool        # EIRP_MAX_2GHZ < limit ⇒ CAPABILITY_POWER_LIMIT [rt2800lib.c:11320]
     ant_diversity: int       # NIC_CONF1 ANT_DIVERSITY [rt2800lib.c:2365 config_ant]
     rssi_offset_bg: tuple[int, int, int]   # RX RSSI per-path offsets [rt2800lib.c:867-878]
 
@@ -211,9 +197,6 @@ def parse_eeprom(buf: bytes, txmixer_gain_24g: int) -> EepromValues:
 
     nic_conf1 = word(C.EEPROM_NIC_CONF1)
     mac = bytes(buf[C.EEPROM_MAC_ADDR_0 * 2:C.EEPROM_MAC_ADDR_0 * 2 + 6])
-
-    # CAPABILITY_POWER_LIMIT: EIRP 2.4 GHz max below the limit ⇒ honor it [rt2800lib.c:11320].
-    eirp_2g = C.get_field(word(C.EEPROM_EIRP_MAX_TX_POWER), C.EEPROM_EIRP_MAX_TX_POWER_2GHZ)
     return EepromValues(
         raw=buf,
         mac=mac,
@@ -227,7 +210,6 @@ def parse_eeprom(buf: bytes, txmixer_gain_24g: int) -> EepromValues:
         external_lna_bg=bool(C.get_field(nic_conf1, C.EEPROM_NIC_CONF1_EXTERNAL_LNA_2G)),
         lna_gain_bg=C.get_field(word(C.EEPROM_LNA), C.EEPROM_LNA_BG),
         external_tx_alc=bool(C.get_field(nic_conf1, C.EEPROM_NIC_CONF1_EXTERNAL_TX_ALC)),
-        power_limit=eirp_2g < C.EIRP_MAX_TX_POWER_LIMIT,
         ant_diversity=C.get_field(nic_conf1, C.EEPROM_NIC_CONF1_ANT_DIVERSITY),
         rssi_offset_bg=(
             C.get_field(word(C.EEPROM_RSSI_BG), C.EEPROM_RSSI_BG_OFFSET0),

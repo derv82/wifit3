@@ -1,16 +1,7 @@
-"""RT3070Driver — clean-room Ralink RT3070 (ALFA AWUS036NH, 148f:3070) driver.
+"""RT3070Driver: Ralink RT3070 / RT3071 (RF3020, RF2020, RF3021, RF3022), ported from Linux rt2800usb / rt2800lib.
 
-``connect()`` runs the pcap-verified cold bring-up (probe → EFUSE → firmware → MAC/BBP/
-RFCSR init + RX-filter calibration → radio-on; the bulk-IN RX reader starts at enable_radio),
-then the monitor entry (``enable_monitor``: interface-up filter → post-radio config → monitor
-filter) and the default channel tune. Every wire op through the channel hops is byte-diffed
-against the cold-boot capture by ``scripts/porting/verify_pcap.py rt3070`` (the operational gate).
-
-TX (``inject_frame`` → ``tx.rt2x00queue_write_tx_frame``) is wired but **never fired by
-the driver** — injection/deauth is the user's explicit action [[passive_by_default]].
-
-Standalone port (NOT a ``chips/rt3572`` DeviceID delta — that shared base has a
-confirmed EFUSE addressing bug); see ``chips/rt3070/RT3070.md`` for the ground-truth facts.
+``connect()`` runs rt2800_probe_hw and rt2x00lib_start (firmware, enable_radio, the bulk-IN RX
+reader), the monitor entry (``monitor.enable_monitor``) and the channel 1 tune.
 """
 from __future__ import annotations
 
@@ -37,8 +28,6 @@ from .transport import RT3070Transport, rt2x00usb_find_endpoints
 
 logger = logging.getLogger(__name__)
 
-_VID_RALINK = 0x148F
-_PID_RT3070 = 0x3070
 _SCAN_START_CHANNEL = 1            # first channel tuned at connect
 
 
@@ -190,11 +179,7 @@ class RT3070Driver(Driver):
         await loop.run_in_executor(None, self._tune, channel)
 
     async def _inject_frame(self, frame_bytes: bytes) -> None:
-        """Transmit one 802.11 frame (e.g. deauth / WEP replay) on its AC queue's bulk-OUT endpoint.
-        The TXWI ACK bit is set unless addr1 is a group address or QoS Ack Policy is NoAck; the chip retries up to the global TX_RTY_CFG
-        SHORT_RTY_LIMIT (mac80211 default 7, set at monitor entry). The seq is
-        already stamped by the base. Explicit-action only — nothing on the scan/connect path
-        calls this [[passive_by_default]]."""
+        """Transmit one 802.11 frame on its AC queue's bulk-OUT endpoint (rt2x00mac_tx, rt2x00mac.c:89-159)."""
         loop = asyncio.get_running_loop()
         await loop.run_in_executor(None, self._do_inject, frame_bytes)
 

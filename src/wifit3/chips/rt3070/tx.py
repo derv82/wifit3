@@ -1,22 +1,5 @@
-"""TX path for the RT3070: build TXINFO + TXWI + bulk-OUT (WIRE ONLY).
-
-Ported from ``rt2800usb_write_tx_desc`` (rt2800usb.c:401-451) + ``rt2800_write_tx_data``
-(rt2800lib.c:795-853). The descriptor is built and the bulk-OUT path is wired, but this
-driver NEVER fires a frame on its own — injection/deauth is the user's explicit action
-[[passive_by_default]]. Bulk-OUT is chip-bound and out of the control gate, so the
-descriptor is verified against the kernel + the family wire-format scars, not by
-``verify_pcap``.
-
-Wire layout (``rt2800usb_get_tx_data_len`` :440-451):
-
-    | TXINFO | TXWI | 802.11 header | L2 pad | payload | pad | USB end pad |
-             |<------------- tx_pkt_len ------------->|
-
-Family scars honored (re-derived; see chips/rt3572/RT3572.md §TX): the trailing
-+4 USB end pad is mandatory (the chip silently drops bulk-OUT without it); ``QSEL=2``
-(EDCA — the only QSEL the data path accepts); ``WIV=1`` + zeroed
-IV words so the inject isn't WEP-encrypted with a zero IV.
-"""
+"""rt2800usb TX path: TXINFO (rt2800usb_write_tx_desc, rt2800usb.c:401-435), TXWI
+(rt2800_write_tx_data, rt2800lib.c:795-853), then the bulk-OUT (rt2x00usb_kick_tx_entry)."""
 from __future__ import annotations
 
 import logging
@@ -30,13 +13,6 @@ from . import constants as C
 from .constants import set_field
 
 logger = logging.getLogger(__name__)
-
-BROADCAST_MAC = b"\xff" * 6
-DEAUTH_REASON_CLASS3 = 7
-# 802.11 duration/ID (NAV) aireplay-ng stamps into its deauth template — matched against
-# capture-1's bulk-OUT (every wire deauth carried dur=0x013a). The sequence number is
-# stamped per-frame by the injector (driver.inject_frame), not here.
-DEAUTH_DURATION = 0x013A
 
 # wme.c:23-32; IEEE80211_AC_* (mac80211.h:169-172) equal QID_AC_* (rt2x00queue.h:47-50).
 ieee802_1d_to_ac = (C.QID_AC_BE, C.QID_AC_BK, C.QID_AC_BK, C.QID_AC_BE,
@@ -131,7 +107,7 @@ def rt2800usb_write_tx_desc(skb_len: int, burst: bool) -> bytes:
     word = 0
     word = set_field(word, C.TXINFO_W0_USB_DMA_TX_PKT_LEN, ((skb_len + 3) & ~3) - C.TXINFO_DESC_SIZE)
     word = set_field(word, C.TXINFO_W0_WIV, 1)
-    word = set_field(word, C.TXINFO_W0_QSEL, C.QSEL_EDCA)
+    word = set_field(word, C.TXINFO_W0_QSEL, 2)
     word = set_field(word, C.TXINFO_W0_SW_USE_LAST_ROUND, 0)
     word = set_field(word, C.TXINFO_W0_USB_DMA_NEXT_VALID, 0)
     word = set_field(word, C.TXINFO_W0_USB_DMA_TX_BURST, burst)
@@ -171,17 +147,3 @@ def rt2x00queue_write_tx_frame(dev: usb.core.Device, usb_endpoint: int, frame: b
     txwi = rt2800_write_tx_data(length, more_frag, not no_ack, qid, entry_idx)
     txinfo = rt2800usb_write_tx_desc(C.TXINFO_DESC_SIZE + len(txwi) + len(skb), burst)
     rt2x00usb_kick_tx_entry(dev, usb_endpoint, txinfo + txwi + skb)
-
-
-def build_deauth(target_mac: bytes, bssid: bytes, *, src_mac: bytes | None = None,
-                 reason: int = DEAUTH_REASON_CLASS3) -> bytes:
-    """A 26-byte 802.11 deauth MPDU (no FCS), byte-matching aireplay-ng's template:
-    FC=0xC000, duration=0x013a, addr1=target / addr2=src / addr3=bssid, seqctl=0 (the
-    injector stamps the running sequence number), reason. Verified against capture-1."""
-    if len(target_mac) != 6 or len(bssid) != 6:
-        raise ValueError("MAC addresses must be 6 bytes")
-    src_mac = bssid if src_mac is None else src_mac
-    if len(src_mac) != 6:
-        raise ValueError("src_mac must be 6 bytes")
-    return (bytes([0xC0, 0x00]) + struct.pack("<H", DEAUTH_DURATION)
-            + target_mac + src_mac + bssid + bytes([0x00, 0x00]) + struct.pack("<H", reason))

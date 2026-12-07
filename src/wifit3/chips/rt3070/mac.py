@@ -1,10 +1,7 @@
-"""MAC-level bring-up for the RT3070: chip probe, radio enable, register init.
+"""MAC-level bring-up for the RT3070 / RT3071: chip probe, radio enable, register init.
 
-Ported from ``rt2800lib.c`` (chip logic) + ``rt2800usb.c`` (USB glue), confirmed
-against captures_rt3070/capture-1 by ``scripts/porting/verify_pcap.py rt3070``.
-
-The kernel's per-chip switches take only their RT3070/RT3071 arms here (RT_SUPPORTED,
-rt2800lib.c:12002-12024).
+Ported from ``rt2800lib.c`` (chip logic) + ``rt2800usb.c`` (USB glue). The kernel's per-chip
+switches take only their RT3070/RT3071 arms here (RT_SUPPORTED, rt2800lib.c:12002-12024).
 """
 from __future__ import annotations
 
@@ -39,7 +36,7 @@ def probe_rt(t: RT3070Transport) -> ChipInfo:
 
 def probe_hw_gpio(t: RT3070Transport) -> None:
     """rfkill-switch GPIO direction = input [SRC rt2800lib.c:12053-12059, inside
-    rt2800_probe_hw]. The only register op probe_hw emits after the EFUSE dump."""
+    rt2800_probe_hw]."""
     reg = t.register_read(C.GPIO_CTRL)
     reg = set_field(reg, C.GPIO_CTRL_DIR2, 1)
     t.register_write(C.GPIO_CTRL, reg)
@@ -115,7 +112,7 @@ def config_filter(t: RT3070Transport, filter_flags: int, monitoring: bool) -> No
 
     ``filter_flags`` is the mac80211 FIF_* set (``rt2x00mac_configure_filter``
     masks/forces it [SRC rt2x00mac.c:355-401]); ``monitoring`` is the driver's
-    CONFIG_MONITORING bit, which alone governs DROP_NOT_TO_ME [[passive_by_default]].
+    CONFIG_MONITORING bit, which alone governs DROP_NOT_TO_ME.
     Init: ``FIF_ALLMULTI`` + ``monitoring=False`` ⇒ 0x1bf97. Interface-up:
     ``ALLMULTI|CONTROL|OTHER_BSS|PSPOLL`` + False ⇒ 0x97. Monitor: same flags + True ⇒ 0x93."""
     reg = t.register_read(C.RX_FILTER_CFG)
@@ -157,7 +154,7 @@ def enable_radio_finish(t: RT3070Transport, chip: ChipInfo, ev: EepromValues) ->
     """rt2800_enable_radio tail [SRC rt2800lib.c:10829-10874]: MCU current cal
     (USB RT3070/3071/3572), enable TX then TX+RX DMA + MAC, and push the EEPROM
     LED config to the MCU."""
-    if chip.is_rt(C.RT3070) or chip.is_rt(C.RT3071) or chip.is_rt(C.RT3572):
+    if chip.is_rt(C.RT3070) or chip.is_rt(C.RT3071):
         # kernel udelay(200) / udelay(10) around this
         t.mcu_request(C.MCU_CURRENT, 0, 0, 0)
 
@@ -245,9 +242,8 @@ def init_registers(t: RT3070Transport, chip: ChipInfo, ev: EepromValues) -> None
     reg = set_field(reg, C.BKOFF_SLOT_CFG_CC_DELAY_TIME, 2)
     t.register_write(C.BKOFF_SLOT_CFG, reg)
 
-    # TX_SW_CFG: RF30xx-family arm [SRC rt2800lib.c:5921-5956].
-    if chip.is_rt(C.RT3071) or chip.is_rt(C.RT3090):
-        # #TODO untestable: no RT3071/RT3090 hardware. Ported from source; no pcap exercises it.
+    # TX_SW_CFG: the RT3071 and RT3070 arms [SRC rt2800lib.c:5921-5948].
+    if chip.is_rt(C.RT3071):
         t.register_write(C.TX_SW_CFG0, 0x00000400)
         t.register_write(C.TX_SW_CFG1, 0x00000000)
         if chip.rt_rev_lt(C.RT3071, C.REV_RT3071E):
@@ -262,13 +258,9 @@ def init_registers(t: RT3070Transport, chip: ChipInfo, ev: EepromValues) -> None
         if chip.rt_rev_lt(C.RT3070, C.REV_RT3070F):
             t.register_write(C.TX_SW_CFG1, 0x00000000)
             t.register_write(C.TX_SW_CFG2, 0x0000002C)
-        else:                                      # this card: rev REV_RT3070F
+        else:
             t.register_write(C.TX_SW_CFG1, 0x00080606)
             t.register_write(C.TX_SW_CFG2, 0x00000000)
-    else:
-        # Generic default [SRC rt2800lib.c:6025-6028]; other chip families out of scope.
-        t.register_write(C.TX_SW_CFG0, 0x00000000)
-        t.register_write(C.TX_SW_CFG1, 0x00080606)
 
     reg = t.register_read(C.TX_LINK_CFG)
     reg = set_field(reg, C.TX_LINK_CFG_REMOTE_MFB_LIFETIME, 32)

@@ -1,4 +1,4 @@
-"""HARDWARE validation of the _hw_lock fix: hammer the card with the exact race that
+"""HARDWARE validation of the _wiphy_mtx serialization: hammer the card with the exact race that
 wedged it (two concurrent channel tunes — the post-cancellation two-thread state) and
 confirm RX survives + WPDMA stays armed.
 
@@ -77,7 +77,7 @@ async def main() -> int:
           f"WPDMA_GLO_CFG (reader stopped) = 0x{glo:08x}")
     if after_frames > 20:
         print("[PASS] RX flowing after 40 rounds of the concurrent-tune race — the card did "
-              "NOT wedge. The _hw_lock fix holds on hardware.")
+              "NOT wedge. The _wiphy_mtx serialization holds on hardware.")
         return 0
     print("[FAIL] RX dead post-stress — the card wedged despite the fix.")
     return 1

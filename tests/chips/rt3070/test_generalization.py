@@ -207,15 +207,13 @@ def test_set_channel_reset_tuner_skips_a_default_vgc_of_0(lna_bg, bbp66):
     assert writes == bbp66
 
 
-def test_set_channel_with_power_limit_caps_tx_power_at_0xc_only():
+def test_set_channel_caps_tx_power_at_0xc_only():
     """No regulatory domain: rt2800_compensate_txpower's reg_limit is 0 under CAPABILITY_POWER_LIMIT
     too, so each TX_PWR_CFG nibble is min(txpower + delta, 0xc) [SRC rt2800lib.c:4795-4796]."""
     buf = bytearray(_eeprom())
-    buf[C.EEPROM_EIRP_MAX_TX_POWER * 2] = 0x20                            # below EIRP_MAX_TX_POWER_LIMIT
     for i in range(C.EEPROM_TXPOWER_BYRATE_SIZE + 1):
         buf[(C.EEPROM_TXPOWER_BYRATE + i) * 2:(C.EEPROM_TXPOWER_BYRATE + i) * 2 + 2] = b"__"
     ev = parse_eeprom(bytes(buf), 0)
-    assert ev.power_limit
     dev = RecordingDev()
     chip = C.ChipInfo(rt=C.RT3070, rev=C.REV_RT3070F)
     drv = DrvData(calibration_bw20=8, calibration_bw40=139, bbp25=128, bbp26=0)

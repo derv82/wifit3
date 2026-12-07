@@ -1,18 +1,9 @@
-"""RFCSR init for the RT3070 — RF30xx family path + RX-filter calibration.
+"""RFCSR init for the RT3070 / RT3071 — RF30xx family path + RX-filter calibration.
 
 Ported from ``rt2800_init_rfcsr_30xx`` [SRC rt2800lib.c:7618-7686] and the helpers
 it calls: ``rt2800_rf_init_calibration`` (7385), ``rt2800_init_rx_filter`` (7320),
 ``rt2800_rx_filter_calibration`` (7398), ``rt2800_led_open_drain_enable`` (7311),
-``rt2800_normal_mode_setup_3xxx`` (7444). Confirmed against capture-1 by verify_pcap.
-
-RX-filter calibration is read-feedback: its tuning loops branch on BBP55
-passband/stopband reads. Under the gate those reads are the recorded ones, so the
-port reproduces the captured write sequence exactly.
-
-This card is RT3070 rev REV_RT3070F, so the LDO_CFG0 BGSEL/VLEVEL write, the
-RT3071/RT3090 branch, and the trailing RFCSR27=0x03 are all NOT taken (rev gating);
-they are ported and marked ``#TODO untestable`` so a future RT3071/3090
-inherits a correct port.
+``rt2800_normal_mode_setup_3xxx`` (7444).
 """
 from __future__ import annotations
 
@@ -96,8 +87,7 @@ def rx_filter_calibration(t: RT3070Transport, chip: ChipInfo) -> DrvData:
     calibration_bw20 = init_rx_filter(t, False, filter_tgt_bw20)
     calibration_bw40 = init_rx_filter(t, True, filter_tgt_bw40)
 
-    # Saved for RF3052 channel switching (unused on RF3020, but the reads are on
-    # the wire so we issue them).
+    # Saved for RF3052 channel switching (rt2800lib.c:7421-7425).
     bbp25 = t.bbp_read(25)
     bbp26 = t.bbp_read(26)
 
@@ -125,9 +115,7 @@ def normal_mode_setup_3xxx(t: RT3070Transport, chip: ChipInfo, ev: EepromValues)
     """[SRC rt2800lib.c:7444-7513 rt2800_normal_mode_setup_3xxx]"""
     rfcsr = t.rfcsr_read(17)
     rfcsr = set_field(rfcsr, C.RFCSR17_TX_LO1_EN, 0)
-    if (chip.is_rt(C.RT3070)
-            or chip.rt_rev_lt(C.RT3071, C.REV_RT3071E)
-            or chip.rt_rev_lt(C.RT3090, C.REV_RT3070E)):
+    if chip.is_rt(C.RT3070) or chip.rt_rev_lt(C.RT3071, C.REV_RT3071E):
         if not ev.external_lna_bg:
             rfcsr = set_field(rfcsr, C.RFCSR17_R, 1)
 
@@ -136,27 +124,17 @@ def normal_mode_setup_3xxx(t: RT3070Transport, chip: ChipInfo, ev: EepromValues)
         rfcsr = set_field(rfcsr, C.RFCSR17_TXMIXER_GAIN, ev.txmixer_gain_24g)
     t.rfcsr_write(17, rfcsr)
 
-    if chip.is_rt(C.RT3090):
-        # #TODO untestable: RT3090 DAC1/ADC1 power-down.
-        bbp = t.bbp_read(138)
-        if ev.rx_chain_num == 1:
-            bbp = set_field(bbp, C.BBP138_RX_ADC1, 0)
-        if ev.tx_chain_num == 1:
-            bbp = set_field(bbp, C.BBP138_TX_DAC1, 1)
-        t.bbp_write(138, bbp)
-
     if chip.is_rt(C.RT3070):
         rfcsr = t.rfcsr_read(27)
         if chip.rt_rev_lt(C.RT3070, C.REV_RT3070F):
             rfcsr = set_field(rfcsr, C.RFCSR27_R1, 3)
-        else:                                       # this card (REV_RT3070F)
+        else:
             rfcsr = set_field(rfcsr, C.RFCSR27_R1, 0)
         rfcsr = set_field(rfcsr, C.RFCSR27_R2, 0)
         rfcsr = set_field(rfcsr, C.RFCSR27_R3, 0)
         rfcsr = set_field(rfcsr, C.RFCSR27_R4, 0)
         t.rfcsr_write(27, rfcsr)
-    elif chip.is_rt(C.RT3071) or chip.is_rt(C.RT3090):
-        # #TODO untestable: RT3071/RT3090 chain power-down (no hardware).
+    elif chip.is_rt(C.RT3071):
         rfcsr = t.rfcsr_read(1)
         rfcsr = set_field(rfcsr, C.RFCSR1_RF_BLOCK_EN, 1)
         rfcsr = set_field(rfcsr, C.RFCSR1_RX0_PD, 0)
@@ -190,21 +168,18 @@ def init_rfcsr_30xx(t: RT3070Transport, chip: ChipInfo, ev: EepromValues) -> Drv
         t.rfcsr_write(reg, val)
 
     if chip.rt_rev_lt(C.RT3070, C.REV_RT3070F):
-        # #TODO untestable: pre-REV_RT3070F LDO core voltage bump (this card is F).
         reg = t.register_read(C.LDO_CFG0)
         reg = set_field(reg, C.LDO_CFG0_BGSEL, 1)
         reg = set_field(reg, C.LDO_CFG0_LDO_CORE_VLEVEL, 3)
         t.register_write(C.LDO_CFG0, reg)
-    elif chip.is_rt(C.RT3071) or chip.is_rt(C.RT3090):
-        # #TODO untestable: RT3071/RT3090 LDO + GPIO_SWITCH setup (no hardware).
+    elif chip.is_rt(C.RT3071):
         t.rfcsr_write(31, 0x14)
         rfcsr = t.rfcsr_read(6)
         rfcsr = set_field(rfcsr, C.RFCSR6_R2, 1)
         t.rfcsr_write(6, rfcsr)
         reg = t.register_read(C.LDO_CFG0)
         reg = set_field(reg, C.LDO_CFG0_BGSEL, 1)
-        if (chip.rt_rev_lt(C.RT3071, C.REV_RT3071E)
-                or chip.rt_rev_lt(C.RT3090, C.REV_RT3070E)):
+        if chip.rt_rev_lt(C.RT3071, C.REV_RT3071E):
             if get_field(ev.nic_conf1, C.EEPROM_NIC_CONF1_DAC_TEST):
                 reg = set_field(reg, C.LDO_CFG0_LDO_CORE_VLEVEL, 3)
             else:
@@ -216,10 +191,7 @@ def init_rfcsr_30xx(t: RT3070Transport, chip: ChipInfo, ev: EepromValues) -> Drv
 
     drv = rx_filter_calibration(t, chip)
 
-    if (chip.rt_rev_lt(C.RT3070, C.REV_RT3070F)
-            or chip.rt_rev_lt(C.RT3071, C.REV_RT3071E)
-            or chip.rt_rev_lt(C.RT3090, C.REV_RT3070E)):
-        # #TODO untestable: pre-rev-F RFCSR27 (this card is F → skipped).
+    if chip.rt_rev_lt(C.RT3070, C.REV_RT3070F) or chip.rt_rev_lt(C.RT3071, C.REV_RT3071E):
         t.rfcsr_write(27, 0x03)
 
     led_open_drain_enable(t)

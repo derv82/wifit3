@@ -1,7 +1,6 @@
 """Chip-access transport for the Ralink RT3070.
 
-Two layers, both ported line-by-line from the mainline kernel and confirmed
-against this card's cold-boot capture by ``scripts/porting/verify_pcap.py rt3070``:
+Two layers, both ported from the Linux rt2x00 sources:
 
 * the **rt2x00usb USB layer** [SRC rt2x00usb.c / rt2x00usb.h] — the vendor
   control-transfer register access (``register_read``/``register_write`` and
@@ -10,11 +9,8 @@ against this card's cold-boot capture by ``scripts/porting/verify_pcap.py rt3070
   access and the small wait/disable helpers built on top of the USB layer.
 
 The kernel keeps these in two files (rt2x00usb.c is the bus, rt2800lib.c the
-chip). We co-locate them on one object because every bring-up module is handed
-this one ``t`` and talks to the chip only through it — a thin shared base for a
-future rt2x00 family extraction. The object is transport-agnostic: ``dev`` is a
-real ``usb.core.Device`` at runtime and a replay shim under the pcap gate, and
-the same code drives both.
+chip). They share one object here because every bring-up module is handed this
+one ``t`` and talks to the chip only through it.
 
 Wire format (rt2x00usb, NOT Realtek's bRequest 0x05): the register *address*
 rides in ``wIndex`` and ``wValue`` is 0; ``bRequest`` 6/7 = MULTI write/read,

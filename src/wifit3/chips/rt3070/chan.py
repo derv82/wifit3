@@ -1,17 +1,17 @@
-"""Channel tuning + TX-power for the RT3070 (RF3020, 1T1R, 2.4 GHz).
+"""Channel tuning + TX-power for the RT3070 / RT3071 (RF3020, RF2020, RF3021, RF3022; 2.4 GHz).
 
 Ported from ``rt2800lib.c``: ``rt2800_config_channel`` dispatch (4161) →
 ``rt2800_config_channel_rf3xxx`` (2547) for RF3020; ``rt2800_config_txpower`` (5521)
 → ``rt2800_config_txpower_rt28xx`` (5338) + the EEPROM TX-power decode
 (``rt2800_txpower_to_dev`` 4112, ``rt2800_compensate_txpower`` 4748); plus the per-tune
 helpers ``rt2800_config_lna_gain`` (2401), ``rt2800_update_survey`` (1255),
-``rt2800_config_ant`` (2322). Confirmed against capture-1 by ``verify_pcap.py rt3070``.
+``rt2800_config_ant`` (2322).
 
 ``set_channel`` is the whole ``rt2x00mac_config(CHANGE_CHANNEL)`` wrapper: it stops the
 RX queue, runs ``rt2800_config`` (lna-gain → survey → channel → txpower), then the
-antenna reconfigure (``rt2x00lib_config_antenna``: config_ant + reset_tuner), and lets
-the antenna's refcounted ``start_queue`` re-enable RX [SRC rt2x00mac.c:307-352,
-rt2x00config.c:104-163]. That is the 120-op block airodump/iw repeats per hop.
+antenna reconfigure (``rt2x00lib_config_antenna``: config_ant + reset_tuner), whose
+``start_queue`` re-enables RX; rt2x00mac_config's own start_queue then finds QUEUE_STARTED
+set [SRC rt2x00mac.c:307-352, rt2x00config.c:104-163, rt2x00queue.c:949-957].
 
 Scope: RF3020 (and its RF2020/3021/3022/3320 2.4 GHz siblings) take ``config_channel_rf3xxx``;
 the other RF families and the RT3352/3593/3883/5592/6352 BBP arms are different silicon
@@ -100,13 +100,10 @@ def _compensate_txpower(txpower: int, delta: int) -> int:
 # Per-tune helpers
 # ---------------------------------------------------------------------------
 
-def config_lna_gain(ev: EepromValues, channel: int) -> int:
-    """Recompute the LNA gain from the EEPROM before each config [SRC
-    rt2800lib.c:2401-2438 rt2800_config_lna_gain]. EEPROM-cache read, no wire op.
-    2.4 GHz uses EEPROM_LNA BG; the 5 GHz A0/A1/A2 arms are #TODO untestable."""
-    if channel <= 14:
-        return ev.lna_gain_bg
-    return get_field(ev.word(C.EEPROM_LNA), 0xFF00)   # #TODO untestable: 5 GHz LNA_A0
+def config_lna_gain(ev: EepromValues) -> int:
+    """rt2800_config_lna_gain (rt2800lib.c:2401-2438), the rf.channel <= 14 arm: EEPROM_LNA BG.
+    The 5 GHz arms (2410-2434) are not ported: SUPPORTED_CHANNELS is 1-14."""
+    return ev.lna_gain_bg
 
 
 def update_survey(t: RT3070Transport) -> None:
@@ -131,9 +128,9 @@ def config_ant(t: RT3070Transport, chip: ChipInfo, ev: EepromValues) -> None:
         r1 = set_field(r1, C.BBP1_TX_ANTENNA, 2)
 
     if ev.rx_chain_num == 1:
-        if (chip.is_rt(C.RT3070) or chip.is_rt(C.RT3090)) and ev.ant_diversity:
+        if chip.is_rt(C.RT3070) and ev.ant_diversity:
             # default_ant.rx from ANT_DIVERSITY: 1/2 → ANTENNA_A, 3 → ANTENNA_B
-            # [SRC rt2800lib.c:11251-11264]. Reference card has ANT_DIVERSITY=0 ⇒ skipped.
+            # [SRC rt2800lib.c:11251-11264].
             _set_ant_diversity(t, rx_ant_a=ev.ant_diversity != 3)
         r3 = set_field(r3, C.BBP3_RX_ANTENNA, 0)
     elif ev.rx_chain_num == 2:
@@ -146,11 +143,10 @@ def config_ant(t: RT3070Transport, chip: ChipInfo, ev: EepromValues) -> None:
 
 
 def _set_ant_diversity(t: RT3070Transport, rx_ant_a: bool) -> None:
-    """SW antenna diversity for 1-chain RT3070/RT3090 with EEPROM ANT_DIVERSITY set
+    """SW antenna diversity for a 1-chain RT3070 with EEPROM ANT_DIVERSITY set
     [SRC rt2800lib.c:2300-2320 rt2800_set_ant_diversity], USB path. ``rx_ant_a`` is
     default_ant.rx == ANTENNA_A; it drives the MCU eesk pin (A→1) and the GPIO3 output
-    bit (A→0). The PCI E2PROM_CSR arm is a different bus. Reference card has
-    ANT_DIVERSITY=0, so config_ant never reaches this — runtime-gated, byte-identical."""
+    bit (A→0)."""
     eesk_pin = 1 if rx_ant_a else 0
     gpio_bit3 = 0 if rx_ant_a else 1
     t.mcu_request(C.MCU_ANT_SELECT, 0xFF, eesk_pin, 0)
@@ -322,12 +318,9 @@ def config_txpower(t: RT3070Transport, chip: ChipInfo, ev: EepromValues) -> None
     rt2800_config_txpower_rt28xx], 2.4 GHz. RT3593/RT3883/RT6352 take other paths
     (different silicon, out of scope)."""
     delta = _get_txpower_bw_comp(ev)                      # 0 (20 MHz only)
-    if (chip.is_rt(C.RT3070) or chip.is_rt(C.RT3071) or chip.is_rt(C.RT3090)
-            or chip.is_rt(C.RT3572)):
-        delta += _get_gain_calibration_delta(t, ev)      # 0 on this card (TSSI unprogrammed)
-    # reg_delta = min(power_level - max_power, 0); monitor tunes to the channel's
-    # regulatory max ⇒ power_level == max_power ⇒ 0 [SRC 4727-4746].
-    delta += 0
+    if chip.is_rt(C.RT3070) or chip.is_rt(C.RT3071):   # rt2800lib.c:5361-5374
+        delta += _get_gain_calibration_delta(t, ev)
+    # rt2800_get_txpower_reg_delta (rt2800lib.c:5381-5382): 0, no regulatory domain (wont-fix.md).
 
     if delta <= -12:
         power_ctrl, delta = 2, delta + 12
@@ -345,8 +338,7 @@ def config_txpower(t: RT3070Transport, chip: ChipInfo, ev: EepromValues) -> None
         if offset > C.TX_PWR_CFG_4:
             break
         reg = t.register_read(offset)
-        # RATE0..3 from byrate word i (is_rate_b only for the very first word),
-        # RATE4..7 from word i+1.
+        # RATE0..3 from byrate word i, RATE4..7 from word i+1.
         lo = ev.word(C.EEPROM_TXPOWER_BYRATE + i)
         hi = ev.word(C.EEPROM_TXPOWER_BYRATE + i + 1)
         for k in range(4):
@@ -370,21 +362,20 @@ def set_channel(t: RT3070Transport, chip: ChipInfo, ev: EepromValues,
     """Tune to ``channel`` exactly as ``rt2x00mac_config(CHANGE_CHANNEL)`` does
     [SRC rt2x00mac.c:307-352, rt2x00config.c:193-280 + 104-163].
 
-    Sequence (one stop / one start; the antenna reconfigure's refcounted
-    ``start_queue`` is the single RX re-enable, the outer ``rt2x00mac_config`` start
-    being a no-op):
+    Sequence (one stop / one start; the antenna reconfigure's ``start_queue`` is the single
+    RX re-enable, the outer ``rt2x00mac_config`` start finding QUEUE_STARTED set):
         stop RX → conf_mutex [lna_gain → survey → config_channel → config_txpower →
         reset_tuner → config_ant → reset_tuner → start RX]
     """
     mac.stop_queue_rx(t)
     with t.conf_mutex:
         try:
-            t.lna_gain = config_lna_gain(ev, channel)
+            t.lna_gain = config_lna_gain(ev)
             update_survey(t)
             config_channel(t, chip, ev, drv, channel, t.lna_gain)
             config_txpower(t, chip, ev)
-            reset_tuner(t, chip, t.lna_gain)      # rt2x00lib_config (CHANGE_CHANNEL) tail
+            reset_tuner(t, t.lna_gain)            # rt2x00lib_config (CHANGE_CHANNEL) tail
             config_ant(t, chip, ev)               # rt2x00lib_config_antenna
-            reset_tuner(t, chip, t.lna_gain)      # config_antenna's reset_tuner(antenna=true)
+            reset_tuner(t, t.lna_gain)            # config_antenna's reset_tuner(antenna=true)
         finally:
-            mac.start_queue_rx(t)                 # config_antenna's refcounted start_queue
+            mac.start_queue_rx(t)                 # config_antenna's start_queue

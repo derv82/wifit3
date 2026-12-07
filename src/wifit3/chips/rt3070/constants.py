@@ -1,8 +1,7 @@
 """Register addresses, bitfields and magic constants for the Ralink RT3070.
 
-Every symbol here is transcribed verbatim from the mainline kernel headers in
-``driver_sources/rt2x00-source-v6.18/`` — never typed from memory [[feedback_constants_from_source]].
-``[SRC]`` cites the header + line so a future reader can re-verify.
+Transcribed from the Linux v6.19.14 rt2x00 sources (``driver_sources/rt2x00-source-v6.19.14/``);
+``[SRC]`` cites the header + line.
 
 Field masks follow the kernel ``FIELD32`` convention: the mask marks the bit
 span and the value is shifted to the mask's lowest set bit. ``set_field`` /
@@ -50,12 +49,10 @@ RT2860 = 0x2860
 RT2872 = 0x2872
 RT3070 = 0x3070
 RT3071 = 0x3071
-RT3090 = 0x3090
 # rt2800_probe_rt's switch (rt2800lib.c:12002-12024) narrowed to the chipsets this port carries.
 RT_SUPPORTED = (RT3070, RT3071)
 
 # chipset revisions [SRC rt2800.h:81-83]
-REV_RT3070E = 0x0200
 REV_RT3070F = 0x0201
 REV_RT3071E = 0x0211
 
@@ -211,7 +208,7 @@ RFCSR27_R3 = 0x30
 RFCSR27_R4 = 0x40
 RFCSR31_RX_H20M = 0x20                   # FIELD8 [SRC rt2800.h:2501]
 
-# RT3071/RT3090 sibling-branch fields (ported #TODO untestable on this RT3070)
+# init_rfcsr_30xx / normal_mode_setup_3xxx RT3071 arm fields
 LDO_CFG0 = 0x05D4                        # [SRC rt2800.h:684-689]
 LDO_CFG0_BGSEL = 0x03000000
 LDO_CFG0_LDO_CORE_VLEVEL = 0x1C000000
@@ -226,8 +223,6 @@ RFCSR1_TX1_PD = 0x20
 RFCSR15_TX_LO2_EN = 0x08                 # FIELD8 [SRC rt2800.h:2411]
 RFCSR20_RX_LO1_EN = 0x08                 # FIELD8 [SRC rt2800.h:2437]
 RFCSR21_RX_LO2_EN = 0x08                 # FIELD8 [SRC rt2800.h:2442]
-BBP138_RX_ADC1 = 0x02                    # FIELD8 [SRC rt2800.h:2288]
-BBP138_TX_DAC1 = 0x20                    # FIELD8 [SRC rt2800.h:2290]
 
 # --- EEPROM word map [SRC rt2800lib.c:308-347 rt2800_eeprom_map] -----------
 EEPROM_CHIP_ID = 0x0000
@@ -479,7 +474,7 @@ def mac_wcid_attr_entry(idx: int) -> int:
 
 # Hardware beacon bases [SRC rt2800.h:2197-2209 HW_BEACON_BASE].
 _HW_BEACON_BASE = (0x7800, 0x7A00, 0x7C00, 0x7E00, 0x7200, 0x7400, 0x5DC0, 0x5BC0)
-TXWI_DESC_SIZE_4WORDS = 16               # [SRC rt2800.h:3052] beacon TXWI clear length
+TXWI_DESC_SIZE_4WORDS = 16               # [SRC rt2800.h:3052]
 
 
 def hw_beacon_base(index: int) -> int:
@@ -575,9 +570,6 @@ RX_STA_CNT0_CRC_ERR = 0x0000FFFF
 
 # EEPROM words / fields for the txpower + gain decode [SRC rt2800lib.c:308-347 map,
 # rt2800.h:2807-2877]. Word numbers are the mapped offsets (non-ext map / RT3070).
-EEPROM_EIRP_MAX_TX_POWER = 0x0027
-EEPROM_EIRP_MAX_TX_POWER_2GHZ = 0x00FF
-EIRP_MAX_TX_POWER_LIMIT = 0x50
 EEPROM_TXPOWER_DELTA = 0x0028
 EEPROM_TXPOWER_DELTA_VALUE_2G = 0x003F
 EEPROM_TXPOWER_DELTA_TYPE_2G = 0x0040
@@ -615,7 +607,6 @@ RXINFO_DESC_SIZE = 4                     # [SRC rt2800usb.h:31] 1 * __le32
 TXINFO_DESC_SIZE = 4                     # [SRC rt2800usb.h:30]
 RXD_DESC_SIZE = 4                        # RXD trailer is one __le32 [SRC rt2800usb.c:520-525]
 RXWI_DESC_SIZE_4WORDS = 16              # [SRC rt2800.h:3055] RF30xx/53xx (RT5592 is 6 words)
-TXWI_DESC_SIZE_4WORDS = 16              # [SRC rt2800.h:3052] (already used for beacon clears)
 
 # RXINFO / RXWI / RXD fields [SRC rt2800usb.h:61-97, rt2800.h:3139-3159]
 RXINFO_W0_USB_DMA_RX_PKT_LEN = 0x0000FFFF
@@ -638,6 +629,7 @@ RXD_W0_DECRYPTED = 0x00010000
 RX_CRYPTO_SUCCESS = 0
 RX_CRYPTO_FAIL_MIC = 2
 # enum rate_modulation (rt2x00reg.h:124-129)
+RATE_MODE_CCK = 0
 RATE_MODE_HT_MIX = 2
 RATE_MODE_HT_GREENFIELD = 3
 # enum rxdone_entry_desc_flags (rt2x00queue.h:133-141)
@@ -675,8 +667,6 @@ TXWI_W1_MPDU_TOTAL_BYTE_COUNT = 0x0FFF0000
 TXWI_W1_PACKETID_QUEUE = 0x30000000
 TXWI_W1_PACKETID_ENTRY = 0xC0000000
 TXOP_BACKOFF = 3                         # enum txop (rt2x00reg.h:90-95)
-RATE_MODE_CCK = 0                        # [SRC rt2800.h] TXWI/RXWI PHYMODE = CCK
-QSEL_EDCA = 2                            # rt2800usb_write_tx_desc hardcodes QSEL=2 [SRC :422]
 
 # RSSI conversion (rt2800_agc_to_rssi) — EEPROM offset fields + base [SRC rt2800lib.c:856-898,
 # rt2800.h:2773-2780]. base_val is -12 on everything but RT6352.
@@ -727,17 +717,13 @@ from dataclasses import dataclass  # noqa: E402  (kept with the ChipInfo it serv
 @dataclass(frozen=True)
 class ChipInfo:
     """Chip id + revision from MAC_CSR0, with the kernel's rt/rev predicates
-    (``rt2x00_rt`` / ``rt2x00_rt_rev_lt`` / ``rt2x00_rt_rev_gte``). The AWUS036NH
-    is rt=RT3070, rev=REV_RT3070F (0x0201)."""
+    (``rt2x00_rt`` / ``rt2x00_rt_rev_lt`` / ``rt2x00_rt_rev_gte``, rt2x00.h:1123-1154)."""
 
     rt: int
     rev: int
 
     def is_rt(self, rt: int) -> bool:
         return self.rt == rt
-
-    def rt_rev(self, rt: int, rev: int) -> bool:
-        return self.rt == rt and self.rev == rev
 
     def rt_rev_lt(self, rt: int, rev: int) -> bool:
         return self.rt == rt and self.rev < rev
