@@ -183,7 +183,7 @@ def validate_tx(pcap: Path, dev: int, channel_of_frame) -> tuple[int, int]:
         d = u["data"]
         w1 = struct.unpack_from("<I", d, 8)[0]
         mpdu = d[20:20 + C.get_field(w1, C.TXWI_W1_MPDU_TOTAL_BYTE_COUNT)]
-        ours = bytearray(tx.build_frame(mpdu, use_no_ack=bool(mpdu[4] & 1),
+        ours = bytearray(tx.build_frame(mpdu, tx.ieee80211_select_queue_80211(mpdu), use_no_ack=bool(mpdu[4] & 1),
                                         phymode=tx.phymode_for(channel_of_frame(u["frame"]))))
         cap = bytearray(d)
         for buf in (ours, cap):

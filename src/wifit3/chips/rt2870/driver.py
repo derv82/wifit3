@@ -26,8 +26,8 @@ from wifit3.errors import BringUpError, SetChannelError, is_device_gone
 from ..rx_reader import RxReaderThread
 from . import bbp, chan, eeprom, firmware, mac, monitor, tx
 from . import constants as C
-from .rx import iter_frames, probe_endpoints, read_rx_burst
-from .transport import RT2870Transport
+from .rx import iter_frames, read_rx_burst
+from .transport import RT2870Transport, rt2x00usb_find_endpoints
 
 logger = logging.getLogger(__name__)
 
@@ -60,8 +60,8 @@ class RT2870Driver(Driver):
         self._channel: Optional[int] = None
         self._lna_gain: int = 0
         self._band_2ghz: bool = True
-        self._bulk_in_ep: Optional[int] = None
-        self._bulk_out_ep: Optional[int] = None
+        self._rx_usb_endpoint = 0
+        self._tx_usb_endpoint: list[int] = [0] * (C.QID_AC_BK + 1)   # queue->usb_endpoint by TX qid
         self._tx_seq: int = 0
         self._rx_cb: Optional[Callable[[dict], None]] = None
         self._on_lost: Optional[Callable[[Exception], None]] = None
@@ -110,11 +110,8 @@ class RT2870Driver(Driver):
             firmware.load_firmware(t, chip.rt, fw)
         finally:
             mac.brightness_set(t, ev, self._conf.curr_band_2ghz, C.LED_TYPE_ASSOC, False)
-        eps = probe_endpoints(t.dev)
-        self._bulk_in_ep = eps.primary_bulk_in
-        # Management frames ride the first TX queue = the lowest bulk-OUT endpoint
-        # (rt2x00usb assigns endpoints to queues in descriptor order).
-        self._bulk_out_ep = min(eps.bulk_out) if eps.bulk_out else None
+        # rt2x00lib_initialize -> rt2x00usb_initialize (rt2x00dev.c:1257, 1289, rt2x00usb.c:722)
+        self._rx_usb_endpoint, self._tx_usb_endpoint = rt2x00usb_find_endpoints(t.dev)
 
         # rt2x00lib_enable_radio: rt2x00queue_init_queues submits the RX URBs before STATE_RADIO_ON
         self._reader = RxReaderThread(loop, self._read_once, self._dispatch, name="rt2870-rx",
@@ -164,7 +161,7 @@ class RT2870Driver(Driver):
         return True
 
     def _read_once(self) -> Optional[bytes]:
-        return read_rx_burst(self.transport.dev, self._bulk_in_ep)
+        return read_rx_burst(self.transport.dev, self._rx_usb_endpoint)
 
     def _dispatch(self, buf: bytes) -> None:
         cb = self._rx_cb
@@ -188,12 +185,9 @@ class RT2870Driver(Driver):
         self._channel = channel
 
     async def _inject_frame(self, frame_bytes: bytes) -> None:
-        """One 802.11 frame on the management bulk-OUT pipe. ACK is requested for unicast, so
+        """One 802.11 frame on its AC queue's bulk-OUT endpoint. ACK is requested for unicast, so
         the chip retries up to TX_RTY_CFG's limit."""
         if not frame_bytes:
-            return
-        if self._bulk_out_ep is None:
-            logger.error("RT2870 inject: no bulk-OUT endpoint")
             return
         loop = asyncio.get_running_loop()
         async with self._io_lock:
@@ -208,10 +202,11 @@ class RT2870Driver(Driver):
 
     def _do_inject(self, frame: bytes) -> None:
         with self._hw_lock:
+            qid = tx.ieee80211_select_queue_80211(frame)   # skb_get_queue_mapping (rt2x00mac.c:95)
             if not self.transport.device_present:   # rt2x00mac.c:104-105
                 raise usb.core.USBError("device not present", errno=errno.ENODEV)
             try:
-                tx.send_frame(self.transport.dev, self._bulk_out_ep, frame,
+                tx.send_frame(self.transport.dev, self._tx_usb_endpoint[qid], frame, qid,
                               use_no_ack=bool(frame[4] & 0x01),
                               phymode=tx.phymode_for(self._channel or _SCAN_START_CHANNEL))
             except usb.core.USBError as error:
