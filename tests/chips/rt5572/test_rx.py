@@ -1,7 +1,9 @@
 """rt5572 RX decode against rt2800usb_fill_rxdone / rt2800_process_rxwi / rt2x00lib_rxdone.
 The captures never replay bulk-IN, so these URBs are synthetic; expected values follow the C."""
 import struct
+from unittest.mock import MagicMock
 
+import wifit3.chips.rt5572.driver as drv
 from wifit3.chips.rt5572.constants import RXD_W0_L2PAD, RXWI_DESC_SIZE_6WORDS
 from wifit3.chips.rt5572.rx import RssiCal, parse_rx_urb
 
@@ -57,6 +59,17 @@ def test_drops():
     assert _parse(_urb(bytes(24), 0)) is None
     assert _parse(_urb(bytes(24), 3841)) is None
     assert _parse(_urb(bytes(24), 24, rx_pkt_len=3841)) is None
+
+
+def test_rx_dispatch_drops_short_urb():
+    beacon = (bytes([0x80, 0x00, 0, 0]) + b"\xff" * 6 + bytes.fromhex("020000000001") * 2 + bytes(2)
+              + bytes(8) + b"\x64\x00\x01\x00" + b"\x00\x04test")
+    d = drv.RT5572Driver(MagicMock())
+    d._rxwi_size = RXWI_SIZE
+    got = []
+    d.register_rx_callback(got.append)
+    d._rx_dispatch(_urb(beacon, len(beacon))[:-8])     # ends before the RXD
+    assert got == []
 
 
 def test_rssi_wraps_as_s8():

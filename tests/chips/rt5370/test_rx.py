@@ -56,6 +56,15 @@ def test_dispatch_drops_crc_error_frame():
     assert parsed == []
 
 
+def test_dispatch_drops_short_urb():
+    d = drv.RT5370Driver(MagicMock(device_present=True, device_enabled_radio=True, lna_gain=0))
+    d._eeprom = EV
+    parsed = []
+    d.register_rx_callback(parsed.append)
+    d._dispatch(_urb(BEACON, len(BEACON))[:-8])        # ends before the RXD
+    assert parsed == []
+
+
 def test_drops():
     assert rt2x00lib_rxdone(b"\x00\x00\x00", EV, 0) is None
     assert rt2x00lib_rxdone(_urb(bytes(24), 0), EV, 0) is None

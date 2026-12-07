@@ -442,6 +442,7 @@ RFCSR31_RX_H20M = 0x20
 # ----------------------------------------------------------------------
 RXINFO_DESC_SIZE = 4
 RXWI_DESC_SIZE_4WORDS = 16
+RXD_DESC_SIZE = 4
 
 # RXINFO_W0 bit-fields
 RXINFO_W0_USB_DMA_RX_PKT_LEN = 0x0000FFFF

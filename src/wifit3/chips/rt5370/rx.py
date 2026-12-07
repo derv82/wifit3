@@ -136,6 +136,11 @@ def rt2x00lib_rxdone(buf: bytes, ev: EepromValues, lna_gain: int) -> Optional[tu
     if len(buf) < C.RXINFO_DESC_SIZE:
         return None
 
+    # The C reads the skb's stale tail past actual_length (rt2800usb.c:513-518); wifit3 drops the frame
+    rx_pkt_len = get_field(struct.unpack_from("<I", buf, 0)[0], C.RXINFO_W0_USB_DMA_RX_PKT_LEN)
+    if C.RXINFO_DESC_SIZE + rx_pkt_len + C.RXD_DESC_SIZE > len(buf):
+        return None
+
     # The skb is frame_size long whatever the URB's actual_length (rt2x00queue.c:37, 68)
     skb = buf.ljust(C.AGGREGATION_SIZE + C.RXINFO_DESC_SIZE + C.RXWI_DESC_SIZE_4WORDS, b"\0")
 

@@ -589,6 +589,7 @@ EEPROM_TSSI_BOUND_BG5_AGC_STEP = 0xFF00
 # =====================================================================
 RXINFO_DESC_SIZE = 4                     # [SRC rt2800usb.h:31] 1 * __le32
 TXINFO_DESC_SIZE = 4                     # [SRC rt2800usb.h:30]
+RXD_DESC_SIZE = 4                        # RXD trailer is one __le32 [SRC rt2800usb.c:520-525]
 RXWI_DESC_SIZE_4WORDS = 16              # [SRC rt2800.h:3055] RF30xx/53xx (RT5592 is 6 words)
 
 # RXINFO / RXWI / RXD fields [SRC rt2800usb.h:61-97, rt2800.h:3139-3159]

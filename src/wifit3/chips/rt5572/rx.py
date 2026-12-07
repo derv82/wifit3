@@ -20,6 +20,7 @@ from .constants import (
     AGGREGATION_SIZE,
     RATE_MODE_CCK,
     RT_RT5592,
+    RXD_DESC_SIZE,
     RXD_W0_CIPHER_ERROR,
     RXD_W0_CRC_ERROR,
     RXD_W0_DECRYPTED,
@@ -139,6 +140,9 @@ def parse_rx_urb(
     skb = skb[RXINFO_DESC_SIZE:]
     if rx_pkt_len == 0 or rx_pkt_len > AGGREGATION_SIZE:
         logger.error("Bad frame size %d, forcing to 0", rx_pkt_len)
+        return None
+    # The C reads the skb's stale tail past actual_length (rt2800usb.c:513-518); wifit3 drops the frame
+    if RXINFO_DESC_SIZE + rx_pkt_len + RXD_DESC_SIZE > len(buf):
         return None
 
     rxd_w0 = struct.unpack_from("<I", skb, rx_pkt_len)[0]
