@@ -60,7 +60,7 @@ A row with only a 2G figure is a 2.4 GHz-only radio.
 | RT3070     | yes, needs active monitor | 2G 7 | 2G 1 | 2G ~8 |
 | RT5370     | yes, needs active monitor | 2G 7 | 2G ~2 | 2G ~8 |
 | RT5372     | yes, needs active monitor | 2G 7 | 2G 1 | 2G ~8 |
-| RT5572     | yes, needs active monitor | 2G 7 | 2G 1 (5G: no ACK seen) | 2G ~8, 5G ~8 |
+| RT5572     | yes, needs active monitor | 2G 7, 5G 5 | 2G 1, 5G 1 | 2G ~8, 5G ~8 |
 | RTL8187L   | only its own silicon MAC | silicon 1, spoofed 5-6 | N/A (no AM) | ~6 |
 | RT2500USB | yes, keyed on self-MAC | 2G 1/~15 (ack=off/on) | 2G 1 | 2G 1/~15 (ack=off/on) |
 
