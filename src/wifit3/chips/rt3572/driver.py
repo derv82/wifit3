@@ -99,6 +99,7 @@ class RT3572Driver(Driver):
         self._rx_usb_endpoint = 0
         self._tx_usb_endpoint: list[int] = [0] * (QID_AC_BK + 1)   # queue->usb_endpoint by TX qid
         self._conf_lock = asyncio.Lock()   # conf_mutex around rt2x00mac_config
+        self._tx_lock = asyncio.Lock()
         # queue->winfo_size: rt2800_get_txwi_rxwi_size's default case (rt2800lib.c:620-623)
         self._rxwi_size: int = RXWI_DESC_SIZE_4WORDS
         self._claimed = False
@@ -497,21 +498,22 @@ class RT3572Driver(Driver):
             no_ack = True
         if not self.transport.device_present:   # rt2x00mac.c:104-105
             raise usb.core.USBError("device not present", errno=errno.ENODEV)
-        entry_idx = self._q_index[qid]   # rt2x00queue_get_entry(queue, Q_INDEX)
-        # rt2x00queue_index_inc; queue->limit is 16 (rt2800usb.c:738)
-        self._q_index[qid] += 1
-        if self._q_index[qid] >= 16:
-            self._q_index[qid] = 0
         loop = asyncio.get_event_loop()
         try:
-            sent = await loop.run_in_executor(
-                None,
-                lambda: _tx_inject_frame(
-                    self.dev, frame_bytes, qid=qid, entry_idx=entry_idx,
-                    ep=self._tx_usb_endpoint[qid],
-                    use_no_ack=no_ack, phymode=phymode,
-                ),
-            )
+            async with self._tx_lock:    # one write at a time: concurrent writes race executor threads
+                entry_idx = self._q_index[qid]   # rt2x00queue_get_entry(queue, Q_INDEX)
+                # rt2x00queue_index_inc; queue->limit is 16 (rt2800usb.c:738)
+                self._q_index[qid] += 1
+                if self._q_index[qid] >= 16:
+                    self._q_index[qid] = 0
+                sent = await loop.run_in_executor(
+                    None,
+                    lambda: _tx_inject_frame(
+                        self.dev, frame_bytes, qid=qid, entry_idx=entry_idx,
+                        ep=self._tx_usb_endpoint[qid],
+                        use_no_ack=no_ack, phymode=phymode,
+                    ),
+                )
         except usb.core.USBError as e:
             # A sync bulk-OUT error is a URB completion status: the C only flags the entry
             # (rt2x00usb.c:278-279); a missing device or endpoint is gone (rt2x00usb.c:25-26).

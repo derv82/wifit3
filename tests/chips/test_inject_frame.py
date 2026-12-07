@@ -3,7 +3,9 @@ ride unmodified behind the TX descriptor, a sequence number is stamped, and the 
 addr1's group bit."""
 from __future__ import annotations
 
+import asyncio
 import struct
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional
@@ -417,3 +419,21 @@ async def test_inject_frame_wire_bytes(package_name: str, frame_name: str) -> No
         assert case.ack_request_bit.is_set(first_payload) != is_group_addr1, (
             f"ACK-request bit {'set' if is_group_addr1 else 'clear'} for "
             f"{'group' if is_group_addr1 else 'unicast'} addr1")
+
+
+@pytest.mark.parametrize("package_name", ["rt3070", "rt3572", "rt5372"])
+async def test_concurrent_inject_frame_writes_in_call_order(package_name: str) -> None:
+    case = DRIVER_CASES[package_name]
+    dev = RecordingUsbDevice()
+    driver = case.build(dev)
+    record_write = dev.write.side_effect
+
+    def slow_deauth_write(endpoint: int, data: bytes, timeout: Optional[int] = None) -> int:
+        if data[case.payload_offset] == FRAMES["unicast_deauth"][0]:
+            time.sleep(0.2)
+        return record_write(endpoint, data, timeout)
+
+    dev.write.side_effect = slow_deauth_write
+    await asyncio.gather(driver.inject_frame(FRAMES["unicast_deauth"]), driver.inject_frame(NULL_DATA_TO_AP))
+    frame_control_bytes = [w[case.payload_offset] for w in dev.bulk_writes if w]
+    assert frame_control_bytes == [FRAMES["unicast_deauth"][0], NULL_DATA_TO_AP[0]]

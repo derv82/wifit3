@@ -50,6 +50,7 @@ class RT5372Driver(Driver):
         self._on_lost: Optional[Callable[[Exception], None]] = None
         self._reader: Optional[RxReaderThread] = None
         self._tx_lock = [threading.Lock() for _ in range(C.QID_AC_BK + 1)]   # queue->tx_lock by TX qid
+        self._inject_lock = asyncio.Lock()
         self._tx_index: list[int] = [0] * (C.QID_AC_BK + 1)   # queue->index[Q_INDEX] by TX qid
         self._wiphy_mtx = threading.Lock()   # wiphy->mtx: mac80211 holds it over drv_config (driver-ops.h:153)
 
@@ -185,7 +186,8 @@ class RT5372Driver(Driver):
     async def _inject_frame(self, frame_bytes: bytes) -> None:
         """Transmit one 802.11 frame on its AC queue's bulk-OUT endpoint (rt2x00mac_tx, rt2x00mac.c:89-159)."""
         loop = asyncio.get_running_loop()
-        await loop.run_in_executor(None, self._do_inject, frame_bytes)
+        async with self._inject_lock:    # call order: executor threads race for queue->tx_lock
+            await loop.run_in_executor(None, self._do_inject, frame_bytes)
 
     async def _enable_rx_acks(self) -> None:
         """No-op: the Ralink monitor RX filter (RX_FILTER_CFG=0x93, DROP_ACK + DROP_NOT_TO_ME
