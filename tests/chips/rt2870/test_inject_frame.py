@@ -31,6 +31,15 @@ def test_an_unplug_during_bulk_out_propagates(monkeypatch):
     assert d.transport.device_present is False
 
 
+def test_enoent_during_bulk_out_marks_the_device_gone(monkeypatch):
+    """rt2x00usb_check_usb_error: -ENOENT is gone as -ENODEV (rt2x00usb.c:25-26, 330-333)."""
+    d = _driver_with_failing_send_frame(monkeypatch, usb.core.USBError("not found", errno=errno.ENOENT))
+    with pytest.raises(usb.core.USBError) as excinfo:
+        d._do_inject(bytes(24))
+    assert is_device_gone(excinfo.value)
+    assert d.transport.device_present is False
+
+
 def test_once_the_device_is_gone_inject_raises_without_sending(monkeypatch):
     sent = []
     monkeypatch.setattr(drv.tx, "send_frame", lambda *a, **kw: sent.append(a))
