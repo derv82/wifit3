@@ -3,6 +3,8 @@
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
+import pytest
+
 from wifit3.persist.vault import Vault
 from tests.wlan.mocks import build_ap, mock_array
 from wifit3.ui import focus_model as fm
@@ -10,10 +12,12 @@ from wifit3.campaigns.pmkid import PmkidHarvestAttack
 from wifit3.campaigns.deauth import DeauthCampaign
 from wifit3.campaigns.eviltwin import EvilTwinCampaign
 from wifit3.campaigns.wep import WepCampaign
+from wifit3.campaigns.campaign import Campaign
 from wifit3.campaigns.pbc import WpsPbcCampaign
 from wifit3.campaigns.pin import WpsCampaign
 from wifit3.models import AccessPoint
 from wifit3.ui.screens.focus_v2.screen import FocusViewV2
+from wifit3.watchers.ap_watcher import ChannelSwitchAnnounced
 
 
 def test_recovered_wps_psk_shows_in_status():
@@ -137,3 +141,38 @@ def test_a_pbc_window_on_the_target_leaves_a_finished_unreaped_pbc_campaign_alon
     FocusViewV2._tick(host)
 
     host._controls.request_stop.assert_not_called()
+
+
+_SWITCH = ChannelSwitchAnnounced(bssid="aa:bb:cc:dd:ee:01", ssid="X", channel=6, new_channel=1, count=5)
+
+
+def test_an_idle_focus_follows_the_targets_channel_switch():
+    host = MagicMock()
+    host._any_campaign_active.return_value = False
+
+    FocusViewV2._on_channel_switch_announced(host, _SWITCH)
+
+    host._tune_array_to.assert_called_once_with(host.app.array, 1)
+    host.run_worker.assert_called_once()
+    host.notify.assert_called_once()
+
+
+def test_focus_only_toasts_a_channel_switch_while_a_campaign_runs():
+    host = MagicMock()
+    host._any_campaign_active.return_value = True
+
+    FocusViewV2._on_channel_switch_announced(host, _SWITCH)
+
+    host.run_worker.assert_not_called()
+    host.notify.assert_called_once()
+
+
+@pytest.mark.parametrize("campaign_type", [EvilTwinCampaign, DeauthCampaign])
+def test_focus_ignores_a_channel_switch_while_a_csa_spoofing_campaign_runs(campaign_type):
+    host = MagicMock()
+    Campaign.active = MagicMock(spec=campaign_type)
+
+    FocusViewV2._on_channel_switch_announced(host, _SWITCH)
+
+    host.run_worker.assert_not_called()
+    host.notify.assert_not_called()

@@ -65,9 +65,10 @@ from wifit3.ui.encryption_format import psk_capture_supported, wep_key_hex_and_a
 from wifit3.ui.modals.nickname import NicknameModal
 from wifit3.ui.screens.focus_v2.eviltwin_modal import EvilTwinInputModal, _can_host
 from wifit3.ui.screens.vault.key_row import key_text
+from wifit3.ui.toasts import TOAST_TIMEOUT_S
 from wifit3.ui.vault.global_tracker import GlobalJobTracker
 from wifit3.watchers.ap_watcher import (
-    ApDecloaked, ApEvent, EapolFrameSeen, HandshakeCaptured, PmkidCaptured,
+    ApDecloaked, ApEvent, ChannelSwitchAnnounced, EapolFrameSeen, HandshakeCaptured, PmkidCaptured,
 )
 
 from .campaign_controls import CampaignControls
@@ -875,8 +876,28 @@ class FocusViewV2(Screen):
             hint = _save_line(result) if result is not None else None
             chip = saved_psk_chip(result.matches_saved_psk) if result is not None else None
             self._emit_lines(self._eapol_agg.on_handshake(ev, save_hint=hint, psk_chip=chip))
+        elif isinstance(ev, ChannelSwitchAnnounced):
+            self._on_channel_switch_announced(ev)
         else:
             self._log_capture_event(ev)
+
+    def _on_channel_switch_announced(self, ev: ChannelSwitchAnnounced) -> None:
+        array = self.app.array
+        if array is None or isinstance(Campaign.active, (EvilTwinCampaign, DeauthCampaign)):
+            return    # both spoof CSA as the target
+        title = "Channel Switch Announcement"
+        name = f"[bold cyan]{escape(ev.ssid or ev.bssid)}[/bold cyan]"
+        if self._any_campaign_active():
+            switch = f"{name} ([cyan]channel {ev.channel}[/cyan] → [yellow]{ev.new_channel}[/yellow])"
+            ignoring = "[bold yellow]Ignoring while campaign is active[/bold yellow]"
+            self._log(f"[bold]{title}:[/bold] {switch}")
+            self._log(treelog.branch(ignoring))
+            self.notify(f"{switch}\n{ignoring}", title=title, timeout=TOAST_TIMEOUT_S)
+            return
+        switch = f"{name} ([cyan]channel {ev.channel}[/cyan] → [cyan]{ev.new_channel}[/cyan])"
+        self._log(f"[bold]{title}:[/bold] {switch}")
+        self.notify(switch, title=title, timeout=TOAST_TIMEOUT_S)
+        self.run_worker(self._tune_array_to(array, ev.new_channel), group="tune", exclusive=True)
 
     def _flush_eapol_bursts(self, ap) -> None:
         # Label real-but-uncrackable bursts.

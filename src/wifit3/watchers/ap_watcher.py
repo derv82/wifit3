@@ -301,7 +301,7 @@ class ChannelSwitchDetector:
         self._announced_channels: Dict[str, int] = {}
 
     def poll(self, ap: AccessPoint) -> List[ChannelSwitchAnnounced]:
-        if ap.channel_switch is None:
+        if ap.channel_switch is None or ap.channel_switch.new_channel == ap.channel:
             self._announced_channels.pop(ap.bssid, None)
             return []
         new_channel = ap.channel_switch.new_channel

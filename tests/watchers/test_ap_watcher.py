@@ -236,6 +236,13 @@ def test_channel_switch_reported_once_per_announcement():
     assert len(det.poll(ap)) == 1                # announced again
 
 
+def test_channel_switch_to_the_current_channel_is_not_reported():
+    det = ChannelSwitchDetector()
+    ap = AccessPoint(bssid="aa:bb:cc:dd:ee:01", ssid="X", channel=7)
+    ap.channel_switch = ChannelSwitchAnnouncement(new_channel=7, count=8)
+    assert det.poll(ap) == []
+
+
 def test_watcher_reports_an_open_window_again_after_its_ap_was_evicted():
     array = WlanArray()
     ap = _pbc_ap("aa:bb:cc:dd:ee:01")
