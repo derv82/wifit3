@@ -486,17 +486,17 @@ live in each chip's `<CHIP>.md` (linked under its table).
 
 | Capability | Status | Date | Notes |
 |---|:--:|---|---|
-| **Grade** | **A (provisional)** | 2026-12-05 | Linux-parity dual-band RX, deauth → handshake on both bands, PMKID, FakeAP on both bands, flat soak. Provisional: ACK lab, WEP and WPS not run yet. |
-| RX | ✅ | 2026-12-04 | Ref AP 9.2 vs 9.2/s (2.4 GHz), 9.7 vs 9.7/s (5 GHz); APs per band match Linux; RSSI median +0.0 dB (3 A/B pairs). |
-| TX | ✅ | 2026-12-04 | Directed probes 30/30 ACK'd with active monitor (CH1, CH112); 1 Mbps CCK on 2.4 GHz, 6 Mbps OFDM on 5 GHz. |
-| ACKs | ⬜ | 2026-12-04 | Lab not run (needs a second card). Active monitor on the card's own MAC: HW-ACKs the AP's replies, stops retrying on its ACK. |
-| Port | ✅ | 2026-12-04 | Matches rt2800usb (kernel 7.0): beacon rate, breadth and RSSI parity. |
-| Handshake | ✅ | 2026-12-04 | Deauth → 4-way (M1–M4) on 2.4 GHz CH1 (20/20 ACK'd) and 5 GHz DFS CH112 (19/20). |
-| PMKID | ✅ | 2026-12-04 | Active extract on 2.4 GHz in 1 s; no 5 GHz AP that sends one was available. |
-| WEP | ⬜ | 2026-12-04 | Not run: no WEP AP. |
-| WPS | ⬜ | 2026-12-04 | Not run: both test APs refuse WPS; the auth/assoc/EAP exchange completed. |
-| AP | ✅ | 2026-12-05 | beacons and completes auth/assoc/m2 (2G+5G) |
-| Stress | ✅ | 2026-12-04 | 20-min 38-ch soak, flat (trend 1.14). |
+| **Grade** | **A (provisional)** | 2026-12-05 | Dual-band kernel-parity RX + full attack suite. ACK lab, WEP, WPS not run. |
+| RX | ✅ | 2026-12-04 | 2G: 9.2 vs 9.2/s, 5G: 9.7 vs 9.7/s; RSSI +0.0 dB. |
+| TX | ✅ | 2026-12-04 | Directed probes 30/30 ACK'd (2G+5G). |
+| ACKs | ⬜ | 2026-12-04 | Lab not run |
+| Port | ✅ | 2026-12-04 | Matches rt2800usb: beacon rate + RSSI parity. |
+| Handshake | ✅ | 2026-12-07 | Deauth → 4-way (M1–M4) on 2G and 5G |
+| PMKID | ✅ | 2026-12-04 | Active extract (2G). |
+| WEP | ⬜ | 2026-12-04 | No WEP AP. |
+| WPS | ⬜ | 2026-12-04 | Test APs refuse WPS. |
+| AP | ✅ | 2026-12-05 | Beacons + auth/assoc/M2 (2G+5G). |
+| Stress | ✅ | 2026-12-04 | 20-min soak, flat. |
 
 → [RT2870.md](../src/wifit3/chips/rt2870/RT2870.md)
 
