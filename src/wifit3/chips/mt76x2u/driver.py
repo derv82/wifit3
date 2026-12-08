@@ -279,11 +279,14 @@ class MT76x2UDriver(Driver):
         self._bt_rcal_valid = read_block(self.eeprom, 0x138, 1)[0] != 0xFF
         self._rx_high_gain_2g = read_rx_high_gain_2g(self.eeprom)
         self._tssi_enabled = eeprom_tssi_enabled(self.eeprom)
-        logger.debug(
-            "MT7612U: MAC=%s eeprom_chip=0x%04x pa_int_2g=%s lna_ext_2g=%s tssi=%s",
-            self.mac_address, self.eeprom_chip_id,
+        logger.info(
+            "MT7612U: eeprom_chip=0x%04x board_type=%d pa_int_2g=%s pa_int_5g=%s lna_ext_2g=%s lna_ext_5g=%s tssi=%s",
+            self.eeprom_chip_id,
+            board_type,
             self.nic_conf_0["pa_int_2g"],
+            self.nic_conf_0["pa_int_5g"],
             self.nic_conf_1["lna_ext_2g"],
+            self.nic_conf_1["lna_ext_5g"],
             self._tssi_enabled,
         )
 
