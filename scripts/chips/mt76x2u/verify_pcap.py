@@ -106,7 +106,41 @@ def _txpower_regulatory_substituted(driver: MT76x2UDriver, tuned_channels: list[
     return False
 
 
-def waivers(drivers: list[MT76x2UDriver], tuned_channels: list[int]) -> E.WaiverSet:
+# One mt76x02_mac_work tick: update_survey, the 16 TX_AGG_CNT, then check_mac_err's read of 0x10f4.
+# [SRC] mt76x02_mac.c:1032, :1193-1194, :1053
+_MAC_WORK_READS = (MT_CH_BUSY, *[MT_TX_AGG_CNT(i) for i in range(16)], 0x10f4)
+
+
+def _in_mac_work_tick(ops: list[E.Op], idx: int) -> bool:
+    n = len(_MAC_WORK_READS)
+    for start in range(max(0, idx - n + 1), idx + 1):
+        window = ops[start:start + n]
+        if len(window) == n and all(_is_read(op, addr) for op, addr in zip(window, _MAC_WORK_READS)):
+            return True
+    return False
+
+
+_TXWI_ACK_CTL_OFF = 4 + 4        # DMA info + mt76x02_txwi.ack_ctl [SRC] mt76x02_mac.h:135-138
+_ADDR1_OFF = 4 + 20 + 4          # DMA info + TXWI + frame_control/duration
+_TXWI_ACK_CTL_REQ = 1 << 0       # [SRC] mt76x02_mac.h:118
+
+
+def _injector_noack(port: E.PortCall, op: E.Op) -> bool:
+    if op.cls != "bulk" or op.ep != port.ep or len(op.data) != len(port.payload):
+        return False
+    if len(op.data) < _ADDR1_OFF + 6 or op.data[_ADDR1_OFF] & 0x01:
+        return False
+    port_ack = port.payload[_TXWI_ACK_CTL_OFF]
+    wire_ack = op.data[_TXWI_ACK_CTL_OFF]
+    if not port_ack & _TXWI_ACK_CTL_REQ or wire_ack & _TXWI_ACK_CTL_REQ:
+        return False
+    if port_ack & ~_TXWI_ACK_CTL_REQ != wire_ack & ~_TXWI_ACK_CTL_REQ:
+        return False
+    rest = slice(_TXWI_ACK_CTL_OFF + 1, None)
+    return port.payload[:_TXWI_ACK_CTL_OFF] == op.data[:_TXWI_ACK_CTL_OFF] and port.payload[rest] == op.data[rest]
+
+
+def waivers(ops: list[E.Op], drivers: list[MT76x2UDriver], tuned_channels: list[int]) -> E.WaiverSet:
     return E.WaiverSet(
         E.Waiver(
             "USB enumeration",
@@ -120,6 +154,20 @@ def waivers(drivers: list[MT76x2UDriver], tuned_channels: list[int]) -> E.Waiver
             "mt76x2_init_txpower (mt76x2/init.c:200) caps chan->max_power at the regdomain's "
             "max_reg_power; wifit3 has no regdomain, so phy.channel_txpower_conf uses only the EEPROM cap.",
             sub=lambda port, op: _txpower_regulatory_substituted(drivers[0], tuned_channels, port, op),
+        ),
+        E.Waiver(
+            "mac_work ticks during bring-up",
+            "mt76x2u_start queues mac_work (mt76x2/usb_main.c:18); it ticks on a timer until mac80211's "
+            "first config tunes the channel. _bringup cancels it before its tune (mac80211.c:1073).",
+            # _cal_task is set at the end of _bringup; later ticks replay through mt76x02_mac_work.
+            match=lambda op: bool(drivers) and drivers[0]._cal_task is None and _in_mac_work_tick(ops, op.idx),
+        ),
+        E.Waiver(
+            "TXWI ACK of an injector NOACK frame",
+            'wont-fix.md "No per-frame no-ACK". The injector frame has IEEE80211_TX_CTL_NO_ACK, so the C '
+            "leaves MT_TXWI_ACK_CTL_REQ clear (mt76x02_mac.c:409-410); the port requests an ACK for a "
+            "unicast addr1. Accepted only as that bit.",
+            sub=_injector_noack,
         ),
     )
 
@@ -407,7 +455,7 @@ def _run(cap: str | None) -> int:
     capture = E.extract(E.drop_rx_stream(pkts), dev)
     drivers: list[MT76x2UDriver] = []
     tuned_channels: list[int] = []
-    walk = E.Walk(capture, waivers=waivers(drivers, tuned_channels), continue_responses=True)
+    walk = E.Walk(capture, waivers=waivers(capture.ops, drivers, tuned_channels), continue_responses=True)
     mt_driver.RxDrainer = _IdleRxDrainer
     try:
         asyncio.run(_drive(walk, drivers, tuned_channels))
