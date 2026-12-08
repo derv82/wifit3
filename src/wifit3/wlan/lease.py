@@ -72,7 +72,8 @@ class Lease:
             await self._exit_active_monitor()
         except Exception:
             logger.exception("Lease exit: exiting active monitor failed on %s", self.iface.name)
-        if self._channel is not None and self._orig_channel is not None:
+        if (self._channel is not None and self._orig_channel is not None
+                and self.iface.current_channel == self._channel):
             try:
                 await self.iface.set_channel(self._orig_channel)
             except Exception:

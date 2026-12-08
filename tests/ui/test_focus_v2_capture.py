@@ -146,9 +146,8 @@ def test_a_pbc_window_on_the_target_leaves_a_finished_unreaped_pbc_campaign_alon
 _SWITCH = ChannelSwitchAnnounced(bssid="aa:bb:cc:dd:ee:01", ssid="X", channel=6, new_channel=1, count=5)
 
 
-def test_an_idle_focus_follows_the_targets_channel_switch():
+def test_focus_follows_the_targets_channel_switch():
     host = MagicMock()
-    host._any_campaign_active.return_value = False
 
     FocusViewV2._on_channel_switch_announced(host, _SWITCH)
 
@@ -157,14 +156,13 @@ def test_an_idle_focus_follows_the_targets_channel_switch():
     host.notify.assert_called_once()
 
 
-def test_focus_only_toasts_a_channel_switch_while_a_campaign_runs():
+def test_focus_follows_a_channel_switch_while_pmkid_runs():
     host = MagicMock()
-    host._any_campaign_active.return_value = True
+    Campaign.active = MagicMock(spec=PmkidHarvestAttack)
 
     FocusViewV2._on_channel_switch_announced(host, _SWITCH)
 
-    host.run_worker.assert_not_called()
-    host.notify.assert_called_once()
+    host._tune_array_to.assert_called_once_with(host.app.array, 1)
 
 
 @pytest.mark.parametrize("campaign_type", [EvilTwinCampaign, DeauthCampaign])

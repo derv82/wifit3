@@ -23,6 +23,7 @@ from wifit3.dot11 import build_deauth, random_client_mac, str_to_mac
 from wifit3.dot11.auth_assoc import auth_req, assoc_req, status_description
 from wifit3.dot11.deauth import reason_description
 from wifit3.dot11.packet import AuthPacket, AssocRespPacket, DeauthPacket, Packet
+from wifit3.models import AccessPoint
 
 logger = logging.getLogger(__name__)
 
@@ -114,7 +115,7 @@ class WlanTransport:
 class Association:
     """Open-System auth + Association Request against one AP."""
 
-    def __init__(self, iface, bssid: str, ssid_bytes: bytes, channel: int,
+    def __init__(self, iface, bssid: str, ssid_bytes: bytes, ap: AccessPoint,
                  our_mac: Optional[bytes] = None, assoc_timeout: float = 1.5,
                  auth_timeout: float = 1.0,
                  assoc_trailer_ies: bytes = b"",
@@ -125,7 +126,7 @@ class Association:
         self.bssid = bssid.lower()
         self.bssid_bytes = str_to_mac(self.bssid)
         self.ssid_bytes = ssid_bytes
-        self.channel = channel
+        self.ap = ap
         self.our_mac = our_mac or random_client_mac()
         self.assoc_timeout = assoc_timeout
         self.auth_timeout = auth_timeout
@@ -159,8 +160,8 @@ class Association:
     async def associate(self, attempts: int = 5) -> bool:
         """Open-auth + assoc. Returns True once the AP accepts us (status 0). An explicit
         Auth or Assoc reject ends it; silence and deauths are retried up to ``attempts``."""
-        if self.iface.current_channel != self.channel:
-            await self.iface.set_channel(self.channel)
+        if self.iface.current_channel != self.ap.channel:
+            await self.iface.set_channel(self.ap.channel)
         for _ in range(attempts):
             if self.should_stop():
                 return False
@@ -190,8 +191,8 @@ class Association:
 
     async def authenticate(self) -> bool:
         """Send an Auth Req and wait. True once the AP answers with status 0."""
-        if self.iface.current_channel != self.channel:
-            await self.iface.set_channel(self.channel)
+        if self.iface.current_channel != self.ap.channel:
+            await self.iface.set_channel(self.ap.channel)
         self._auth_ok = False
         self.auth_status = None
         logger.info("-> Auth Req to %s", self.bssid)
@@ -214,7 +215,7 @@ class Association:
 
     def assoc_req_frame(self, ssid_bytes: bytes) -> bytes:
         return assoc_req(self.bssid_bytes, self.our_mac, ssid_bytes, self.assoc_trailer_ies,
-                         channel=self.channel, privacy=self.privacy, beacon_frame=self.beacon_frame)
+                         channel=self.ap.channel, privacy=self.privacy, beacon_frame=self.beacon_frame)
 
     async def _send_until(self, frame: bytes, done, timeout: float,
                           resend_after: float = 0.2) -> None:

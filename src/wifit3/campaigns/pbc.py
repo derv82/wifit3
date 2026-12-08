@@ -48,7 +48,6 @@ class WpsPbcCampaign(Campaign):
         super().__init__(ap=target, array=array)
         self.target = target
         self.bssid = target.bssid.lower()
-        self.channel = target.channel
         self.our_mac = our_mac or random_client_mac()
         self.log = log or logger.info
         self.tx_observer = tx_observer
@@ -70,14 +69,14 @@ class WpsPbcCampaign(Campaign):
             return AttemptOutcome(PinResult.ABORTED, "<PBC>", detail="no card can reach channel")
         # The lease enters active monitor + own-MAC registration + ACK tally on enter, and
         # clears all three (and restores the channel) on exit.
-        lease = self.array.lease(channel=self.channel, fake_mac=True,
+        lease = self.array.lease(channel=self.target.channel, fake_mac=True,
                                  bssid=str_to_mac(self.bssid), ack_tally=True, iface=self.iface)
         wsc_2_0 = self.target.wps_version == "2.0"
         async with lease as iface:
             await asyncio.sleep(SETTLE_S)
             self.our_mac = str_to_mac(lease.active_monitor_mac)
             assoc = Association(iface, self.bssid, self.target.ssid_bytes or b"",
-                                self.channel, our_mac=self.our_mac,
+                                self.target, our_mac=self.our_mac,
                                 assoc_trailer_ies=wps_assoc_ie(WPS_REQ_ENROLLEE, wsc_2_0),
                                 should_stop=lambda: self.stopped,
                                 beacon_frame=self.target.last_beacon_frame)
@@ -97,7 +96,7 @@ class WpsPbcCampaign(Campaign):
                     if not await assoc.associate():
                         self.log(f"assoc failed ({assoc.fail_reason}); running EAPOL anyway")
                     outcome = await WpsEnrollee(transport, str_to_mac(self.bssid),
-                                                self.our_mac, channel=self.channel,
+                                                self.our_mac, channel=self.target.channel,
                                                 wsc_2_0=wsc_2_0, log=self.log,
                                                 should_stop=lambda: self.stopped,
                                                 msg_timeout=8.0, eapol_start_timeout=6.0,

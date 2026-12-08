@@ -490,7 +490,7 @@ async def test_teardown_releases_lease_and_saves_state(tmp_path):
     iface.clear_fake_mac = _clear
     c = WpsCampaign(iface, _target(), log=lambda m: None)
     c.state.tested = 42
-    c._lease = iface.lease(channel=c.channel, fake_mac=True, ack_tally=c._tx_ack)
+    c._lease = iface.lease(channel=c.target.channel, fake_mac=True, ack_tally=c._tx_ack)
     await c._lease.acquire()
     await c.teardown()
     assert cleared == [True]                       # lease release cleared the armed MAC

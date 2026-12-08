@@ -152,3 +152,10 @@ async def test_lease_exit_on_an_unplugged_device_logs_and_releases_the_own_mac(c
         iface.unplug()
     assert arr.own == set()
     assert len([r for r in caplog.records if r.levelname == "ERROR"]) == 3
+
+
+async def test_lease_keeps_a_channel_someone_else_tuned_during_it():
+    iface, arr = FakeIface(channel=9), FakeArray()
+    async with Lease(arr, iface, channel=9):
+        await iface.set_channel(1)                 # Focus followed the AP's channel switch
+    assert iface.current_channel == 1

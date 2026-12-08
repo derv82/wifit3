@@ -183,7 +183,6 @@ class WpsCampaign(Campaign):
         super().__init__(ap=target, array=array)
         self.target = target
         self.bssid = target.bssid.lower()
-        self.channel = target.channel
         self.state_dir = Config.captures_dir
         self.log = log or logger.info
         self.attempt_delay = attempt_delay
@@ -313,7 +312,7 @@ class WpsCampaign(Campaign):
     async def _ensure_session(self) -> bool:
         if self.assoc is None:
             self.assoc = Association(self.iface, self.bssid, self.target.ssid_bytes or b"",
-                                     self.channel, our_mac=self.our_mac,
+                                     self.target, our_mac=self.our_mac,
                                      assoc_trailer_ies=wps_assoc_ie(WPS_REQ_REGISTRAR, self.wsc_2_0),
                                      should_stop=lambda: self.stopped,
                                      beacon_frame=self.target.last_beacon_frame)
@@ -330,7 +329,7 @@ class WpsCampaign(Campaign):
             return AttemptOutcome(PinResult.PROTO_ERROR, pin, detail="assoc failed")
         self.transport.drain()
         reg = WpsRegistrar(self.transport, str_to_mac(self.bssid), self.our_mac,
-                           channel=self.channel, wsc_2_0=self.wsc_2_0,
+                           channel=self.target.channel, wsc_2_0=self.wsc_2_0,
                            tx_ack=self._tx_ack,
                            ack_resends=self._ack_resends if self._tx_ack else 0,
                            should_stop=lambda: self.stopped)
@@ -468,7 +467,7 @@ class WpsCampaign(Campaign):
 
     async def _loop(self) -> None:
         self.status = "running"
-        self._lease = self.array.lease(channel=self.channel, fake_mac=True,
+        self._lease = self.array.lease(channel=self.target.channel, fake_mac=True,
                                        bssid=str_to_mac(self.bssid), ack_tally=self._tx_ack)
         await self._lease.acquire()
         self.our_mac = str_to_mac(self._lease.active_monitor_mac)

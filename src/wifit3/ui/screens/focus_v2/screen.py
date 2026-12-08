@@ -887,13 +887,6 @@ class FocusViewV2(Screen):
             return    # both spoof CSA as the target
         title = "Channel Switch Announcement"
         name = f"[bold cyan]{escape(ev.ssid or ev.bssid)}[/bold cyan]"
-        if self._any_campaign_active():
-            switch = f"{name} ([cyan]channel {ev.channel}[/cyan] → [yellow]{ev.new_channel}[/yellow])"
-            ignoring = "[bold yellow]Ignoring while campaign is active[/bold yellow]"
-            self._log(f"[bold]{title}:[/bold] {switch}")
-            self._log(treelog.branch(ignoring))
-            self.notify(f"{switch}\n{ignoring}", title=title, timeout=TOAST_TIMEOUT_S)
-            return
         switch = f"{name} ([cyan]channel {ev.channel}[/cyan] → [cyan]{ev.new_channel}[/cyan])"
         self._log(f"[bold]{title}:[/bold] {switch}")
         self.notify(switch, title=title, timeout=TOAST_TIMEOUT_S)
