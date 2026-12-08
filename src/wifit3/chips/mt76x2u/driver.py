@@ -265,6 +265,15 @@ class MT76x2UDriver(Driver):
         self.mac_address = read_mac_address(self.eeprom)
         self.nic_conf_0 = read_nic_conf_0(self.eeprom)
         self.nic_conf_1 = read_nic_conf_1(self.eeprom)
+        # mt76x02_eeprom_parse_hw_cap, then mt76_register_device registers only the cap's bands.
+        # [SRC] mt76x2/usb_init.c:122, mt76x02_eeprom.c:72-88, mac80211.c:757-767
+        board_type = self.nic_conf_0["board_type"]
+        if board_type == BOARD_TYPE_5GHZ:
+            self.SUPPORTED_CHANNELS = Driver.CHANNELS_5G + Driver.CHANNELS_DFS
+        elif board_type == BOARD_TYPE_2GHZ:
+            self.SUPPORTED_CHANNELS = list(Driver.CHANNELS_2G)
+        else:
+            self.SUPPORTED_CHANNELS = Driver.CHANNELS_2G + Driver.CHANNELS_5G + Driver.CHANNELS_DFS
         # MCU_CAL_R is gated by EE_BT_RCAL_RESULT (0x138, 1 byte): only fired when
         # the EFUSE byte is burned (not 0xff). [SRC] mt76x2/usb_phy.c:148
         self._bt_rcal_valid = read_block(self.eeprom, 0x138, 1)[0] != 0xFF
@@ -324,8 +333,7 @@ class MT76x2UDriver(Driver):
         self.transport.write32(MT_RX_FILTR_CFG, self.rxfilter)
         # mt76x2u_config IEEE80211_CONF_CHANGE_POWER, from ieee80211_hw_conf_init: hw->conf.power_level
         # is dflt_chandef's channel. [SRC] usb_main.c:68-80, mac80211 iface.c:1501, main.c:166-188, :1249-1270
-        board_type = self.nic_conf_0["board_type"]
-        dflt_chandef_chan = 36 if board_type == BOARD_TYPE_5GHZ else 1
+        dflt_chandef_chan = self.SUPPORTED_CHANNELS[0]
         self._txpower_conf = channel_txpower_conf(
             read_rate_power(self.eeprom, band_2g=dflt_chandef_chan < 36),
             read_power_info(self.eeprom, dflt_chandef_chan, band_2g=dflt_chandef_chan < 36,
@@ -346,6 +354,7 @@ class MT76x2UDriver(Driver):
         self._mac_work_task = asyncio.create_task(self._periodic_mac_work())   # usb_main.c:18
 
         # ----- Channel tune + RX drainer -----
+        self.current_channel = self.SUPPORTED_CHANNELS[0]   # dflt_chandef [SRC] mac80211 main.c:1249-1270
         if progress_cb:
             progress_cb(0.90, f"Tuning to ch {self.current_channel}")
         async with self._cal_lock, self._tx_lock:   # mt76.mutex, as set_channel

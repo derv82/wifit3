@@ -11,7 +11,9 @@ from wifit3.chips.mt76x2u.constants import (
     MT_RX_FILTR_CFG,
     MT_RX_FILTR_CFG_PROMISC,
 )
+from wifit3.chips.driver import Driver
 from wifit3.chips.mt76x2u.driver import MT76x2UDriver
+from wifit3.errors import SetChannelError
 
 
 class _IdleRxDrainer:
@@ -88,7 +90,32 @@ async def test_bringup_runs_conf_change_power_before_the_first_tune(
                                 dflt_chandef_chan * 2 - 6)
     assert ops[monitor + 2] == ("wr", MT_RX_FILTR_CFG, ops[monitor][2])
     assert ops[monitor + 3:monitor + 6] == [
-        ("rd", MT_CH_BUSY), ("mac_stop_txrx",), ("set_channel_20mhz", 1)]
+        ("rd", MT_CH_BUSY), ("mac_stop_txrx",), ("set_channel_20mhz", dflt_chandef_chan)]
+
+
+@pytest.mark.parametrize(("board_type", "channels", "first_tune"), [
+    (0, Driver.CHANNELS_2G + Driver.CHANNELS_5G + Driver.CHANNELS_DFS, 1),   # both bands
+    (1, Driver.CHANNELS_2G, 1),                                              # BOARD_TYPE_2GHZ
+    (2, Driver.CHANNELS_5G + Driver.CHANNELS_DFS, 36),                       # BOARD_TYPE_5GHZ
+])
+async def test_bringup_registers_only_the_board_type_bands(monkeypatch, board_type, channels, first_tune):
+    """mt76x02_eeprom.c:72-88, mac80211.c:757-767: the board's bands only; dflt_chandef is the first."""
+    d, ops = _driver(monkeypatch, board_type)
+    await d._bringup()
+    assert d.SUPPORTED_CHANNELS == channels
+    assert MT76x2UDriver.SUPPORTED_CHANNELS == Driver.CHANNELS_2G + Driver.CHANNELS_5G + Driver.CHANNELS_DFS
+    assert [op for op in ops if op[0] == "set_channel_20mhz"] == [("set_channel_20mhz", first_tune)]
+    assert d.current_channel == first_tune
+
+
+async def test_set_channel_refuses_5ghz_on_a_2ghz_board_without_touching_the_radio(monkeypatch):
+    d, ops = _driver(monkeypatch, 1)
+    await d._bringup()
+    ops.clear()
+    with pytest.raises(SetChannelError):
+        await d.set_channel(36)
+    assert ops == []
+    assert d.current_channel == 1
 
 
 async def test_set_channel_reads_ch_busy_before_mac_stop_txrx(monkeypatch):

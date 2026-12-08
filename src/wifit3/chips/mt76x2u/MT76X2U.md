@@ -28,6 +28,9 @@ EEPROM-derived **branches** are all already runtime-gated with every case ported
   `update_channel_gain` (both `has_ext_lna` branches).
 - **TSSI** (`NIC_CONF_1.tx_alc_en` gated by `temp_tx_alc`) → `driver._tssi_enabled`.
 - **bt_rcal_valid** (`EE_BT_RCAL_RESULT` != 0xff) → gates `MCU_CAL_R`.
+- **board_type** (`NIC_CONF_0`, `mt76x02_eeprom_parse_hw_cap`) → the instance's `SUPPORTED_CHANNELS`
+  holds only the board's bands, and bring-up tunes the first of them, as `mt76_register_device`
+  registers only those sbands ([SRC] mt76x02_eeprom.c:72-88, mac80211.c:757-767).
 
 The one genuine reference-hardcoded discriminator was the **chip strap**
 `is_mt7612 = (ASIC_VERSION >> 16) == 0x7612` — a WiFi-only die vs a WiFi+BT combo (0x7662/0x7632,
@@ -48,13 +51,6 @@ per-card variance is overwhelmingly *values*; the only true init-gating branches
 `is_mt7612` strap, all read live from EEPROM / the ASIC-version register. `mt76x02_eeprom_get`
 grep-points are the map. Temp-compensation (`mt76x2_get_temp_comp`) is **PCI-only** — never called
 on the USB `usb_phy.c` path, so it is not a gap for the USB drivers.
-
-### Residual gaps (documented, not board-discriminators)
-
-- **`board_type` / band capability not enforced** (`mt76x02_eeprom_parse_hw_cap`). `SUPPORTED_CHANNELS`
-  statically advertises both bands. Every claimed ID is a dual-band 2T2R MT7612U/MT7662U, so no
-  single-band strap exists to gate against; a hypothetical 2GHz-only board would simply get empty RX
-  on 5 GHz rather than a clean skip.
 
 ## Gotchas
 
