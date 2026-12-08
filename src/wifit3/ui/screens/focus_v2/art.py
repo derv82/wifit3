@@ -182,6 +182,7 @@ _ART_BY_PRODUCT: dict[ProductName, str] = {
     ALFA.AWUS036H: "cards/card-awus036h.ans",
     ALFA.AWUS036NH: "cards/card-awus036nh.ans",
     ALFA.AWUS036NHA: "cards/card-awus036nha.ans",
+    ALFA.AWUS051NH_V1: "cards/card-awus051nh.ans",
     ALFA.AWUS1900: "cards/card-awus1900.ans",
     ASUS.USB_AC68: "cards/card-asusac68.ans",
     ASUS.USB_BE93: "cards/card-asusbe93.ans",
