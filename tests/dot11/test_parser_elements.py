@@ -3,6 +3,7 @@ import struct
 
 import pytest
 
+from wifit3.dot11.ie import ChannelSwitchAnnouncement, csa_ie, ecsa_ie
 from wifit3.dot11.parser import WlanFrameParser
 from wifit3.dot11.rsn import RsnElement, WpaElement, parse_rsn_element, parse_wpa_element
 
@@ -198,3 +199,29 @@ def test_wps_empty_identity_text_and_an_unknown_device_category_are_not_set():
 def test_wps_version2_from_the_vendor_extension(vendor_extension, wps_version):
     packet = parse_beacon(wps_element(tlv(0x104A, b"\x10") + tlv(0x1049, vendor_extension)))
     assert packet.elements.wps.version == wps_version
+
+
+# ---- channel switch announcement ----------------------------------------------------------
+
+def test_a_csa_element_gives_the_new_channel_and_count():
+    packet = parse_beacon(csa_ie(11, count=5))
+    assert packet.elements.channel_switch == ChannelSwitchAnnouncement(new_channel=11, count=5)
+
+
+def test_an_ecsa_element_gives_the_new_channel_and_count():
+    packet = parse_beacon(ecsa_ie(36, operating_class=115, count=3))
+    assert packet.elements.channel_switch == ChannelSwitchAnnouncement(new_channel=36, count=3)
+
+
+@pytest.mark.parametrize("elements", [
+    csa_ie(11, count=5) + ecsa_ie(36, operating_class=115, count=3),
+    ecsa_ie(36, operating_class=115, count=3) + csa_ie(11, count=5),
+])
+def test_ecsa_wins_over_csa_in_either_order(elements):
+    packet = parse_beacon(elements)
+    assert packet.elements.channel_switch == ChannelSwitchAnnouncement(new_channel=36, count=3)
+
+
+@pytest.mark.parametrize("elements", [b"", element(37, b""), element(60, b"s$")])
+def test_no_or_truncated_switch_elements_give_no_channel_switch(elements):
+    assert parse_beacon(elements).elements.channel_switch is None

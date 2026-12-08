@@ -207,6 +207,13 @@ def rsn_akm_selection(data: bytes, start: int = 0) -> tuple[Optional[int], bool]
 
 
 @dataclass(frozen=True, slots=True)
+class ChannelSwitchAnnouncement:
+    """CSA (tag 37) or ECSA (tag 60): the AP moves to ``new_channel`` after ``count`` beacons."""
+    new_channel: int
+    count: int
+
+
+@dataclass(frozen=True, slots=True)
 class Elements:
     """A frame's Information Elements, decoded."""
     ssid: Optional[str]
@@ -221,6 +228,7 @@ class Elements:
     beacon_protection: bool
     wpa3: bool
     transition_mode: bool
+    channel_switch: Optional[ChannelSwitchAnnouncement] = None
 
     @property
     def pairwise_cipher(self) -> Optional[str]:
@@ -280,6 +288,7 @@ def parse_elements(elements: bytes, privacy: bool) -> Elements:
     channel_ds: Optional[int] = None
     channel_ht: Optional[int] = None
     channel_vht: Optional[int] = None
+    channel_switch: Optional[ChannelSwitchAnnouncement] = None
 
     # Per 802.11 the SSID IE is mandatory and FIRST. A later tag_id=0 is a malformed
     # frame or the walker straying into trailing bytes (unstripped metadata, padding),
@@ -304,6 +313,12 @@ def parse_elements(elements: bytes, privacy: bool) -> Elements:
         elif tag_id == 192: # VHT Operation: center freq seg 0 at byte 1
             if len(tag_data) >= 2:
                 channel_vht = tag_data[1]
+        elif tag_id == 37: # Channel Switch Announcement: mode, new channel, count
+            if len(tag_data) == 3 and channel_switch is None:
+                channel_switch = ChannelSwitchAnnouncement(new_channel=tag_data[1], count=tag_data[2])
+        elif tag_id == 60: # Extended Channel Switch Announcement: mode, operating class, new channel, count
+            if len(tag_data) == 4:
+                channel_switch = ChannelSwitchAnnouncement(new_channel=tag_data[2], count=tag_data[3])
         elif tag_id == 127: # Extended Capabilities: bit 84 = Beacon Protection Enabled
             if len(tag_data) >= 11:
                 beacon_protection = bool(tag_data[10] & 0x10)   # bit 84 = octet 10, bit 4
@@ -391,6 +406,7 @@ def parse_elements(elements: bytes, privacy: bool) -> Elements:
         beacon_protection=beacon_protection,
         wpa3=has_wpa3,
         transition_mode=transition_mode,
+        channel_switch=channel_switch,
     )
 
 
