@@ -199,6 +199,7 @@ class WlanSink:
                 pmf_capable=pmf_capable,
                 pmf_required=pmf_required,
                 beacon_protection=beacon_protection,
+                channel_switch=elements.channel_switch,
                 chipset=elements.chipset,
                 last_seen=timestamp,
             )
@@ -236,6 +237,7 @@ class WlanSink:
 
             # Sibling links are channel-scoped, so re-evaluate on an actual channel move.
             ap.channel = channel
+            ap.channel_switch = elements.channel_switch
             if old_channel != channel:
                 self._recompute_siblings_for(bssid)
             if (_enc_rank(enc), rsn_valid) >= (_enc_rank(ap.encryption), ap.rsn_valid):

@@ -1,11 +1,13 @@
 """ApWatcher and its detectors."""
 from __future__ import annotations
 
+from wifit3.dot11.ie import ChannelSwitchAnnouncement
 from wifit3.models import AccessPoint, Handshake, HandshakeMessage
 from wifit3.persist.config import Config
 from wifit3.persist.vault import Vault
 from wifit3.watchers.ap_watcher import (
-    ApDecloaked, ApWatcher, CaptureEventDetector, DecloakDetector, EapolFrameDetector,
+    ApDecloaked, ApWatcher, CaptureEventDetector, ChannelSwitchAnnounced, ChannelSwitchDetector,
+    DecloakDetector, EapolFrameDetector,
     HandshakeCaptured, HandshakeDetector, PbcWindowDetector, PbcWindowOpened, PmkidCaptured, PmkidDetector,
     UncrackableHandshakeDetector,
     WepKeyDetector, WepKeyRecovered, WpsPbcPskDetector, WpsPbcPskRecovered, WpsPinDetector,
@@ -215,6 +217,23 @@ def test_pbc_window_reported_once_per_opening():
     ap.wps_selected_registrar = True
     assert len(det.poll(ap)) == 1                # reopened
 
+
+
+def test_channel_switch_reported_once_per_announcement():
+    det = ChannelSwitchDetector()
+    ap = AccessPoint(bssid="aa:bb:cc:dd:ee:01", ssid="X", channel=1)
+    assert det.poll(ap) == []
+
+    ap.channel_switch = ChannelSwitchAnnouncement(new_channel=6, count=5)
+    assert det.poll(ap) == [ChannelSwitchAnnounced(bssid=ap.bssid, ssid="X", channel=1, new_channel=6, count=5)]
+    ap.channel_switch = ChannelSwitchAnnouncement(new_channel=6, count=4)
+    assert det.poll(ap) == []                    # counting down
+    ap.channel_switch = ChannelSwitchAnnouncement(new_channel=11, count=5)
+    assert len(det.poll(ap)) == 1                # a different channel
+    ap.channel_switch = None
+    assert det.poll(ap) == []                    # stopped announcing
+    ap.channel_switch = ChannelSwitchAnnouncement(new_channel=11, count=5)
+    assert len(det.poll(ap)) == 1                # announced again
 
 
 def test_watcher_reports_an_open_window_again_after_its_ap_was_evicted():

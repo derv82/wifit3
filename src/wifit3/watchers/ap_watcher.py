@@ -2,6 +2,7 @@
 credentials) by diffing AP state across polls."""
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass, replace
 from typing import AbstractSet, Dict, Iterable, List, NamedTuple, Optional, Set
 
@@ -10,6 +11,8 @@ from wifit3.models import AccessPoint, Handshake, HandshakeMessage
 from wifit3.persist.config import Config
 from wifit3.persist.vault import HashlineSaveResult, Vault
 from wifit3.wlan.array import WlanArray
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -59,6 +62,12 @@ class ApDecloaked(ApEvent):
 @dataclass(frozen=True)
 class PbcWindowOpened(ApEvent):
     pass
+
+
+@dataclass(frozen=True)
+class ChannelSwitchAnnounced(ApEvent):
+    new_channel: int
+    count: int
 
 
 @dataclass(frozen=True)
@@ -285,6 +294,33 @@ class PbcWindowDetector:
         self._open_bssids.intersection_update(present_bssids)
 
 
+class ChannelSwitchDetector:
+    """An AP announcing a channel switch; again once it stops announcing and announces another."""
+
+    def __init__(self) -> None:
+        self._announced_channels: Dict[str, int] = {}
+
+    def poll(self, ap: AccessPoint) -> List[ChannelSwitchAnnounced]:
+        if ap.channel_switch is None:
+            self._announced_channels.pop(ap.bssid, None)
+            return []
+        new_channel = ap.channel_switch.new_channel
+        if self._announced_channels.get(ap.bssid) == new_channel:
+            return []
+        self._announced_channels[ap.bssid] = new_channel
+        logger.info("%s on ch %d announced a switch to ch %d (count %d)",
+                    ap.bssid, ap.channel, new_channel, ap.channel_switch.count)
+        return [ChannelSwitchAnnounced(bssid=ap.bssid, ssid=ap.ssid, channel=ap.channel,
+                                       new_channel=new_channel, count=ap.channel_switch.count)]
+
+    def evict_stale_bssids(self, present_bssids: Iterable[str]) -> None:
+        """Forget evicted APs."""
+        present = set(present_bssids)
+        for bssid in list(self._announced_channels):
+            if bssid not in present:
+                del self._announced_channels[bssid]
+
+
 class WepKeyDetector:
     """A recovered WEP key, once per AP."""
 
@@ -349,6 +385,7 @@ class CaptureEventDetector:
         self._uncrackable_handshakes = UncrackableHandshakeDetector()
         self._pmkids = PmkidDetector()
         self._pbc_windows = PbcWindowDetector()
+        self._channel_switches = ChannelSwitchDetector()
         self._wep_keys = WepKeyDetector()
         self._wps_pins = WpsPinDetector()
         self._wps_psks = WpsPskDetector()
@@ -357,6 +394,7 @@ class CaptureEventDetector:
     def evict_stale_aps(self, present_bssids: Iterable[str]) -> None:
         """Forget state kept for APs no longer in the array."""
         self._pbc_windows.evict_stale_open_bssids(present_bssids)
+        self._channel_switches.evict_stale_bssids(present_bssids)
 
     def poll(self, ap: AccessPoint, forged_macs: AbstractSet[str]) -> List[ApEvent]:
         events: List[ApEvent] = []
@@ -371,6 +409,7 @@ class CaptureEventDetector:
             events += self._uncrackable_handshakes.poll(ap, client_mac, handshake)
             events += self._pmkids.poll(ap, client_mac, handshake)
         events += self._pbc_windows.poll(ap)
+        events += self._channel_switches.poll(ap)
         events += self._wep_keys.poll(ap)
         events += self._wps_pins.poll(ap)
         events += self._wps_psks.poll(ap)
