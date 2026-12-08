@@ -29,6 +29,7 @@ USB_IDS_MT76X2U = [
     (0x045e, 0x02e6, "MT7612U", (Microsoft.ADAPTER_E6,)),
     (0x045e, 0x02fe, "MT7612U", (Microsoft.ADAPTER_FE,)),
     (0x2357, 0x0137, "MT7612U", (TPLink.TL_WDN6200,)),
+    (0x043e, 0x3107, "MT7612U", ()),   # not in the kernel id_table; LG, bound via new_id (#219)
 ]
 
 # ---------------------------------------------------------------------------
