@@ -311,13 +311,13 @@ class WpsCampaign(Campaign):
     # ---- the sweep ----------------------------------------------------------
     async def _ensure_session(self) -> bool:
         if self.assoc is None:
-            self.assoc = Association(self.iface, self.bssid, self.target.ssid_bytes or b"",
+            self.assoc = Association(self._lease.iface, self.bssid, self.target.ssid_bytes or b"",
                                      self.target, our_mac=self.our_mac,
                                      assoc_trailer_ies=wps_assoc_ie(WPS_REQ_REGISTRAR, self.wsc_2_0),
                                      should_stop=lambda: self.stopped,
                                      beacon_frame=self.target.last_beacon_frame)
             self.assoc.start()
-            self.transport = WlanTransport(self.iface, str_to_mac(self.bssid), self.our_mac)
+            self.transport = WlanTransport(self._lease.iface, str_to_mac(self.bssid), self.our_mac)
             self.transport.start()
         if not self.assoc.associated:
             return await self.assoc.associate()
@@ -523,7 +523,7 @@ class WpsCampaign(Campaign):
                 prev_phase = self.state.phase
                 t0 = time.monotonic()
                 out = await self._try(pin)
-                if self._tx_ack and not self._ap_ever_acked and self.iface.acks_seen(self.our_mac):
+                if self._tx_ack and not self._ap_ever_acked and self._lease.iface.acks_seen(self.our_mac):
                     self._ap_ever_acked = True
                 # EWMA: Exponentially Weighted Moving Average. tl;dr math
                 self._attempt_ewma = 0.7 * self._attempt_ewma + 0.3 * (time.monotonic() - t0)

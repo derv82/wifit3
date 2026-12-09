@@ -6,16 +6,21 @@ so our TX is un-ACKed) and stop: with the PMKID on success, empty-handed on a
 PMKID-less M1 (no retry: the same AP would only re-send the same empty M1). We only
 rotate the MAC + retry when the AP stays silent (no M1).
 """
-from types import SimpleNamespace
-from wifit3.dot11.parser import WlanFrameParser
+from typing import Optional
 
 import pytest
 
 from wifit3.campaigns.pmkid import PmkidFail, PmkidHarvestAttack
+from wifit3.chips.driver import FakeMacSupport
 from wifit3.dot11.ie import force_psk_akm
-from wifit3.dot11.mac import BROADCAST_MAC, mac_header
-from wifit3.models import AccessPoint
+from wifit3.dot11.mac import BROADCAST_MAC, mac_header, mac_to_str
+from wifit3.dot11.parser import WlanFrameParser
+from wifit3.models import AccessPoint, Handshake
+from wifit3.wlan.array import WlanArray
+from wifit3.wlan.interface import WlanInterface
 from wifit3.wlan.sink import WlanSink
+
+from tests.wlan_interface import wlan_interface
 
 _BSSID = "aa:bb:cc:dd:ee:01"
 _BSSID_B = bytes.fromhex("aabbccddee01")
@@ -28,59 +33,20 @@ def _target(pmf_required: bool = False, pmf_capable: bool = False,
                        akm_suites=list(akm_suites))
 
 
-class _FakeIface:
-    """Records injected frames. Answers Association's Auth/Assoc Reqs with the
-    matching Resp (status 0) via the registered rx callback, and (when
-    ``deliver_m1``) drops an M1 into the handshake dict the instant the Assoc Req
-    is sent (simulating the AP's reply)."""
+class _SimulatedAp:
+    """Records the frames sent through the interface's driver mock. Answers Auth and Assoc
+    Requests with status-0 responses through the driver's RX callback, and (``deliver_m1``)
+    records an M1 in the AP's handshakes the instant the Assoc Request is sent."""
 
-    def __init__(self, deliver_m1: bool, pmkid=None, fake_mac_supported: bool = False):
+    def __init__(self, iface: WlanInterface, ap: AccessPoint, deliver_m1: bool,
+                 pmkid: Optional[bytes]) -> None:
+        self.sent: list[bytes] = []
+        self._ap = ap
         self._deliver_m1 = deliver_m1
         self._pmkid = pmkid
-        self._fake_mac_supported = fake_mac_supported
-        self.current_channel = 36
-        self.mac_address = None
-        self.ap = SimpleNamespace(handshakes={})
-        self.access_points = {_BSSID: self.ap}
-        self.sent: list = []
-        self.fake_mac_arms = 0
-        self.fake_mac_clears = 0
-        self._cb = None
-
-    def select_iface(self, channel):
-        return self   # this fake doubles as the WlanArray: it vends itself as the radio
-
-    def register_forged_mac(self, mac):
-        pass
-
-    def register_own_mac(self, mac):
-        return mac if isinstance(mac, str) else ":".join(f"{b:02x}" for b in mac)
-
-    def unregister_own_mac(self, mac):
-        pass
-
-    def lease(self, channel=None, fake_mac=False, bssid=None, ack_tally=False, iface=None):
-        from wifit3.wlan.lease import Lease
-        return Lease(self, iface or self, channel=channel, fake_mac=fake_mac,
-                     bssid=bssid, ack_tally=ack_tally)
-
-    def register_rx_callback(self, cb):
-        self._cb = cb
-
-    def unregister_rx_callback(self, cb):
-        self._cb = None
-
-    async def set_fake_mac(self, mac, bssid=None):
-        if not self._fake_mac_supported:
-            return None                              # card lacks FAKE_MAC → un-ACKed
-        self.fake_mac_arms += 1
-        return "02:aa:bb:cc:dd:ee"
-
-    async def clear_fake_mac(self):
-        self.fake_mac_clears += 1
-
-    async def set_channel(self, ch):
-        self.current_channel = ch
+        self._deliver_rx = iface.driver.register_rx_callback.call_args.args[0]
+        iface.driver.inject_frame.side_effect = self._inject
+        iface.driver.inject_frame_slow_retry.side_effect = self._inject
 
     @staticmethod
     def _auth_resp(our_mac: bytes, bssid: bytes) -> bytes:
@@ -94,99 +60,108 @@ class _FakeIface:
         return (b"\x10\x00\x00\x00" + our_mac + bssid + bssid + b"\x00\x00"
                 + b"\x00\x00" + b"\x00\x00" + b"\x01\x00")
 
-    async def send_no_wait(self, frame: bytes, *, use_no_ack: bool = True) -> bool:
-        return await self.send_raw(frame, use_no_ack=use_no_ack)
-
-    async def send_until_ack(self, frame: bytes, max_retries: int = 0, *,
-                             use_no_ack: bool = True) -> bool:
-        return await self.send_raw(frame, use_no_ack=use_no_ack)
-
-    async def send_raw(self, frame: bytes, use_no_ack: bool = True) -> bool:
+    def _inject(self, frame: bytes, *args, **kwargs) -> bool:
         self.sent.append(bytes(frame))
         our_mac = bytes(frame[10:16])            # addr2 = our forged MAC
         bssid = bytes(frame[4:10])               # addr1 = BSSID
-        subtype = (frame[0] & 0xF0) >> 4
-        if self._cb is not None and subtype == 0x0B:          # Auth Req → Auth Resp
-            self._cb(WlanFrameParser.parse_80211_frame(self._auth_resp(our_mac, bssid), -40))
+        if frame[0] == 0xB0:                                   # Auth Req → Auth Resp
+            self._deliver_rx(WlanFrameParser.parse_80211_frame(self._auth_resp(our_mac, bssid), -40))
         elif frame[0] == 0x00:                                 # Assoc Req
-            if self._cb is not None:
-                self._cb(WlanFrameParser.parse_80211_frame(self._assoc_resp(our_mac, bssid), -40))
-            if self._deliver_m1:                              # the AP "replies" with M1
-                src = ":".join(f"{b:02x}" for b in our_mac)
-                self.ap.handshakes[src] = SimpleNamespace(pmkid=self._pmkid, pmkid_akm=None)
+            self._deliver_rx(WlanFrameParser.parse_80211_frame(self._assoc_resp(our_mac, bssid), -40))
+            if self._deliver_m1:                               # the AP "replies" with M1
+                client_mac = mac_to_str(our_mac)
+                self._ap.handshakes[client_mac] = Handshake(bssid=self._ap.bssid, client_mac=client_mac,
+                                                            pmkid=self._pmkid)
         return True
 
 
-def _deauths(iface):
-    return [f for f in iface.sent if f[0] == 0xC0]             # subtype DEAUTH
+def _array(target: AccessPoint, *, deliver_m1: bool, pmkid: Optional[bytes] = None,
+           fake_mac: FakeMacSupport = FakeMacSupport.UNIMPLEMENTED) -> tuple[WlanArray, _SimulatedAp]:
+    iface = wlan_interface("RTL8812AU", supported_channels=(target.channel,), fake_mac=fake_mac)
+    iface.driver.enter_active_monitor.return_value = bytes.fromhex("02aabbccddee")
+    simulated_ap = _SimulatedAp(iface, target, deliver_m1, pmkid)
+    array = WlanArray()
+    array.attach(iface)
+    array.access_points[target.bssid] = target
+    return array, simulated_ap
 
 
-def _assoc_reqs(iface):
-    return [f for f in iface.sent if f[0] == 0x00]             # subtype ASSOC_REQ
+def _deauths(simulated_ap: _SimulatedAp) -> list[bytes]:
+    return [f for f in simulated_ap.sent if f[0] == 0xC0]       # subtype DEAUTH
+
+
+def _assoc_reqs(simulated_ap: _SimulatedAp) -> list[bytes]:
+    return [f for f in simulated_ap.sent if f[0] == 0x00]       # subtype ASSOC_REQ
 
 
 async def test_success_returns_pmkid_and_bursts_deauth():
     pmkid = bytes(range(16))
-    iface = _FakeIface(deliver_m1=True, pmkid=pmkid)
-    a = PmkidHarvestAttack(iface, _target(), m1_timeout=0.05)
+    target = _target()
+    array, simulated_ap = _array(target, deliver_m1=True, pmkid=pmkid)
+    a = PmkidHarvestAttack(array, target, m1_timeout=0.05)
     await a._loop()
     await a.teardown()
     assert a.pmkid == pmkid
     assert a.fail_reason is None
-    assert len(_deauths(iface)) == 3                           # 3x leaving-deauth
-    assert len(_assoc_reqs(iface)) == 1                        # no retry on success
+    assert len(_deauths(simulated_ap)) == 3                    # 3x leaving-deauth
+    assert len(_assoc_reqs(simulated_ap)) == 1                 # no retry on success
 
 
 async def test_empty_m1_deauths_does_not_retry_and_says_why():
-    iface = _FakeIface(deliver_m1=True, pmkid=None)
-    a = PmkidHarvestAttack(iface, _target(), attempts=3, m1_timeout=0.05)
+    target = _target()
+    array, simulated_ap = _array(target, deliver_m1=True, pmkid=None)
+    a = PmkidHarvestAttack(array, target, attempts=3, m1_timeout=0.05)
     await a._loop()
     await a.teardown()
     assert a.pmkid is None
     assert a.fail_reason is PmkidFail.NO_KDE                   # specific, definitive reason
-    assert len(_deauths(iface)) == 3                           # still deauth: we got M1
-    assert len(_assoc_reqs(iface)) == 1                        # the fix: ONE attempt, not 3
+    assert len(_deauths(simulated_ap)) == 3                    # still deauth: we got M1
+    assert len(_assoc_reqs(simulated_ap)) == 1                 # the fix: ONE attempt, not 3
 
 
 async def test_silent_ap_retries_then_gives_up_without_deauth():
-    iface = _FakeIface(deliver_m1=False)
-    a = PmkidHarvestAttack(iface, _target(), attempts=3, m1_timeout=0.02)
+    target = _target()
+    array, simulated_ap = _array(target, deliver_m1=False)
+    a = PmkidHarvestAttack(array, target, attempts=3, m1_timeout=0.02)
     await a._loop()
     await a.teardown()
     assert a.pmkid is None
     assert a.fail_reason is PmkidFail.NO_RESPONSE
-    assert len(_assoc_reqs(iface)) == 3                        # rotate + retry while silent
-    assert _deauths(iface) == []                               # never got M1 → nothing to leave
+    assert len(_assoc_reqs(simulated_ap)) == 3                 # rotate + retry while silent
+    assert _deauths(simulated_ap) == []                        # never got M1 → nothing to leave
 
 
 async def test_pmf_required_short_circuits_without_tx():
-    iface = _FakeIface(deliver_m1=False)
-    a = PmkidHarvestAttack(iface, _target(pmf_required=True, pmf_capable=True))
+    target = _target(pmf_required=True, pmf_capable=True)
+    array, simulated_ap = _array(target, deliver_m1=False)
+    a = PmkidHarvestAttack(array, target)
     await a._loop()
     await a.teardown()
     assert a.pmkid is None
     assert a.fail_reason is PmkidFail.PMF_REQUIRED
-    assert iface.sent == []                                    # don't even try: no auth/assoc/deauth
+    assert simulated_ap.sent == []                             # don't even try: no auth/assoc/deauth
 
 
 async def test_invalid_pmf_short_circuits_without_tx():
-    iface = _FakeIface(deliver_m1=False)
-    a = PmkidHarvestAttack(iface, _target(pmf_required=True, pmf_capable=False))
+    target = _target(pmf_required=True, pmf_capable=False)
+    array, simulated_ap = _array(target, deliver_m1=False)
+    a = PmkidHarvestAttack(array, target)
     await a._loop()
     await a.teardown()
     assert a.fail_reason is PmkidFail.PMF_INVALID
-    assert iface.sent == []
+    assert simulated_ap.sent == []
 
 
 async def test_no_psk_akm_short_circuits():
     # SAE-only AP (WPA3) → no PSK PMK to harvest → bail before any TX.
-    iface = _FakeIface(deliver_m1=True, pmkid=bytes(16))
-    a = PmkidHarvestAttack(iface, _target(akm_suites=(0x08,)))   # 0x08 = SAE
+    target = _target(akm_suites=(0x08,))                       # 0x08 = SAE
+    array, simulated_ap = _array(target, deliver_m1=True, pmkid=bytes(16))
+    a = PmkidHarvestAttack(array, target)
     await a._loop()
     await a.teardown()
     assert a.pmkid is None
     assert a.fail_reason is PmkidFail.NO_PSK_AKM
-    assert iface.sent == []
+    assert simulated_ap.sent == []
 
 
 def test_force_psk_akm_selects_psk_from_sae_first_list():
@@ -226,27 +201,32 @@ def test_force_psk_akm_rejects_malformed():
 
 
 async def test_active_monitor_armed_when_supported():
-    iface = _FakeIface(deliver_m1=True, pmkid=bytes(range(16)), fake_mac_supported=True)
-    a = PmkidHarvestAttack(iface, _target(), m1_timeout=0.05)
+    target = _target()
+    array, _ = _array(target, deliver_m1=True, pmkid=bytes(range(16)), fake_mac=FakeMacSupport.SPOOFABLE)
+    a = PmkidHarvestAttack(array, target, m1_timeout=0.05)
     await a._loop()
     await a.teardown()
+    driver = array.members[0].driver
     assert a.pmkid == bytes(range(16))
-    assert iface.fake_mac_arms >= 1            # HW-ACK armed for our forged MAC
-    assert iface.fake_mac_clears == 1          # and torn down exactly once at the end
+    assert driver.enter_active_monitor.await_count >= 1        # HW-ACK armed for our forged MAC
+    driver.exit_active_monitor.assert_awaited_once()           # and torn down exactly once at the end
 
 
 async def test_active_monitor_skipped_when_unsupported():
-    # FAKE_MAC unsupported → set_fake_mac returns None → keep going un-ACKed, no clear.
-    iface = _FakeIface(deliver_m1=True, pmkid=bytes(range(16)))   # fake_mac_supported=False
-    a = PmkidHarvestAttack(iface, _target(), m1_timeout=0.05)
+    # FAKE_MAC unimplemented → set_fake_mac returns None → keep going un-ACKed, no clear.
+    target = _target()
+    array, _ = _array(target, deliver_m1=True, pmkid=bytes(range(16)))
+    a = PmkidHarvestAttack(array, target, m1_timeout=0.05)
     await a._loop()
     await a.teardown()
-    assert a.pmkid == bytes(range(16))         # still harvests via the un-ACKed fallback
-    assert iface.fake_mac_clears == 0          # nothing armed → nothing to clear
+    assert a.pmkid == bytes(range(16))                         # still harvests via the un-ACKed fallback
+    array.members[0].driver.exit_active_monitor.assert_not_awaited()   # nothing armed → nothing to clear
 
 
 def test_build_deauth_frame():
-    a = PmkidHarvestAttack(_FakeIface(deliver_m1=False), _target())
+    target = _target()
+    array, _ = _array(target, deliver_m1=False)
+    a = PmkidHarvestAttack(array, target)
     f = a._build_deauth()
     assert f[0] == 0xC0 and f[1] == 0x00                       # mgmt, subtype DEAUTH
     assert f[4:10] == _BSSID_B                                 # addr1 = AP
@@ -267,9 +247,9 @@ async def test_assoc_req_sends_the_beacons_ssid_element(ssid_element):
     sink = WlanSink()
     sink.update(WlanFrameParser.parse_80211_frame(beacon, -40), "test")
     [ap] = sink.get_access_points()
-    iface = _FakeIface(deliver_m1=True, pmkid=bytes(range(16)))
-    attack = PmkidHarvestAttack(iface, ap, m1_timeout=0.05)
+    array, simulated_ap = _array(ap, deliver_m1=True, pmkid=bytes(range(16)))
+    attack = PmkidHarvestAttack(array, ap, m1_timeout=0.05)
     await attack._loop()
     await attack.teardown()
-    [assoc_req] = _assoc_reqs(iface)
+    [assoc_req] = _assoc_reqs(simulated_ap)
     assert ssid_element in assoc_req
