@@ -146,6 +146,8 @@ def fakeauth_value_markup(campaign, now: float, compact: bool = False) -> str:
     if campaign is None:
         return "[dim]Off[/dim]"
     fa = campaign.fake_auth
+    if fa is None:
+        return "[dim]Idle[/dim]"
     if fa.state == "associated":
         countdown = ""
         if fa.next_reauth_at and not compact:

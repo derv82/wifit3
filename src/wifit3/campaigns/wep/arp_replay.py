@@ -36,20 +36,17 @@ import asyncio
 import logging
 import time
 from dataclasses import dataclass
-from typing import Awaitable, Callable, List, Optional
+from typing import Callable, List, Optional
 
 from wifit3.models import AccessPoint
 from wifit3.dot11 import random_client_mac, str_to_mac
 from wifit3.dot11.mac import header_len
 from wifit3.campaigns import treelog
+from wifit3.campaigns.wep.fake_auth import WepFakeAuth
 
 logger = logging.getLogger(__name__)
 
 _BROADCAST = b"\xff" * 6
-
-
-async def _always_associated() -> bool:
-    return True
 
 
 @dataclass
@@ -80,9 +77,8 @@ class WepArpReplay:
         iface,
         target: AccessPoint,
         collector,
+        fake_auth: WepFakeAuth,
         source_mac: Optional[bytes] = None,
-        ensure_associated: Optional[Callable[[], Awaitable[bool]]] = None,
-        request_reauth: Optional[Callable[[], None]] = None,
         log_callback: Optional[Callable[[str], None]] = None,
     ):
         self.iface = iface
@@ -91,8 +87,7 @@ class WepArpReplay:
         self.bssid_bytes = str_to_mac(target.bssid)
         self.source_mac = source_mac or random_client_mac()
         self.collector = collector
-        self._ensure_associated = ensure_associated or _always_associated
-        self._request_reauth = request_reauth or (lambda: None)
+        self.fake_auth = fake_auth
         self._log = log_callback or (lambda _m: None)
 
         self.stats = ArpReplayStats()
@@ -157,8 +152,8 @@ class WepArpReplay:
         return self.stats
 
     def pause(self) -> None:
-        """Halt TX without tearing down, for the frag/chopchop sub-modes that
-        need exclusive use of the radio."""
+        """Halt TX without tearing down, for the chopchop sub-mode that
+        needs exclusive use of the radio."""
         self._paused = True
 
     def resume(self) -> None:
@@ -219,7 +214,7 @@ class WepArpReplay:
                         self._begin_trial(cand)
 
                 # We have something to send, now (lazily) associate.
-                if not await self._ensure_associated():
+                if not await self.fake_auth.ensure_associated():
                     self._set_state("waiting-auth")
                     await asyncio.sleep(0.3)
                     continue
@@ -322,7 +317,7 @@ class WepArpReplay:
             stalled = now - self._stall_started
             if stalled > self._STALL_REAUTH_AFTER and not self._reauth_requested:
                 self._reauth_requested = True
-                self._request_reauth()
+                self.fake_auth.request_reauth()
                 self._log("[yellow]ARP replay stalled: re-authenticating[/yellow]")
             if stalled > self._STALL_DEMOTE_AFTER:
                 self._winner = None

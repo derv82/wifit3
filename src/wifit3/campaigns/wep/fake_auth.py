@@ -1,5 +1,5 @@
 """WEP fake authentication (`aireplay-ng -1`): Open-System auth + association as a forged STA so the
-AP accepts the frames we inject (ARP replay, fragmentation, chopchop). Generates no IVs itself; it's
+AP accepts the frames we inject (ARP replay, chopchop). Generates no IVs itself; it's
 the gate the rest of the WEP suite needs.
 
 Lazy: ``start()`` only registers an RX watcher for the AP's auth/assoc/deauth replies to our MAC; it

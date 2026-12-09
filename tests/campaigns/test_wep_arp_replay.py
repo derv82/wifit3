@@ -7,10 +7,12 @@ survives re-addressing), drives BOTH the collector's IV gain AND whether a
 synthetic AP echo is delivered to the engine's _rx_cb.
 """
 import asyncio
+import time
 from types import SimpleNamespace
 
 from wifit3.models import AccessPoint
 from wifit3.campaigns.wep.arp_replay import WepArpReplay
+from wifit3.campaigns.wep.fake_auth import WepFakeAuth
 
 # Captured frames: FC = Data/FromDS/Protected (08 42), 24-byte header, then a
 # body whose first byte marks the candidate.
@@ -77,7 +79,19 @@ class FakeCollector:
         return len(self._candidates)
 
 
-def _replay(mocker, collector, **kw):
+def _fake_auth(iface, ap: AccessPoint, *, associated: bool) -> WepFakeAuth:
+    """A started fake-auth already associated, or in its failure backoff (ensure_associated() is False, no TX)."""
+    fake_auth = WepFakeAuth(iface, ap, source_mac=b"\x02\x00\x00\x00\x00\x01")
+    fake_auth.start()
+    if associated:
+        fake_auth.state = "associated"
+    else:
+        fake_auth.state = "failed"
+        fake_auth.next_reauth_at = time.time() + 60
+    return fake_auth
+
+
+def _replay(mocker, collector, *, associated: bool = True, **kw):
     ap = AccessPoint(bssid="11:22:33:44:55:66", ssid="W", channel=6, encryption="WEP")
     iface = mocker.MagicMock()
 
@@ -91,7 +105,7 @@ def _replay(mocker, collector, **kw):
 
     iface.send_raw = _send
     iface.send_no_wait = _send
-    r = WepArpReplay(iface, ap, collector, **kw)
+    r = WepArpReplay(iface, ap, collector, _fake_auth(iface, ap, associated=associated), **kw)
     # Instant cycles for logic tests: a tiny per-window inject count + a zero-length window (no
     # wait). start() re-seeds the target from _CTRL_START, so override that too. The controller's
     # own logic is tested directly below.
@@ -222,9 +236,7 @@ async def test_unassociated_blocks_tx(mocker):
     fake-auth) holds TX at 'waiting-auth' with nothing sent."""
     coll = FakeCollector({0xAA: 5}, [GOOD])
 
-    async def never():
-        return False
-    r = _replay(mocker, coll, ensure_associated=never)
+    r = _replay(mocker, coll, associated=False)
     r.start()
     for _ in range(5):
         await asyncio.sleep(0)

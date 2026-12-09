@@ -20,6 +20,8 @@ from wifit3.campaigns.wep.chopchop import (
     WepChopChop,
     _SENTINEL,
 )
+from wifit3.campaigns.wep.fake_auth import WepFakeAuth
+from wifit3.models import AccessPoint
 from wifit3.dot11.mac import header_len
 from wifit3.dot11.wep.crypto import (
     CRC32_RESIDUE,
@@ -99,6 +101,13 @@ def _sim_probe(iv: bytes, key: bytes):
     return probe
 
 
+def _associated_fake_auth(iface) -> WepFakeAuth:
+    fake_auth = WepFakeAuth(iface, AccessPoint(bssid=BSSID), source_mac=OUR)
+    fake_auth.start()
+    fake_auth.state = "associated"
+    return fake_auth
+
+
 def _daemon(probe=None):
     calls = []
     iface = SimpleNamespace(
@@ -108,6 +117,7 @@ def _daemon(probe=None):
     d = WepChopChop(
         iface, SimpleNamespace(bssid=BSSID), SimpleNamespace(),
         source_mac=OUR, on_forged_arp=lambda f: calls.append(f), probe=probe,
+        fake_auth=_associated_fake_auth(iface),
     )
     d._active = True
     d._cur_iv, d._cur_keyid = IV, 0
@@ -203,7 +213,8 @@ async def test_tag_and_read_back_recovers_keystream_end_to_end():
     holder = {}
     iface, box = _relaying_iface(KEY, None)
     d = WepChopChop(iface, SimpleNamespace(bssid=BSSID), SimpleNamespace(),
-                    source_mac=OUR, on_forged_arp=lambda f: holder.setdefault("f", f))
+                    source_mac=OUR, on_forged_arp=lambda f: holder.setdefault("f", f),
+                    fake_auth=_associated_fake_auth(iface))
     box["d"] = d
     d._active = True
     d._cur_iv, d._cur_keyid = IV, 0
@@ -221,7 +232,8 @@ def _walled_daemon(cipher_key, min_relay):
     iface, box = _relaying_iface(cipher_key, None, min_relay=min_relay)
     d = WepChopChop(iface, SimpleNamespace(bssid=BSSID), SimpleNamespace(),
                     source_mac=OUR,
-                    on_forged_arp=lambda f: holder.setdefault("f", f))
+                    on_forged_arp=lambda f: holder.setdefault("f", f),
+                    fake_auth=_associated_fake_auth(iface))
     box["d"] = d
     d._active = True
     d._cur_iv, d._cur_keyid = IV, 0
@@ -275,6 +287,7 @@ async def test_loop_picks_seed_from_store_and_chops_end_to_end():
     d = WepChopChop(iface, SimpleNamespace(bssid=BSSID), store,
                     source_mac=OUR,
                     on_forged_arp=lambda f: holder.setdefault("f", f),
+                    fake_auth=_associated_fake_auth(iface),
                     log_callback=logs.append,
                     probe=_sim_probe(IV, KEY))
     d.start()
@@ -326,7 +339,8 @@ async def test_stop_halts_an_in_flight_byte_walk():
                             unregister_rx_callback=lambda c: None)
     d = WepChopChop(iface, SimpleNamespace(bssid=BSSID),
                     SimpleNamespace(chop_candidates=lambda b: [captured]),
-                    source_mac=OUR, on_forged_arp=lambda f: None, probe=slow)
+                    source_mac=OUR, on_forged_arp=lambda f: None, probe=slow,
+                    fake_auth=_associated_fake_auth(iface))
     d.start()
     await asyncio.sleep(0.02)         # let the walk get in-flight
     assert d.is_active
