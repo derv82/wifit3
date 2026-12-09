@@ -332,14 +332,14 @@ def config_sniffer(channel, band_idx=0):
 
 
 # World-"00" default regdom (net/wireless/reg.c world_regdom) applied to the mt76
-# channel plan (mac80211.c mt76_channels_2ghz/5ghz). With no country set, cfg80211 uses
-# region "00", whose per-channel flags are fixed and public; we encode that output
-# directly (byte-identical to what Linux region-00 produces, and to the capture) rather
-# than port cfg80211's regulatory engine. World "00" is: NO_IR (passive) on 2.4 GHz
-# ch12-14 and every 5 GHz channel, DSSS-only on ch14, DFS/RADAR on 5 GHz 52-64 + 100-144,
-# 2.4 GHz capped at 40 MHz (NO_80/160), and HT40+/- cleared at each sub-band edge. 6 GHz
-# is fully world-disabled, so no 6 GHz channels are emitted. Every channel carries
-# NO_320MHZ. Flag bits: constants.CHAN_*.
+# channel plan (mac80211.c mt76_channels_2ghz/5ghz), encoded as a table rather than a port
+# of cfg80211's regulatory engine. Not plain "00": the non-DFS 5 GHz channels (36-48,
+# 149-165) carry no NO_IR, as in the reference capture, whose Linux run had beacon hints
+# clearing it; plain "00" marks every 5 GHz channel NO_IR. NO_IR doesn't gate injected TX
+# (MT7925AU.md). The rest is plain "00": NO_IR on 2.4 GHz ch12-14, DSSS-only on ch14,
+# DFS/RADAR (+ NO_IR) on 5 GHz 52-64 + 100-144, 2.4 GHz capped at 40 MHz (NO_80/160), and
+# HT40+/- cleared at each sub-band edge. 6 GHz is fully world-disabled, so no 6 GHz
+# channels are emitted. Every channel carries NO_320MHZ. Flag bits: constants.CHAN_*.
 _B = CHAN_NO_320MHZ
 _2G_40 = CHAN_NO_160MHZ | CHAN_NO_80MHZ          # 2.4 GHz capped at 40 MHz
 _DFS = CHAN_RADAR | CHAN_NO_IR                    # 5 GHz DFS sub-bands
