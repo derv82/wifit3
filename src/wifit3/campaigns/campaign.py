@@ -23,7 +23,6 @@ from typing import Optional
 
 from wifit3.models.access_point import AccessPoint
 from wifit3.wlan.array import WlanArray
-from wifit3.wlan.interface import WlanInterface
 
 logger = logging.getLogger(__name__)
 
@@ -48,18 +47,8 @@ class Campaign:
     def __init__(self, ap: AccessPoint, array: WlanArray):
         self.ap: AccessPoint = ap
         self.array: WlanArray = array
-        self._iface: Optional[WlanInterface] = None
         self.stopped: bool = False
         self._task: Optional[asyncio.Task] = None
-
-    @property
-    def iface(self):
-        """The radio this campaign drives, elected from the array on first use: a card that can tune
-        to the target's channel. None when no live card can reach the band, in which case ``_loop``
-        is skipped."""
-        if self._iface is None and self.array is not None:
-            self._iface = self.array.select_iface(self.ap.channel)
-        return self._iface
 
     # ---- lifecycle (framework-owned; subclasses do NOT override) ------------
     def run(self) -> bool:
@@ -75,7 +64,7 @@ class Campaign:
     async def _drive(self) -> None:
         try:
             try:
-                if self.array is not None and self.iface is None:
+                if self.array is not None and self.array.select_iface(self.ap.channel) is None:
                     logger.warning("campaign %r: no card can reach channel %s; aborting",
                                    self.key, self.ap.channel)
                 else:
