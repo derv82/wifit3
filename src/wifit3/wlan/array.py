@@ -170,9 +170,7 @@ class WlanArray:
         if target is None and channel is not None:
             target = self.select_iface(channel)
         if target is None:
-            target = self._members[0] if self._members else None
-        if target is None:
-            raise RuntimeError("no interface available to lease")
+            raise RuntimeError(f"no device can tune to channel {channel}")
         return Lease(self, target, channel=channel, fake_mac=fake_mac,
                      bssid=bssid, ack_tally=ack_tally)
 

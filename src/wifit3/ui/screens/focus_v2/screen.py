@@ -38,7 +38,7 @@ from wifit3.campaigns import treelog
 from wifit3.campaigns.campaign import Campaign
 from wifit3.campaigns.pmkid import PmkidHarvestAttack
 from wifit3.campaigns.wep import WepCampaign
-from wifit3.campaigns.deauth import DeauthCampaign, deauth_broadcast, deauth_client
+from wifit3.campaigns.deauth import DeauthBroadcastOnce, DeauthCampaign, DeauthClientOnce
 from wifit3.campaigns.decloak import DecloakCampaign, DecloakInput, KnownDecloakCampaign
 from wifit3.campaigns.eviltwin import EvilTwinCampaign, EvilTwinInput
 from wifit3.campaigns.pbc import WpsPbcCampaign
@@ -170,9 +170,6 @@ class FocusViewV2(Screen):
         Binding("s", "silence", "Silence", show=True),
         Binding("s", "unsilence", "unSilence", show=True),
     ]
-
-    _DEAUTH_SEL_ROUNDS = 10
-    _DEAUTH_BCAST_COUNT = 20
 
     CSS = """
     FocusViewV2 { layout: vertical; background: $surface; overflow: hidden; }
@@ -958,7 +955,7 @@ class FocusViewV2(Screen):
         if bid == "back":
             await self.action_go_back()
         elif bid == "deauth-all":
-            self.run_worker(self._run_deauth_broadcast(), exclusive=True)
+            self._start_deauth_broadcast()
         elif bid == "btn-deauth":
             self._toggle_deauth()
         elif bid == "btn-pmkid":
@@ -981,7 +978,8 @@ class FocusViewV2(Screen):
             self._verify_pressed(event.button)
 
     def on_client_widget_deauth_requested(self, event: ClientWidget.DeauthRequested) -> None:
-        self.run_worker(self._run_deauth_selected(event.mac), exclusive=True)
+        self.run_worker(DeauthClientOnce(self.app.array, self._target_ap, event.mac, log=self._log).run(),
+                        exclusive=True)
 
     def on_client_widget_fingerprint_clicked(self, event: ClientWidget.FingerprintClicked) -> None:
         self.app.push_screen(FingerprintModal(event.mac, event.fingerprint, offset=event.offset))
@@ -1138,7 +1136,7 @@ class FocusViewV2(Screen):
 
     def action_deauth_all(self) -> None:
         """'d': one-shot broadcast deauth, matching the client-panel button."""
-        self.run_worker(self._run_deauth_broadcast(), exclusive=True)
+        self._start_deauth_broadcast()
 
     def action_wps_pbc_mode(self) -> None:
         """'w': toggle the shared WPS PBC auto-invade."""
@@ -1189,52 +1187,9 @@ class FocusViewV2(Screen):
 
     # ----- deauth ------------------------------------------------------------
 
-    async def _run_deauth_broadcast(self) -> None:
-        """Worker: broadcast-deauth every station associated with the focused AP."""
-        ap = self._target_ap
-        array = self.app.array
-        card = array.select_iface(ap.channel) if (ap and array) else None
-        if not ap or card is None:
-            self._log("[red]✗ No target / no card on this channel. Aborting Broadcast.[/red]")
-            return
-        self._log("[bold]Broadcast de-auth: all clients[/bold]")
-        try:
-            sent = await deauth_broadcast(card, ap.bssid, count=self._DEAUTH_BCAST_COUNT)
-        except Exception as exc:
-            logger.exception("Broadcast deauth crashed")
-            self._log(treelog.leaf_fail(f"Broadcast failed: {escape(str(exc))}"))
-            return
-        # Broadcast frames are never ACKed: a neutral leaf (no green ✓).
-        self._log(treelog.leaf(f"sent {sent} de-auth frames [dim](AP→broadcast)[/dim]"))
-
-    async def _run_deauth_selected(self, mac: str) -> None:
-        """Worker: deauth a specific client (the inline ✕ that was clicked)."""
-        ap = self._target_ap
-        array = self.app.array
-        card = array.select_iface(ap.channel) if (ap and array) else None
-        if not ap or card is None:
-            self._log("[red]✗ No target / no card on this channel. Aborting Deauth.[/red]")
-            return
-        self._log(f"[bold]De-authenticating Client {escape(mac)}[/bold]")
-        try:
-            res = await deauth_client(card, ap.bssid, mac, rounds=self._DEAUTH_SEL_ROUNDS)
-        except Exception as exc:
-            logger.exception("Deauth %s crashed", mac)
-            self._log(treelog.leaf_fail(f"Deauth failed: {escape(str(exc))}"))
-            return
-        self._log(treelog.branch(
-            f"sent {res.total_sent} de-auth frames "
-            f"[dim](AP↔Client ×{res.client_sent})[/dim]"))
-        if not res.measured:  # card lacks TX-ACK detection, nothing to confirm
-            self._log(treelog.leaf("[dim]delivery not measured (no TX-ACK on this card)[/dim]"))
-            return
-        detail = f"[dim](client {res.client_acks}/{res.client_sent} · AP {res.ap_acks}/{res.ap_sent})[/dim]"
-        if res.total_acked:
-            self._log(treelog.leaf(
-                f"[bold][cyan]{res.total_acked}[/cyan]/{res.total_sent} de-auths ACK'd[/bold] {detail}"))
-        else:
-            self._log(treelog.leaf(
-                f"[bold][red]0[/red]/{res.total_sent} de-auths ACK'd[/bold] [dim](silent AP & client)[/dim]"))
+    def _start_deauth_broadcast(self) -> None:
+        self.run_worker(DeauthBroadcastOnce(self.app.array, self._target_ap, log=self._log).run(),
+                        exclusive=True)
 
     # ----- PMKID -------------------------------------------------------------
 

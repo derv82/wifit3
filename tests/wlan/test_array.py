@@ -95,6 +95,13 @@ def test_select_iface_filters_by_channel_band():
     assert a.select_iface(100) is None      # no card covers this channel
 
 
+def test_lease_raises_when_no_device_can_tune_to_the_channel():
+    two4 = FakeIface("wlan0", [1, 6, 11])
+    a = _pool(two4)
+    with pytest.raises(RuntimeError, match="channel 36"):
+        a.lease(channel=36)
+
+
 def test_select_iface_prefers_most_capable():
     weak = FakeIface("wlan0", [1, 6, 11], fake_mac=FakeMacSupport.NONE)
     strong = FakeIface("wlan1", [1, 6, 11], fake_mac=FakeMacSupport.SPOOFABLE)
