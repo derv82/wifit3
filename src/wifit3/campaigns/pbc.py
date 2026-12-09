@@ -65,12 +65,13 @@ class WpsPbcCampaign(Campaign):
         """One PBC enrollment attempt. Returns the WpsEnrollee outcome."""
         if self.stopped:
             return AttemptOutcome(PinResult.ABORTED, "<PBC>", detail="stopped before start")
-        if self.iface is None:
-            return AttemptOutcome(PinResult.ABORTED, "<PBC>", detail="no card can reach channel")
         # The lease enters active monitor + own-MAC registration + ACK tally on enter, and
         # clears all three (and restores the channel) on exit.
-        lease = self.array.lease(channel=self.target.channel, fake_mac=True,
-                                 bssid=str_to_mac(self.bssid), ack_tally=True, iface=self.iface)
+        try:
+            lease = self.array.lease(channel=self.target.channel, fake_mac=True,
+                                     bssid=str_to_mac(self.bssid), ack_tally=True)
+        except RuntimeError as exc:
+            return AttemptOutcome(PinResult.ABORTED, "<PBC>", detail=str(exc))
         wsc_2_0 = self.target.wps_version == "2.0"
         async with lease as iface:
             await asyncio.sleep(SETTLE_S)

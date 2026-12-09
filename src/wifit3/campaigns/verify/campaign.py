@@ -68,7 +68,7 @@ class VerifyCampaign(Campaign):
             return
         bssid_mac = str_to_mac(bssid)
         lease = self.array.lease(channel=self.target.channel, fake_mac=True, bssid=bssid_mac,
-                                 ack_tally=True, iface=self.iface)
+                                 ack_tally=True)
         async with lease as iface:
             our_mac = str_to_mac(lease.active_monitor_mac)
             try:
