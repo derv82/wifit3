@@ -239,6 +239,7 @@ _C2H_SUB_H2C_ACK = 0x01            # C2H_SUB_CMD_ID: H2C_ACK header
 _H2C_ACK_CMD_ID = 0xFF            # inner H2C_CMD_ID
 _H2C_SUB_CFG_PARAM = 0x08          # inner H2C_SUB_CMD_ID: SUB_CMD_ID_CFG_PARAM
 _H2C_RETURN_SUCCESS = 0x00         # HALMAC_H2C_RETURN_SUCCESS
+CFG_PARAM_ACK_TIMEOUT_MS = 1000    # DEFAULT_INDICATOR_TIMELMT [SRC hal_halmac.c:28]
 
 
 def _parse_cfg_param_ack(buf: bytes) -> tuple[int, int, int, int] | None:
@@ -289,16 +290,12 @@ def _batch_accum(records: list[bytes]) -> tuple[int, int]:
 
 
 def _wait_cfg_param_ack(dev, bulk_in: int, seq: int, offset_accum: int, value_accum: int,
-                        *, timeout_ms: int = 100, tries: int = 5) -> None:
-    """Block until the FW's CFG_PARAM_ACK C2H for batch ``seq`` arrives, mirroring the vendor
-    ``wait_halmac_event(HALMAC_FEATURE_CFG_PARA)`` + ``get_h2c_ack_cfg_param_88xx``: match the
-    echoed H2C seq, require return_code SUCCESS, and verify the FW offset/value accumulators
-    equal the driver's. Raises on timeout (the vendor's -1 return) or on accumulator/return-code
-    mismatch (HALMAC_CMD_PROCESS_ERROR). Synchronous single-threaded read: the async RX reader
-    does not start until after monitor entry, so this owns the bulk-IN during bring-up.
-    [SRC hal_halmac.c:5082-5105 rtw_halmac_cfg_phy_para, halmac_common_88xx.c:1013-1067]"""
-    for _ in range(tries):
-        buf = read_rx_burst(dev, bulk_in, timeout_ms=timeout_ms)
+                        *, read_timeout_ms: int = 100) -> None:
+    """wait_halmac_event(HALMAC_FEATURE_CFG_PARA) and get_h2c_ack_cfg_param_88xx, merged.
+    [SRC hal_halmac.c:673-676, 5082-5105; halmac_common_88xx.c:1013-1067]"""
+    deadline = time.monotonic() + CFG_PARAM_ACK_TIMEOUT_MS / 1000
+    while time.monotonic() < deadline:
+        buf = read_rx_burst(dev, bulk_in, timeout_ms=read_timeout_ms)
         if buf is None:
             continue
         ack = _parse_cfg_param_ack(buf)
@@ -320,7 +317,7 @@ def _wait_cfg_param_ack(dev, bulk_in: int, seq: int, offset_accum: int, value_ac
                      seq, off_acc, val_acc)
         return
     raise RuntimeError(
-        f"CFG_PARAM seq {seq}: no FW ACK within {tries * timeout_ms} ms (C2H interlock timeout)")
+        f"CFG_PARAM seq {seq}: no FW ACK within {CFG_PARAM_ACK_TIMEOUT_MS} ms (C2H interlock timeout)")
 
 
 def _fw_offload_apply(transport, dev, bulk_out: int, bulk_in: int, records: list[bytes],
