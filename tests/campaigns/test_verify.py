@@ -1,4 +1,5 @@
 """Tests for the Verify campaigns."""
+from typing import Optional, Sequence
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -11,11 +12,14 @@ from wifit3.campaigns.wps.registrar import AttemptOutcome, PinResult
 from wifit3.crack.wep import rc4_keystream
 from wifit3.dot11 import str_to_mac
 from wifit3.dot11.eapol import HMAC_MD5_RC4, HMAC_SHA1_AES, LLC_SNAP_EAPOL, KeyDescriptorVersion
-from wifit3.dot11.packet import DeauthPacket, EapolPacket, WepDataPacket
+from wifit3.dot11.packet import DeauthPacket, EapolPacket, Packet, WepDataPacket
 from wifit3.dot11.parser import WlanFrameParser
 from wifit3.dot11.wep.crypto import icv
 from wifit3.dot11.wpa import KCK_LEN, derive_pmk, derive_ptk, eapol_mic
 from wifit3.models import AccessPoint
+from wifit3.wlan.array import WlanArray
+
+from tests.wlan_interface import wlan_interface
 
 BSSID = "00:11:22:33:44:55"
 OUR_MAC = "00:aa:bb:cc:dd:ee"
@@ -26,33 +30,35 @@ def _no_leaving_echo_wait(monkeypatch):
     monkeypatch.setattr("wifit3.campaigns.verify.campaign._LEAVING_ECHO_S", 0)
 
 
-class _FakeLease:
-    def __init__(self, iface, mac):
-        self.iface = iface
-        self.active_monitor_mac = mac
+class _WlanArrayScriptedRx(WlanArray):
+    """``next_frame`` hands out ``frames`` in order (None = a timeout; None once they run out);
+    ``wait_until`` evaluates once, since its waits are wall-clock."""
 
-    async def __aenter__(self):
-        return self.iface
+    def __init__(self, frames: list[Optional[Packet]]) -> None:
+        super().__init__()
+        self._frames = list(frames)
 
-    async def __aexit__(self, *args):
-        return False
+    async def next_frame(self, match, timeout: float) -> Optional[Packet]:
+        if not self._frames:
+            return None
+        frame = self._frames.pop(0)
+        if frame is None or not match(frame):
+            return None
+        return frame
+
+    async def wait_until(self, condition, timeout: float, poll: float = 0.05) -> bool:
+        return bool(condition())
 
 
-def _iface(acked: bool = True):
-    iface = MagicMock()
-    iface.set_channel = AsyncMock()
-    iface.send_no_wait = AsyncMock()
-    iface.send_until_ack = AsyncMock(return_value=acked)
-    return iface
-
-
-def _array(iface, *, lease_mac=OUR_MAC, heard=True):
-    array = MagicMock()
-    array.members = [iface]
-    array.access_points = {BSSID: AccessPoint(bssid=BSSID, ssid="TestNet", channel=1)}
-    array.select_iface.return_value = iface
-    array.lease.return_value = _FakeLease(iface, lease_mac)
-    array.wait_until = AsyncMock(return_value=heard)
+def _array(*, frames: Sequence[Optional[Packet]] = (), acked: bool = True, heard: bool = True) -> WlanArray:
+    iface = wlan_interface("RTL8812AU", mac_address=OUR_MAC)
+    iface.driver.inject_frame_slow_retry.return_value = acked
+    array = _WlanArrayScriptedRx(list(frames))
+    array.attach(iface)
+    ap = AccessPoint(bssid=BSSID, ssid="TestNet", channel=1)
+    if not heard:
+        ap.last_seen = 0.0
+    array.access_points[BSSID] = ap
     return array
 
 
@@ -74,23 +80,18 @@ async def _run(campaign_class, array, value):
     return campaign
 
 
-async def test_verify_runs_on_a_lease_of_the_targets_channel_without_claiming_a_device(monkeypatch):
-    iface = _iface()
-    array = _array(iface)
-    array.next_frame = AsyncMock(side_effect=[_eapol_from_ap(1, 1), _eapol_from_ap(3, 2)])
+async def test_verify_runs_on_a_lease_of_the_targets_channel(monkeypatch):
+    array = _array(frames=[_eapol_from_ap(1, 1), _eapol_from_ap(3, 2)])
+    iface = array.members[0]
     _associates(monkeypatch)
 
     await _run(VerifyPskCampaign, array, "pw")
 
-    array.claim.assert_not_called()
-    iface.set_channel.assert_not_called()
-    assert array.lease.call_args.kwargs["channel"] == 1
-    assert array.lease.call_args.kwargs["iface"] is iface
+    iface.driver.set_channel.assert_awaited_once_with(1, scan=False)
 
 
 async def test_verify_psk_m3_is_verified(monkeypatch):
-    array = _array(_iface())
-    array.next_frame = AsyncMock(side_effect=[_eapol_from_ap(1, 1), _eapol_from_ap(3, 2)])
+    array = _array(frames=[_eapol_from_ap(1, 1), _eapol_from_ap(3, 2)])
     _associates(monkeypatch)
 
     campaign = await _run(VerifyPskCampaign, array, "pw")
@@ -101,21 +102,19 @@ async def test_verify_psk_m3_is_verified(monkeypatch):
 
 
 async def test_verify_psk_m2_takes_the_m1s_key_descriptor_version(monkeypatch):
-    iface = _iface()
-    array = _array(iface)
-    array.next_frame = AsyncMock(side_effect=[_eapol_from_ap(1, 1, key_descriptor_version=HMAC_MD5_RC4),
+    array = _array(frames=[_eapol_from_ap(1, 1, key_descriptor_version=HMAC_MD5_RC4),
                                               _eapol_from_ap(3, 2, key_descriptor_version=HMAC_MD5_RC4)])
+    iface = array.members[0]
     _associates(monkeypatch)
 
     await _run(VerifyPskCampaign, array, "pw")
 
-    m2 = WlanFrameParser.parse_80211_frame(iface.send_until_ack.await_args.args[0], rssi=0)
+    m2 = WlanFrameParser.parse_80211_frame(iface.driver.inject_frame_slow_retry.await_args.args[0], rssi=0)
     assert m2.key_info == 0x0109
 
 
 async def test_verify_psk_m3_after_a_resent_m1_is_verified(monkeypatch):
-    array = _array(_iface())
-    array.next_frame = AsyncMock(side_effect=[_eapol_from_ap(1, 1), _eapol_from_ap(1, 2), _eapol_from_ap(3, 3)])
+    array = _array(frames=[_eapol_from_ap(1, 1), _eapol_from_ap(1, 2), _eapol_from_ap(3, 3)])
     _associates(monkeypatch)
 
     campaign = await _run(VerifyPskCampaign, array, "pw")
@@ -124,15 +123,14 @@ async def test_verify_psk_m3_after_a_resent_m1_is_verified(monkeypatch):
 
 
 async def test_verify_psk_m1_resent_after_each_m2_is_rejected(monkeypatch):
-    iface = _iface()
-    array = _array(iface)
-    array.next_frame = AsyncMock(side_effect=[_eapol_from_ap(1, replay) for replay in (1, 2, 3, 4)])
+    array = _array(frames=[_eapol_from_ap(1, replay) for replay in (1, 2, 3, 4)])
+    iface = array.members[0]
     _associates(monkeypatch)
 
     campaign = await _run(VerifyPskCampaign, array, "pw")
 
     assert (campaign.outcome, campaign.error) == (VerifyOutcome.REJECTED, None)
-    assert iface.send_until_ack.await_count == 3
+    assert iface.driver.inject_frame_slow_retry.await_count == 3
 
 
 def _deauth_from_ap(reason: int) -> DeauthPacket:
@@ -142,8 +140,7 @@ def _deauth_from_ap(reason: int) -> DeauthPacket:
 
 async def test_verify_psk_deauth_after_a_resent_m1_is_rejected(monkeypatch):
     """hostapd answers its first bad M2s by re-sending M1, then deauths (reason 15) at its retry limit."""
-    array = _array(_iface())
-    array.next_frame = AsyncMock(side_effect=[_eapol_from_ap(1, 2), _eapol_from_ap(1, 3), _deauth_from_ap(15)])
+    array = _array(frames=[_eapol_from_ap(1, 2), _eapol_from_ap(1, 3), _deauth_from_ap(15)])
     _associates(monkeypatch)
 
     campaign = await _run(VerifyPskCampaign, array, "pw")
@@ -152,8 +149,7 @@ async def test_verify_psk_deauth_after_a_resent_m1_is_rejected(monkeypatch):
 
 
 async def test_verify_psk_deauth_after_a_resent_m1_for_another_reason_is_an_error(monkeypatch):
-    array = _array(_iface())
-    array.next_frame = AsyncMock(side_effect=[_eapol_from_ap(1, 2), _eapol_from_ap(1, 3), _deauth_from_ap(2)])
+    array = _array(frames=[_eapol_from_ap(1, 2), _eapol_from_ap(1, 3), _deauth_from_ap(2)])
     _associates(monkeypatch)
 
     campaign = await _run(VerifyPskCampaign, array, "pw")
@@ -162,8 +158,7 @@ async def test_verify_psk_deauth_after_a_resent_m1_for_another_reason_is_an_erro
 
 
 async def test_verify_psk_deauth_before_any_resent_m1_is_an_error(monkeypatch):
-    array = _array(_iface())
-    array.next_frame = AsyncMock(side_effect=[_eapol_from_ap(1, 1), _deauth_from_ap(15)])
+    array = _array(frames=[_eapol_from_ap(1, 1), _deauth_from_ap(15)])
     _associates(monkeypatch)
 
     campaign = await _run(VerifyPskCampaign, array, "pw")
@@ -177,8 +172,7 @@ async def test_verify_psk_deauth_before_any_resent_m1_is_an_error(monkeypatch):
     (True, [None], "AP never sent M1"),
 ])
 async def test_verify_psk_errors(monkeypatch, acked, frames, error):
-    array = _array(_iface(acked=acked))
-    array.next_frame = AsyncMock(side_effect=frames)
+    array = _array(frames=frames, acked=acked)
     _associates(monkeypatch)
 
     campaign = await _run(VerifyPskCampaign, array, "pw")
@@ -187,7 +181,7 @@ async def test_verify_psk_errors(monkeypatch, acked, frames, error):
 
 
 async def test_verify_errors_when_the_association_fails(monkeypatch):
-    array = _array(_iface())
+    array = _array()
     _associates(monkeypatch, associated=False)
 
     campaign = await _run(VerifyPskCampaign, array, "pw")
@@ -196,25 +190,25 @@ async def test_verify_errors_when_the_association_fails(monkeypatch):
 
 
 async def test_verify_errors_when_the_ap_is_not_heard():
-    iface = _iface()
-    array = _array(iface, heard=False)
+    array = _array(heard=False)
+    iface = array.members[0]
 
     campaign = await _run(VerifyPskCampaign, array, "pw")
 
     assert (campaign.outcome, campaign.error) == (VerifyOutcome.ERROR, "AP not heard on channel 1")
-    array.lease.assert_not_called()
+    iface.driver.set_channel.assert_not_awaited()
 
 
 async def test_a_crashed_exchange_is_an_error_and_still_sends_the_leaving_deauth(monkeypatch):
-    iface = _iface()
-    array = _array(iface)
+    array = _array()
+    iface = array.members[0]
     monkeypatch.setattr("wifit3.wlan.station.Association.associate",
                         AsyncMock(side_effect=OSError("USB gone")))
 
     campaign = await _run(VerifyPskCampaign, array, "pw")
 
     assert (campaign.outcome, campaign.error) == (VerifyOutcome.ERROR, "USB gone")
-    leaving = iface.send_no_wait.await_args.args[0]
+    leaving = iface.driver.inject_frame.await_args.args[0]
     assert (leaving[0], leaving[4:10], leaving[10:16]) == (0xC0, str_to_mac(BSSID), str_to_mac(OUR_MAC))
 
 
@@ -224,7 +218,7 @@ async def test_a_crashed_exchange_is_an_error_and_still_sends_the_leaving_deauth
     (PinResult.SECOND_HALF_WRONG, VerifyOutcome.REJECTED),
 ])
 async def test_verify_pin(monkeypatch, result, outcome):
-    array = _array(_iface())
+    array = _array()
     _associates(monkeypatch)
     try_pin = AsyncMock(return_value=AttemptOutcome(result, pin="12345670"))
     monkeypatch.setattr("wifit3.campaigns.verify.pin.WpsRegistrar.try_pin", try_pin)
@@ -236,7 +230,7 @@ async def test_verify_pin(monkeypatch, result, outcome):
 
 
 async def test_verify_pin_tries_an_empty_pin(monkeypatch):
-    array = _array(_iface())
+    array = _array()
     _associates(monkeypatch)
     try_pin = AsyncMock(return_value=AttemptOutcome(PinResult.SUCCESS, pin=""))
     monkeypatch.setattr("wifit3.campaigns.verify.pin.WpsRegistrar.try_pin", try_pin)
@@ -248,7 +242,7 @@ async def test_verify_pin_tries_an_empty_pin(monkeypatch):
 
 
 async def test_verify_pin_session_failure_is_an_error(monkeypatch):
-    array = _array(_iface())
+    array = _array()
     _associates(monkeypatch)
     monkeypatch.setattr("wifit3.campaigns.verify.pin.WpsRegistrar.try_pin",
                         AsyncMock(return_value=AttemptOutcome(PinResult.PROTO_ERROR, pin="1", detail="AP locked")))
@@ -269,13 +263,8 @@ def _wep_data_from_ap(key_hex: str) -> WepDataPacket:
 
 
 async def test_verify_wep_key_decrypting_passive_data_is_verified():
-    array = _array(_iface())
     packet = _wep_data_from_ap("1234567890")
-
-    async def next_frame(match, timeout):
-        return packet if match(packet) else None
-
-    array.next_frame = next_frame
+    array = _array(frames=[packet, packet])
 
     campaign = await _run(VerifyWepCampaign, array, "1234567890")
 
@@ -283,13 +272,8 @@ async def test_verify_wep_key_decrypting_passive_data_is_verified():
 
 
 async def test_verify_wep_key_that_decrypts_nothing_is_rejected(monkeypatch):
-    array = _array(_iface())
     packet = _wep_data_from_ap("1234567890")
-
-    async def next_frame(match, timeout):
-        return packet if match(packet) else None
-
-    array.next_frame = next_frame
+    array = _array(frames=[packet, packet])
     _associates(monkeypatch)
     monkeypatch.setattr("wifit3.campaigns.verify.wep.asyncio.sleep", AsyncMock())
 
@@ -310,15 +294,14 @@ def test_verify_is_ineligible_on_a_hidden_ssid(campaign_class):
     pytest.param(b"Caf\xe9", "Caf", id="latin-1"),
 ])
 async def test_verify_psk_m2_mic_is_keyed_by_the_ssid_bytes(monkeypatch, ssid_bytes, ssid):
-    iface = _iface()
-    array = _array(iface)
+    array = _array(frames=[_eapol_from_ap(1, 1), _eapol_from_ap(3, 2)])
+    iface = array.members[0]
     array.access_points[BSSID] = AccessPoint(bssid=BSSID, ssid=ssid, ssid_bytes=ssid_bytes, channel=1)
-    array.next_frame = AsyncMock(side_effect=[_eapol_from_ap(1, 1), _eapol_from_ap(3, 2)])
     _associates(monkeypatch)
 
     await _run(VerifyPskCampaign, array, "pw")
 
-    sent = [call.args[0] for call in iface.send_until_ack.call_args_list + iface.send_no_wait.call_args_list]
+    sent = [call.args[0] for call in iface.driver.inject_frame_slow_retry.call_args_list + iface.driver.inject_frame.call_args_list]
     [m2_frame] = [frame for frame in sent if LLC_SNAP_EAPOL in frame]
     eapol = m2_frame[m2_frame.index(LLC_SNAP_EAPOL) + len(LLC_SNAP_EAPOL):]
     snonce, mic = eapol[17:49], eapol[81:97]
