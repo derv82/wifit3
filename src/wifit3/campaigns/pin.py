@@ -470,6 +470,9 @@ class WpsCampaign(Campaign):
         self._lease = self.array.lease(channel=self.target.channel, fake_mac=True,
                                        bssid=str_to_mac(self.bssid), ack_tally=self._tx_ack)
         await self._lease.acquire()
+        warning = self._lease.iface.active_monitor_warning()
+        if warning is not None:
+            self.log(warning)
         self.our_mac = str_to_mac(self._lease.active_monitor_mac)
         name = self.target.ssid or self.bssid
         logger.info("WPS campaign start on %s (mac %s)", name, self.our_mac.hex())

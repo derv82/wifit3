@@ -1438,22 +1438,8 @@ class FocusViewV2(Screen):
         if cur is not None and cur.key == "wps":
             self._controls.request_stop()
         else:
-            self._start_wps_pin()
+            self._launch_wps_pin(self._target_ap, self.app.array)
         self.refresh_buttons()
-
-    def _start_wps_pin(self) -> None:
-        ap = self._target_ap
-        array = self.app.array
-        if not ap or not array:
-            self._log("[red]✗ No target / pool. Cannot start WPS PIN.[/red]")
-            return
-        # Warn when the elected card can't HW-ACK a spoofed MAC (still runs PIN fine, just spammy).
-        card = array.select_iface(ap.channel)
-        if card is not None:
-            warning = card.active_monitor_warning()
-            if isinstance(warning, str):
-                self._log(warning)
-        self._launch_wps_pin(ap, array)
 
     def _launch_wps_pin(self, ap, array) -> None:
         try:

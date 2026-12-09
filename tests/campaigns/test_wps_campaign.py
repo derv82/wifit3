@@ -47,7 +47,7 @@ def _iface():
     ns = SimpleNamespace(access_points={}, driver=_driver(), current_channel=1, mac_address=None,
                          set_fake_mac=_set_fake_mac, clear_fake_mac=_clear_fake_mac,
                          enable_rx_acks=_noop_async, disable_rx_acks=_noop_async,
-                         acks_seen=lambda _mac: 0)
+                         acks_seen=lambda _mac: 0, active_monitor_warning=lambda: None)
     ns.select_iface = lambda channel: ns   # doubles as the WlanArray
 
     async def _set_channel(ch, *a, **k):
