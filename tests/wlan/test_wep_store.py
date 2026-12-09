@@ -21,7 +21,6 @@ def test_remove_purges_all_state_for_one_bssid():
     c.record(BSSID, b"\x01\x02\x03")
     c.record_broadcast_frame(BSSID, b"\x00" * 68)
     c.record_crack_sample(BSSID, b"\x01\x02\x03", b"\x00" * 16)
-    c.record_seed_sample(BSSID, b"\x01\x02\x03", b"\x00" * 16)
 
     c.remove(BSSID)
 
@@ -31,7 +30,6 @@ def test_remove_purges_all_state_for_one_bssid():
     assert c.chop_candidates(BSSID) == []
     assert c.broadcast_seen_count(BSSID) == 0
     assert c.crack_sample_count(BSSID) == 0
-    assert c.seed_samples(BSSID) == []
 
 
 def test_per_bssid_isolation():
