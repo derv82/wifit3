@@ -8,7 +8,6 @@ from wifit3.campaigns.probe.wps_m1 import WpsM1Probe
 if TYPE_CHECKING:
     from wifit3.models import AccessPoint
     from wifit3.wlan.array import WlanArray
-    from wifit3.wlan.interface import WlanInterface
 
 DEFAULT_PROBES: tuple[BaseApProbe, ...] = (
     WpsM1Probe(),
@@ -17,18 +16,17 @@ DEFAULT_PROBES: tuple[BaseApProbe, ...] = (
 
 async def probe_ap(
     array: WlanArray,
-    iface: WlanInterface,
     ap: AccessPoint,
     probes: tuple[BaseApProbe, ...] = DEFAULT_PROBES,
 ) -> ProbeResult:
-    """Run applicable active identity probes against an AP on the provided interface."""
+    """Run applicable active identity probes against an AP, each on a device it leases."""
     applicable = [p for p in probes if p.can_probe(ap)]
     if not applicable:
         return ProbeResult(ok=False, detail="no suitable probes for network type")
 
     failures: list[str] = []
     for probe in applicable:
-        result = await probe.probe(array, iface, ap)
+        result = await probe.probe(array, ap)
         if result.ok:
             return result
         failures.append(f"{probe.name}: {result.detail}")

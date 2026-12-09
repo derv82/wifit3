@@ -20,7 +20,6 @@ from wifit3.dot11.wsc.assoc_ie import WPS_REQ_ENROLLEE, wps_assoc_ie
 if TYPE_CHECKING:
     from wifit3.models import AccessPoint
     from wifit3.wlan.array import WlanArray
-    from wifit3.wlan.interface import WlanInterface
 
 logger = logging.getLogger(__name__)
 
@@ -135,12 +134,12 @@ async def send_fragment(transport: WlanTransport, send: Callable[[bytes], Awaita
     return WpsImplementation.INCONCLUSIVE, f"no response in {RESPONSE_TIMEOUT:.0f}s"
 
 
-async def probe_wps_implementation(array: WlanArray, iface: WlanInterface, ap: AccessPoint) -> WpsImplementation:
+async def probe_wps_implementation(array: WlanArray, ap: AccessPoint) -> WpsImplementation:
     """Associate as a WPS Enrollee and classify the AP's reply to a zero-length first fragment."""
     bssid = str_to_mac(ap.bssid.lower())
-    await iface.set_channel(ap.channel)
-    lease = array.lease(fake_mac=True, bssid=bssid, iface=iface)
+    lease = array.lease(channel=ap.channel, fake_mac=True, bssid=bssid)
     await lease.acquire()
+    iface = lease.iface
     our_mac = str_to_mac(lease.active_monitor_mac)
     transport = WlanTransport(iface, bssid, our_mac)
 

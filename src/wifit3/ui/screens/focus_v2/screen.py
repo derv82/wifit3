@@ -1009,17 +1009,13 @@ class FocusViewV2(Screen):
         if not array:
             self._log(treelog.leaf_fail("no active interface"))
             return
-        iface = array.select_iface(ap.channel)
-        if iface is None:
-            self._log(treelog.leaf_fail(f"no interface can probe CH {ap.channel}"))
-            return
         label = escape(ap.ssid_displayable or ap.bssid)
         self._log(treelog.header(
             f"[bold]Identity probe[/bold] on [cyan]{label}[/cyan] [dim](CH {ap.channel})[/dim]"
         ))
         try:
-            self._log_wps_implementation(await probe_wps_implementation(array, iface, ap))
-            result = await probe_ap(array, iface, ap)
+            self._log_wps_implementation(await probe_wps_implementation(array, ap))
+            result = await probe_ap(array, ap)
             if result.ok:
                 self._log(treelog.leaf_ok(f"probe matched: [bold]{escape(ap.identity.summary)}[/bold]"))
                 self._log_identity_details(ap)

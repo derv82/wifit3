@@ -15,7 +15,6 @@ from wifit3.models import IdSource
 if TYPE_CHECKING:
     from wifit3.models import AccessPoint
     from wifit3.wlan.array import WlanArray
-    from wifit3.wlan.interface import WlanInterface
 
 NACK_REPLY_TIMEOUT = 0.5
 
@@ -89,12 +88,12 @@ class WpsM1Probe(BaseApProbe):
     def can_probe(self, ap: AccessPoint) -> bool:
         return bool(ap.wps)
 
-    async def probe(self, array: WlanArray, iface: WlanInterface, ap: AccessPoint) -> ProbeResult:
+    async def probe(self, array: WlanArray, ap: AccessPoint) -> ProbeResult:
         bssid_bytes = str_to_mac(ap.bssid.lower())
-        await iface.set_channel(ap.channel)
-        await asyncio.sleep(0.1)
-        lease = array.lease(fake_mac=True, bssid=bssid_bytes, iface=iface)
+        lease = array.lease(channel=ap.channel, fake_mac=True, bssid=bssid_bytes)
         await lease.acquire()
+        await asyncio.sleep(0.1)
+        iface = lease.iface
         our_mac = str_to_mac(lease.active_monitor_mac)
 
         assoc = Association(
