@@ -243,7 +243,7 @@ class DeauthCampaign(Campaign):
             self.log(treelog.leaf("PMF required or invalid: CSA only"))
         else:
             self.log(treelog.leaf(f"targeting {len(self._target_clients())} client(s) + broadcast"))
-        async with self.array.lease(channel=self.target.channel, iface=self.iface) as iface:
+        async with self.array.lease(channel=self.target.channel) as iface:
             while not self.stopped and not self._new_capture():
                 if deauth_allowed:
                     for mac in self._target_clients():

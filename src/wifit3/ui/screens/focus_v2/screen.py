@@ -480,15 +480,13 @@ class FocusViewV2(Screen):
 
     def _sync_card(self) -> None:
         """Refresh the card endpoint (picker + art) from the live pool, polled because WlanArray has
-        no arrival callback. The shown card is the TX card: the campaign's locked one, else
-        select_iface's pick for this target."""
+        no arrival callback. The shown card is the TX card: select_iface's pick for this target, the
+        same one lease() takes (the picker is locked while a campaign runs)."""
         array = self.app.array
         members = array.members if array else []
         active = Campaign.active
         ap = self.app.target_ap
-        if active is not None:
-            primary = active.iface
-        elif ap is not None and array is not None:
+        if ap is not None and array is not None:
             primary = array.select_iface(ap.channel)
         else:
             primary = None
