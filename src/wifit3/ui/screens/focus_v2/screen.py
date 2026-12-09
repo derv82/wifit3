@@ -38,7 +38,7 @@ from wifit3.campaigns import treelog
 from wifit3.campaigns.campaign import Campaign
 from wifit3.campaigns.pmkid import PmkidHarvestAttack
 from wifit3.campaigns.wep import WepCampaign
-from wifit3.campaigns.deauth import DeauthCampaign
+from wifit3.campaigns.deauth import DeauthCampaign, deauth_broadcast, deauth_client
 from wifit3.campaigns.decloak import DecloakCampaign, DecloakInput, KnownDecloakCampaign
 from wifit3.campaigns.eviltwin import EvilTwinCampaign, EvilTwinInput
 from wifit3.campaigns.pbc import WpsPbcCampaign
@@ -1199,7 +1199,7 @@ class FocusViewV2(Screen):
             return
         self._log("[bold]Broadcast de-auth: all clients[/bold]")
         try:
-            sent = await card.deauth_broadcast(ap.bssid, count=self._DEAUTH_BCAST_COUNT)
+            sent = await deauth_broadcast(card, ap.bssid, count=self._DEAUTH_BCAST_COUNT)
         except Exception as exc:
             logger.exception("Broadcast deauth crashed")
             self._log(treelog.leaf_fail(f"Broadcast failed: {escape(str(exc))}"))
@@ -1217,7 +1217,7 @@ class FocusViewV2(Screen):
             return
         self._log(f"[bold]De-authenticating Client {escape(mac)}[/bold]")
         try:
-            res = await card.deauth_client(ap.bssid, mac, rounds=self._DEAUTH_SEL_ROUNDS)
+            res = await deauth_client(card, ap.bssid, mac, rounds=self._DEAUTH_SEL_ROUNDS)
         except Exception as exc:
             logger.exception("Deauth %s crashed", mac)
             self._log(treelog.leaf_fail(f"Deauth failed: {escape(str(exc))}"))
