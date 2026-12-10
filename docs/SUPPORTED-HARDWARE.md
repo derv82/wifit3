@@ -488,7 +488,7 @@ live in each chip's `<CHIP>.md` (linked under its table).
 |---|:--:|---|---|
 | **Grade** | **A** | 2026-12-10 | Dual-band kernel-parity RX + full attack suite. WEP, WPS not run (no AP allows them). |
 | RX | ✅ | 2026-12-04 | 2G: 9.2 vs 9.2/s, 5G: 9.7 vs 9.7/s; RSSI +0.0 dB. |
-| TX | ✅ | 2026-12-04 | Directed probes 30/30 ACK'd (2G+5G). |
+| TX | ✅ | 2026-12-10 | tx_lab: broadcast 92/100, 96/100; unicast 8 copies (HW retry limit); flood 461/500, 479/500, 0 out of order; FakeAP beacons 261/289, 274/289; responder 50/50 ACKed + answered (2G+5G). |
 | ACKs | ✅ | 2026-12-10 | Auto-ACK forged MAC via active monitor (needs it for stop-on-ACK); 2G+5G. |
 | Port | ✅ | 2026-12-04 | Matches rt2800usb: beacon rate + RSSI parity. |
 | Handshake | ✅ | 2026-12-07 | Deauth → 4-way (M1–M4) on 2G and 5G |
