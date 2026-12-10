@@ -124,11 +124,13 @@ async def run(args) -> int:
         if ap is None:
             channel = args.channel
             print(f"[!] {bssid} not seen on CH{channel} in {SCAN_SECONDS:.0f}s; trying anyway with ssid={ssid!r}")
+            rows.append(("WPS advertised", "not seen"))
+            ap = AccessPoint(bssid=bssid, channel=channel)
         else:
             bssid, channel = ap.bssid.lower(), ap.channel
             ssid = args.ssid if args.ssid is not None else (ap.ssid or "")
             print(f"[*] Target {bssid}  CH{channel}  {ap.signal} dBm  ssid={ssid!r}  enc={ap.encryption}")
-        rows.append(("WPS advertised", "not seen" if ap is None else ("yes" if ap.wps else "no")))
+            rows.append(("WPS advertised", "yes" if ap.wps else "no"))
         bssid_b = str_to_mac(bssid)
         await iface.set_channel(channel)
 
@@ -155,7 +157,7 @@ async def run(args) -> int:
             sends += 1
             await transport.send_no_wait(M.build_data_frame(bssid_b, our_mac, bssid_b, payload_1x))
 
-        assoc = Association(iface, bssid, ssid.encode("utf-8"), channel, our_mac=our_mac,
+        assoc = Association(iface, bssid, ssid.encode("utf-8"), ap, our_mac=our_mac,
                             assoc_trailer_ies=wps_assoc_ie(WPS_REQ_ENROLLEE, False))
         assoc.start()
         transport.start()

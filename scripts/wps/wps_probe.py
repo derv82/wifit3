@@ -37,6 +37,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent.parent / "src"))
 
 from wifit3.wlan.station import Association, WlanTransport, str_to_mac
 from wifit3.dot11.wsc.assoc_ie import WPS_REQ_REGISTRAR, wps_assoc_ie
+from wifit3.models import AccessPoint
 from wifit3.campaigns.wps.registrar import PinResult, WpsRegistrar
 from wifit3.wlan.array import WlanArray
 from wifit3.device.manager import wlan_ifaces, wlan_close
@@ -151,7 +152,8 @@ async def run_one_attempt(iface, bssid: str, ssid: str, channel: int, our_mac: b
     step(f"Attempt PIN {pin}  (expect: {expect}, WSC {'2.0' if wsc_2_0 else '1.0'}, "
          f"assoc privacy bit="
          f"{'auto' if privacy is None else ('on' if privacy else 'off')})")
-    assoc = Association(iface, bssid, ssid.encode("utf-8"), channel, our_mac=our_mac,
+    ap = AccessPoint(bssid=bssid, channel=channel)
+    assoc = Association(iface, bssid, ssid.encode("utf-8"), ap, our_mac=our_mac,
                         assoc_trailer_ies=wps_assoc_ie(WPS_REQ_REGISTRAR, wsc_2_0),
                         privacy=privacy)
     assoc.start()
@@ -208,11 +210,9 @@ async def main_async(args) -> int:
             ssid = found_ap.ssid or ""
 
         if args.campaign:
-            from types import SimpleNamespace
-
             from wifit3.campaigns.pin import WpsCampaign
-            target = found_ap or SimpleNamespace(bssid=bssid, ssid=ssid,
-                                                 channel=channel, wps_locked=False)
+            target = found_ap or AccessPoint(bssid=bssid, ssid=ssid, ssid_bytes=ssid.encode("utf-8"),
+                                             channel=channel)
             step(f"Run full WpsCampaign (up to {args.max_secs:.0f}s)")
             camp = WpsCampaign(array, target, log=lambda m: print(f"    {m}"))
             if not camp.run():

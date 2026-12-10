@@ -23,13 +23,14 @@ import struct
 import sys
 import time
 from pathlib import Path
-from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).parent.parent.parent / "src"))
 
 from wifit3.campaigns.pbc import WpsPbcCampaign
 from wifit3.campaigns.wps.registrar import PinResult
 from wifit3.device.manager import wlan_ifaces, wlan_close
+from wifit3.models import AccessPoint
+from wifit3.wlan.array import WlanArray
 
 
 def step(label):
@@ -80,7 +81,9 @@ async def discover_iface(debug):
     info(f"Using {iface.name}: {iface.description}")
     if not await iface.connect(progress_cb=lambda p, m: None):
         fail("Driver connect() failed. Replug and retry.")
-    return ifaces, iface
+    array = WlanArray()
+    array.attach(iface)
+    return ifaces, iface, array
 
 
 async def main_async(args) -> int:
@@ -91,7 +94,7 @@ async def main_async(args) -> int:
     if not bssid:
         fail("No target BSSID (give --bssid or populate driver_sources/wps_pin.txt).")
 
-    ifaces, iface = await discover_iface(args.debug)
+    ifaces, iface, array = await discover_iface(args.debug)
     capture: list = []
     iface.register_rx_callback(lambda pkt: capture.append((time.monotonic(), pkt.raw)))
     try:
@@ -100,22 +103,21 @@ async def main_async(args) -> int:
         deadline = time.time() + args.scan_secs
         target = None
         while time.time() < deadline and target is None:
-            target = iface.access_points.get(bssid)
+            target = array.access_points.get(bssid)
             await asyncio.sleep(0.3)
         if target:
             info(f"Found {target.bssid} ssid={target.ssid!r} wps={target.wps} "
                  f"pbc_active={target.wps_pbc_active}")
         else:
             info("[warn] AP not seen in scan; proceeding with the named BSSID.")
-            target = SimpleNamespace(bssid=bssid, ssid=ssid, channel=channel,
-                                     wps_pbc_active=False)
+            target = AccessPoint(bssid=bssid, ssid=ssid, ssid_bytes=ssid.encode("utf-8"), channel=channel)
 
         if not args.now:
             step("Waiting for the PBC walk window")
             info(f"Press the WPS button on the AP now (watching up to {args.wait:.0f}s)…")
             end = time.time() + args.wait
             while time.time() < end:
-                cur = iface.access_points.get(bssid)
+                cur = array.access_points.get(bssid)
                 if cur and cur.wps_pbc_active:
                     target = cur
                     ok("PBC window OPEN: DevPwId=PBC + SelectedRegistrar seen")
@@ -128,7 +130,7 @@ async def main_async(args) -> int:
                 return 1
 
         step("Associate as Enrollee + run WSC (M1..M8)")
-        cap = WpsPbcCampaign(iface, target, log=lambda m: print(f"    {m}"),
+        cap = WpsPbcCampaign(array, target, log=lambda m: print(f"    {m}"),
                             tx_observer=lambda fr: capture.append((time.time(), bytes(fr))))
         outcome = await cap.capture()
 

@@ -199,9 +199,9 @@ async def probe_card(iface, aps: list[TestAp], runs: int, sniffer_iface, sniffer
                 await asyncio.sleep(RUN_PAUSE_S)
             log.info("--- %s / %s run %d", card, test_ap.label, n)
             start = time.monotonic()
-            implementation = await probe_wps_implementation(array, iface, ap)
+            implementation = await probe_wps_implementation(array, ap)
             implementation_s = time.monotonic() - start
-            result = await probe_ap(array, iface, ap)
+            result = await probe_ap(array, ap)
             probe_s = time.monotonic() - start - implementation_s
             outcome = "matched" if result.ok else "failed"
             detail = ap.identity.summary if result.ok else (result.detail or "")

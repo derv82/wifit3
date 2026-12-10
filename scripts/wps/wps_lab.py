@@ -40,6 +40,7 @@ from wifit3.wlan.station import (
     Association, WlanTransport, random_client_mac, str_to_mac,
 )
 from wifit3.dot11.wsc.assoc_ie import WPS_REQ_REGISTRAR, wps_assoc_ie
+from wifit3.models import AccessPoint
 from wifit3.campaigns.wps.registrar import WpsRegistrar
 from wifit3.persist.config import Config
 
@@ -163,7 +164,8 @@ async def _one(iface, bssid, ssid, channel, our_mac, pin, msg_timeout, cap, wsc_
         await iface.clear_fake_mac()
     if tap is not None:                 # arm the sniffer on the ACTUAL inject MAC (post fake-mac)
         tap.reset(our_mac, str_to_mac(bssid))
-    assoc = Association(iface, bssid, ssid.encode("utf-8"), channel, our_mac=our_mac,
+    ap = AccessPoint(bssid=bssid, channel=channel)
+    assoc = Association(iface, bssid, ssid.encode("utf-8"), ap, our_mac=our_mac,
                         assoc_trailer_ies=wps_assoc_ie(WPS_REQ_REGISTRAR, wsc_2_0))
     assoc.start()
     # auto_ack is now armed via set_fake_mac (active monitor) above; WlanTransport no longer
@@ -313,7 +315,6 @@ async def mode_campaign(iface, array, tgt, args):
     of the refactored campaign (auto-ACK off, no one-shot, resend) cracking a live AP."""
     import json as _json
     import tempfile
-    from types import SimpleNamespace
 
     from wifit3.campaigns.pin import WpsCampaign, _state_path
     bssid = tgt["bssid"]
@@ -332,8 +333,8 @@ async def mode_campaign(iface, array, tgt, args):
     sp = _state_path(tmp, bssid)
     sp.parent.mkdir(parents=True, exist_ok=True)
     sp.write_text(_json.dumps(seed))
-    target = SimpleNamespace(bssid=bssid, ssid=tgt["ssid"], channel=tgt["channel"],
-                             wps_locked=False)
+    target = AccessPoint(bssid=bssid, ssid=tgt["ssid"], ssid_bytes=tgt["ssid"].encode("utf-8"),
+                         channel=tgt["channel"])
     print(f"\n=== CAMPAIGN from seed (first_half={args.seed_first_half}, p2_index={args.seed_p2}), "
           f"up to {args.max_secs:.0f}s ===")
     Config.captures_dir = str(tmp)

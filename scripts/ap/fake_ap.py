@@ -37,6 +37,7 @@ from wifit3.dot11.ap import BssConfig, Encryption
 from wifit3.dot11.eapol import LLC_SNAP_EAPOL, data_header, eapol_key, set_mic
 from wifit3.dot11.ie import GENERIC_RSN_IE
 from wifit3.dot11.packet import EapolPacket
+from wifit3.models import AccessPoint
 from wifit3.wlan.station import Association
 
 _DEFAULT_BSSID = "02:00:00:00:00:01"
@@ -85,7 +86,8 @@ class FakeClient:
         self.bss = bss
         self.our_mac = our_mac
         self.m1: EapolPacket | None = None
-        self.assoc = Association(iface, mac_to_str(bss.bssid), bss.ssid, bss.channel,
+        ap = AccessPoint(bssid=mac_to_str(bss.bssid), ssid_bytes=bss.ssid, channel=bss.channel)
+        self.assoc = Association(iface, ap.bssid, bss.ssid, ap,
                                  our_mac=our_mac, assoc_trailer_ies=GENERIC_RSN_IE)
 
     def _on_rx(self, pkt) -> None:
