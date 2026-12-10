@@ -35,7 +35,7 @@ live in each chip's `<CHIP>.md` (linked under its table).
 | [RTL8822CU](#rtl8822cu) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | A |
 | [RT3070](#rt3070) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | A |
 | [RT5372](#rt5372) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | A |
-| [RT2870](#rt2870) | ✅ | ✅ | ⬜ | ✅ | ✅ | ✅ | A (provisional) |
+| [RT2870](#rt2870) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | A |
 | [RTL8188FTV](#rtl8188ftv) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | B |
 | [RT5370](#rt5370) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | B |
 | [RT5572](#rt5572) | ✅ | ⚠️ | ✅ | ✅ | ✅ | ✅ | B |
@@ -486,10 +486,10 @@ live in each chip's `<CHIP>.md` (linked under its table).
 
 | Capability | Status | Date | Notes |
 |---|:--:|---|---|
-| **Grade** | **A (provisional)** | 2026-12-05 | Dual-band kernel-parity RX + full attack suite. ACK lab, WEP, WPS not run. |
+| **Grade** | **A** | 2026-12-10 | Dual-band kernel-parity RX + full attack suite. WEP, WPS not run (no AP allows them). |
 | RX | ✅ | 2026-12-04 | 2G: 9.2 vs 9.2/s, 5G: 9.7 vs 9.7/s; RSSI +0.0 dB. |
 | TX | ✅ | 2026-12-04 | Directed probes 30/30 ACK'd (2G+5G). |
-| ACKs | ⬜ | 2026-12-04 | Lab not run |
+| ACKs | ✅ | 2026-12-10 | Auto-ACK forged MAC via active monitor (needs it for stop-on-ACK); 2G+5G. |
 | Port | ✅ | 2026-12-04 | Matches rt2800usb: beacon rate + RSSI parity. |
 | Handshake | ✅ | 2026-12-07 | Deauth → 4-way (M1–M4) on 2G and 5G |
 | PMKID | ✅ | 2026-12-04 | Active extract (2G). |
