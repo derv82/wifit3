@@ -62,11 +62,11 @@ def open_device():
     backend = libusb_package.get_libusb1_backend()
     matched: DeviceID | None = None
     dev = None
-    for vid, pid, chipset, vendor, product in USB_IDS_MT76X2U:
+    for vid, pid, chipset, products in USB_IDS_MT76X2U:
         found = usb.core.find(idVendor=vid, idProduct=pid, backend=backend)
         if found is not None:
             dev = found
-            matched = DeviceID(vid, pid, chipset, vendor, product)
+            matched = DeviceID(vid, pid, chipset, products)
             break
     if dev is None:
         fail(
