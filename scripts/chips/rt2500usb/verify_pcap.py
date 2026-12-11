@@ -37,6 +37,8 @@ from wifit3.chips.rt2500usb.constants import (
     TXD_DESC_SIZE,
     TXD_W0_ACK,
     TXD_W0_DATABYTE_COUNT,
+    TXD_W0_RETRY_LIMIT,
+    TXRX_CSR2,
     USB_MULTI_READ,
     USB_MULTI_WRITE,
 )
@@ -76,6 +78,26 @@ WARM_CHECK_WAIVER = (
     "wifit3 keeps its warm reattach (a decided deviation). The C has no warm check: probe_hw "
     "(rt2500usb.c:1765-1767) goes straight to cold init. The capture is a cold plug-in, so the "
     "MAC_CSR1 read inside mac.is_chip_warm is answered HOST_READY clear, with no wire op.")
+SEQNO_WAIVER = (
+    "sequence number of an injector NOSEQNO frame",
+    "wont-fix.md \"inject_frame stamps the sequence number\". The injector's radiotap TX_FLAGS "
+    "NOSEQNO sets IEEE80211_TX_CTRL_NO_SEQNO (mac80211 tx.c:2159-2160), so mac80211 sets no "
+    "ASSIGN_SEQ (tx.c:844) and rt2x00queue leaves the injector's seq_ctrl (rt2x00queue.c:207-223); "
+    "the port stamps its software seqno. Accepted only as frame bytes 22-23 with the same fragment "
+    "number.")
+RETRY_LIMIT_WAIVER = (
+    "TXD retry limit 0 vs the radiotap rate path's 0xF",
+    "wifit3 keeps 0 (a decided deviation; at 6, WEP ARP replay fell from ~100 to ~15-20 IVs/s). "
+    "The capture's injector sends a radiotap rate, so mac80211 sets rates[0].count = "
+    "min(retries + 1, max_rate_tries 0) = 0 (tx.c:2298-2299) and rt2x00queue's count - 1 "
+    "(rt2x00queue.c:424) lands as 0xF in TXD_W0_RETRY_LIMIT (rt2500usb.c:1067). Accepted only as "
+    "that field: wire 0xF, port 0.")
+INJECT_RX_DISABLE_WAIVER = (
+    "TXRX_CSR2 DISABLE_RX set and cleared around each inject",
+    "wifit3 keeps it (a decided deviation): without it, TX on Windows/WinUSB drops from 743 to 189 "
+    "frames/s and FakeAP hears 6 of 50 probe requests. The C's TX path touches no RX queue "
+    "(rt2x00mac.c:89-159, rt2x00queue.c:614-716). Absorbed as the TXRX_CSR2 reads and writes of "
+    "mac.stop_queue_rx / start_queue_rx inside _do_inject, answered with no wire op.")
 # conf->power_level the capture machine's regdomain gave the 2.4 GHz channels.
 CAPTURED_POWER_LEVEL = 20
 REGDOMAIN_TXPOWER_WAIVER = (
@@ -110,18 +132,29 @@ def captured_mpdu(urb: dict) -> bytes:
 
 
 class RT2500USBReplayDevice(rp.ReplayDevice):
-    """Clears the port's TXD_W0_ACK where INJECTOR_NOACK_WAIVER applies, then byte-diffs; answers
-    WARM_CHECK_WAIVER's read with no wire op; substitutes REGDOMAIN_TXPOWER_WAIVER's PHY_CSR9 write."""
+    """Clears the port's TXD_W0_ACK where INJECTOR_NOACK_WAIVER applies and sets
+    RETRY_LIMIT_WAIVER's field and SEQNO_WAIVER's seq_ctrl, then byte-diffs; answers
+    WARM_CHECK_WAIVER's read and INJECT_RX_DISABLE_WAIVER's TXRX_CSR2 ops with no wire op;
+    substitutes REGDOMAIN_TXPOWER_WAIVER's PHY_CSR9 write."""
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.injector_noack_waived = 0
+        self.retry_limit_waived = 0
+        self.seqno_waived = 0
         self.in_is_chip_warm = False
         self.warm_check_waived = 0
         self.rf3_word: int | None = None
         self.regdomain_txpower_waived = 0
+        self.in_do_inject = False
+        self.inject_rx_disable_waived = 0
 
     def ctrl_transfer(self, bmRequestType, bRequest, wValue, wIndex, data_or_wLength, timeout=None):
+        if self.in_do_inject and self.divergence is None and wIndex == TXRX_CSR2:
+            self.inject_rx_disable_waived += 1
+            if bmRequestType & 0x80:
+                return bytes(data_or_wLength)
+            return len(data_or_wLength)
         if (self.rf3_word is not None and self.divergence is None and not bmRequestType & 0x80
                 and wIndex == PHY_CSR9):
             if self.i < len(self.ops) and self.ops[self.i]["addr"] != PHY_CSR9:
@@ -149,6 +182,19 @@ class RT2500USBReplayDevice(rp.ReplayDevice):
                     and len(addr1) == 6 and not addr1[0] & 0x01):
                 payload = (port_w0 & ~TXD_W0_ACK).to_bytes(4, "little") + payload[4:]
                 self.injector_noack_waived += 1
+                port_w0 &= ~TXD_W0_ACK
+            if (get_field16(port_w0, TXD_W0_RETRY_LIMIT) == 0
+                    and get_field16(wire_w0, TXD_W0_RETRY_LIMIT) == 0xF):
+                port_w0 = set_field16(port_w0, TXD_W0_RETRY_LIMIT, 0xF)
+                payload = port_w0.to_bytes(4, "little") + payload[4:]
+                self.retry_limit_waived += 1
+            seq_at = TXD_DESC_SIZE + 22
+            wire_seq = urb["data"][seq_at:seq_at + 2]
+            port_seq = payload[seq_at:seq_at + 2]
+            if (len(wire_seq) == 2 and len(port_seq) == 2 and wire_seq != port_seq
+                    and wire_seq[0] & 0x0F == port_seq[0] & 0x0F):
+                payload = payload[:seq_at] + wire_seq + payload[seq_at + 2:]
+                self.seqno_waived += 1
         return super().write(endpoint, payload, timeout)
 
 
@@ -232,6 +278,16 @@ def _verify(pcap: Path) -> tuple[int, str]:
             dev.in_is_chip_warm = False
 
     driver_module.is_chip_warm = is_chip_warm
+    real_do_inject = RT2500USBDriver._do_inject
+
+    def do_inject(self, frame_bytes: bytes) -> None:
+        dev.in_do_inject = True
+        try:
+            real_do_inject(self, frame_bytes)
+        finally:
+            dev.in_do_inject = False
+
+    RT2500USBDriver._do_inject = do_inject
     real_rf_write = chan_module.rf_write
 
     def rf_write(t, word: int, value: int) -> None:
@@ -252,6 +308,7 @@ def _verify(pcap: Path) -> tuple[int, str]:
     finally:
         driver_module.RxReaderThread = real_rx_reader
         driver_module.is_chip_warm = real_is_chip_warm
+        RT2500USBDriver._do_inject = real_do_inject
         chan_module.rf_write = real_rf_write
 
     complete = (error is None and dev.divergence is None and dev.i == len(ops)
@@ -272,10 +329,13 @@ def _verify(pcap: Path) -> tuple[int, str]:
     print("waivers:")
     print(f"  {CONNECT_TUNE_WAIVER[0]}: {w.connect_tune_waived}. {CONNECT_TUNE_WAIVER[1]}")
     print(f"  {INJECTOR_NOACK_WAIVER[0]}: {dev.injector_noack_waived} TX URBs. {INJECTOR_NOACK_WAIVER[1]}")
+    print(f"  {RETRY_LIMIT_WAIVER[0]}: {dev.retry_limit_waived} TX URBs. {RETRY_LIMIT_WAIVER[1]}")
+    print(f"  {SEQNO_WAIVER[0]}: {dev.seqno_waived} TX URBs. {SEQNO_WAIVER[1]}")
     print(f"  {LED_WAIVER[0]}: {dev.waived_hits[LED_WAIVER[0]]} hits, {dev.waived_ops[LED_WAIVER[0]]} ops. "
           f"{LED_WAIVER[1]}")
     print(f"  {WARM_CHECK_WAIVER[0]}: {dev.warm_check_waived}. {WARM_CHECK_WAIVER[1]}")
     print(f"  {REGDOMAIN_TXPOWER_WAIVER[0]}: {dev.regdomain_txpower_waived}. {REGDOMAIN_TXPOWER_WAIVER[1]}")
+    print(f"  {INJECT_RX_DISABLE_WAIVER[0]}: {dev.inject_rx_disable_waived} ops. {INJECT_RX_DISABLE_WAIVER[1]}")
     past = f"step {w.steps_done} '{steps[w.steps_done - 1]['cmd']}'" if w.steps_done else "no step"
     verdict = "PASS" if complete and audit_ok else "FAIL"
     if not audit_ok:

@@ -41,7 +41,7 @@ it stops at the inject's `stop_queue_rx` TXRX_CSR2 read (see Deviations).
   bulk-IN asks for a replug (`mac.is_chip_warm`, `RT2500USBDriver.connect`).
 - **RX stopped around each inject.** C: the TX path touches no RX queue (rt2x00mac.c:89-159,
   rt2x00queue.c:614-716). wifit3: `stop_queue_rx` / `start_queue_rx` around each bulk-OUT
-  (`_do_inject`), kept for the TX rate on Windows. Open: see Debug log.
+  (`_do_inject`), kept for the TX rate and RX on Windows (Debug log).
 - **TX power 31.** C: `conf->power_level`, the channel's max_power 31 capped by the regdomain (20 in
   the captures) (rt2500usb.c:660-663, 1731; rt2x00config.c:254). wifit3: MAX_TXPOWER 31, no
   regdomain; rt2500usb has no EEPROM cap.
@@ -52,7 +52,7 @@ it stops at the inject's `stop_queue_rx` TXRX_CSR2 read (see Deviations).
   (`mac.config_intf`), the monitor filter stays open, `bssid` is ignored.
 - **Retry limit 0.** C: TXD_W0_RETRY_LIMIT is `rates[0].count - 1`: 15 when the injector's
   radiotap carries a rate (the captures), 0 without (rt2x00queue.c:424; mac80211 rate.c:408-410,
-  tx.c:799-800). wifit3: always 0.
+  tx.c:799-800). wifit3: always 0; at 6, WEP ARP replay fell from ~100 to ~15-20 IVs/s.
 - **ENODEV after unplug.** C: register access, config and TX no-op once PRESENT clears
   (rt2x00usb.c:58-59; rt2x00mac.c:104-105, 316-317). wifit3: they raise USBError(ENODEV).
 - **LEDs.** C: ACTIVITY only for LED_MODE TXRX_ACTIVITY / DEFAULT / ASUS, both LEDs off at
@@ -85,10 +85,10 @@ match the kernel C: grep `driver_sources/rt2x00-source-v6.18/rt2500usb.c`.
 
 ### 2026-12-10: RX stop/start around inject
 
-Without the bracket: 66 frames/s sent, inject-to-air median 34 ms; with it: ~600/s, 12 ms (TX lab,
-Windows/WinUSB). `verify_pcap` passes all 3 captures end to end without it. The cause on the host
-side (RX reader vs bulk-OUT on WinUSB) is not found. The no-bracket run predates the bulk-OUT
-timeout going from 200 to 1000 ms.
+TX lab ch1, Windows/WinUSB, one run each: with the bracket 743 frames/s sent, responder 50/50 ACKed;
+without it 189/s, and FakeAP hears 6 of 50 probe requests (5 ACKed). Kept. `verify_pcap` passes all
+3 captures end to end without it. The cause on the host side (RX reader vs bulk-OUT on WinUSB) is
+not found.
 
 ### 2026-12-10: close() / disable_radio not ported
 
@@ -97,10 +97,11 @@ No stop_queues / flush, no MAC_CSR13/14 = 0x2121 and TXRX_CSR19 = 0 (rt2500usb.c
 close leaves RX on and HOST_READY set, which sends the next connect down the warm branch: porting
 it changes warm reattach.
 
-### 2026-12-10: active monitor ACK counts vary run to run
+### 2026-12-10: active monitor ACK counts
 
-rx_autoack spoofed-MAC ACKs 20-28/100 (off, silicon and bogus 0); TX lab responder 0-34/50. The
-responder's ACK count tracks how many sniffer probes the card receives.
+rx_autoack spoofed-MAC ACKs 97-107/100 on ch1, 6, 8-11 (off, silicon and bogus 0); TX lab responder
+50/50. A dip to 8-20 on ch8-9 cleared when an AP 3 ft from the card was turned off; earlier runs
+(20-28/100, responder 0-34/50) may have had the same AP on.
 
 ### 2026-12-10: RF5222 channel 66
 

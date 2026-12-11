@@ -34,7 +34,7 @@ Two bench probes in `scripts/ack/`. Each script's module docstring covers what i
 
 Every control returning ~0 is what validates a run.
 
-## HW ACK-Based Retries -- comparison (bench, 2026-07-16)
+## HW ACK-Based Retries -- comparison
 
 Does the card's hardware stop retransmitting an injected frame once the target ACKs? Median on-air
 copies per inject: "real AP" answers (lower = it stopped sooner); "dead target" never answers, so its
@@ -63,7 +63,7 @@ A row with only a 2G figure is a 2.4 GHz-only radio.
 | RT5572     | yes, needs active monitor | 2G 7, 5G 5 | 2G 1, 5G 1 | 2G ~8, 5G ~8 |
 | RT2870     | yes, needs active monitor | 2G 8, 5G 8 | 2G 1, 5G 1 | 2G ~8, 5G ~8 |
 | RTL8187L   | only its own silicon MAC | silicon 1, spoofed 5-6 | N/A (no AM) | ~6 |
-| RT2500USB | yes, keyed on self-MAC | 2G 1/~15 (ack=off/on) | 2G 1 | 2G 1/~15 (ack=off/on) |
+| RT2500USB  | yes, needs active monitor | 2G 1 | 2G 1 | 2G 1 (limit 0) |
 
 RT3572 (rt3572) is omitted from this table: its unburned-EFUSE TX is too weak to elicit AP ACKs, so
 its retry behaviour is unmeasured. Its auto-ACK still confirmed it SPOOFABLE (see below).
@@ -74,12 +74,9 @@ on 2.4 GHz, and on 5 GHz AM-off runs at most a copy or two above AM-on (8812au 3
 - The MediaTek and Ralink family keys on the source MAC only once active monitor registers it: AM off ignores
 the ACK and retries to the limit, AM on collapses to 1.
 
-The 8187 keys on its own silicon MAC only. The RT2500USB ships ack=False (one copy, no retries); the silicon
-could stop-on-ACK if the self-MAC were programmed, but no shipped code does that.
-(The 7921's old "fixed count regardless" label was just its AM-on pass being skipped when
-FAKE_MAC was mis-flagged UNIMPLEMENTED.)
+The 8187 keys on its own silicon MAC only.
 
-## HW Auto-ACK -- comparison (bench, 2026-07-16, n=100)
+## HW Auto-ACK -- comparison
 
 Does the card's hardware answer a frame addressed to it with an ACK? Numbers are ACKs counted back per
 100 injected frames; controls (active monitor OFF, bogus MAC) were 0-1 in every run.
@@ -107,13 +104,9 @@ Does the card's hardware answer a frame addressed to it with an ACK? Numbers are
 | RT2870     | yes (2G 100, 5G 100)   | 0   | no (2G 0, 5G 0)      | 0 |
 | RT3572     | yes (2G 103)           | 0   | no (2G 0, 5G 0)      | 0 |
 | RTL8187L   | n/a (no active monitor) | n/a | yes (2G 111)        | 0 |
-| RT2500USB  | n/a (no active monitor) | n/a | no (2G 0)           | 0 |
+| RT2500USB  | yes (2G 102)           | 0   | no (2G 0)            | 0 |
 
 No card ACKs a MAC it has only transmitted from, outside active monitor, whether probed by a stranger or by the frame's old recipient (`rx_autoack.py` step 0: 35 cards, 22 drivers, 2G, 0/100 each, 2026-11-13).
-
-RT2500USB auto-ACKs nothing, not even its own silicon MAC (0/100, also with MAC_CSR2/3/4 programmed):
-the RT2570 has no autoresponder, and its ACK emission is tied to the `DROP_NOT_TO_ME` RX filter that
-monitor mode must clear.
 
 `enter_active_monitor`'s `bssid`: on mt7921au / mt7925au at 5 GHz, a live AP's frames get ACKed on the
 first try more often with it set (ch157, 50 Auths: 50/50 vs 35/50, 20/50 vs 12/50). No difference on

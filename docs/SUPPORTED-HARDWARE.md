@@ -41,8 +41,8 @@ live in each chip's `<CHIP>.md` (linked under its table).
 | [RT5572](#rt5572) | ✅ | ⚠️ | ✅ | ✅ | ✅ | ✅ | B |
 | [RTL8192EU](#rtl8192eu) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | B |
 | [RTL8187L](#rtl8187l) | ✅ | ✅ | ⚠️ | ✅ | ⚠️ | ✅ | C |
+| [RT2500USB](#rt2500usb) | ⚠️ | ✅ | ✅ | ✅ | ✅ | ✅ | C |
 | [RTL8814AU](#rtl8814au) | ❌ | ✅ | ✅ | ⚠️ | ✅ | ✅ | D |
-| [RT2500USB](#rt2500usb) | ⚠️ | ✅ | ❌ | ✅ | ❌ | ⚠️ | D |
 | [RTL8192CU](#rtl8192cu) | ✅ | ✅ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ |
 
 ## Atheros Chipset
@@ -465,17 +465,17 @@ live in each chip's `<CHIP>.md` (linked under its table).
 
 | Capability | Status | Date | Notes |
 |---|:--:|---|---|
-| **Grade** | **D** | 2026-07-25 | RX flakey when "holding it wrong", no ACK-based retries at all (not even fixed-MAC). Beloved. |
-| RX | ⚠️ | 2026-07-25 | Good when good: 8.4 vs 8.1/s Linux, RSSI −0.2. Drops to near-dead in bad spells. |
-| TX | ✅ | 2026-07-25 | Deauth + PMKID + WEP inject; one copy per frame (no ACK-based retry). |
-| ACKs | ❌ | 2026-07-25 | NONE: auto-ACKs nothing, not even its own silicon MAC (no active monitor / autoresponder). |
-| Port | ✅ | 2026-07-25 | Matches rt2500usb RX, captured in a good spell; intermittency makes it hard to reproduce. |
-| Handshake | ✅ | 2026-07-25 | Deauth → reconnect (M1–M3). |
-| PMKID | ✅ | 2026-07-25 | Passive + active extract. |
-| WEP | ⚠️ | 2026-07-25 | ARP ~50 IVs/s; ChopChop fails due to no ACK-based delivery. |
-| WPS | ✅ | 2026-07-25 | PIN → M7 (5/5) but slow (~4.2 s median, via AP retransmits, no auto-ACK). |
-| AP | ❌ | 2026-11-28 | cannot set a MAC, so it cannot host a BSS |
-| Stress | ⚠️ | 2026-07-29 | Solo: 30-min soak, mild late taper. Died at 2m in a 4-card soak (bus contention, not the driver). |
+| **Grade** | **78% (C)** | 2026-12-10 | Weakest range of all devices so far; functional with nearby APs. |
+| RX | ⚠️ | 2026-12-10 | Weak range: 51 vs 49 APs; ref AP 7.5 vs linux 5.1/s; RSSI +0.8 dB. |
+| TX | ✅ | 2026-12-10 | 743/742 frames/s sent/heard, flood 500/500; one copy per frame (retry limit 0). |
+| ACKs | ✅ | 2026-12-10 | Auto-ACKs a spoofed MAC via active monitor: 97-107/100 on ch1, 6, 8-11; 50/50 probes ACKed. |
+| Port | ✅ | 2026-12-10 | RX parity with linux; verify_pcap 2048/2086 ops; RF2525E tested, 5 other RF types (incl. RF5222 5 GHz) untested. |
+| Handshake | ✅ | 2026-12-10 | Deauth → handshake. |
+| PMKID | ✅ | 2026-12-10 | Passive + active extract. |
+| WEP | ⚠️ | 2026-12-10 | ARP replay <100 IVs/s; ChopChop fails. |
+| WPS | ✅ | 2026-12-10 | PIN + PBC. |
+| AP | ✅ | 2026-12-10 | beacons 9.3/s and completes auth/assoc/m2 (2G); phone connects |
+| Stress | ✅ | 2026-12-10 | 20-min 14-ch soak: flat (trend 0.98). |
 
 → [RT2500USB.md](../src/wifit3/chips/rt2500usb/RT2500USB.md)
 

@@ -536,8 +536,8 @@ class RT2500USBDriver(Driver):
         if frame_bytes[4] & 0x01:               # is_multicast_ether_addr(hdr->addr1) (mac80211 tx.c:1275-1277)
             no_ack = True
         # No C counterpart: the C's TX path touches no RX queue (rt2x00mac.c:89-159,
-        # rt2x00queue.c:614-716). Without this stop/start_queue_rx bracket, injection
-        # on Windows drops to ~66 frames/s; the cause is not found (RT2500USB.md).
+        # rt2x00queue.c:614-716). Without stop/start_queue_rx around the bulk-OUT, injection
+        # on Windows drops from ~740 to ~190 frames/s and RX misses most frames.
         # The RX-off window is inside _hw_lock so it can't overlap a tune.
         with self._hw_lock:
             if not self.transport.device_present:   # rt2x00mac.c:104-105
