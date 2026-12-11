@@ -108,6 +108,8 @@ class FakeTransport:
         self.regs: dict[int, int] = {}
         self.writes: list = []
         self._eeprom = eeprom
+        self.device_present = True
+        self.rx_queue_started = False
         self.csr_mutex = threading.Lock()
         self.rf = [0, 0, 0, 0]
 
@@ -308,6 +310,7 @@ def test_tune_hop_restarts_rx_when_the_tune_raises(monkeypatch):
     monkeypatch.setattr(chan_mod, "config_ant", failing_config_ant)
     t = FakeTransport()
     t.device_enabled_radio = True
+    t.rx_queue_started = True
     with pytest.raises(usb.core.USBError):
         monitor.tune_hop(t, RF2525E, 1, _calibrated_eeprom(), ANTENNA_A, ANTENNA_A)
     assert not t.regs[TXRX_CSR2] & TXRX_CSR2_DISABLE_RX

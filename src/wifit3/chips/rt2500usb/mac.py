@@ -293,14 +293,20 @@ def led_enable(t: RT2500USBTransport) -> None:
 
 
 def start_queue_rx(t: RT2500USBTransport) -> None:
-    """Enable the RX queue — clear DISABLE_RX (rt2500usb_start_queue QID_RX,
-    717-727). rt2x00 brackets every config with stop/start_queue(rx)."""
+    """rt2x00queue_start_queue(rt2x00dev->rx) (rt2x00queue.c:949-966) merged with
+    rt2500usb_start_queue QID_RX (717-727): clear DISABLE_RX."""
+    if not t.device_present or t.rx_queue_started:
+        return
+    t.rx_queue_started = True
     t.write16_mask(TXRX_CSR2, TXRX_CSR2_DISABLE_RX, 0)
 
 
 def stop_queue_rx(t: RT2500USBTransport) -> None:
-    """Disable the RX queue — set DISABLE_RX (rt2500usb_stop_queue QID_RX,
-    740-750). Antenna/channel changes are ignored unless RX is off first."""
+    """rt2x00queue_stop_queue(rt2x00dev->rx) (rt2x00queue.c:969-983) merged with
+    rt2500usb_stop_queue QID_RX (740-750): set DISABLE_RX."""
+    if not t.rx_queue_started:
+        return
+    t.rx_queue_started = False
     t.write16_mask(TXRX_CSR2, TXRX_CSR2_DISABLE_RX, 1)
 
 

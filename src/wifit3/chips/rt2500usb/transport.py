@@ -75,6 +75,7 @@ class RT2500USBTransport:
         self.device_present = True   # DEVICE_STATE_PRESENT
         self.device_enabled_radio = False  # DEVICE_STATE_ENABLED_RADIO
         self.device_started = False  # DEVICE_STATE_STARTED
+        self.rx_queue_started = False  # rt2x00dev->rx QUEUE_STARTED
         self.num_proto_errs = 0
         self.csr_cache = bytearray(CSR_CACHE_SIZE)   # csr.cache, kzalloc'd (rt2x00usb.c:775)
         self.csr_mutex = threading.Lock()            # rt2x00dev.c:1396
