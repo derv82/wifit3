@@ -309,6 +309,8 @@ def config_ant(t: RT2500USBTransport, rf_type: int, ant_tx: int, ant_rx: int) ->
     matters for correct demodulation on RF2525E, so it runs as part of the
     RX bring-up. ``ant_tx``/``ant_rx`` come from antenna_defaults().
     """
+    assert not (ant_rx == ANTENNA_SW_DIVERSITY or ant_tx == ANTENNA_SW_DIVERSITY)   # BUG_ON
+
     r2 = bbp_read(t, 2)
     r14 = bbp_read(t, 14)
     csr5 = t.read16(PHY_CSR5)

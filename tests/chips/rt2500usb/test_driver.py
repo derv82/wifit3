@@ -14,7 +14,7 @@ from __future__ import annotations
 import struct
 import threading
 
-from wifit3.chips.rt2500usb.bbp import eeprom_bbp_overrides, reset_tuner
+from wifit3.chips.rt2500usb.bbp import eeprom_bbp_overrides, eeprom_read, reset_tuner
 from wifit3.chips.rt2500usb.chan import (
     RF_VALS_2522,
     RF_VALS_2523,
@@ -31,6 +31,7 @@ from wifit3.chips.rt2500usb.chan import (
 from wifit3.chips.rt2500usb import monitor
 from wifit3.chips.rt2500usb.constants import (
     ANTENNA_A,
+    ANTENNA_HW_DIVERSITY,
     DEFAULT_TXPOWER,
     EEPROM_SIZE,
     MAC_CSR20,
@@ -67,7 +68,7 @@ from wifit3.chips.rt2500usb.constants import (
     USB_SINGLE_WRITE,
 )
 from wifit3.chips.rt2500usb import SUPPORTED_IDS
-from wifit3.chips.rt2500usb.driver import RT2500USBDriver
+from wifit3.chips.rt2500usb.driver import RT2500USBDriver, validate_eeprom
 from wifit3.chips.rt2500usb.mac import (
     apply_monitor_filter,
     init_registers,
@@ -215,10 +216,42 @@ def test_reset_tuner_calibrated_eeprom():
 
 
 def test_reset_tuner_blank_eeprom_defaults():
-    # All-0xff BBPTUNE words → the kernel's blank-EEPROM defaults.
-    t = FakeTransport()
-    reset_tuner(t, _synthetic_eeprom())       # synthetic EEPROM leaves 0x31-0x34 = 0xffff
+    # 0xffff BBPTUNE words get validate_eeprom's defaults (rt2500usb.c:1379-1420).
+    t = FakeTransport(_synthetic_eeprom())    # synthetic EEPROM leaves 0x31-0x34 = 0xffff
+    eeprom = validate_eeprom(t)
+    t.writes.clear()
+    reset_tuner(t, eeprom)
     assert _bbp_writes(t) == {24: 0x40, 25: 0x40, 61: 0x60, 17: 0x40}
+
+
+def test_validate_eeprom_blank_words_get_the_c_defaults():
+    # FakeTransport reads BBP R17 as 0x00, so VGCLOWER = u8(0 - 6) = 0xfa.
+    t = FakeTransport(bytes(b"\xff" * EEPROM_SIZE))
+    eeprom = validate_eeprom(t)
+    assert eeprom_read(eeprom, 0x000B) == 0x0002     # ANTENNA: NUM 2, SW diversity, RF2522
+    assert eeprom_read(eeprom, 0x000C) == 0xFFF0     # NIC
+    assert eeprom_read(eeprom, 0x0036) == 0xFF78     # CALIBRATE_OFFSET: RSSI 120
+    assert eeprom_read(eeprom, 0x0030) == 0xFF2D     # BBPTUNE: THRESHOLD 45
+    assert eeprom_read(eeprom, 0x0034) == 0xFA40     # BBPTUNE_VGC
+    assert eeprom_read(eeprom, 0x0035) == 0x4148     # BBPTUNE_R17
+    assert eeprom_read(eeprom, 0x0031) == 0x8040     # BBPTUNE_R24
+    assert eeprom_read(eeprom, 0x0032) == 0x5040     # BBPTUNE_R25
+    assert eeprom_read(eeprom, 0x0033) == 0x6D60     # BBPTUNE_R61
+
+    drv = RT2500USBDriver(dev=None)
+    drv._parse_eeprom(eeprom)
+    assert drv.rf_type == RF2522
+    assert (drv._ant_tx, drv._ant_rx) == (ANTENNA_HW_DIVERSITY, ANTENNA_HW_DIVERSITY)
+    assert drv._rssi_offset == 120
+
+
+def test_validate_eeprom_invalid_mac_gets_a_random_local_unicast_mac():
+    for mac in (bytes(6), bytes([0x01, 0x11, 0x22, 0x33, 0x44, 0x55])):
+        ee = bytearray(_synthetic_eeprom())
+        ee[4:10] = mac
+        eeprom = validate_eeprom(FakeTransport(bytes(ee)))
+        assert eeprom[4] & 0x01 == 0                  # eth_random_addr: unicast
+        assert eeprom[4] & 0x02 == 0x02               # locally administered
 
 
 def _calibrated_eeprom() -> bytes:

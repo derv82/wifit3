@@ -22,16 +22,12 @@ from .constants import (
     EEPROM_BBP_VALUE,
     EEPROM_BBPTUNE_R24,
     EEPROM_BBPTUNE_R24_LOW,
-    EEPROM_BBPTUNE_R24_LOW_DEFAULT,
     EEPROM_BBPTUNE_R25,
     EEPROM_BBPTUNE_R25_LOW,
-    EEPROM_BBPTUNE_R25_LOW_DEFAULT,
     EEPROM_BBPTUNE_R61,
     EEPROM_BBPTUNE_R61_LOW,
-    EEPROM_BBPTUNE_R61_LOW_DEFAULT,
     EEPROM_BBPTUNE_VGC,
     EEPROM_BBPTUNE_VGCUPPER,
-    EEPROM_BBPTUNE_VGCUPPER_DEFAULT,
     PHY_CSR7,
     PHY_CSR7_DATA,
     PHY_CSR7_READ_CONTROL,
@@ -101,10 +97,17 @@ def wait_bbp_ready(t: RT2500USBTransport) -> bool:
     return False
 
 
-def _eeprom_word(eeprom: bytes, word: int) -> int:
-    """Read a 16-bit LE word from a one-shot EEPROM byte buffer."""
+def eeprom_read(eeprom: bytes, word: int) -> int:
+    """rt2x00_eeprom_read: a 16-bit LE word of the EEPROM shadow."""
     off = word * 2
     return eeprom[off] | (eeprom[off + 1] << 8)
+
+
+def eeprom_write(eeprom: bytearray, word: int, data: int) -> None:
+    """rt2x00_eeprom_write: the in-memory EEPROM shadow only, never the device."""
+    off = word * 2
+    eeprom[off] = data & 0xFF
+    eeprom[off + 1] = (data >> 8) & 0xFF
 
 
 def eeprom_bbp_overrides(eeprom: bytes) -> list[tuple[int, int]]:
@@ -115,24 +118,12 @@ def eeprom_bbp_overrides(eeprom: bytes) -> list[tuple[int, int]]:
     """
     overrides: list[tuple[int, int]] = []
     for i in range(EEPROM_BBP_SIZE):
-        word = _eeprom_word(eeprom, EEPROM_BBP_START + i)
+        word = eeprom_read(eeprom, EEPROM_BBP_START + i)
         if word not in (0x0000, 0xFFFF):
             reg_id = get_field16(word, EEPROM_BBP_REG_ID)
             value = get_field16(word, EEPROM_BBP_VALUE)
             overrides.append((reg_id, value))
     return overrides
-
-
-def _bbptune_byte(eeprom: bytes, word: int, field_mask: int, default: int) -> int:
-    """A BBP-tune byte from the EEPROM, with the kernel's blank-word fallback.
-
-    A 0xffff word is uninitialised — ``rt2500usb_init_eeprom`` substitutes the
-    per-field default; otherwise the calibrated low byte (or VGCUPPER) is used.
-    """
-    raw = _eeprom_word(eeprom, word)
-    if raw == 0xFFFF:
-        return default
-    return get_field16(raw, field_mask)
 
 
 def reset_tuner(t: RT2500USBTransport, eeprom: bytes) -> None:
@@ -143,16 +134,23 @@ def reset_tuner(t: RT2500USBTransport, eeprom: bytes) -> None:
     *only* gain-control mechanism on this part (rt2500usb has no periodic
     ``link_tuner`` callback), so without it BBP R17 (the variable gain) sits at
     its init value and never tracks the band — the cause of weak / one-AP-only
-    RX. R24/R25/R61/R17 come from the per-card EEPROM BBP-tune words.
+    RX. R24/R25/R61/R17 come from the EEPROM shadow's BBP-tune words.
     """
-    bbp_write(t, 24, _bbptune_byte(eeprom, EEPROM_BBPTUNE_R24,
-                                   EEPROM_BBPTUNE_R24_LOW, EEPROM_BBPTUNE_R24_LOW_DEFAULT))
-    bbp_write(t, 25, _bbptune_byte(eeprom, EEPROM_BBPTUNE_R25,
-                                   EEPROM_BBPTUNE_R25_LOW, EEPROM_BBPTUNE_R25_LOW_DEFAULT))
-    bbp_write(t, 61, _bbptune_byte(eeprom, EEPROM_BBPTUNE_R61,
-                                   EEPROM_BBPTUNE_R61_LOW, EEPROM_BBPTUNE_R61_LOW_DEFAULT))
-    bbp_write(t, 17, _bbptune_byte(eeprom, EEPROM_BBPTUNE_VGC,
-                                   EEPROM_BBPTUNE_VGCUPPER, EEPROM_BBPTUNE_VGCUPPER_DEFAULT))
+    eeprom_word = eeprom_read(eeprom, EEPROM_BBPTUNE_R24)
+    value = get_field16(eeprom_word, EEPROM_BBPTUNE_R24_LOW)
+    bbp_write(t, 24, value)
+
+    eeprom_word = eeprom_read(eeprom, EEPROM_BBPTUNE_R25)
+    value = get_field16(eeprom_word, EEPROM_BBPTUNE_R25_LOW)
+    bbp_write(t, 25, value)
+
+    eeprom_word = eeprom_read(eeprom, EEPROM_BBPTUNE_R61)
+    value = get_field16(eeprom_word, EEPROM_BBPTUNE_R61_LOW)
+    bbp_write(t, 61, value)
+
+    eeprom_word = eeprom_read(eeprom, EEPROM_BBPTUNE_VGC)
+    value = get_field16(eeprom_word, EEPROM_BBPTUNE_VGCUPPER)
+    bbp_write(t, 17, value)
 
 
 def init_bbp(t: RT2500USBTransport, eeprom: bytes) -> None:

@@ -137,6 +137,9 @@ ANTENNA_A = 1
 ANTENNA_B = 2
 ANTENNA_HW_DIVERSITY = 3
 
+# enum led_mode (rt2x00reg.h:39-45).
+LED_MODE_DEFAULT = 0
+
 # RF chip ids (rt2500usb.h:20-25) — value of EEPROM_ANTENNA_RF_TYPE.
 RF2522 = 0x0000
 RF2523 = 0x0001
@@ -315,7 +318,7 @@ RF3_TXPOWER = 0x00003e00
 # byte offset into a one-shot EEPROM read = word * 2.
 # ---------------------------------------------------------------------------
 EEPROM_MAC_ADDR_0 = 0x0002      # MAC bytes 0,1  → byte offset 4
-EEPROM_MAC_ADDR_1 = 0x0003      # MAC bytes 2,3
+EEPROM_MAC_ADDR1 = 0x0003       # MAC bytes 2,3
 EEPROM_MAC_ADDR_2 = 0x0004      # MAC bytes 4,5
 EEPROM_ANTENNA = 0x000b
 EEPROM_ANTENNA_NUM = 0x0003
@@ -340,9 +343,7 @@ EEPROM_TXPOWER_SIZE = 7
 
 # BBP link-tuning seeds (rt2500usb.h:701-737). reset_tuner reads the *_LOW /
 # VGCUPPER bytes and writes them to BBP R24/R25/R61/R17 — the AGC/VGC seed,
-# re-applied on every channel tune. The kernel fills blank (0xffff) words with
-# the defaults below in rt2500usb_init_eeprom (validate); a real EEPROM (this
-# unit) carries calibrated values, so those branches don't fire here.
+# re-applied on every channel tune. validate_eeprom fills blank (0xffff) words.
 EEPROM_BBPTUNE = 0x0030
 EEPROM_BBPTUNE_THRESHOLD = 0x00ff
 EEPROM_BBPTUNE_R24 = 0x0031
@@ -360,14 +361,6 @@ EEPROM_BBPTUNE_VGCLOWER = 0xff00
 EEPROM_BBPTUNE_R17 = 0x0035
 EEPROM_BBPTUNE_R17_LOW = 0x00ff
 EEPROM_BBPTUNE_R17_HIGH = 0xff00
-# Blank-EEPROM defaults (rt2500usb.c:1398-1420, 1381) for the bytes reset_tuner
-# consumes. VGCUPPER's blank default is a constant 0x40, so reset_tuner never
-# needs the live BBP[17] read that only the (absent) periodic tuner's VGCLOWER
-# would require.
-EEPROM_BBPTUNE_R24_LOW_DEFAULT = 0x40
-EEPROM_BBPTUNE_R25_LOW_DEFAULT = 0x40
-EEPROM_BBPTUNE_R61_LOW_DEFAULT = 0x60
-EEPROM_BBPTUNE_VGCUPPER_DEFAULT = 0x40
 
 EEPROM_CALIBRATE_OFFSET = 0x0036
 EEPROM_CALIBRATE_OFFSET_RSSI = 0x00ff

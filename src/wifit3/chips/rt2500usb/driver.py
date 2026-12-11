@@ -30,6 +30,7 @@ from __future__ import annotations
 import asyncio
 import errno
 import logging
+import os
 import threading
 from typing import Callable, Optional
 
@@ -41,15 +42,45 @@ from wifit3.errors import BringUpError, SetChannelError, is_device_gone
 from wifit3.dot11.parser import WlanFrameParser
 
 from . import monitor
-from .bbp import init_bbp
+from .bbp import bbp_read, eeprom_read, eeprom_write, init_bbp
 from .chan import VERIFIED_RF, antenna_defaults, is_rf_ported
 from .constants import (
+    ANTENNA_SW_DIVERSITY,
     DEFAULT_RSSI_OFFSET,
     EEPROM_ANTENNA,
+    EEPROM_ANTENNA_DYN_TXAGC,
+    EEPROM_ANTENNA_HARDWARE_RADIO,
+    EEPROM_ANTENNA_LED_MODE,
+    EEPROM_ANTENNA_NUM,
     EEPROM_ANTENNA_RF_TYPE,
+    EEPROM_ANTENNA_RX_DEFAULT,
+    EEPROM_ANTENNA_TX_DEFAULT,
+    EEPROM_BBPTUNE,
+    EEPROM_BBPTUNE_R17,
+    EEPROM_BBPTUNE_R17_HIGH,
+    EEPROM_BBPTUNE_R17_LOW,
+    EEPROM_BBPTUNE_R24,
+    EEPROM_BBPTUNE_R24_HIGH,
+    EEPROM_BBPTUNE_R24_LOW,
+    EEPROM_BBPTUNE_R25,
+    EEPROM_BBPTUNE_R25_HIGH,
+    EEPROM_BBPTUNE_R25_LOW,
+    EEPROM_BBPTUNE_R61,
+    EEPROM_BBPTUNE_R61_HIGH,
+    EEPROM_BBPTUNE_R61_LOW,
+    EEPROM_BBPTUNE_THRESHOLD,
+    EEPROM_BBPTUNE_VGC,
+    EEPROM_BBPTUNE_VGCLOWER,
+    EEPROM_BBPTUNE_VGCUPPER,
     EEPROM_CALIBRATE_OFFSET,
     EEPROM_CALIBRATE_OFFSET_RSSI,
     EEPROM_MAC_ADDR_0,
+    EEPROM_NIC,
+    EEPROM_NIC_CARDBUS_ACCEL,
+    EEPROM_NIC_CCK_TX_POWER,
+    EEPROM_NIC_DYN_BBP_TUNE,
+    LED_MODE_DEFAULT,
+    RF2522,
     RF_NAMES,
 )
 from .mac import (
@@ -62,10 +93,102 @@ from .mac import (
 )
 from .rx import parse_rx_urb, probe_endpoints, read_rx_burst
 from ..rx_reader import RxReaderThread
-from .transport import RT2500USBTransport, get_field16
+from .transport import RT2500USBTransport, get_field16, set_field16
 from .tx import inject as _tx_inject
 
 logger = logging.getLogger(__name__)
+
+
+def validate_eeprom(t: RT2500USBTransport) -> bytearray:
+    """rt2500usb_validate_eeprom (rt2500usb.c:1317-1423): the EEPROM read, then 0xffff
+    defaults written into the returned shadow only, never the device EEPROM."""
+    eeprom = bytearray(t.read_eeprom())
+
+    # rt2x00lib_set_mac_address (rt2x00dev.c:990-1004); a USB device has no OF node.
+    mac_off = EEPROM_MAC_ADDR_0 * 2
+    mac = eeprom[mac_off:mac_off + 6]
+    if mac[0] & 0x01 or not any(mac):           # !is_valid_ether_addr
+        mac = bytearray(os.urandom(6))          # eth_random_addr
+        mac[0] &= 0xFE
+        mac[0] |= 0x02
+        eeprom[mac_off:mac_off + 6] = mac
+        logger.debug("MAC: %s", mac.hex(":"))
+
+    word = eeprom_read(eeprom, EEPROM_ANTENNA)
+    if word == 0xFFFF:
+        word = set_field16(word, EEPROM_ANTENNA_NUM, 2)
+        word = set_field16(word, EEPROM_ANTENNA_TX_DEFAULT, ANTENNA_SW_DIVERSITY)
+        word = set_field16(word, EEPROM_ANTENNA_RX_DEFAULT, ANTENNA_SW_DIVERSITY)
+        word = set_field16(word, EEPROM_ANTENNA_LED_MODE, LED_MODE_DEFAULT)
+        word = set_field16(word, EEPROM_ANTENNA_DYN_TXAGC, 0)
+        word = set_field16(word, EEPROM_ANTENNA_HARDWARE_RADIO, 0)
+        word = set_field16(word, EEPROM_ANTENNA_RF_TYPE, RF2522)
+        eeprom_write(eeprom, EEPROM_ANTENNA, word)
+        logger.debug("Antenna: 0x%04x", word)
+
+    word = eeprom_read(eeprom, EEPROM_NIC)
+    if word == 0xFFFF:
+        word = set_field16(word, EEPROM_NIC_CARDBUS_ACCEL, 0)
+        word = set_field16(word, EEPROM_NIC_DYN_BBP_TUNE, 0)
+        word = set_field16(word, EEPROM_NIC_CCK_TX_POWER, 0)
+        eeprom_write(eeprom, EEPROM_NIC, word)
+        logger.debug("NIC: 0x%04x", word)
+
+    word = eeprom_read(eeprom, EEPROM_CALIBRATE_OFFSET)
+    if word == 0xFFFF:
+        word = set_field16(word, EEPROM_CALIBRATE_OFFSET_RSSI, DEFAULT_RSSI_OFFSET)
+        eeprom_write(eeprom, EEPROM_CALIBRATE_OFFSET, word)
+        logger.debug("Calibrate offset: 0x%04x", word)
+
+    word = eeprom_read(eeprom, EEPROM_BBPTUNE)
+    if word == 0xFFFF:
+        word = set_field16(word, EEPROM_BBPTUNE_THRESHOLD, 45)
+        eeprom_write(eeprom, EEPROM_BBPTUNE, word)
+        logger.debug("BBPtune: 0x%04x", word)
+
+    # Lower VGC bound = current BBP R17, minus 6 (u8 arithmetic).
+    bbp = bbp_read(t, 17)
+    bbp = (bbp - 6) & 0xFF
+
+    word = eeprom_read(eeprom, EEPROM_BBPTUNE_VGC)
+    if word == 0xFFFF:
+        word = set_field16(word, EEPROM_BBPTUNE_VGCUPPER, 0x40)
+        word = set_field16(word, EEPROM_BBPTUNE_VGCLOWER, bbp)
+        eeprom_write(eeprom, EEPROM_BBPTUNE_VGC, word)
+        logger.debug("BBPtune vgc: 0x%04x", word)
+    else:
+        word = set_field16(word, EEPROM_BBPTUNE_VGCLOWER, bbp)
+        eeprom_write(eeprom, EEPROM_BBPTUNE_VGC, word)
+
+    word = eeprom_read(eeprom, EEPROM_BBPTUNE_R17)
+    if word == 0xFFFF:
+        word = set_field16(word, EEPROM_BBPTUNE_R17_LOW, 0x48)
+        word = set_field16(word, EEPROM_BBPTUNE_R17_HIGH, 0x41)
+        eeprom_write(eeprom, EEPROM_BBPTUNE_R17, word)
+        logger.debug("BBPtune r17: 0x%04x", word)
+
+    word = eeprom_read(eeprom, EEPROM_BBPTUNE_R24)
+    if word == 0xFFFF:
+        word = set_field16(word, EEPROM_BBPTUNE_R24_LOW, 0x40)
+        word = set_field16(word, EEPROM_BBPTUNE_R24_HIGH, 0x80)
+        eeprom_write(eeprom, EEPROM_BBPTUNE_R24, word)
+        logger.debug("BBPtune r24: 0x%04x", word)
+
+    word = eeprom_read(eeprom, EEPROM_BBPTUNE_R25)
+    if word == 0xFFFF:
+        word = set_field16(word, EEPROM_BBPTUNE_R25_LOW, 0x40)
+        word = set_field16(word, EEPROM_BBPTUNE_R25_HIGH, 0x50)
+        eeprom_write(eeprom, EEPROM_BBPTUNE_R25, word)
+        logger.debug("BBPtune r25: 0x%04x", word)
+
+    word = eeprom_read(eeprom, EEPROM_BBPTUNE_R61)
+    if word == 0xFFFF:
+        word = set_field16(word, EEPROM_BBPTUNE_R61_LOW, 0x60)
+        word = set_field16(word, EEPROM_BBPTUNE_R61_HIGH, 0x6d)
+        eeprom_write(eeprom, EEPROM_BBPTUNE_R61, word)
+        logger.debug("BBPtune r61: 0x%04x", word)
+
+    return eeprom
 
 
 class RT2500USBDriver(Driver):
@@ -93,7 +216,7 @@ class RT2500USBDriver(Driver):
         self._claimed = False
 
         # EEPROM-derived, set at connect() time.
-        self._eeprom: bytes = b""        # raw one-shot read; reset_tuner re-reads it per hop
+        self._eeprom: bytes = b""        # validate_eeprom's shadow; reset_tuner re-reads it per hop
         self.rf_type: int = 0
         self._ant_tx: int = 0
         self._ant_rx: int = 0
@@ -165,12 +288,8 @@ class RT2500USBDriver(Driver):
         self._ant_tx, self._ant_rx = antenna_defaults(antenna)
         self._log_rf_variant()
 
-        cal_off = EEPROM_CALIBRATE_OFFSET * 2
-        cal = eeprom[cal_off] | (eeprom[cal_off + 1] << 8)
-        self._rssi_offset = (
-            DEFAULT_RSSI_OFFSET if cal == 0xFFFF
-            else get_field16(cal, EEPROM_CALIBRATE_OFFSET_RSSI)
-        )
+        cal = eeprom_read(eeprom, EEPROM_CALIBRATE_OFFSET)
+        self._rssi_offset = get_field16(cal, EEPROM_CALIBRATE_OFFSET_RSSI)
 
     def _log_rf_variant(self) -> None:
         """Classify the EEPROM RF chip once at connect. RF2525E is the
@@ -218,7 +337,7 @@ class RT2500USBDriver(Driver):
             self._bulk_out_ep = eps.bulk_out[0] if eps.bulk_out else None
             prog(0.1, "interface claimed")
 
-            eeprom = await loop.run_in_executor(None, self.transport.read_eeprom)
+            eeprom = await loop.run_in_executor(None, validate_eeprom, self.transport)
             self._parse_eeprom(eeprom)
             prog(0.25, f"EEPROM: MAC {self.mac_address}, RF 0x{self.rf_type:x}, "
                        f"rssi_offset {self._rssi_offset}")
