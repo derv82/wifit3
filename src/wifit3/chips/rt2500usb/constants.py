@@ -173,7 +173,8 @@ rt2x00_supported_rates = (
     rt2x00_rate(DEV_RATE_OFDM, 540, 0x0c),
 )
 
-# 802.11 header fields (include/linux/ieee80211.h:44-246; IEEE80211_HT_CTL_LEN: v6.18.12 ieee80211.h:307).
+# 802.11 header fields (include/linux/ieee80211.h:41-246; IEEE80211_HT_CTL_LEN: v6.18.12 ieee80211.h:307).
+FCS_LEN = 4
 IEEE80211_FCTL_FTYPE = 0x000c
 IEEE80211_FCTL_STYPE = 0x00f0
 IEEE80211_FCTL_TODS = 0x0100

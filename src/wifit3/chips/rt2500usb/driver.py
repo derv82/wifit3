@@ -438,10 +438,17 @@ class RT2500USBDriver(Driver):
 
     def _rx_read_once(self) -> Optional[bytes]:
         """One blocking bulk-IN read; None on a benign timeout."""
-        return read_rx_burst(self.dev, self._rx_usb_endpoint)
+        try:
+            return read_rx_burst(self.dev, self._rx_usb_endpoint)
+        except usb.core.USBError as error:
+            if self.transport.rt2x00usb_check_usb_error(error):   # rt2x00usb.c:416-418
+                self.transport.device_present = False
+            raise
 
     def _rx_dispatch(self, buf: bytes) -> None:
         """Decode one RX URB → parse → rx callback (on the loop)."""
+        if not self.transport.device_present or not self.transport.device_enabled_radio:   # rt2x00dev.c:746-748
+            return
         rx = parse_rx_urb(buf, rssi_offset=self._rssi_offset)
         if rx is None or rx.has_fcs_error:
             return

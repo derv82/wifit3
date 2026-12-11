@@ -374,6 +374,29 @@ def test_parse_rx_urb_too_short():
     assert parse_rx_urb(b"\x00" * 8) is None
 
 
+@pytest.mark.parametrize("size", [0, 2433])
+def test_parse_rx_urb_drops_wrong_frame_size(size, caplog):
+    # rt2x00dev.c:776-781
+    rxd = struct.pack("<4I", size << 16, 0x40, 0, 0)
+    assert parse_rx_urb(bytes(2436) + rxd) is None
+    assert [r.getMessage() for r in caplog.records] == [f"Wrong frame size {size} max 2432"]
+
+
+@pytest.mark.parametrize("size", [1, 4])
+def test_parse_rx_urb_drops_frame_no_longer_than_fcs(size):
+    # mac80211 rx.c:893-899
+    rxd = struct.pack("<4I", size << 16, 0x40, 0, 0)
+    assert parse_rx_urb(bytes(size) + rxd) is None
+
+
+def test_read_rx_burst_reads_data_size_plus_desc_size():
+    # rt2x00queue.c:37, rt2500usb.c:1856-1857
+    dev = MagicMock()
+    dev.read.return_value = b"\x01"
+    rt2500usb_driver.read_rx_burst(dev, 0x81)
+    assert dev.read.call_args.args[:2] == (0x81, 2448)
+
+
 # ----------------------------------------------------------------------
 # Monitor filter
 # ----------------------------------------------------------------------

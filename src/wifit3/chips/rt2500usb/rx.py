@@ -28,7 +28,9 @@ from typing import Optional
 import usb.core
 
 from .constants import (
+    DATA_FRAME_SIZE,
     DEFAULT_RSSI_OFFSET,
+    FCS_LEN,
     RXD_DESC_SIZE,
     RXD_W0_CRC_ERROR,
     RXD_W0_DATABYTE_COUNT,
@@ -79,21 +81,23 @@ class RxFrame:
 
 
 def parse_rx_urb(buf: bytes, *, rssi_offset: int = DEFAULT_RSSI_OFFSET) -> Optional[RxFrame]:
-    """Decode one bulk-IN URB → RxFrame, or None if malformed.
-
-    Returns None when the URB is too short to hold a descriptor, or the
-    descriptor's frame length doesn't fit in the URB.
-    """
-    if len(buf) < RXD_DESC_SIZE:
+    """rt2500usb_fill_rxdone with rt2x00lib_rxdone's size check (rt2x00dev.c:776-781) and mac80211's
+    FCS_LEN drop (rx.c:893-899); None where those drop the frame."""
+    if len(buf) < RXD_DESC_SIZE:                # ENTRY_DATA_IO_FAILED (rt2x00usb.c:385-386)
         return None
 
     rxd = buf[-RXD_DESC_SIZE:]
     word0, word1 = struct.unpack_from("<II", rxd, 0)
 
     size = (word0 & RXD_W0_DATABYTE_COUNT) >> 16
-    if size < 2 or size > len(buf) - RXD_DESC_SIZE:
+    if size == 0 or size > DATA_FRAME_SIZE:
+        logger.error("Wrong frame size %d max %d", size, DATA_FRAME_SIZE)
+        return None
+    if size > len(buf) - RXD_DESC_SIZE:
         # Frame must fit before the trailing descriptor (allowing for the
         # optional 1-byte alignment pad).
+        return None
+    if size <= FCS_LEN:                         # RX_INCLUDES_FCS (rt2500usb.c:1680)
         return None
 
     rssi_raw = word1 & RXD_W1_RSSI
@@ -105,7 +109,7 @@ def parse_rx_urb(buf: bytes, *, rssi_offset: int = DEFAULT_RSSI_OFFSET) -> Optio
     # has_fcs_error flag above is set separately by the chip and survives
     # this strip.
     return RxFrame(
-        mpdu=bytes(buf[:max(size - 4, 0)]),
+        mpdu=bytes(buf[:size - FCS_LEN]),
         rssi_dbm=rssi_raw - rssi_offset,
         signal=signal,
         ofdm=bool(word0 & RXD_W0_OFDM),
@@ -118,16 +122,12 @@ def read_rx_burst(
     dev: usb.core.Device,
     ep: int,
     *,
-    max_size: int = 2432 + RXD_DESC_SIZE + 64,
     timeout_ms: int = 100,
 ) -> Optional[bytes]:
-    """One bulk-IN read. Returns None on timeout, bytes on success.
-
-    ``max_size`` covers a full DATA_FRAME_SIZE (2432) frame + the 16-byte
-    RXD + slack for alignment / a trailing short packet.
-    """
+    """One bulk-IN read of the RX skb's frame_size, data_size + desc_size (rt2x00queue.c:37,
+    rt2500usb.c:1856-1857); None on timeout."""
     try:
-        data = dev.read(ep, max_size, timeout_ms)
+        data = dev.read(ep, DATA_FRAME_SIZE + RXD_DESC_SIZE, timeout_ms)
         return bytes(data)
     except usb.core.USBError as e:
         err = getattr(e, "errno", None)

@@ -27,6 +27,7 @@ def _ack_buf(ra: bytes) -> bytes:
 
 def _driver() -> RT2500USBDriver:
     d = RT2500USBDriver(MagicMock())
+    d.transport.device_enabled_radio = True
     d._parsed = []
     d.register_rx_callback(d._parsed.append)
     return d
