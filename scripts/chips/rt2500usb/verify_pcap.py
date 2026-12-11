@@ -73,9 +73,9 @@ LED_WAIVER = (
     "a MAC_CSR20 or MAC_CSR21 read then a write of the same register.")
 WARM_CHECK_WAIVER = (
     "is_chip_warm MAC_CSR1 read",
-    "progress.md \"Warm reattach stays for now\". The C has no warm check: probe_hw "
+    "wifit3 keeps its warm reattach (a decided deviation). The C has no warm check: probe_hw "
     "(rt2500usb.c:1765-1767) goes straight to cold init. The capture is a cold plug-in, so the "
-    "MAC_CSR1 read inside is_chip_warm (mac.py:116) is answered HOST_READY clear, with no wire op.")
+    "MAC_CSR1 read inside mac.is_chip_warm is answered HOST_READY clear, with no wire op.")
 # conf->power_level the capture machine's regdomain gave the 2.4 GHz channels.
 CAPTURED_POWER_LEVEL = 20
 REGDOMAIN_TXPOWER_WAIVER = (
