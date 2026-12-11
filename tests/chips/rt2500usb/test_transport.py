@@ -87,6 +87,28 @@ def test_a_busy_timeout_logs_once_and_skips_the_write(monkeypatch, caplog, write
     assert [r.levelno for r in caplog.records] == [logging.ERROR]
 
 
+@pytest.mark.parametrize("access", [
+    lambda t: t.read16(0x1000),                 # rt2x00usb.c:123-139
+    lambda t: t.write16(0x1000, 1),
+    lambda t: bbp.bbp_write(t, 2, 0x10),        # rt2500usb.c:127-142
+    lambda t: bbp.bbp_read(t, 2),               # rt2500usb.c:151-174
+    lambda t: chan.rf_write(t, 1, 0x1234),      # rt2500usb.c:184-205
+])
+def test_every_transfer_runs_under_csr_mutex(access):
+    dev = MagicMock()
+    transport = RT2500USBTransport(dev)
+    held = []
+
+    def ctrl_transfer(*_args):
+        held.append(transport.csr_mutex.locked())
+        return bytes(2)
+
+    dev.ctrl_transfer.side_effect = ctrl_transfer
+    access(transport)
+    assert held and all(held)
+    assert not transport.csr_mutex.locked()
+
+
 def test_a_failed_vendor_request_logs_the_negative_errno(caplog):
     """rt2x00usb_vendor_request logs the status with %d (rt2x00usb.c:75-77)."""
     dev = MagicMock()

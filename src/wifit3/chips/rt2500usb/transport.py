@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import errno
 import logging
+import threading
 import time
 
 import usb.core
@@ -75,6 +76,7 @@ class RT2500USBTransport:
         self.device_started = False  # DEVICE_STATE_STARTED, set once bring-up is done
         self.num_proto_errs = 0
         self.csr_cache = bytearray(CSR_CACHE_SIZE)   # csr.cache, kzalloc'd (rt2x00usb.c:775)
+        self.csr_mutex = threading.Lock()            # rt2x00dev.c:1396
 
     def rt2x00usb_check_usb_error(self, error: usb.core.USBError) -> bool:
         """[SRC] rt2x00usb.c:23-40. libusb reports -EPROTO as EIO."""
@@ -115,9 +117,20 @@ class RT2500USBTransport:
     # ---- 2-byte (16-bit) CSR access -------------------------------------
     # wValue=0, wIndex=addr. See module docstring for the wValue/wIndex
     # convention (address in wIndex, not wValue).
-    # Both go through csr.cache (rt2x00usb.c:100-108): an IN copies 2 bytes out of it, so a
-    # short completion keeps the cache's stale tail.
+    # read16/write16 are rt2500usb_register_read/write: rt2x00usb_vendor_request_buff takes
+    # csr_mutex around the transfer (rt2x00usb.c:123-139).
     def read16(self, addr: int) -> int:
+        with self.csr_mutex:
+            return self.register_read_lock(addr)
+
+    def write16(self, addr: int, val: int) -> None:
+        with self.csr_mutex:
+            self.register_write_lock(addr, val)
+
+    # Caller holds csr_mutex (rt2500usb.c:57-64, 75-82). Both go through csr.cache
+    # (rt2x00usb.c:100-108): an IN copies 2 bytes out of it, so a short completion keeps
+    # the cache's stale tail.
+    def register_read_lock(self, addr: int) -> int:
         data = self._vendor_request(USB_VENDOR_REQUEST_IN, USB_MULTI_READ, 0, addr, 2)
         if data is None:
             return 0          # rt2500usb.c:47-55 returns its uninitialised reg; 0 here
@@ -125,7 +138,7 @@ class RT2500USBTransport:
         self.csr_cache[:len(received)] = received
         return int.from_bytes(self.csr_cache[:2], "little")
 
-    def write16(self, addr: int, val: int) -> None:
+    def register_write_lock(self, addr: int, val: int) -> None:
         self.csr_cache[:2] = bytes((val & 0xFF, (val >> 8) & 0xFF))
         self._vendor_request(USB_VENDOR_REQUEST_OUT, USB_MULTI_WRITE, 0, addr, bytes(self.csr_cache[:2]))
 
@@ -144,10 +157,10 @@ class RT2500USBTransport:
 
         Returns ``(available, reg)``. On timeout returns ``(False, 0xFFFF)``
         — matching the kernel which sets ``*reg = ~0`` so an indirect read
-        degrades to 0xff. Mirrors rt2500usb.c:96-115.
+        degrades to 0xff. Mirrors rt2500usb.c:96-115. Caller holds csr_mutex.
         """
         for _ in range(REGISTER_USB_BUSY_COUNT):
-            reg = self.read16(addr)
+            reg = self.register_read_lock(addr)
             if not (reg & busy_mask):
                 return True, reg
             time.sleep(REGISTER_BUSY_DELAY / 1_000_000)   # udelay(us)

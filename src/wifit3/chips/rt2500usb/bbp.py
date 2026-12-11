@@ -59,13 +59,14 @@ BBP_INIT_VALUES: list[tuple[int, int]] = [
 
 def bbp_write(t: RT2500USBTransport, word: int, value: int) -> None:
     """Write ``value`` to BBP register ``word`` (rt2500usb.c:122-143)."""
-    available, _ = t.regbusy_read(PHY_CSR8, PHY_CSR8_BUSY)
-    if available:
-        reg = 0
-        reg = set_field16(reg, PHY_CSR7_DATA, value)
-        reg = set_field16(reg, PHY_CSR7_REG_ID, word)
-        reg = set_field16(reg, PHY_CSR7_READ_CONTROL, 0)
-        t.write16(PHY_CSR7, reg)
+    with t.csr_mutex:
+        available, _ = t.regbusy_read(PHY_CSR8, PHY_CSR8_BUSY)
+        if available:
+            reg = 0
+            reg = set_field16(reg, PHY_CSR7_DATA, value)
+            reg = set_field16(reg, PHY_CSR7_REG_ID, word)
+            reg = set_field16(reg, PHY_CSR7_READ_CONTROL, 0)
+            t.register_write_lock(PHY_CSR7, reg)
 
 
 def bbp_read(t: RT2500USBTransport, word: int) -> int:
@@ -74,17 +75,20 @@ def bbp_read(t: RT2500USBTransport, word: int) -> int:
     Returns 0xff if the BBP never becomes available (matches the kernel,
     where a failed busy-poll leaves reg=0xffff → DATA field = 0xff).
     """
-    available, reg = t.regbusy_read(PHY_CSR8, PHY_CSR8_BUSY)
-    if available:
-        reg = 0
-        reg = set_field16(reg, PHY_CSR7_REG_ID, word)
-        reg = set_field16(reg, PHY_CSR7_READ_CONTROL, 1)
-        t.write16(PHY_CSR7, reg)
-
+    with t.csr_mutex:
         available, reg = t.regbusy_read(PHY_CSR8, PHY_CSR8_BUSY)
         if available:
-            reg = t.read16(PHY_CSR7)
-    return get_field16(reg, PHY_CSR7_DATA)
+            reg = 0
+            reg = set_field16(reg, PHY_CSR7_REG_ID, word)
+            reg = set_field16(reg, PHY_CSR7_READ_CONTROL, 1)
+            t.register_write_lock(PHY_CSR7, reg)
+
+            available, reg = t.regbusy_read(PHY_CSR8, PHY_CSR8_BUSY)
+            if available:
+                reg = t.register_read_lock(PHY_CSR7)
+
+        value = get_field16(reg, PHY_CSR7_DATA)
+    return value
 
 
 def wait_bbp_ready(t: RT2500USBTransport) -> bool:

@@ -215,16 +215,17 @@ def rf_write(t: RT2500USBTransport, word: int, value: int) -> None:
     chip (RF has no addressing here); it's kept only to mirror the kernel
     call shape.
     """
-    available, _ = t.regbusy_read(PHY_CSR10, PHY_CSR10_RF_BUSY)
-    if available:
-        t.write16(PHY_CSR9, set_field16(0, PHY_CSR9_RF_VALUE, value & 0xFFFF))
+    with t.csr_mutex:
+        available, _ = t.regbusy_read(PHY_CSR10, PHY_CSR10_RF_BUSY)
+        if available:
+            t.register_write_lock(PHY_CSR9, set_field16(0, PHY_CSR9_RF_VALUE, value & 0xFFFF))
 
-        reg = 0
-        reg = set_field16(reg, PHY_CSR10_RF_VALUE, (value >> 16) & 0xFF)
-        reg = set_field16(reg, PHY_CSR10_RF_NUMBER_OF_BITS, 20)
-        reg = set_field16(reg, PHY_CSR10_RF_IF_SELECT, 0)
-        reg = set_field16(reg, PHY_CSR10_RF_BUSY, 1)
-        t.write16(PHY_CSR10, reg)
+            reg = 0
+            reg = set_field16(reg, PHY_CSR10_RF_VALUE, (value >> 16) & 0xFF)
+            reg = set_field16(reg, PHY_CSR10_RF_NUMBER_OF_BITS, 20)
+            reg = set_field16(reg, PHY_CSR10_RF_IF_SELECT, 0)
+            reg = set_field16(reg, PHY_CSR10_RF_BUSY, 1)
+            t.register_write_lock(PHY_CSR10, reg)
 
 
 def config_channel(

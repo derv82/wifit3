@@ -12,6 +12,7 @@ RT2500USB.md.
 from __future__ import annotations
 
 import struct
+import threading
 
 from wifit3.chips.rt2500usb.bbp import eeprom_bbp_overrides, reset_tuner
 from wifit3.chips.rt2500usb.chan import (
@@ -89,6 +90,13 @@ class FakeTransport:
         self.regs: dict[int, int] = {}
         self.writes: list = []
         self._eeprom = eeprom
+        self.csr_mutex = threading.Lock()
+
+    def register_read_lock(self, addr: int) -> int:
+        return self.read16(addr)
+
+    def register_write_lock(self, addr: int, val: int) -> None:
+        self.write16(addr, val)
 
     def read16(self, addr: int) -> int:
         if addr == MAC_CSR17:
