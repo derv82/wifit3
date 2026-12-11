@@ -41,7 +41,6 @@ from .constants import (
     CSR_CACHE_SIZE,
     EEPROM_SIZE,
     EEPROM_TIMEOUT,
-    REGISTER_BUSY_DELAY,
     REGISTER_TIMEOUT,
     REGISTER_USB_BUSY_COUNT,
     USB_EEPROM_READ,
@@ -163,7 +162,7 @@ class RT2500USBTransport:
             reg = self.register_read_lock(addr)
             if not (reg & busy_mask):
                 return True, reg
-            time.sleep(REGISTER_BUSY_DELAY / 1_000_000)   # udelay(us)
+            # udelay(REGISTER_BUSY_DELAY): sub-ms, re-read with no sleep
         logger.error("Indirect register access failed: offset=0x%.08x, value=0x%.08x", addr, reg)
         return False, 0xFFFF
 

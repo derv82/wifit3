@@ -78,13 +78,24 @@ def test_eio_during_bring_up_never_marks_the_device_gone():
     lambda t: chan.rf_write(t, 1, 0x1234),      # rt2500usb.c:179-206
 ])
 def test_a_busy_timeout_logs_once_and_skips_the_write(monkeypatch, caplog, write):
-    """The only log is rt2500usb_regbusy_read's rt2x00_err (rt2500usb.c:110-111)."""
-    monkeypatch.setattr(transport_module.time, "sleep", lambda _s: None)
+    """The only log is rt2500usb_regbusy_read's rt2x00_err (rt2500usb.c:110-111); udelay is sub-ms (no sleep)."""
+    monkeypatch.setattr(transport_module.time, "sleep", MagicMock(side_effect=AssertionError))
     dev = MagicMock()
     dev.ctrl_transfer.return_value = (0xFFFF).to_bytes(2, "little")
     write(RT2500USBTransport(dev))
     assert dev.ctrl_transfer.call_count == C.REGISTER_USB_BUSY_COUNT
     assert [r.levelno for r in caplog.records] == [logging.ERROR]
+
+
+def test_init_bbp_fails_after_20_bbp_reads_of_0(monkeypatch):
+    """rt2500usb_wait_bbp_ready: REGISTER_USB_BUSY_COUNT bbp_read(0), udelay is sub-ms (no sleep) (rt2500usb.c:882-895)."""
+    monkeypatch.setattr(transport_module.time, "sleep", MagicMock(side_effect=AssertionError))
+    dev = MagicMock()
+    dev.ctrl_transfer.return_value = bytes(2)
+    with pytest.raises(IOError):
+        bbp.init_bbp(RT2500USBTransport(dev), bytes(C.EEPROM_SIZE))
+    # bbp_read: PHY_CSR8, PHY_CSR7 write, PHY_CSR8, PHY_CSR7 (rt2500usb.c:151-174)
+    assert dev.ctrl_transfer.call_count == C.REGISTER_USB_BUSY_COUNT * 4
 
 
 @pytest.mark.parametrize("access", [

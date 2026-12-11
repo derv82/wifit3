@@ -15,8 +15,6 @@ override loop (words 0x0e-0x1d) is applied last.
 """
 from __future__ import annotations
 
-import time
-
 from .constants import (
     EEPROM_BBP_REG_ID,
     EEPROM_BBP_SIZE,
@@ -40,7 +38,6 @@ from .constants import (
     PHY_CSR7_REG_ID,
     PHY_CSR8,
     PHY_CSR8_BUSY,
-    REGISTER_BUSY_DELAY,
     REGISTER_USB_BUSY_COUNT,
 )
 from .transport import RT2500USBTransport, get_field16, set_field16
@@ -100,7 +97,7 @@ def wait_bbp_ready(t: RT2500USBTransport) -> bool:
         value = bbp_read(t, 0)
         if value != 0xFF and value != 0x00:
             return True
-        time.sleep(REGISTER_BUSY_DELAY / 1_000_000)
+        # udelay(REGISTER_BUSY_DELAY): sub-ms, re-read with no sleep
     return False
 
 
