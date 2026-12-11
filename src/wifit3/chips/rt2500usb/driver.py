@@ -93,6 +93,7 @@ from .mac import (
     config_filter,
     init_registers,
     is_chip_warm,
+    led_enable,
     read_revision,
     start_queue_rx,
     stop_queue_rx,
@@ -341,16 +342,22 @@ class RT2500USBDriver(Driver):
                 None, self.transport.write16_mask, MAC_CSR19, MAC_CSR19_DIR0, 0
             )
             warm = await loop.run_in_executor(None, is_chip_warm, self.transport)
+            self._rx_reader = RxReaderThread(
+                loop, self._rx_read_once, self._rx_dispatch, name="rt2500usb-rx",
+                on_fatal=lambda e: self._on_lost and self._on_lost(e))
 
             if warm and await self._smoke_test_rx(loop):
                 # Already inited + monitoring from a prior session. Re-arm the
                 # monitor filter + RX queue and re-seed the AGC via a tune; skip
                 # FW-less cold init. [[feedback_warm_reattach]]
                 prog(0.55, "chip WARM — re-arming monitor + tune")
+                self._rx_reader.start()                         # rt2x00queue_init_queues
+                self.transport.device_enabled_radio = True      # rt2x00dev.c:72
+                await loop.run_in_executor(None, start_queue_rx, self.transport)
+                self.transport.device_started = True            # rt2x00dev.c:1303
                 await loop.run_in_executor(
                     None, config_filter, self.transport, True
                 )
-                await loop.run_in_executor(None, start_queue_rx, self.transport)
             elif warm:
                 # HOST_READY set but bulk-IN wedged. On Windows+WinUSB this
                 # pipe often can't be recovered in userland — ask for a replug
@@ -363,12 +370,18 @@ class RT2500USBDriver(Driver):
                 )
             else:
                 prog(0.35, "cold bring-up: init_registers + set_state(AWAKE)")
+                # rt2x00lib_enable_radio: rt2x00queue_init_queues submits the RX URBs before STATE_RADIO_ON
+                self._rx_reader.start()
                 await loop.run_in_executor(
                     None, init_registers, self.transport, revision
                 )
                 prog(0.5, "init_bbp")
                 await loop.run_in_executor(None, init_bbp, self.transport, eeprom)
-                prog(0.7, "enable_monitor (LED, filter, antenna, AGC seed)")
+                await loop.run_in_executor(None, led_enable, self.transport)
+                self.transport.device_enabled_radio = True      # rt2x00dev.c:72
+                await loop.run_in_executor(None, start_queue_rx, self.transport)
+                self.transport.device_started = True            # rt2x00dev.c:1303
+                prog(0.7, "enable_monitor (filter, antenna, AGC seed)")
                 await loop.run_in_executor(
                     None, monitor.enable_monitor, self.transport, self.rf_type,
                     eeprom, self._ant_tx, self._ant_rx,
@@ -376,14 +389,8 @@ class RT2500USBDriver(Driver):
 
             # Tune to the start channel (rt2x00mac_config CHANGE_CHANNEL): tunes
             # the synth and re-seeds the AGC (reset_tuner), warm or cold.
-            self.transport.device_started = True   # rt2x00lib_start, before mac80211's first config
             await self.set_channel(self.current_channel)
             prog(0.9, f"tuned to channel {self.current_channel}")
-
-            self._rx_reader = RxReaderThread(
-                loop, self._rx_read_once, self._rx_dispatch, name="rt2500usb-rx",
-                on_fatal=lambda e: self._on_lost and self._on_lost(e))
-            self._rx_reader.start()
             self.is_warm = True
             prog(1.0, "connected")
             return True

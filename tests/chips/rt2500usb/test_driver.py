@@ -35,9 +35,6 @@ from wifit3.chips.rt2500usb.constants import (
     ANTENNA_HW_DIVERSITY,
     DEFAULT_TXPOWER,
     EEPROM_SIZE,
-    MAC_CSR20,
-    MAC_CSR20_ACTIVITY,
-    MAC_CSR20_LINK,
     PHY_CSR5,
     PHY_CSR5_CCK_FLIP,
     PHY_CSR7,
@@ -60,6 +57,7 @@ from wifit3.chips.rt2500usb.constants import (
     TXRX_CSR1,
     TXRX_CSR1_AUTO_SEQUENCE,
     TXRX_CSR2,
+    TXRX_CSR2_DISABLE_RX,
     TXRX_CSR2_DROP_CRC,
     TXRX_CSR2_DROP_PHYSICAL,
     TXRX_CSR2_DROP_VERSION_ERROR,
@@ -296,11 +294,9 @@ def test_tune_hop_restarts_rx_when_the_tune_raises(monkeypatch):
     assert not t.regs[TXRX_CSR2] & TXRX_CSR2_DISABLE_RX
 
 
-def test_enable_monitor_led_and_filter():
+def test_enable_monitor_filter():
     t = FakeTransport()
     monitor.enable_monitor(t, RF2525E, _calibrated_eeprom(), ANTENNA_A, ANTENNA_A)
-    # Radio + activity LEDs lit; monitor filter open with RX enabled.
-    assert t.regs[MAC_CSR20] & (MAC_CSR20_LINK | MAC_CSR20_ACTIVITY)
     assert t.regs[TXRX_CSR2] == 0x46      # drop CRC/PLCP/version; accept ToDS, RX on
 
 
@@ -497,6 +493,56 @@ async def test_connect_unknown_rf_fails_probe(rf_type, monkeypatch):
     with pytest.raises(BringUpError, match="probe: Invalid RF chipset detected"):
         await drv.connect()
     assert all(w[0] != MAC_CSR19 for w in t.writes)
+
+
+@pytest.mark.parametrize("warm", [False, True])
+async def test_connect_rx_reader_before_radio_on_started_before_filter(warm, monkeypatch):
+    # rt2x00lib_enable_radio (rt2x00dev.c:57-77): RX URBs before STATE_RADIO_ON, ENABLED_RADIO
+    # before start_queues; rt2x00lib_start sets STARTED (rt2x00dev.c:1303) before configure_filter.
+    t = FakeTransport(_calibrated_eeprom())
+    t.regs[MAC_CSR0] = RT2570_VERSION_C
+    if warm:
+        t.regs[MAC_CSR1] = MAC_CSR1_HOST_READY
+    t.device_enabled_radio = False
+    t.device_started = False
+    csr2_writes = []
+    fake_write16 = t.write16
+
+    def recording_write16(addr: int, val: int) -> None:
+        if addr == TXRX_CSR2:
+            csr2_writes.append((val, t.device_enabled_radio, t.device_started))
+        fake_write16(addr, val)
+
+    t.write16 = recording_write16
+    writes_at_rx_start = []
+
+    class RecordingRxReader:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def start(self) -> None:
+            writes_at_rx_start.append(list(t.writes))
+
+        async def stop(self) -> None:
+            pass
+
+    drv = RT2500USBDriver(dev=None)
+    drv.transport = t
+    monkeypatch.setattr(drv, "_claim", lambda: None)
+    monkeypatch.setattr(rt2500usb_driver, "probe_endpoints",
+                        lambda dev: Endpoints(bulk_in=[0x81], bulk_out=[0x01]))
+    monkeypatch.setattr(rt2500usb_driver, "read_rx_burst", lambda dev, ep: None)
+    monkeypatch.setattr(rt2500usb_driver, "init_bbp", lambda t, eeprom: None)   # BBP[0] reads 0 here
+    monkeypatch.setattr(rt2500usb_driver, "RxReaderThread", RecordingRxReader)
+    assert await drv.connect()
+
+    assert len(writes_at_rx_start) == 1
+    assert all(w[0] not in ("sw", TXRX_CSR2) for w in writes_at_rx_start[0])
+    first_filter = next(i for i, (val, _, _) in enumerate(csr2_writes) if val & TXRX_CSR2_DROP_CRC)
+    queue_val, queue_enabled_radio, queue_started = csr2_writes[first_filter - 1]
+    assert not queue_val & TXRX_CSR2_DISABLE_RX
+    assert queue_enabled_radio and not queue_started
+    assert csr2_writes[first_filter][2]
 
 
 def test_parse_eeprom_non_reference_rf_variant():

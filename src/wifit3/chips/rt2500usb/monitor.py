@@ -4,9 +4,7 @@ Reproduces, in wire order, the rt2x00 framework calls the kernel runs when a
 monitor interface comes up and when airodump/iw hop channels — the same code
 the driver runs at runtime and the pcap gate replays [[passive_by_default]]:
 
-  enable_monitor (airmon-ng start):
-    led_enable + start_queue_rx     rt2x00lib_enable_radio tail (dev.c:69-77;
-                                    the link tuner that follows is monitor-skipped)
+  enable_monitor (airmon-ng start, after rt2x00lib_start):
     config_filter(monitoring=False) configure_filter, interface up
     initial_config                  the first rt2x00mac_config (POWER|PS, no channel)
     config_filter(monitoring=True)  configure_filter, monitor on (ToDS opens)
@@ -44,10 +42,8 @@ def initial_config(t: RT2500USBTransport, rf_type: int, eeprom: bytes,
 
 def enable_monitor(t: RT2500USBTransport, rf_type: int, eeprom: bytes,
                    ant_tx: int, ant_rx: int, txpower: int = DEFAULT_TXPOWER) -> None:
-    """Bring up monitor mode: LEDs + RX queue → interface-up filter → initial
-    config → monitor filter. Mirrors the airmon-ng start callback order."""
-    mac.led_enable(t)                             # rt2x00lib_enable_radio tail
-    mac.start_queue_rx(t)
+    """Bring up monitor mode: interface-up filter → initial config → monitor
+    filter. Mirrors the airmon-ng start callback order."""
     mac.config_filter(t, monitoring=False)        # configure_filter (interface up)
     initial_config(t, rf_type, eeprom, ant_tx, ant_rx, txpower)
     mac.config_filter(t, monitoring=True)         # configure_filter (monitor on)
