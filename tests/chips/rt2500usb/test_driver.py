@@ -534,9 +534,9 @@ def test_rf_tables_cover_all_six_chips():
     for table in (RF_VALS_2522, RF_VALS_2523, RF_VALS_2524,
                   RF_VALS_2525, RF_VALS_2525E):
         assert set(table) == set(range(1, 15))
-    # rt2500usb.c:1616-1660, in the C's order (66 between 52 and 60)
+    # rt2500usb.c:1616-1660, in the C's order (the C keys 56 as 66)
     assert list(RF_VALS_5222) == list(range(1, 15)) + [
-        36, 40, 44, 48, 52, 66, 60, 64,
+        36, 40, 44, 48, 52, 56, 60, 64,
         100, 104, 108, 112, 116, 120, 124, 128, 132, 136,
         140, 149, 153, 157, 161]
 
@@ -567,7 +567,7 @@ def test_config_channel_rf5222_no_halfband_with_rf4():
 
 @pytest.mark.parametrize("channel, rf1, rf2, rf3, rf4", [
     (36, 0x00022010, 0x00018896, 0x00000101, 0x00000a1f),     # rt2500usb.c:1633
-    (66, 0x00022010, 0x000188aa, 0x00000101, 0x00000a1f),     # rt2500usb.c:1638
+    (56, 0x00022010, 0x000188aa, 0x00000101, 0x00000a1f),     # rt2500usb.c:1638 (keyed 66 in the C)
     (100, 0x00022010, 0x00008802, 0x00000101, 0x00000a0f),    # rt2500usb.c:1643
     (149, 0x00022020, 0x000090a6, 0x00000101, 0x00000a07),    # rt2500usb.c:1656
 ])
@@ -620,7 +620,7 @@ async def test_connect_unknown_rf_fails_probe(rf_type, monkeypatch):
 
 @pytest.mark.parametrize("rf_type, channels", [
     (RF2525E, list(range(1, 15))),
-    (RF5222, list(range(1, 15)) + [36, 40, 44, 48, 149, 153, 157, 161, 52, 60, 64,
+    (RF5222, list(range(1, 15)) + [36, 40, 44, 48, 149, 153, 157, 161, 52, 56, 60, 64,
                                    100, 104, 108, 112, 116, 120, 124, 128, 132, 136, 140]),
 ])
 async def test_connect_exposes_5ghz_channels_only_for_rf5222(rf_type, channels, monkeypatch):

@@ -64,6 +64,9 @@ it stops at the inject's `stop_queue_rx` TXRX_CSR2 read (see Deviations).
 - **No rx_status.** C: band, freq, antenna and mactime (rt2x00dev.c:848-857). wifit3: not produced
   (no consumer); the rate_idx lookup runs only for its "unrecognized signal" warning
   (rt2x00dev.c:691-735, 811).
+- **RF5222 channel 56.** C: rf_vals_5222 keys the row between 52 and 60 as 66, and has no 56
+  (rt2500usb.c:1638); its RF2 word 0x188aa sits between 52's 0x188a6 and 60's 0x188ae. wifit3 keys
+  it 56. Untested: no RF5222 unit.
 
 ## Orientation
 
@@ -103,8 +106,3 @@ rx_autoack spoofed-MAC ACKs 97-107/100 on ch1, 6, 8-11 (off, silicon and bogus 0
 50/50. A dip to 8-20 on ch8-9 cleared when an AP 3 ft from the card was turned off; earlier runs
 (20-28/100, responder 0-34/50) may have had the same AP on.
 
-### 2026-12-10: RF5222 channel 66
-
-The C's rf_vals_5222 has a row keyed 66 between 52 and 60 and none for 56 (rt2500usb.c:1638).
-`config_channel` tunes 66; SUPPORTED_CHANNELS drops it. No RF5222 unit: only RF2525E is tested on
-hardware.
