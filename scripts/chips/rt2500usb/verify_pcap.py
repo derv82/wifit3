@@ -27,7 +27,16 @@ import rt2x00_pcap_replay as rp
 import usb_capture
 from pcap_slicer import parse_log
 from wifit3.chips.rt2500usb import driver as driver_module
-from wifit3.chips.rt2500usb.constants import TXD_DESC_SIZE, TXD_W0_ACK, TXD_W0_DATABYTE_COUNT
+from wifit3.chips.rt2500usb.constants import (
+    MAC_CSR1,
+    MAC_CSR20,
+    MAC_CSR21,
+    TXD_DESC_SIZE,
+    TXD_W0_ACK,
+    TXD_W0_DATABYTE_COUNT,
+    USB_MULTI_READ,
+    USB_MULTI_WRITE,
+)
 from wifit3.chips.rt2500usb.driver import RT2500USBDriver
 from wifit3.chips.rt2500usb.transport import get_field16
 
@@ -53,6 +62,27 @@ INJECTOR_NOACK_WAIVER = (
     "IEEE80211_TX_CTL_NO_ACK (mac80211 tx.c:2157-2158), so the C leaves ENTRY_TXD_ACK clear "
     "(rt2x00queue.c:406-407) and writes TXD_W0_ACK 0 (rt2500usb.c:1070-1071); the port sets ACK "
     "for a unicast addr1. Accepted only as that bit: wire ACK 0, port ACK 1, unicast addr1.")
+LED_WAIVER = (
+    "rt2x00leds LED register read-modify-write",
+    "wont-fix.md \"LED lights on TX only, off otherwise. No timer-driven blink.\" The C's LED "
+    "class ops brightness_set / blink_set read-modify-write MAC_CSR20 / MAC_CSR21 "
+    "(rt2500usb.c:265-295); wifit3 writes MAC_CSR20 only from its own led_enable. Absorbed as "
+    "a MAC_CSR20 or MAC_CSR21 read then a write of the same register.")
+WARM_CHECK_WAIVER = (
+    "is_chip_warm MAC_CSR1 read",
+    "progress.md \"Warm reattach stays for now\". The C has no warm check: probe_hw "
+    "(rt2500usb.c:1765-1767) goes straight to cold init. The capture is a cold plug-in, so the "
+    "MAC_CSR1 read inside is_chip_warm (mac.py:116) is answered HOST_READY clear, with no wire op.")
+
+
+def _absorb_led_op(ops: list[dict], i: int) -> tuple[str, int] | None:
+    if i + 1 >= len(ops):
+        return None
+    read, write = ops[i], ops[i + 1]
+    if (read["dir"] == "IN" and read["breq"] == USB_MULTI_READ and read["addr"] in (MAC_CSR20, MAC_CSR21)
+            and write["dir"] == "OUT" and write["breq"] == USB_MULTI_WRITE and write["addr"] == read["addr"]):
+        return LED_WAIVER[0], 2
+    return None
 
 
 def captured_mpdu(urb: dict) -> bytes:
@@ -62,11 +92,21 @@ def captured_mpdu(urb: dict) -> bytes:
 
 
 class RT2500USBReplayDevice(rp.ReplayDevice):
-    """Clears the port's TXD_W0_ACK where INJECTOR_NOACK_WAIVER applies, then byte-diffs."""
+    """Clears the port's TXD_W0_ACK where INJECTOR_NOACK_WAIVER applies, then byte-diffs; answers
+    WARM_CHECK_WAIVER's read with no wire op."""
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.injector_noack_waived = 0
+        self.in_is_chip_warm = False
+        self.warm_check_waived = 0
+
+    def ctrl_transfer(self, bmRequestType, bRequest, wValue, wIndex, data_or_wLength, timeout=None):
+        if (self.in_is_chip_warm and self.divergence is None and bmRequestType & 0x80
+                and bRequest == USB_MULTI_READ and wIndex == MAC_CSR1):
+            self.warm_check_waived += 1
+            return bytes(data_or_wLength)           # MAC_CSR1_HOST_READY clear: is_chip_warm() is False
+        return super().ctrl_transfer(bmRequestType, bRequest, wValue, wIndex, data_or_wLength, timeout)
 
     def write(self, endpoint, data, timeout=None):
         payload = bytes(data)
@@ -148,12 +188,22 @@ def _verify(pcap: Path) -> tuple[int, str]:
 
     bulk_eps = {record.endpoint for record in usb_capture.read_usbmon_records(pcap)
                 if record.device_address == card and record.transfer_type == usb_capture.TransferType.BULK}
-    dev = RT2500USBReplayDevice(ops, tx_urbs=tx_urbs)
+    dev = RT2500USBReplayDevice(ops, absorb=_absorb_led_op, tx_urbs=tx_urbs)
     dev.get_active_configuration = lambda: {(0, 0): [
         SimpleNamespace(bEndpointAddress=ep, bmAttributes=0x02) for ep in sorted(bulk_eps)]}
     w = Walk(dev)
     real_rx_reader = driver_module.RxReaderThread
     driver_module.RxReaderThread = rp.RxReaderStub
+    real_is_chip_warm = driver_module.is_chip_warm
+
+    def is_chip_warm(t) -> bool:
+        dev.in_is_chip_warm = True
+        try:
+            return real_is_chip_warm(t)
+        finally:
+            dev.in_is_chip_warm = False
+
+    driver_module.is_chip_warm = is_chip_warm
     error = None
     try:
         asyncio.run(_walk(w, steps, urbs_per_step))
@@ -163,6 +213,7 @@ def _verify(pcap: Path) -> tuple[int, str]:
         error = e
     finally:
         driver_module.RxReaderThread = real_rx_reader
+        driver_module.is_chip_warm = real_is_chip_warm
 
     complete = (error is None and dev.divergence is None and dev.i == len(ops)
                 and dev.tx_i == len(tx_urbs))
@@ -182,6 +233,9 @@ def _verify(pcap: Path) -> tuple[int, str]:
     print("waivers:")
     print(f"  {CONNECT_TUNE_WAIVER[0]}: {w.connect_tune_waived}. {CONNECT_TUNE_WAIVER[1]}")
     print(f"  {INJECTOR_NOACK_WAIVER[0]}: {dev.injector_noack_waived} TX URBs. {INJECTOR_NOACK_WAIVER[1]}")
+    print(f"  {LED_WAIVER[0]}: {dev.waived_hits[LED_WAIVER[0]]} hits, {dev.waived_ops[LED_WAIVER[0]]} ops. "
+          f"{LED_WAIVER[1]}")
+    print(f"  {WARM_CHECK_WAIVER[0]}: {dev.warm_check_waived}. {WARM_CHECK_WAIVER[1]}")
     past = f"step {w.steps_done} '{steps[w.steps_done - 1]['cmd']}'" if w.steps_done else "no step"
     verdict = "PASS" if complete and audit_ok else "FAIL"
     if not audit_ok:
