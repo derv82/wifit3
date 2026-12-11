@@ -9,7 +9,7 @@ as ground truth:
 
 RT2570 CSRs are **16-bit** (cf. rt2800's 32-bit). BBP and RF are not
 directly addressable — they are reached indirectly through the PHY_CSR
-busy-poll registers (see transport.py / kernel rt2500usb_bbp_*,
+busy-poll registers (see bbp.py / chan.py, kernel rt2500usb_bbp_*,
 rt2500usb_rf_write).
 
 Bitfield masks are stored as raw ``(mask)`` ints; use the helpers in
@@ -91,7 +91,7 @@ REGISTER_TIMEOUT = 100
 REGISTER_TIMEOUT_FIRMWARE = 1000
 EEPROM_TIMEOUT = 2000
 
-# Indirect-register busy-poll budget (rt2x00usb.h). The kernel retries
+# Indirect-register busy-poll budget (rt2x00.h:1042-1043). The kernel retries
 # REGISTER_USB_BUSY_COUNT times with REGISTER_BUSY_DELAY us between tries.
 REGISTER_USB_BUSY_COUNT = 20
 REGISTER_BUSY_DELAY = 100       # microseconds
@@ -117,7 +117,7 @@ NUM_TX_QUEUES = 2
 
 DEFAULT_RSSI_OFFSET = 120       # RSSI <-> dBm conversion (rt2500usb.h:38)
 
-# RT2570 chip revisions (rt2500usb.h:30-32). rt2x00_rev = MAC_CSR0 low nibble.
+# RT2570 chip revisions (rt2500usb.h:30-32). rt2x00_rev = MAC_CSR0, upper 12 bits 0 (rt2500usb.c:1440-1446).
 RT2570_VERSION_B = 2
 RT2570_VERSION_C = 3
 RT2570_VERSION_D = 4
@@ -252,7 +252,7 @@ MAC_CSR18 = 0x0424              # Wakeup timer
 MAC_CSR18_DELAY_AFTER_BEACON = 0x00ff
 MAC_CSR18_BEACONS_BEFORE_WAKEUP = 0x7f00
 MAC_CSR18_AUTO_WAKE = 0x8000
-MAC_CSR19 = 0x0426              # GPIO control (rfkill on VAL0)
+MAC_CSR19 = 0x0426              # GPIO control
 MAC_CSR19_DIR0 = 0x0100
 MAC_CSR20 = 0x0428             # LED control
 MAC_CSR20_ACTIVITY = 0x0001

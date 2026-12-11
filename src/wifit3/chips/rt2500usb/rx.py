@@ -130,11 +130,7 @@ def parse_rx_urb(buf: bytes, *, rssi_offset: int = DEFAULT_RSSI_OFFSET,
     if size <= FCS_LEN:                         # RX_INCLUDES_FCS (rt2500usb.c:1680)
         return None
 
-    # rt2500usb hardware reports DATABYTE_COUNT inclusive of the on-air
-    # 4-byte 802.11 FCS — strip it so consumers see only the MPDU body.
-    # Confirmed via FCSDIAG CRC tally on hardware (100% has_fcs ratio); the
-    # has_fcs_error flag above is set separately by the chip and survives
-    # this strip.
+    # DATABYTE_COUNT includes the FCS (RX_INCLUDES_FCS); the MPDU is delivered without it.
     return RxFrame(
         mpdu=bytes(buf[:size - FCS_LEN]),
         rssi_dbm=rssi_raw - rssi_offset,

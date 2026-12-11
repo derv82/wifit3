@@ -298,9 +298,8 @@ def config_ant(t: RT2500USBTransport, rf_type: int, ant_tx: int, ant_rx: int) ->
     """Port of rt2500usb_config_ant (rt2500usb.c:500-580).
 
     Sets the TX/RX antenna selection (BBP R2/R14 + PHY_CSR5/6) and, for
-    RF2525E/RF5222, the TX I/Q flip. RF2525E does *not* flip RX I/Q. This
-    matters for correct demodulation on RF2525E, so it runs as part of the
-    RX bring-up. ``ant_tx``/``ant_rx`` come from antenna_defaults().
+    RF2525E/RF5222, the TX I/Q flip. RF2525E does *not* flip RX I/Q. Runs from
+    every config via rt2x00lib_config_antenna. ``ant_tx``/``ant_rx`` come from antenna_defaults().
     """
     assert not (ant_rx == ANTENNA_SW_DIVERSITY or ant_tx == ANTENNA_SW_DIVERSITY)   # BUG_ON
 

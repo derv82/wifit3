@@ -1,100 +1,109 @@
 # RT2500USB (Ralink RT2570)
 
-Userland PyUSB port of the Linux `rt2500usb` kernel module. RT2570 is a full-speed (USB 1.1-class)
-802.11b/g hard-MAC radio with **no firmware** — all bring-up is register pokes over USB control
-transfers. This unit is a Buffalo "Nintendo Wi-Fi USB Connector" (`0x0411:0x008b`) carrying an
-RF2525E synthesizer.
+Userland PyUSB port of the Linux `rt2500usb` kernel module (`driver_sources/rt2x00-source-v6.18/`).
+RT2570 is a USB 2.0 802.11b/g hard-MAC radio (802.11a too with an RF5222) with **no firmware**: all
+bring-up is register pokes over USB control transfers. This unit is a Buffalo "Nintendo Wi-Fi USB
+Connector" (`0x0411:0x008b`) carrying an RF2525E synthesizer, with 512-byte bulk endpoints 0x81 IN /
+0x01 OUT. Captures: `driver_captures/captures_rt2500usb_newdevice/capture-{1,2,3}` (Kali 6.19.14).
 
 ## Status
 
-Full passive + active stack working on hardware: scan, monitor, 14-channel hop, deauth, WPS
-(PBC → PSK; PIN → M4), WEP ChopChop + ARP replay, PMKID. `verify_pcap` reproduces 100% of the
-control conversation across the captures with zero waivers. A clean 30-min hopping soak held with
-no wedge after the stability hardening below; the older grade-D "one AP 0/s, RF dies after a minute"
-behavior is gone.
+On hardware (2026-12-10, this unit): RX on channels 1-14, injection, ACK detection, active monitor.
+`verify_pcap` reaches the first inject on all 3 captures: bring-up and every tune (ch1-14) match;
+it stops at the inject's `stop_queue_rx` TXRX_CSR2 read (see Deviations).
 
 ## Gotchas
 
-**This is a weak, older radio.** RX sensitivity/stability is marginal on this hard-MAC part — judge
-RX against a strong nearby reference AP, not absolute beacon counts. The weak-RX era kept losing
-ToDS frames (M2/M4 of a handshake); ToDS reception itself works (confirmed on the wire), so weak RX
-was the cause, not a filter gap.
+- **RXD trails the frame; TXD leads it.** Bulk-IN is `[802.11 frame + FCS][pad][RXD 16B]`, the
+  descriptor at `buf[-16:]`. Bulk-OUT is `[TXD 20B][frame, no FCS]`, padded to an even length that
+  is not a multiple of `usb_maxpacket` (rt2500usb.c:1199-1211). The chip appends the FCS; the
+  sequence number is software (REQUIRE_SW_SEQNO, rt2500usb.c:1785; `_stamp_tx_seq`).
+- **CSRs are 16-bit**, address in `wIndex` with `wValue=0`. BBP is indirect via PHY_CSR7/8, RF via
+  PHY_CSR9/10 (write-only: `transport.rf` is the C's RF shadow). EEPROM is one 110-byte read from
+  byte 0.
+- **`reset_tuner` is the only AGC write.** rt2500usb has no `link_tuner`; `reset_tuner` seeds BBP
+  R17/R24/R25/R61 from the EEPROM BBP-tune words on every channel change and antenna config
+  (`monitor.tune_hop`).
+- **The monitor filter is the C's with mac80211's default monitor flags** (CONTROL | OTHER_BSS,
+  iface.c:1920-1921, plus the ALLMULTI | PSPOLL rt2x00mac_configure_filter adds): TXRX_CSR2 drops
+  FCS and PLCP failures in hardware and passes control, not-to-me and ToDS frames.
+- **rssi_offset is 120** whatever the EEPROM says: `rt2500usb_probe_hw` overwrites init_eeprom's
+  value (rt2500usb.c:1791).
+- **`_io_lock` + `_hw_lock`** serialize tune, inject and active monitor: a cancelled coroutine's
+  executor thread keeps issuing control transfers, and `_hw_lock` holds the next one off EP0.
 
-**Missing `reset_tuner` was the weak-RX root cause.** rt2x00 calls it on every channel change and
-antenna config — unconditionally, monitor mode included — to seed the AGC (BBP R17/R24/R25/R61 from
-EEPROM BBP-tune words). The original port never ran it, leaving BBP R17 stuck at its init 0x30 (this
-unit wants 0x3b) and never re-seeded per hop. Now in `bbp.reset_tuner`, wired into `monitor.tune_hop`.
+## Deviations from the C
 
-**The headline bug was an RF-death wedge** under sustained load — the bulk-IN pipe stalls after
-~1 min, then control ops fail with `Errno 32 Pipe error` (a full-speed control op racing the bulk-IN
-reader fast-fails). Hardened, not eliminated: `transport._vendor_request` retries until its deadline like
-`rt2x00usb_vendor_request`, and
-`driver` carries the rt3070 `_io_lock`/`_hw_lock` pair so a cancelled tune's draining thread can't
-collide with a new tune/inject on the control endpoint.
-
-**The monitor filter drops PLCP + CRC errors on purpose, and that matches the kernel wire** — final
-`TXRX_CSR2 = 0x0046`, the same value airmon writes. Surfacing PLCP/FCS failures floods this
-full-speed bus (a `--phase rx` drain saw 93% of URBs as multi-KB PLCP noise; another ~45% were
-single corrupt FCS-fail frames, not coalesced transfers), and the RX loop drops them in software
-anyway — so dropping them in hardware is pure bus savings with zero output change. `monitoring=True`
-clears DROP_NOT_TO_ME + DROP_TODS so client→AP frames arrive.
-
-**RXD trails the frame; TXD leads it.** Bulk-IN on EP 0x81 is `[802.11 frame][pad][RXD 16B]` — the
-descriptor is at `buf[-16:]`, not the front. Bulk-OUT on EP 0x01 is `[TXD 20B][frame, no FCS]`; the
-chip appends FCS and assigns the sequence number.
-
-**CSRs are 16-bit** (vs rt2800's 32-bit), address in `wIndex` with `wValue=0`. BBP/RF are indirect
-via PHY_CSR7/8 (BBP) and PHY_CSR9/10 (RF, write-only, no read path). EEPROM is a one-shot stream of
-all 110 bytes from byte 0. No `config_intf`: a monitor vif programs no MAC/BSSID/beacon-sync.
+- **Warm reattach.** C: `usb_reset_device` at probe, then `rt2x00lib_enable_radio` (init_registers,
+  init_bbp, LEDs, first config) on every start (rt2x00usb.c:805; rt2x00dev.c:1274-1305). wifit3: no
+  reset; `set_configuration` and kernel-driver detach at claim; with MAC_CSR1.HOST_READY set and
+  bulk-IN alive, connect skips that init and only restarts RX, rewrites the filter and tunes; a wedged
+  bulk-IN asks for a replug (`mac.is_chip_warm`, `RT2500USBDriver.connect`).
+- **RX stopped around each inject.** C: the TX path touches no RX queue (rt2x00mac.c:89-159,
+  rt2x00queue.c:614-716). wifit3: `stop_queue_rx` / `start_queue_rx` around each bulk-OUT
+  (`_do_inject`), kept for the TX rate on Windows. Open: see Debug log.
+- **TX power 31.** C: `conf->power_level`, the channel's max_power 31 capped by the regdomain (20 in
+  the captures) (rt2500usb.c:660-663, 1731; rt2x00config.c:254). wifit3: MAX_TXPOWER 31, no
+  regdomain; rt2500usb has no EEPROM cap.
+- **Active monitor writes the self-MAC only.** C: an active-monitor vif runs `rt2x00lib_config_intf`
+  (TXRX_CSR18-20 with TSF_SYNC NONE, self-MAC to MAC_CSR2-4, zero BSSID to MAC_CSR5-7), and with
+  CONFIG_MONITORING clear TXRX_CSR2 drops not-to-me and ToDS frames (rt2x00config.c:19-66;
+  rt2500usb.c:417-421, 429-467; mac80211 iface.c:1428-1446). wifit3: MAC_CSR2-4 only
+  (`mac.config_intf`), the monitor filter stays open, `bssid` is ignored.
+- **Retry limit 0.** C: TXD_W0_RETRY_LIMIT is `rates[0].count - 1`: 15 when the injector's
+  radiotap carries a rate (the captures), 0 without (rt2x00queue.c:424; mac80211 rate.c:408-410,
+  tx.c:799-800). wifit3: always 0.
+- **ENODEV after unplug.** C: register access, config and TX no-op once PRESENT clears
+  (rt2x00usb.c:58-59; rt2x00mac.c:104-105, 316-317). wifit3: they raise USBError(ENODEV).
+- **LEDs.** C: ACTIVITY only for LED_MODE TXRX_ACTIVITY / DEFAULT / ASUS, both LEDs off at
+  disable_radio, blink through MAC_CSR21 (rt2500usb.c:283-297, 1482-1489; rt2x00dev.c:111-112).
+  wifit3: `mac.led_enable` sets LINK and ACTIVITY at cold bring-up whatever the LED mode, never
+  clears them.
+- **No RX crypto fields.** C: `fill_rxdone` decodes cipher, cipher error and IV/EIV
+  (rt2500usb.c:1247-1262). wifit3: not decoded; with no hardware keys the cipher is always NONE.
+- **No rx_status.** C: band, freq, antenna and mactime (rt2x00dev.c:848-857). wifit3: not produced
+  (no consumer); the rate_idx lookup runs only for its "unrecognized signal" warning
+  (rt2x00dev.c:691-735, 811).
 
 ## Orientation
 
-Cold bring-up is `mac.py` (`init_registers` + `init_bbp` + the MAC_CSR17 set_state(AWAKE)
-handshake). Channel tune + RF2525E/RF2525 tables are in `chan.py`; the AGC seed is `bbp.reset_tuner`.
-Monitor RX filter is `mac.config_filter`. RX decode (RXD-at-end) is `rx.py`; TX-desc build is `tx.py`.
-`monitor.py` holds the rt2x00 call order (`enable_monitor` + `tune_hop`), shared by the driver and
-the verify gate. Names match the kernel C — grep `driver_sources/rt2x00-source-v6.18/rt2500usb.c`.
+Probe and EEPROM: `driver.validate_eeprom`, `mac.read_revision`, `RT2500USBDriver.connect`. Cold
+bring-up: `mac.init_registers` (with the MAC_CSR17 `set_state(AWAKE)` handshake) and `bbp.init_bbp`.
+Channel tune and all six RF tables: `chan.py`; the AGC seed is `bbp.reset_tuner`. Monitor RX filter:
+`mac.config_filter`. RX decode (RXD-at-end): `rx.py`; TX descriptor: `tx.py`. `monitor.py` holds the
+rt2x00 call order (`enable_monitor` + `tune_hop`), shared by the driver and `verify_pcap`. Names
+match the kernel C: grep `driver_sources/rt2x00-source-v6.18/rt2500usb.c`.
 
 ## Scripts
 
-- `scripts/chips/rt2500usb/verify_pcap.py` — single monotonic cursor over init → monitor entry → every hop.
-- `scripts/chips/rt2500usb/test_hw_rt2500usb.py --phase {open,macinit,bbpinit,chaninit,rx}` — incremental bring-up; `--phase rx` drains the bulk-IN pipe for the PLCP/FCS-noise diagnostics above.
+- `scripts/chips/rt2500usb/verify_pcap.py <capture dir | capture-N.pcap>`: drives connect,
+  set_channel, inject_frame and close from each capture's main.log steps; byte-diffs TX URBs.
+- `scripts/chips/rt2500usb/test_hw_rt2500usb.py --phase {open,macinit,bbpinit,chaninit,rx,deauth}`:
+  staged bring-up on hardware; `rx` drains bulk-IN, `deauth` needs `--bssid` and `--client`.
 
 ## Debug log
 
-### 2026-07-11 — RF-chip generalization (runtime EEPROM, not reference-locked)
+### 2026-12-10: RX stop/start around inject
 
-`chan.config_channel` used to carry only the RF2525/RF2525E rf_vals tables and
-raise `NotImplementedError` for any other RF chip. Ported the four missing
-kernel tables (RF2522/RF2523/RF2524 + RF5222's 2.4 GHz rows) so the driver tunes
-whatever `EEPROM_ANTENNA_RF_TYPE` the card reports; an RF value outside the six
-now falls back to RF2525 with a one-shot "untested variant" log instead of
-crashing. The reference unit (RF2525E) path is byte-identical — half-band
-pre-tune stays RF2525E-only, and the pcap gate still reproduces cap-1/cap-2 with
-zero waivers. The antenna path (`config_ant` TX I/Q flip, `antenna_defaults`
-SW→HW) and the BBP/RSSI tune words were already runtime-EEPROM-driven; only the
-RF table switch was reference-locked. `EEPROM_NIC` HardwareRadio/DynamicTxAgc/LED
-flags gate no register write in the RX/TX/monitor path (LED-trigger + rfkill
-only) — nothing to generalize there.
+Without the bracket: 66 frames/s sent, inject-to-air median 34 ms; with it: ~600/s, 12 ms (TX lab,
+Windows/WinUSB). `verify_pcap` passes all 3 captures end to end without it. The cause on the host
+side (RX reader vs bulk-OUT on WinUSB) is not found. The no-bracket run predates the bulk-OUT
+timeout going from 200 to 1000 ms.
 
-### 2026-06-11 — operational re-port + RX AGC fix
+### 2026-12-10: close() / disable_radio not ported
 
-The original port only reproduced `init_registers` + `init_bbp` (123 of 3215 control ops);
-everything operational — antenna, channel tune, the AGC seed, the LED — was unverified, and the AGC
-seed (`reset_tuner`) was missing entirely, which was the weak/inconsistent-RX root cause. Re-ported
-the full operational sequence and made `verify_pcap` one monotonic walk over the whole capture
-(now 100%, zero waivers). Same pass added the stability hardening (`_io_lock`/`_hw_lock` + transport
-bounded-retry) for the ~1-min RF-death wedge. HW after: best AP ~9 beacons/s, 0 dead seconds, 10+
-APs on CH1; 30-min 14-channel soak held 40-58 BSSIDs with no wedge, connected WARM and sustained.
-Full attack pass (hands-on): deauth → EAPOL M1+M2+M3 (M2 is the ToDS message the weak-RX era lost);
-WPS PBC → PSK; ChopChop forged a packet; ARP replay ~60 IVs/s (burst-batched on purpose so the radio
-RX's replies instead of self-DoSing — that rate is the full-speed-bus ceiling, not a port limit).
+No stop_queues / flush, no MAC_CSR13/14 = 0x2121 and TXRX_CSR19 = 0 (rt2500usb.c:968-976), no
+`vendor_request_sw(USB_RX_CONTROL)` (rt2x00usb.c:560-564), PRESENT not cleared, neither lock taken.
+close leaves RX on and HOST_READY set, which sends the next connect down the warm branch: porting
+it changes warm reattach.
 
-### 2026-05-31 — ToDS RX confirmed; instability is the real problem
+### 2026-12-10: active monitor ACK counts vary run to run
 
-A full attack pass showed `[RXFRAME] data to_ds=True` lines, proving client→AP frames are delivered
-— so the lost M2/M4 of handshakes was weak/unstable RX, not a filter gap. The run still ended badly:
-RF died after ~1 min under load (bulk-IN pipe wedges, repeating `Errno 32` on read + set_channel),
-one CH1 AP gave ~10 beacons/s while another gave 0/s, ARP replay only ~1-3 IVs/s, ChopChop stalled.
-All pointed at RX sensitivity/stability on this old part. The `--phase rx` drains that drove the
-filter decision are folded into the monitor-filter gotcha above.
+rx_autoack spoofed-MAC ACKs 20-28/100 (off, silicon and bogus 0); TX lab responder 0-34/50. The
+responder's ACK count tracks how many sniffer probes the card receives.
+
+### 2026-12-10: RF5222 channel 66
+
+The C's rf_vals_5222 has a row keyed 66 between 52 and 60 and none for 56 (rt2500usb.c:1638).
+`config_channel` tunes 66; SUPPORTED_CHANNELS drops it. No RF5222 unit: only RF2525E is tested on
+hardware.

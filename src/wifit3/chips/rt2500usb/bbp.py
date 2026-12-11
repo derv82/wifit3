@@ -9,7 +9,7 @@ of rt2500usb.c:
   * rt2500usb_init_bbp     (898-951)
 
 Verified against driver_captures/captures_rt2500usb/capture-2: the 31 fixed
-BBP writes land at frames 311..(503) and match the kernel list 1:1;
+BBP writes land at frames 311-431 and match the kernel list 1:1;
 frame 303 is the bbp_read(0) issued by wait_bbp_ready. The EEPROM
 override loop (words 0x0e-0x1d) is applied last.
 """
@@ -138,11 +138,9 @@ def reset_tuner(t: RT2500USBTransport, eeprom: bytes) -> None:
     """Seed the AGC/VGC baseband registers (rt2500usb.c:689-712).
 
     rt2x00 calls this on every ``CONF_CHANGE_CHANNEL`` (rt2x00lib_config) and
-    on antenna config — unconditionally, monitor mode included. It is the
-    *only* gain-control mechanism on this part (rt2500usb has no periodic
-    ``link_tuner`` callback), so without it BBP R17 (the variable gain) sits at
-    its init value and never tracks the band — the cause of weak / one-AP-only
-    RX. R24/R25/R61/R17 come from the EEPROM shadow's BBP-tune words.
+    on antenna config while ENABLED_RADIO, monitor mode included. It is the
+    *only* gain-control write on this part (rt2500usb has no ``link_tuner``).
+    R24/R25/R61/R17 come from the EEPROM shadow's BBP-tune words.
     """
     eeprom_word = eeprom_read(eeprom, EEPROM_BBPTUNE_R24)
     value = get_field16(eeprom_word, EEPROM_BBPTUNE_R24_LOW)

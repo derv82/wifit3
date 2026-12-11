@@ -166,7 +166,7 @@ def build_tx_desc(frame: bytes, ack: bool, hwrate: rt2x00_rate) -> bytes:
 
 def _tx_data_len(buf_len: int, usb_maxpacket: int) -> int:
     """rt2500usb_get_tx_data_len: even length, and never an exact multiple
-    of the USB packet size (would need a ZLP the chip doesn't expect)."""
+    of the USB packet size."""
     length = (buf_len + 1) & ~1                 # roundup to 2
     if length % usb_maxpacket == 0:
         length += 2

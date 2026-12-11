@@ -6,24 +6,18 @@ is the older Ralink USB generation: 16-bit CSRs, **no firmware**, BBP/RF
 reached indirectly through PHY_CSR busy-poll registers. See RT2500USB.md
 for the per-chip ground-truth doc.
 
-Bring-up flow (mirrors rt2500usb_enable_radio, with the rt2x00 + rt2x00usb
-framework layers flattened into wifit3's per-chip module shape):
+connect(), the rt2x00 + rt2x00usb probe and start flattened:
 
-    connect()
-      ├─ claim USB interface + probe bulk endpoints (EP 0x81 IN / 0x01 OUT)
-      ├─ read EEPROM           → MAC, RF type, antenna, RSSI offset      [M1]
-      ├─ read_revision         MAC_CSR0 → version branch                 [M2a]
-      ├─ is_chip_warm          MAC_CSR1.HOST_READY + bulk-IN smoke test   [M4]
-      ├─ cold bring-up (if not warm)
-      │   ├─ init_registers    + set_state(AWAKE)                        [M2a]
-      │   └─ init_bbp          (PHY_CSR7/8 indirect)                     [M2b]
-      ├─ config_ant            RF2525E TX I/Q flip + antenna             [M3]
-      ├─ enable_monitor        config_filter TXRX_CSR2 from FIF_* flags   [M3]
-      ├─ set_channel(default)  RF2525E config_channel                    [M2c]
-      └─ _rx_loop              EP 0x81 → RXD-at-end decode → parser      [M3]
-
-Milestone status: M1-M3 hw-verified; M4 (this driver) wires them into the
-Driver Protocol + manager registration. M5 = inject_frame (TX).
+    claim interface 0
+    validate_eeprom              EEPROM read, 0xffff defaults, bbp_read(17) -> VGCLOWER
+    read_revision, RF check      rt2500usb_init_eeprom
+    MAC_CSR19 DIR0 = 0           rt2500usb_probe_hw
+    bands, rssi_offset 120       rt2500usb_probe_hw_mode, rt2500usb_probe_hw
+    rt2x00usb_find_endpoints     rt2x00usb_initialize
+    is_chip_warm                 MAC_CSR1.HOST_READY + bulk-IN smoke test (no C counterpart)
+    cold: RX reader, init_registers + init_bbp, led_enable, start_queue_rx, enable_monitor
+    warm: RX reader, start_queue_rx, config_filter
+    set_channel(1)
 """
 from __future__ import annotations
 
@@ -253,7 +247,7 @@ class RT2500USBDriver(Driver):
         # executor work: a coroutine cancelled mid-run_in_executor (UI view
         # switch → hop-task cancel) releases _io_lock while its executor THREAD
         # keeps issuing control transfers, and a new tune's thread would then
-        # collide on the control endpoint and wedge this full-speed chip. The
+        # collide on the control endpoint and wedge this chip. The
         # threading.Lock blocks that second thread until the first (even a
         # cancelled one) finishes. [[project_rt3070 RX-DMA wedge pattern]]
         self._io_lock = asyncio.Lock()
@@ -541,16 +535,10 @@ class RT2500USBDriver(Driver):
             return
         if frame_bytes[4] & 0x01:               # is_multicast_ether_addr(hdr->addr1) (mac80211 tx.c:1275-1277)
             no_ack = True
-        # The RT2570 is half-duplex: while its RX engine is receiving a strong
-        # co-channel signal (a target AP on its own channel), the bulk-OUT write
-        # DEFERS behind RX and routinely hit the TX timeout (200 ms then), silently
-        # dropping the frame. On the AP's channel that caps injection at ~37/s
-        # (RX-engine disabled: ~1300/s), which throttles the injection-bound WEP
-        # paths (chopchop, ARP replay). Quiescing the RX MAC engine for just the
-        # write frees TX and lands the frame reliably (bench ch6, on-air via a
-        # sniffer: ~37/s -> ~510/s sustained, RX unharmed). The RX-off window is
-        # ~1 ms, inside _hw_lock so it can't overlap a tune; the reader thread's
-        # next bulk-IN read simply times out benignly and resumes on restore.
+        # No C counterpart: the C's TX path touches no RX queue (rt2x00mac.c:89-159,
+        # rt2x00queue.c:614-716). Without this stop/start_queue_rx bracket, injection
+        # on Windows drops to ~66 frames/s; the cause is not found (RT2500USB.md).
+        # The RX-off window is inside _hw_lock so it can't overlap a tune.
         with self._hw_lock:
             if not self.transport.device_present:   # rt2x00mac.c:104-105
                 raise usb.core.USBError("device not present", errno=errno.ENODEV)

@@ -1,8 +1,8 @@
 """Monitor-mode entry + per-hop tune for the rt2500usb (RT2570).
 
 Reproduces, in wire order, the rt2x00 framework calls the kernel runs when a
-monitor interface comes up and when airodump/iw hop channels — the same code
-the driver runs at runtime and the pcap gate replays [[passive_by_default]]:
+monitor interface comes up and when airodump/iw hop channels; verify_pcap
+replays the same code:
 
   enable_monitor (airmon-ng start, after rt2x00lib_start):
     config_filter(total_flags, monitoring=False) configure_filter, interface up
@@ -15,8 +15,8 @@ the driver runs at runtime and the pcap gate replays [[passive_by_default]]:
     config_ant + reset_tuner        rt2x00lib_config_antenna (always runs)
     start_queue_rx
 
-config_intf is absent: a monitor vif programs no MAC/BSSID/beacon-sync (the
-cold-boot capture issues zero MAC_CSR2/CSR5/TXRX_CSR18-20 writes).
+No config_intf here: a passive monitor vif is a virtual monitor (mac80211 iface.c:1428-1446)
+and programs no MAC/BSSID/beacon-sync. Active monitor's self-MAC is mac.config_intf.
 
 Source: rt2500usb.c + rt2x00{dev,mac,config}.c (rt2x00-source-v6.18).
 """
@@ -57,8 +57,8 @@ def tune_hop(t: RT2500USBTransport, rf_type: int, channel: int, eeprom: bytes,
              ant_tx: int, ant_rx: int) -> None:
     """One rt2x00mac_config(CHANGE_CHANNEL) — the airodump/iw hop sequence.
 
-    RX is bracketed off (stop_queue_rx … start_queue_rx) because the chip
-    ignores antenna/channel changes while RX is live. reset_tuner re-seeds the AGC twice (once from
+    RX is bracketed off (stop_queue_rx … start_queue_rx): channel and antenna changes
+    need RX off (rt2x00mac.c:319-325). reset_tuner re-seeds the AGC twice (once from
     rt2x00lib_config's CHANGE_CHANNEL, once from config_antenna) — kernel-exact.
     """
     mac.stop_queue_rx(t)

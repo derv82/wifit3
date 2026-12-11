@@ -2,14 +2,14 @@
 the MAC_CSR17 power-state handshake, and the RX filter.
 
 Port of rt2500usb.c:
-  * rt2500usb_init_eeprom rev/RF identification (1434-1446) -> read_revision
+  * rt2500usb_init_eeprom revision check (1440-1446)        -> read_revision
   * rt2500usb_init_registers (766-879)                      -> init_registers
   * rt2500usb_set_state (981-1017)                          -> set_state
   * rt2500usb_config_filter (398-427)                       -> config_filter
   * rt2500usb_config_intf (429-467)                         -> config_intf
 
 The init sequence matches driver_captures/captures_rt2500usb/capture-2 frames
-203-299 one-for-one (verified pre-port). RT2570 needs no firmware, so a
+203-299 one-for-one. RT2570 needs no firmware, so a
 "warm" chip is simply one a prior session already initialised
 (MAC_CSR1.HOST_READY latched).
 """
@@ -120,7 +120,7 @@ def is_chip_warm(t: RT2500USBTransport) -> bool:
     """A prior session already initialised the MAC if MAC_CSR1.HOST_READY
     is latched. RT2570 has no firmware, so this is the only persistent
     "we already brought this up" signal. The driver pairs this with a
-    bulk-IN smoke test before trusting it (M3)."""
+    bulk-IN smoke test before trusting it. No C counterpart."""
     reg = t.read16(MAC_CSR1)
     return bool(get_field16(reg, MAC_CSR1_HOST_READY))
 
@@ -278,7 +278,7 @@ def init_registers(t: RT2500USBTransport, revision: int) -> None:
 
 
 def led_enable(t: RT2500USBTransport) -> None:
-    """Turn the radio + activity LEDs on (rt2500usb_brightness_set, 264-281).
+    """Turn the radio + activity LEDs on (rt2500usb_brightness_set, 265-281).
 
     The tail of rt2x00lib_enable_radio: ``led_radio(true)`` (RADIO/ASSOC →
     MAC_CSR20_LINK) then ``led_activity(true)`` (→ MAC_CSR20_ACTIVITY), each a

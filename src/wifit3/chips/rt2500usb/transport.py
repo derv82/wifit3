@@ -23,8 +23,7 @@ wValue=wIndex=0 streams the whole EEPROM from byte 0 (verified —
 capture-2 frame 149/150: wLength=110 (=EEPROM_SIZE), 110 data bytes).
 
 BBP / RF registers are not addressable directly; they are reached
-through the PHY_CSR busy-poll registers. Those indirect helpers land in
-M2 (init) where they can be pcap-diffed against the cold-boot sequence.
+through the PHY_CSR busy-poll registers (bbp.py, chan.py).
 """
 from __future__ import annotations
 
@@ -67,8 +66,8 @@ def set_field16(reg: int, mask: int, value: int) -> int:
 
 
 class RT2500USBTransport:
-    """Vendor control-transfer transport. Bulk endpoints (EP1 OUT / EP1
-    IN) are claimed by the rx/tx modules, not here."""
+    """Vendor control-transfer transport. Bulk endpoints are found by
+    rx.rt2x00usb_find_endpoints; bulk I/O is in rx.py / tx.py."""
 
     def __init__(self, dev: usb.core.Device):
         self.dev = dev
