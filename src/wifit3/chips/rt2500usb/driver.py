@@ -450,7 +450,12 @@ class RT2500USBDriver(Driver):
         """Decode one RX URB → parse → rx callback (on the loop)."""
         if not self.transport.device_present or not self.transport.device_enabled_radio:   # rt2x00dev.c:746-748
             return
-        rx = parse_rx_urb(buf, rssi_offset=self._rssi_offset)
+        # bands[curr_band].bitrates (rt2x00dev.c:710, 1053-1073); curr_band is NL80211_BAND_2GHZ (0) until the first config
+        if self.current_channel is not None and self.current_channel > 14:
+            bitrates = rt2x00_supported_rates[4:]
+        else:
+            bitrates = rt2x00_supported_rates
+        rx = parse_rx_urb(buf, rssi_offset=self._rssi_offset, bitrates=bitrates)
         if rx is None or rx.has_fcs_error:
             return
         mpdu = rx.mpdu

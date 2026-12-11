@@ -21,7 +21,7 @@ def test_rx_dispatch_parses_and_fires_callback(monkeypatch):
     d = drv.RT2500USBDriver(MagicMock())
     d.transport.device_enabled_radio = True
     monkeypatch.setattr(drv, "parse_rx_urb",
-                        lambda buf, rssi_offset: _rx() if buf == b"BULK" else None)
+                        lambda buf, rssi_offset, bitrates: _rx() if buf == b"BULK" else None)
     monkeypatch.setattr(
         drv.WlanFrameParser, "parse_80211_frame",
         staticmethod(lambda mpdu, rssi: {"type": "beacon", "rssi": rssi}),
@@ -35,7 +35,7 @@ def test_rx_dispatch_parses_and_fires_callback(monkeypatch):
 def test_rx_dispatch_drops_fcs_error(monkeypatch):
     d = drv.RT2500USBDriver(MagicMock())
     d.transport.device_enabled_radio = True
-    monkeypatch.setattr(drv, "parse_rx_urb", lambda buf, rssi_offset: _rx(has_fcs_error=True))
+    monkeypatch.setattr(drv, "parse_rx_urb", lambda buf, rssi_offset, bitrates: _rx(has_fcs_error=True))
     got = []
     d.register_rx_callback(got.append)
     d._rx_dispatch(b"BULK")
@@ -48,7 +48,7 @@ def test_rx_dispatch_drops_unless_present_and_enabled_radio(present, enabled_rad
     d = drv.RT2500USBDriver(MagicMock())
     d.transport.device_present = present
     d.transport.device_enabled_radio = enabled_radio
-    monkeypatch.setattr(drv, "parse_rx_urb", lambda buf, rssi_offset: _rx())
+    monkeypatch.setattr(drv, "parse_rx_urb", lambda buf, rssi_offset, bitrates: _rx())
     monkeypatch.setattr(drv.WlanFrameParser, "parse_80211_frame", staticmethod(lambda mpdu, rssi: {}))
     got = []
     d.register_rx_callback(got.append)
@@ -69,3 +69,17 @@ def test_rx_read_error_clears_device_present_as_check_usb_error(error_number, de
     with pytest.raises(usb.core.USBError):
         d._rx_read_once()
     assert d.transport.device_present is device_present
+
+
+@pytest.mark.parametrize("channel, bitrates", [
+    (None, drv.rt2x00_supported_rates), (1, drv.rt2x00_supported_rates), (36, drv.rt2x00_supported_rates[4:]),
+])
+def test_rx_dispatch_looks_up_signal_in_curr_band_bitrates(channel, bitrates, monkeypatch):
+    # rt2x00dev.c:710, 1053-1073
+    d = drv.RT2500USBDriver(MagicMock())
+    d.transport.device_enabled_radio = True
+    d.current_channel = channel
+    got = []
+    monkeypatch.setattr(drv, "parse_rx_urb", lambda buf, rssi_offset, bitrates: got.append(bitrates))
+    d._rx_dispatch(b"BULK")
+    assert got == [bitrates]

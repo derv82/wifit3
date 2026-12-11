@@ -96,6 +96,8 @@ from wifit3.chips.rt2500usb.constants import (
     USB_MULTI_WRITE,
     USB_SINGLE_WRITE,
     USB_VENDOR_REQUEST_OUT,
+    RXDONE_SIGNAL_BITRATE,
+    RXDONE_SIGNAL_PLCP,
     rt2x00_supported_rates,
 )
 from wifit3.chips.rt2500usb import SUPPORTED_IDS
@@ -107,7 +109,7 @@ from wifit3.chips.rt2500usb.mac import (
 )
 from wifit3.chips.rt2500usb import driver as rt2500usb_driver
 from wifit3.chips.rt2500usb import mac as rt2500usb_mac
-from wifit3.chips.rt2500usb.rx import parse_rx_urb
+from wifit3.chips.rt2500usb.rx import parse_rx_urb, rt2x00lib_rxdone_read_signal
 from wifit3.chips.rt2500usb.transport import get_field16, set_field16
 from wifit3.chips.rt2500usb.tx import _tx_data_len, build_tx_desc, build_tx_urb
 from wifit3.errors import BringUpError
@@ -387,6 +389,33 @@ def test_parse_rx_urb_drops_frame_no_longer_than_fcs(size):
     # mac80211 rx.c:893-899
     rxd = struct.pack("<4I", size << 16, 0x40, 0, 0)
     assert parse_rx_urb(bytes(size) + rxd) is None
+
+
+@pytest.mark.parametrize("signal, type, bitrates, rate_idx", [
+    (110, RXDONE_SIGNAL_BITRATE, rt2x00_supported_rates, 3),
+    (0x0b, RXDONE_SIGNAL_PLCP, rt2x00_supported_rates, 4),
+    (0x0b, RXDONE_SIGNAL_PLCP, rt2x00_supported_rates[4:], 0),
+    (0x0c, RXDONE_SIGNAL_PLCP, rt2x00_supported_rates[4:], 7),
+])
+def test_rxdone_read_signal_finds_rate_idx(signal, type, bitrates, rate_idx, caplog):
+    # rt2x00dev.c:707-720
+    assert rt2x00lib_rxdone_read_signal(signal, type, bitrates) == rate_idx
+    assert caplog.records == []
+
+
+def test_rxdone_read_signal_warns_on_unrecognized_signal(caplog):
+    # rt2x00dev.c:731-734
+    assert rt2x00lib_rxdone_read_signal(0x01, RXDONE_SIGNAL_PLCP, rt2x00_supported_rates[4:]) == 0
+    assert [r.getMessage() for r in caplog.records] == [
+        "Frame received with unrecognized signal, mode=0x0000, signal=0x0001, type=1"]
+
+
+def test_parse_rx_urb_reads_signal_before_fcs_len_drop(caplog):
+    # rt2x00dev.c:811 runs before mac80211's FCS_LEN drop (rx.c:893-899)
+    rxd = struct.pack("<4I", 4 << 16, 0x0000, 0, 0)
+    assert parse_rx_urb(bytes(4) + rxd) is None
+    assert [r.getMessage() for r in caplog.records] == [
+        "Frame received with unrecognized signal, mode=0x0000, signal=0x0000, type=2"]
 
 
 def test_read_rx_burst_reads_data_size_plus_desc_size():

@@ -31,6 +31,7 @@ from .constants import (
     DATA_FRAME_SIZE,
     DEFAULT_RSSI_OFFSET,
     FCS_LEN,
+    RATE_MODE_CCK,
     RXD_DESC_SIZE,
     RXD_W0_CRC_ERROR,
     RXD_W0_DATABYTE_COUNT,
@@ -39,7 +40,11 @@ from .constants import (
     RXD_W0_PHYSICAL_ERROR,
     RXD_W1_RSSI,
     RXD_W1_SIGNAL,
+    RXDONE_SIGNAL_BITRATE,
+    RXDONE_SIGNAL_PLCP,
     USB_ENDPOINT_MAXP_MASK,
+    rt2x00_rate,
+    rt2x00_supported_rates,
 )
 
 logger = logging.getLogger(__name__)
@@ -80,14 +85,35 @@ class RxFrame:
     has_fcs_error: bool
 
 
-def parse_rx_urb(buf: bytes, *, rssi_offset: int = DEFAULT_RSSI_OFFSET) -> Optional[RxFrame]:
-    """rt2500usb_fill_rxdone with rt2x00lib_rxdone's size check (rt2x00dev.c:776-781) and mac80211's
-    FCS_LEN drop (rx.c:893-899); None where those drop the frame."""
+def rt2x00lib_rxdone_read_signal(signal: int, type: int, bitrates: tuple[rt2x00_rate, ...]) -> int:
+    """rt2x00dev.c:691-735 for rate_mode RATE_MODE_CCK: rt2500usb_fill_rxdone never sets rate_mode
+    (memset 0, rt2x00dev.c:769) nor RXDONE_SIGNAL_MCS."""
+    for i, rate in enumerate(bitrates):
+        if ((type == RXDONE_SIGNAL_PLCP and rate.plcp == signal)
+                or (type == RXDONE_SIGNAL_BITRATE and rate.bitrate == signal)):
+            return i
+
+    logger.warning("Frame received with unrecognized signal, mode=0x%.4x, signal=0x%.4x, type=%d",
+                   RATE_MODE_CCK, signal, type)
+    return 0
+
+
+def parse_rx_urb(buf: bytes, *, rssi_offset: int = DEFAULT_RSSI_OFFSET,
+                 bitrates: tuple[rt2x00_rate, ...] = rt2x00_supported_rates) -> Optional[RxFrame]:
+    """rt2500usb_fill_rxdone with rt2x00lib_rxdone's size check (rt2x00dev.c:776-781) and signal lookup
+    (811) on the curr_band's bitrates, and mac80211's FCS_LEN drop (rx.c:893-899); None where those drop."""
     if len(buf) < RXD_DESC_SIZE:                # ENTRY_DATA_IO_FAILED (rt2x00usb.c:385-386)
         return None
 
     rxd = buf[-RXD_DESC_SIZE:]
     word0, word1 = struct.unpack_from("<II", rxd, 0)
+
+    rssi_raw = word1 & RXD_W1_RSSI
+    signal = (word1 & RXD_W1_SIGNAL) >> 8
+    if word0 & RXD_W0_OFDM:
+        type = RXDONE_SIGNAL_PLCP
+    else:
+        type = RXDONE_SIGNAL_BITRATE
 
     size = (word0 & RXD_W0_DATABYTE_COUNT) >> 16
     if size == 0 or size > DATA_FRAME_SIZE:
@@ -97,11 +123,12 @@ def parse_rx_urb(buf: bytes, *, rssi_offset: int = DEFAULT_RSSI_OFFSET) -> Optio
         # Frame must fit before the trailing descriptor (allowing for the
         # optional 1-byte alignment pad).
         return None
+
+    # rx_status->rate_idx has no consumer; the lookup's effect is its warn
+    rt2x00lib_rxdone_read_signal(signal, type, bitrates)
+
     if size <= FCS_LEN:                         # RX_INCLUDES_FCS (rt2500usb.c:1680)
         return None
-
-    rssi_raw = word1 & RXD_W1_RSSI
-    signal = (word1 & RXD_W1_SIGNAL) >> 8
 
     # rt2500usb hardware reports DATABYTE_COUNT inclusive of the on-air
     # 4-byte 802.11 FCS — strip it so consumers see only the MPDU body.

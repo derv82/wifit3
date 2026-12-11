@@ -145,6 +145,10 @@ IFS_SIFS = 1
 RATE_MODE_CCK = 0
 RATE_MODE_OFDM = 1
 
+# enum rxdone_entry_desc_flags (rt2x00queue.h:133-141): the signal types rt2500usb_fill_rxdone sets.
+RXDONE_SIGNAL_PLCP = 1 << 0
+RXDONE_SIGNAL_BITRATE = 1 << 1
+
 
 # struct rt2x00_rate (rt2x00lib.h:29-40): ratemask and mcs not ported (rt2500usb has no HT TX descriptor).
 class rt2x00_rate(NamedTuple):
