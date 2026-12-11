@@ -11,8 +11,10 @@ RT2500USB.md.
 """
 from __future__ import annotations
 
+import logging
 import struct
 import threading
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -74,6 +76,7 @@ from wifit3.chips.rt2500usb.mac import (
     set_state,
 )
 from wifit3.chips.rt2500usb import driver as rt2500usb_driver
+from wifit3.chips.rt2500usb import mac as rt2500usb_mac
 from wifit3.chips.rt2500usb.rx import Endpoints, parse_rx_urb
 from wifit3.chips.rt2500usb.transport import get_field16, set_field16
 from wifit3.chips.rt2500usb.tx import _tx_data_len, build_tx_desc, build_tx_urb
@@ -543,6 +546,62 @@ async def test_connect_rx_reader_before_radio_on_started_before_filter(warm, mon
     assert not queue_val & TXRX_CSR2_DISABLE_RX
     assert queue_enabled_radio and not queue_started
     assert csr2_writes[first_filter][2]
+
+
+@pytest.mark.parametrize("mac_csr17_settles, logged", [
+    # init_registers' set_device_state(STATE_AWAKE) -> -EBUSY, enable_radio -> -EIO (rt2500usb.c:832-833, 961-963)
+    (False, ["Device failed to enter state 3 (-16)", "Device failed to enter state 4 (-5)"]),
+    # BBP[0] reads 0: wait_bbp_ready -> -EACCES, enable_radio -> -EIO (rt2500usb.c:893-895, 905-906, 961-963)
+    (True, ["BBP register access failed, aborting", "Device failed to enter state 4 (-5)"]),
+])
+async def test_connect_enable_radio_failure_logs_as_the_c_and_fails(
+        mac_csr17_settles, logged, monkeypatch, caplog):
+    monkeypatch.setattr(rt2500usb_mac.time, "sleep", lambda seconds: None)
+    t = FakeTransport(_calibrated_eeprom())
+    t.regs[MAC_CSR0] = RT2570_VERSION_C
+    fake_read16 = t.read16
+
+    def read16(addr: int) -> int:
+        if addr == MAC_CSR17 and not mac_csr17_settles:
+            return 0
+        return fake_read16(addr)
+
+    t.read16 = read16
+    drv = RT2500USBDriver(dev=None)
+    drv.transport = t
+    monkeypatch.setattr(drv, "_claim", lambda: None)
+    monkeypatch.setattr(rt2500usb_driver, "probe_endpoints",
+                        lambda dev: Endpoints(bulk_in=[0x81], bulk_out=[0x01]))
+    monkeypatch.setattr(rt2500usb_driver, "RxReaderThread", MagicMock())
+    with pytest.raises(BringUpError, match="Input/output error"):
+        await drv.connect()
+    assert [r.getMessage() for r in caplog.records if r.levelno == logging.ERROR] == logged
+
+
+async def test_connect_ignores_a_set_state_timeout_in_config_ps(monkeypatch, caplog):
+    # rt2500usb_config_ps drops set_device_state's result (rt2500usb.c:650)
+    monkeypatch.setattr(rt2500usb_mac.time, "sleep", lambda seconds: None)
+    t = FakeTransport(_calibrated_eeprom())
+    t.regs[MAC_CSR0] = RT2570_VERSION_C
+    t.device_started = False
+    fake_read16 = t.read16
+
+    def read16(addr: int) -> int:
+        if addr == MAC_CSR17 and t.device_started:
+            return 0
+        return fake_read16(addr)
+
+    t.read16 = read16
+    drv = RT2500USBDriver(dev=None)
+    drv.transport = t
+    monkeypatch.setattr(drv, "_claim", lambda: None)
+    monkeypatch.setattr(rt2500usb_driver, "probe_endpoints",
+                        lambda dev: Endpoints(bulk_in=[0x81], bulk_out=[0x01]))
+    monkeypatch.setattr(rt2500usb_driver, "init_bbp", lambda t, eeprom: None)   # BBP[0] reads 0 here
+    monkeypatch.setattr(rt2500usb_driver, "RxReaderThread", MagicMock())
+    assert await drv.connect()
+    assert [r.getMessage() for r in caplog.records if r.levelno == logging.ERROR] == [
+        "Device failed to enter state 3 (-16)"]
 
 
 def test_parse_eeprom_non_reference_rf_variant():

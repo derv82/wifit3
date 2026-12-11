@@ -88,6 +88,7 @@ from .constants import (
     RF2525,
     RF2525E,
     RF5222,
+    STATE_RADIO_ON,
 )
 from .mac import (
     config_filter,
@@ -372,11 +373,18 @@ class RT2500USBDriver(Driver):
                 prog(0.35, "cold bring-up: init_registers + set_state(AWAKE)")
                 # rt2x00lib_enable_radio: rt2x00queue_init_queues submits the RX URBs before STATE_RADIO_ON
                 self._rx_reader.start()
-                await loop.run_in_executor(
-                    None, init_registers, self.transport, revision
-                )
-                prog(0.5, "init_bbp")
-                await loop.run_in_executor(None, init_bbp, self.transport, eeprom)
+                # rt2500usb_set_device_state(STATE_RADIO_ON) -> rt2500usb_enable_radio (rt2500usb.c:956-966, 1046-1048)
+                try:
+                    await loop.run_in_executor(
+                        None, init_registers, self.transport, revision
+                    )
+                    prog(0.5, "init_bbp")
+                    await loop.run_in_executor(None, init_bbp, self.transport, eeprom)
+                except usb.core.USBError:
+                    raise
+                except OSError:
+                    logger.error("Device failed to enter state %d (%d)", STATE_RADIO_ON, -errno.EIO)
+                    raise OSError(errno.EIO, os.strerror(errno.EIO))
                 await loop.run_in_executor(None, led_enable, self.transport)
                 self.transport.device_enabled_radio = True      # rt2x00dev.c:72
                 await loop.run_in_executor(None, start_queue_rx, self.transport)

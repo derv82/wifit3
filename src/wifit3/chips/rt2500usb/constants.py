@@ -121,11 +121,12 @@ RT2570_VERSION_D = 4
 DATA_FRAME_SIZE = 2432
 MGMT_FRAME_SIZE = 256
 
-# enum dev_state (rt2x00reg.h:60-64) — MAC_CSR17 power states.
+# enum dev_state (rt2x00reg.h:60-71) — MAC_CSR17 power states, then STATE_RADIO_ON.
 STATE_DEEP_SLEEP = 0
 STATE_SLEEP = 1
 STATE_STANDBY = 2
 STATE_AWAKE = 3
+STATE_RADIO_ON = 4
 
 # enum cipher (rt2x00reg.h:101) + 802.11 header length (rt2x00.h:113).
 CIPHER_NONE = 0

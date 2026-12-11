@@ -14,7 +14,9 @@ The init sequence matches driver_captures/captures_rt2500usb/capture-2 frames
 """
 from __future__ import annotations
 
+import errno
 import logging
+import os
 import time
 
 from .constants import (
@@ -117,11 +119,12 @@ def is_chip_warm(t: RT2500USBTransport) -> bool:
     return bool(get_field16(reg, MAC_CSR1_HOST_READY))
 
 
-def set_state(t: RT2500USBTransport, state: int) -> None:
-    """MAC_CSR17 power-state handshake (rt2500usb.c:981-1017).
+def set_state(t: RT2500USBTransport, state: int) -> int:
+    """MAC_CSR17 power-state handshake (rt2500usb.c:981-1017), with
+    rt2500usb_set_device_state's failure log (rt2500usb.c:1046-1048).
 
     Writes the desired BBP/RF state, triggers SET_STATE, then polls
-    until the current-state fields report ``state``. Raises on timeout.
+    until the current-state fields report ``state``. Returns 0, or -EBUSY on timeout.
     """
     put_to_sleep = 1 if state != STATE_AWAKE else 0
 
@@ -138,11 +141,13 @@ def set_state(t: RT2500USBTransport, state: int) -> None:
         bbp_state = get_field16(reg2, MAC_CSR17_BBP_CURR_STATE)
         rf_state = get_field16(reg2, MAC_CSR17_RF_CURR_STATE)
         if bbp_state == state and rf_state == state:
-            return
+            return 0
         t.write16(MAC_CSR17, reg)
         time.sleep(0.030)   # msleep(30)
 
-    raise IOError(f"set_state({state}) timed out waiting for MAC_CSR17")
+    retval = -errno.EBUSY
+    logger.error("Device failed to enter state %d (%d)", state, retval)
+    return retval
 
 
 def init_registers(t: RT2500USBTransport, revision: int) -> None:
@@ -216,7 +221,8 @@ def init_registers(t: RT2500USBTransport, revision: int) -> None:
     t.write16(MAC_CSR9, 0xFF1D)
 
     # Wake the BBP/RF (832 -> set_device_state(STATE_AWAKE)).
-    set_state(t, STATE_AWAKE)
+    if set_state(t, STATE_AWAKE):
+        raise OSError(errno.EBUSY, os.strerror(errno.EBUSY))
 
     # Now mark the host ready (835-839).
     reg = t.read16(MAC_CSR1)

@@ -15,6 +15,10 @@ override loop (words 0x0e-0x1d) is applied last.
 """
 from __future__ import annotations
 
+import errno
+import logging
+import os
+
 from .constants import (
     EEPROM_BBP_REG_ID,
     EEPROM_BBP_SIZE,
@@ -37,6 +41,8 @@ from .constants import (
     REGISTER_USB_BUSY_COUNT,
 )
 from .transport import RT2500USBTransport, get_field16, set_field16
+
+logger = logging.getLogger(__name__)
 
 # Fixed BBP register defaults (rt2500usb.c:908-938), in write order.
 BBP_INIT_VALUES: list[tuple[int, int]] = [
@@ -94,6 +100,8 @@ def wait_bbp_ready(t: RT2500USBTransport) -> bool:
         if value != 0xFF and value != 0x00:
             return True
         # udelay(REGISTER_BUSY_DELAY): sub-ms, re-read with no sleep
+
+    logger.error("BBP register access failed, aborting")
     return False
 
 
@@ -161,7 +169,7 @@ def init_bbp(t: RT2500USBTransport, eeprom: bytes) -> None:
     buffer (transport.read_eeprom()).
     """
     if not wait_bbp_ready(t):
-        raise IOError("BBP register access failed (BBP[0] never became sane)")
+        raise OSError(errno.EACCES, os.strerror(errno.EACCES))
 
     for reg_id, value in BBP_INIT_VALUES:
         bbp_write(t, reg_id, value)
