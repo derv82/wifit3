@@ -10,7 +10,7 @@ and PHY_CSR10 (high bits + RF_BUSY trigger + bit count). RF registers are
 The RF chip is a per-card runtime discriminator (EEPROM_ANTENNA_RF_TYPE); all
 six kernel rf_vals tables are ported so the driver tunes whichever synth the
 EEPROM reports. The RT2500USB.md reference unit is RF2525E; the other five are
-ported 1:1 but not hardware-verified (see config_channel's untested-variant log).
+ported 1:1 but not hardware-verified.
 
 Verified against driver_captures/captures_rt2500usb/capture-2 channel-1 set
 (frames 1237-1271): the RF2525E "half-band first" RF[2] write
@@ -19,8 +19,6 @@ RF[1..4] sequence match the kernel 1:1. (The capture used power_level
 20, so its RF[3] = 0x00062911; the value is a runtime parameter.)
 """
 from __future__ import annotations
-
-import logging
 
 from .bbp import bbp_read, bbp_write
 from .constants import (
@@ -58,8 +56,6 @@ from .constants import (
     RF5222,
 )
 from .transport import RT2500USBTransport, get_field16, set_field16
-
-logger = logging.getLogger(__name__)
 
 # rf_channel tables: channel -> (rf1, rf2, rf3, rf4). rf3 carries the
 # TXPOWER field, overwritten per-tune. rf4 == 0 means "no RF[4] write".
@@ -191,20 +187,6 @@ _RF_TABLES: dict[int, dict[int, tuple[int, int, int, int]]] = {
     RF2525: RF_VALS_2525, RF2525E: RF_VALS_2525E, RF5222: RF_VALS_5222,
 }
 
-# The one RF chip this port is hardware-verified against (the RT2500USB.md unit).
-VERIFIED_RF = RF2525E
-# Fallback for an RF value outside the six the kernel knows: plain rf1..rf4
-# writes with no RF2525E half-band pre-tune — a best-effort "give it a shot"
-# rather than a hard failure. Warned once per unknown RF type (below).
-_FALLBACK_RF = RF2525
-_warned_unknown_rf: set[int] = set()
-
-
-def is_rf_ported(rf_type: int) -> bool:
-    """True if a kernel rf_vals table exists for ``rf_type`` (one of the six
-    RT2500 RF chips). Used by the driver to log an untested-variant notice."""
-    return rf_type in _RF_TABLES
-
 
 def rf_write(t: RT2500USBTransport, word: int, value: int) -> None:
     """Serially program RF register ``word`` with a 20-bit ``value``
@@ -237,19 +219,9 @@ def config_channel(
     """Tune the RF to ``channel`` (rt2500usb.c:582-611).
 
     ``rf_type`` is the per-card EEPROM RF chip (EEPROM_ANTENNA_RF_TYPE); each
-    of the six known chips has its own rf_vals table. An RF value outside that
-    set (a chip the kernel itself doesn't know) falls back to the RF2525 table
-    and logs once — a "give it a shot" instead of a hard failure. Only RF2525E
-    gets the half-band pre-tune below, so the fallback stays plain-write.
+    of the six chips has its own rf_vals table. Only RF2525E gets the half-band pre-tune.
     """
-    table = _RF_TABLES.get(rf_type)
-    if table is None:
-        if rf_type not in _warned_unknown_rf:
-            logger.warning("config_channel: unknown RF type 0x%x (not one of the six "
-                           "RT2500 chips) — untested; tuning with the RF2525 fallback "
-                           "table", rf_type)
-            _warned_unknown_rf.add(rf_type)
-        table = _RF_TABLES[_FALLBACK_RF]
+    table = _RF_TABLES[rf_type]
     if channel not in table:
         raise ValueError(f"channel {channel} out of range for this RF")
 

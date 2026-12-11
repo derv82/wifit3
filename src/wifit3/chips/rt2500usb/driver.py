@@ -43,7 +43,7 @@ from wifit3.dot11.parser import WlanFrameParser
 
 from . import monitor
 from .bbp import bbp_read, eeprom_read, eeprom_write, init_bbp
-from .chan import VERIFIED_RF, antenna_defaults, is_rf_ported
+from .chan import antenna_defaults
 from .constants import (
     ANTENNA_SW_DIVERSITY,
     DEFAULT_RSSI_OFFSET,
@@ -80,8 +80,14 @@ from .constants import (
     EEPROM_NIC_CCK_TX_POWER,
     EEPROM_NIC_DYN_BBP_TUNE,
     LED_MODE_DEFAULT,
+    MAC_CSR19,
+    MAC_CSR19_DIR0,
     RF2522,
-    RF_NAMES,
+    RF2523,
+    RF2524,
+    RF2525,
+    RF2525E,
+    RF5222,
 )
 from .mac import (
     config_filter,
@@ -285,26 +291,12 @@ class RT2500USBDriver(Driver):
         ant_off = EEPROM_ANTENNA * 2
         antenna = eeprom[ant_off] | (eeprom[ant_off + 1] << 8)
         self.rf_type = get_field16(antenna, EEPROM_ANTENNA_RF_TYPE)
+        if self.rf_type not in (RF2522, RF2523, RF2524, RF2525, RF2525E, RF5222):
+            raise BringUpError("probe", "Invalid RF chipset detected")
         self._ant_tx, self._ant_rx = antenna_defaults(antenna)
-        self._log_rf_variant()
 
         cal = eeprom_read(eeprom, EEPROM_CALIBRATE_OFFSET)
         self._rssi_offset = get_field16(cal, EEPROM_CALIBRATE_OFFSET_RSSI)
-
-    def _log_rf_variant(self) -> None:
-        """Classify the EEPROM RF chip once at connect. RF2525E is the
-        hardware-verified reference; the other four kernel-known chips tune
-        from ported-but-unverified rf_vals tables; anything else falls back to
-        RF2525 (chan.config_channel). No hard failure on any of them."""
-        name = RF_NAMES.get(self.rf_type, f"0x{self.rf_type:x}")
-        if self.rf_type == VERIFIED_RF:
-            return
-        if is_rf_ported(self.rf_type):
-            logger.debug("RF chip %s: kernel rf_vals table ported, not yet "
-                        "hardware-verified on this port (reference is RF2525E)", name)
-        else:
-            logger.warning("RF chip %s is not one of the six RT2500 RF chips — "
-                           "untested; channel tuning will use the RF2525 fallback", name)
 
     # ---- warm probe -----------------------------------------------------
     async def _smoke_test_rx(self, loop) -> bool:
@@ -338,11 +330,16 @@ class RT2500USBDriver(Driver):
             prog(0.1, "interface claimed")
 
             eeprom = await loop.run_in_executor(None, validate_eeprom, self.transport)
+            # rt2500usb_init_eeprom (rt2500usb.c:1425-1456): MAC_CSR0 read and RT check, then RF check.
+            revision = await loop.run_in_executor(None, read_revision, self.transport)
             self._parse_eeprom(eeprom)
             prog(0.25, f"EEPROM: MAC {self.mac_address}, RF 0x{self.rf_type:x}, "
                        f"rssi_offset {self._rssi_offset}")
 
-            revision = await loop.run_in_executor(None, read_revision, self.transport)
+            # rt2500usb_probe_hw (rt2500usb.c:1765-1767): rfkill GPIO direction.
+            await loop.run_in_executor(
+                None, self.transport.write16_mask, MAC_CSR19, MAC_CSR19_DIR0, 0
+            )
             warm = await loop.run_in_executor(None, is_chip_warm, self.transport)
 
             if warm and await self._smoke_test_rx(loop):

@@ -14,6 +14,8 @@ from __future__ import annotations
 import struct
 import threading
 
+import pytest
+
 from wifit3.chips.rt2500usb.bbp import eeprom_bbp_overrides, eeprom_read, reset_tuner
 from wifit3.chips.rt2500usb.chan import (
     RF_VALS_2522,
@@ -25,7 +27,6 @@ from wifit3.chips.rt2500usb.chan import (
     antenna_defaults,
     config_ant,
     config_channel,
-    is_rf_ported,
     rf_write,
 )
 from wifit3.chips.rt2500usb import monitor
@@ -40,8 +41,10 @@ from wifit3.chips.rt2500usb.constants import (
     PHY_CSR5,
     PHY_CSR5_CCK_FLIP,
     PHY_CSR7,
+    MAC_CSR0,
     MAC_CSR1,
     MAC_CSR1_HOST_READY,
+    MAC_CSR19,
     MAC_CSR9,
     MAC_CSR17,
     MAC_CSR17_BBP_CURR_STATE,
@@ -49,12 +52,10 @@ from wifit3.chips.rt2500usb.constants import (
     PHY_CSR9,
     PHY_CSR10,
     RF2522,
-    RF2523,
-    RF2524,
-    RF2525,
     RF2525E,
     RF3_TXPOWER,
     RF5222,
+    RT2570_VERSION_C,
     STATE_AWAKE,
     TXRX_CSR1,
     TXRX_CSR1_AUTO_SEQUENCE,
@@ -74,9 +75,11 @@ from wifit3.chips.rt2500usb.mac import (
     init_registers,
     set_state,
 )
-from wifit3.chips.rt2500usb.rx import parse_rx_urb
+from wifit3.chips.rt2500usb import driver as rt2500usb_driver
+from wifit3.chips.rt2500usb.rx import Endpoints, parse_rx_urb
 from wifit3.chips.rt2500usb.transport import get_field16, set_field16
 from wifit3.chips.rt2500usb.tx import _tx_data_len, build_tx_desc, build_tx_urb
+from wifit3.errors import BringUpError
 
 
 class FakeTransport:
@@ -425,9 +428,6 @@ def _expected_rf(table, channel, txpower):
 
 
 def test_rf_tables_cover_all_six_chips():
-    for rf in (RF2522, RF2523, RF2524, RF2525, RF2525E, RF5222):
-        assert is_rf_ported(rf)
-    assert not is_rf_ported(0x07)   # not one of the six
     for table in (RF_VALS_2522, RF_VALS_2523, RF_VALS_2524,
                   RF_VALS_2525, RF_VALS_2525E, RF_VALS_5222):
         assert set(table) == set(range(1, 15))
@@ -457,14 +457,6 @@ def test_config_channel_rf5222_no_halfband_with_rf4():
     assert len(vals) == 4                       # RF2525E ch would be 6 (half-band pair)
 
 
-def test_config_channel_unknown_rf_gives_it_a_shot():
-    # An RF value the kernel doesn't know must NOT raise — it falls back to the
-    # RF2525 table (plain writes) and tunes anyway.
-    t = FakeTransport()
-    config_channel(t, 0x07, 1, txpower=DEFAULT_TXPOWER)
-    assert _rf_write_values(t) == _expected_rf(RF_VALS_2525, 1, DEFAULT_TXPOWER)
-
-
 def test_config_channel_rf2525e_reference_unchanged():
     # The hardware-verified reference path is byte-identical: half-band RF[2]
     # pre-write + RF[4] pre-write, then rf1..rf4 — six RF writes for ch1.
@@ -490,6 +482,21 @@ def _eeprom_with_rf(rf_type: int) -> bytes:
     word = set_field16(word, 0xF800, rf_type)    # EEPROM_ANTENNA_RF_TYPE
     ee[0x16], ee[0x17] = word & 0xFF, (word >> 8) & 0xFF
     return bytes(ee)
+
+
+@pytest.mark.parametrize("rf_type", [0x04, 0x07, 0x11])   # outside rt2500usb.c:1448-1453
+async def test_connect_unknown_rf_fails_probe(rf_type, monkeypatch):
+    # rt2500usb_init_eeprom: -ENODEV after the MAC_CSR0 read, before probe_hw's MAC_CSR19 write.
+    t = FakeTransport(_eeprom_with_rf(rf_type))
+    t.regs[MAC_CSR0] = RT2570_VERSION_C
+    drv = RT2500USBDriver(dev=None)
+    drv.transport = t
+    monkeypatch.setattr(drv, "_claim", lambda: None)
+    monkeypatch.setattr(rt2500usb_driver, "probe_endpoints",
+                        lambda dev: Endpoints(bulk_in=[0x81], bulk_out=[0x01]))
+    with pytest.raises(BringUpError, match="probe: Invalid RF chipset detected"):
+        await drv.connect()
+    assert all(w[0] != MAC_CSR19 for w in t.writes)
 
 
 def test_parse_eeprom_non_reference_rf_variant():

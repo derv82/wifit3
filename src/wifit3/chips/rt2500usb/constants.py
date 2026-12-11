@@ -148,11 +148,6 @@ RF2525 = 0x0003
 RF2525E = 0x0005
 RF5222 = 0x0010
 
-RF_NAMES: dict[int, str] = {
-    RF2522: "RF2522", RF2523: "RF2523", RF2524: "RF2524",
-    RF2525: "RF2525", RF2525E: "RF2525E", RF5222: "RF5222",
-}
-
 # ---------------------------------------------------------------------------
 # MAC Control/Status Registers (rt2500usb.h:62-221). 16-bit each.
 # ---------------------------------------------------------------------------
@@ -189,6 +184,7 @@ MAC_CSR18_DELAY_AFTER_BEACON = 0x00ff
 MAC_CSR18_BEACONS_BEFORE_WAKEUP = 0x7f00
 MAC_CSR18_AUTO_WAKE = 0x8000
 MAC_CSR19 = 0x0426              # GPIO control (rfkill on VAL0)
+MAC_CSR19_DIR0 = 0x0100
 MAC_CSR20 = 0x0428             # LED control
 MAC_CSR20_ACTIVITY = 0x0001
 MAC_CSR20_LINK = 0x0002
