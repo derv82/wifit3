@@ -20,6 +20,8 @@ RF[1..4] sequence match the kernel 1:1. (The capture used power_level
 """
 from __future__ import annotations
 
+from wifit3.errors import SetChannelError
+
 from .bbp import bbp_read, bbp_write
 from .constants import (
     ANTENNA_A,
@@ -223,7 +225,7 @@ def config_channel(
     """
     table = _RF_TABLES[rf_type]
     if channel not in table:
-        raise ValueError(f"channel {channel} out of range for this RF")
+        raise SetChannelError(f"channel {channel} out of range for this RF")
 
     rf1, rf2, rf3, rf4 = table[channel]
 

@@ -234,7 +234,7 @@ class RT2500USBDriver(Driver):
         # Driver Protocol surface area.
         self.mac_address: Optional[str] = None
         self.is_warm: bool = False
-        self.current_channel: int = 1
+        self.current_channel: Optional[int] = None
 
         # Device-op serialization. _io_lock serializes the COROUTINES (a hop vs
         # an inject). _hw_lock is the REAL hardware serializer held by the
@@ -399,7 +399,7 @@ class RT2500USBDriver(Driver):
 
             # Tune to the start channel (rt2x00mac_config CHANGE_CHANNEL): tunes
             # the synth and re-seeds the AGC (reset_tuner), warm or cold.
-            await self.set_channel(self.current_channel)
+            await self.set_channel(1)
             prog(0.9, f"tuned to channel {self.current_channel}")
             self.is_warm = True
             prog(1.0, "connected")
@@ -454,17 +454,19 @@ class RT2500USBDriver(Driver):
         # control endpoint at a time, even if a cancelled tune's thread is still
         # draining its tune_hop transfers.
         with self._hw_lock:
+            if channel == self.current_channel:     # mac80211 cfg.c:1068-1070
+                return
             monitor.tune_hop(
                 self.transport, self.rf_type, channel,
                 self._eeprom, self._ant_tx, self._ant_rx,
             )
+            self.current_channel = channel          # rt2x00config.c:252-253
 
     async def set_channel(self, channel: int, scan: bool = False) -> None:
         if channel not in self.SUPPORTED_CHANNELS:
             raise SetChannelError(f"rt2500usb: channel {channel} not supported")
         async with self._io_lock:
             await asyncio.get_event_loop().run_in_executor(None, self._tune, channel)
-        self.current_channel = channel
 
     # ---- TX -------------------------------------------------------------
     def _do_inject(self, frame_bytes: bytes) -> None:

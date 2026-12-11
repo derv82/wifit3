@@ -11,6 +11,7 @@ RT2500USB.md.
 """
 from __future__ import annotations
 
+import errno
 import logging
 import struct
 import threading
@@ -18,6 +19,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
+import usb.core
 
 from wifit3.chips.rt2500usb.bbp import eeprom_bbp_overrides, eeprom_read, reset_tuner
 from wifit3.chips.rt2500usb.chan import (
@@ -277,6 +279,7 @@ def test_tune_hop_reseeds_agc():
     # kernel AGC behaviour. Regression guard: if a refactor drops
     # reset_tuner from the hop, this fails (not just the pcap gate).
     t = FakeTransport()
+    t.device_enabled_radio = True
     monitor.tune_hop(t, RF2525E, 1, _calibrated_eeprom(), ANTENNA_A, ANTENNA_A)
     assert _bbp_writes(t)[17] == 0x3B
 
@@ -293,6 +296,7 @@ def test_tune_hop_restarts_rx_when_the_tune_raises(monkeypatch):
 
     monkeypatch.setattr(chan_mod, "config_ant", failing_config_ant)
     t = FakeTransport()
+    t.device_enabled_radio = True
     with pytest.raises(usb.core.USBError):
         monitor.tune_hop(t, RF2525E, 1, _calibrated_eeprom(), ANTENNA_A, ANTENNA_A)
     assert not t.regs[TXRX_CSR2] & TXRX_CSR2_DISABLE_RX
@@ -300,6 +304,7 @@ def test_tune_hop_restarts_rx_when_the_tune_raises(monkeypatch):
 
 def test_enable_monitor_filter():
     t = FakeTransport()
+    t.device_enabled_radio = True
     monitor.enable_monitor(t, RF2525E, _calibrated_eeprom(), ANTENNA_A, ANTENNA_A)
     assert t.regs[TXRX_CSR2] == 0x46      # drop CRC/PLCP/version; accept ToDS, RX on
 
@@ -642,6 +647,33 @@ async def test_connect_reads_the_last_bulk_in_and_sends_on_the_first_bulk_out(mo
     await drv.inject_frame(_synthetic_beacon())
     assert set(reads) == {0x82}
     assert [ep for ep, buf in written] == [0x01]
+
+
+async def test_set_channel_to_the_current_channel_writes_nothing(monkeypatch):
+    # ieee80211_set_monitor_channel returns 0 on an identical chandef (mac80211 cfg.c:1068-1070)
+    drv, t, reads, written = _warm_driver_with_endpoints(monkeypatch, [(0x81, 64), (0x01, 64)])
+    assert await drv.connect()
+    writes = len(t.writes)
+    await drv.set_channel(1)
+    assert len(t.writes) == writes
+
+
+async def test_a_tune_that_raises_restarts_rx_and_leaves_the_channel_unchanged(monkeypatch):
+    # rt2x00mac_config always restarts RX (rt2x00mac.c:346-348); curr_freq set after config (rt2x00config.c:252-253)
+    drv, t, reads, written = _warm_driver_with_endpoints(monkeypatch, [(0x81, 64), (0x01, 64)])
+    assert await drv.connect()
+    fake_write16 = t.write16
+
+    def write16(addr: int, val: int) -> None:
+        if addr == PHY_CSR10:
+            raise usb.core.USBError("device not present", errno=errno.ENODEV)
+        fake_write16(addr, val)
+
+    t.write16 = write16
+    with pytest.raises(usb.core.USBError):
+        await drv.set_channel(6)
+    assert not t.regs[TXRX_CSR2] & TXRX_CSR2_DISABLE_RX
+    assert drv.current_channel == 1
 
 
 @pytest.mark.parametrize("max_packet_size, frame_len, urb_len", [

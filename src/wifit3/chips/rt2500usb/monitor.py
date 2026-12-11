@@ -36,7 +36,8 @@ def initial_config(t: RT2500USBTransport, rf_type: int, eeprom: bytes,
     chan.config_txpower(t, txpower, rf3=0)        # CONF_CHANGE_POWER (RF cache = 0)
     mac.config_ps(t)                              # CONF_CHANGE_PS → STATE_AWAKE
     chan.config_ant(t, rf_type, ant_tx, ant_rx)   # rt2x00lib_config_antenna
-    bbp.reset_tuner(t, eeprom)                    # config_antenna's reset_tuner
+    if t.device_enabled_radio:                    # rt2x00link.c:257-258
+        bbp.reset_tuner(t, eeprom)                # config_antenna's reset_tuner
     mac.start_queue_rx(t)
 
 
@@ -60,8 +61,10 @@ def tune_hop(t: RT2500USBTransport, rf_type: int, channel: int, eeprom: bytes,
     mac.stop_queue_rx(t)
     try:
         chan.config_channel(t, rf_type, channel, txpower)        # rt2x00lib_config
-        bbp.reset_tuner(t, eeprom)                               # lib_config CHANGE_CHANNEL
-        chan.config_ant(t, rf_type, ant_tx, ant_rx)             # rt2x00lib_config_antenna
-        bbp.reset_tuner(t, eeprom)                               # config_antenna
+        if t.device_enabled_radio:                               # rt2x00link.c:257-258
+            bbp.reset_tuner(t, eeprom)                           # lib_config CHANGE_CHANNEL
+        chan.config_ant(t, rf_type, ant_tx, ant_rx)              # rt2x00lib_config_antenna
+        if t.device_enabled_radio:                               # rt2x00link.c:257-258
+            bbp.reset_tuner(t, eeprom)                           # config_antenna
     finally:
-        mac.start_queue_rx(t)
+        mac.start_queue_rx(t)                                    # rt2x00mac.c:346-348
