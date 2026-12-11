@@ -36,6 +36,7 @@ or when it sets shared state.
   WiFi-only coex path on every card.
 - No power save, LPS, suspend/resume or WoWLAN.
 - USB only: mmio, PCIe and SDIO branches are not ported.
+- After unplug, register access, set_channel and inject_frame raise ENODEV; the C no-ops.
 - RX delivers the MPDU without FCS.
 - inject_frame writes each frame at once: no holding a BURST entry for the next frame's kick.
 - RX reader stops after 5 consecutive read errors of any kind (shared chips/rx_reader.py).
