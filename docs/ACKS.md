@@ -61,16 +61,20 @@ A row with only a 2G figure is a 2.4 GHz-only radio.
 | RT5370     | yes, needs active monitor | 2G 7 | 2G ~2 | 2G ~8 |
 | RT5372     | yes, needs active monitor | 2G 7 | 2G 1 | 2G ~8 |
 | RT5572     | yes, needs active monitor | 2G 7, 5G 5 | 2G 1, 5G 1 | 2G ~8, 5G ~8 |
+| RT2870     | yes, needs active monitor | 2G 8, 5G 8 | 2G 1, 5G 1 | 2G ~8, 5G ~8 |
 | RTL8187L   | only its own silicon MAC | silicon 1, spoofed 5-6 | N/A (no AM) | ~6 |
 | RT2500USB | yes, keyed on self-MAC | 2G 1/~15 (ack=off/on) | 2G 1 | 2G 1/~15 (ack=off/on) |
 
 RT3572 (rt3572) is omitted from this table: its unburned-EFUSE TX is too weak to elicit AP ACKs, so
 its retry behaviour is unmeasured. Its auto-ACK still confirmed it SPOOFABLE (see below).
 
+RT2870 rows (here and in the auto-ACK table): 2026-12-10, ALFA AWUS051NH v1 with an ALFA AWUS036AC/H
+(RTL8812AU) as sniffer and prober, 100 frames per scenario.
+
 The stop-on-ACK match splits by chip vendor. Realtek (8812 / 8821 / 8821cu / 8822 / 8814 / 8188eus) and
 Atheros (AR9271) key on the frame's own Addr2, so they stop without active monitor: both columns are ~1
 on 2.4 GHz, and on 5 GHz AM-off runs at most a copy or two above AM-on (8812au 3, 8822bu 2). The MediaTek
-and Ralink family (mt76x0u / mt76x2u / mt7921au, rt3070 / rt5370 / rt5372 / rt5572) keys on the source
+and Ralink family (mt76x0u / mt76x2u / mt7921au, rt2870 / rt3070 / rt5370 / rt5372 / rt5572) keys on the source
 MAC only once active monitor registers it: AM off ignores the ACK and retries to the limit, AM on
 collapses to 1. The 8187 keys on its own silicon MAC only. The RT2500USB ships ack=False (one copy, no
 retries); the silicon could stop-on-ACK if the self-MAC were programmed, but no shipped code does that.
@@ -102,6 +106,7 @@ Does the card's hardware answer a frame addressed to it with an ACK? Numbers are
 | RT5370     | yes (2G 102)           | 0   | no (2G 0)            | 0 |
 | RT5372     | yes (2G 100)           | 0   | no (2G 0)            | 0 |
 | RT5572     | yes (2G 102, 5G 100)   | 0   | no (2G 0, 5G 0)      | 0 |
+| RT2870     | yes (2G 100, 5G 100)   | 0   | no (2G 0, 5G 0)      | 0 |
 | RT3572     | yes (2G 103)           | 0   | no (2G 0, 5G 0)      | 0 |
 | RTL8187L   | n/a (no active monitor) | n/a | yes (2G 111)        | 0 |
 | RT2500USB  | n/a (no active monitor) | n/a | no (2G 0)           | 0 |
@@ -117,11 +122,11 @@ No card ACKs a MAC it has only transmitted from, outside active monitor, whether
   active monitor to program one), so it is now `FIXED_MAC`. Re-confirmed on the bench 2026-07-16:
   injecting as the silicon MAC stops on the AP's ACK (median 1 copy), a spoofed source never does
   (median 5, its ACKs ignored). [fixed]
-- **AR9271, MT7610U, RT3070, RT5370, RT5372, RT5572, RTL8188EUS / RTL8814AU / RTL8821AU / RTL8821CU
+- **AR9271, MT7610U, RT2870, RT3070, RT5370, RT5372, RT5572, RTL8188EUS / RTL8814AU / RTL8821AU / RTL8821CU
   (DKMS)** were already `SPOOFABLE` and the bench agrees (spoofed auto-ACK via active monitor, plus
   silicon-MAC auto-ACK where it could be read); no flag change. Their TX stop-on-ACK family is in the
   retry table above (the Realtek and Atheros cards key on Addr2; the MediaTek mt76x0u / mt76x2u and the
-  Ralink rt30xx / rt53xx / rt5572 need active monitor). Two notes: the missing-seq-stamp bug (every
+  Ralink rt2870 / rt30xx / rt53xx / rt5572 need active monitor). Two notes: the missing-seq-stamp bug (every
   inject left seq 0, folding the retry histogram into one bucket) hit mt76x2u, mt76x0u, rt5572 and
   rt3572, each now fixed to stamp an incrementing seqctl.
 - **RT3572 (rt3572 driver)** auto-ACKs a spoofed MAC and its own silicon MAC (103 / 102 per 100), so
