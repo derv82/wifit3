@@ -182,7 +182,8 @@ def build_mt7925au(dev: RecordingUsbDevice) -> Driver:
 
 def build_rt2500usb(dev: RecordingUsbDevice) -> Driver:
     driver = RT2500USBDriver.from_usb_device(dev, first_id(rt2500usb.SUPPORTED_IDS))
-    driver._bulk_out_ep = 0x01
+    driver._tx_usb_endpoint = 0x01
+    driver._tx_usb_maxpacket = 64
     return driver
 
 
