@@ -56,6 +56,7 @@ from wifit3.chips.rt2500usb.constants import (
     MAC_CSR0,
     MAC_CSR1,
     MAC_CSR1_HOST_READY,
+    MAX_TXPOWER,
     PHY_CSR10,
     PHY_CSR10_RF_BUSY,
     PHY_CSR10_RF_PLL_LD,
@@ -319,7 +320,7 @@ def phase_chaninit(transport: RT2500USBTransport) -> None:
     step("Sweep config_channel 1..14 (RF write-only → check RF_BUSY + PLL lock)")
     pll_locked = 0
     for ch in range(1, 15):
-        config_channel(transport, rf_type, ch)
+        config_channel(transport, rf_type, ch, MAX_TXPOWER)
         csr10 = transport.read16(PHY_CSR10)
         busy = bool(csr10 & PHY_CSR10_RF_BUSY)
         pll = bool(csr10 & PHY_CSR10_RF_PLL_LD)
@@ -349,7 +350,7 @@ def phase_rx(transport: RT2500USBTransport, dev, channel: int) -> None:
     ok("config_ant applied")
 
     step(f"Tune to channel {channel} + enable RX")
-    config_channel(transport, rf_type, channel)
+    config_channel(transport, rf_type, channel, MAX_TXPOWER)
     apply_monitor_filter(transport)   # ensure DISABLE_RX clear (start_queue RX)
     ep, _, _ = rt2x00usb_find_endpoints(dev)
     print(f"  draining bulk-IN 0x{ep:02x} for 10s on channel {channel}...")
@@ -445,7 +446,7 @@ def phase_deauth(transport: RT2500USBTransport, dev, channel: int,
     ant_tx, ant_rx = antenna_defaults(antenna)
     config_ant(transport, rf_type, ant_tx, ant_rx)
     apply_monitor_filter(transport)
-    config_channel(transport, rf_type, channel)
+    config_channel(transport, rf_type, channel, MAX_TXPOWER)
     ok(f"radio up, tuned to channel {channel}")
 
     _, ep_out, usb_maxpacket = rt2x00usb_find_endpoints(dev)

@@ -29,16 +29,17 @@ from wifit3.chips.rt2500usb.chan import (
     RF_VALS_2525,
     RF_VALS_2525E,
     RF_VALS_5222,
+    TXPOWER_TO_DEV,
     antenna_defaults,
     config_ant,
     config_channel,
+    config_txpower,
     rf_write,
 )
 from wifit3.chips.rt2500usb import monitor
 from wifit3.chips.rt2500usb.constants import (
     ANTENNA_A,
     ANTENNA_HW_DIVERSITY,
-    DEFAULT_TXPOWER,
     EEPROM_SIZE,
     PHY_CSR5,
     PHY_CSR5_CCK_FLIP,
@@ -51,6 +52,7 @@ from wifit3.chips.rt2500usb.constants import (
     MAC_CSR17,
     MAC_CSR17_BBP_CURR_STATE,
     MAC_CSR17_RF_CURR_STATE,
+    MAX_TXPOWER,
     PHY_CSR9,
     PHY_CSR10,
     RF2522,
@@ -99,6 +101,7 @@ class FakeTransport:
         self.writes: list = []
         self._eeprom = eeprom
         self.csr_mutex = threading.Lock()
+        self.rf = [0, 0, 0, 0]
 
     def register_read_lock(self, addr: int) -> int:
         return self.read16(addr)
@@ -394,10 +397,25 @@ def test_rf_write_encoding():
 
 def test_config_channel_2525e_halfband_first():
     t = FakeTransport()
-    config_channel(t, RF2525E, 1, txpower=24)
+    config_channel(t, RF2525E, 1, txpower=MAX_TXPOWER)
     # The first RF write must be the half-band RF[2] = 0x000008aa.
     first_phy9 = next(v for (a, v) in t.writes if a == PHY_CSR9)
     assert first_phy9 == 0x08AA
+
+
+def test_txpower_to_dev_casts_to_u8_before_the_clamp():
+    assert TXPOWER_TO_DEV(-1) == MAX_TXPOWER
+    assert TXPOWER_TO_DEV(256 + 20) == 20
+
+
+def test_config_txpower_reads_rf3_from_the_rf_shadow():
+    t = FakeTransport()
+    config_channel(t, RF2525E, 6, txpower=MAX_TXPOWER)
+    t.writes.clear()
+    config_txpower(t, 20)
+    rf3 = set_field16(RF_VALS_2525E[6][2], RF3_TXPOWER, 20)
+    assert _rf_write_values(t) == [rf3]
+    assert t.rf[3 - 1] == rf3
 
 
 def test_config_ant_runs_for_rf2525e():
@@ -449,16 +467,16 @@ def test_rf_vals_match_kernel_literals():
 def test_config_channel_rf2522_plain_no_halfband_no_rf4():
     # RF2522: plain rf1/rf2/rf3 writes, no half-band pre-tune, no RF[4].
     t = FakeTransport()
-    config_channel(t, RF2522, 1, txpower=DEFAULT_TXPOWER)
-    assert _rf_write_values(t) == _expected_rf(RF_VALS_2522, 1, DEFAULT_TXPOWER)
+    config_channel(t, RF2522, 1, txpower=MAX_TXPOWER)
+    assert _rf_write_values(t) == _expected_rf(RF_VALS_2522, 1, MAX_TXPOWER)
 
 
 def test_config_channel_rf5222_no_halfband_with_rf4():
     # RF5222: four writes (rf1..rf4), no half-band (that is RF2525E-only).
     t = FakeTransport()
-    config_channel(t, RF5222, 6, txpower=DEFAULT_TXPOWER)
+    config_channel(t, RF5222, 6, txpower=MAX_TXPOWER)
     vals = _rf_write_values(t)
-    assert vals == _expected_rf(RF_VALS_5222, 6, DEFAULT_TXPOWER)
+    assert vals == _expected_rf(RF_VALS_5222, 6, MAX_TXPOWER)
     assert len(vals) == 4                       # RF2525E ch would be 6 (half-band pair)
 
 
@@ -466,7 +484,7 @@ def test_config_channel_rf2525e_reference_unchanged():
     # The hardware-verified reference path is byte-identical: half-band RF[2]
     # pre-write + RF[4] pre-write, then rf1..rf4 — six RF writes for ch1.
     t = FakeTransport()
-    config_channel(t, RF2525E, 1, txpower=DEFAULT_TXPOWER)
+    config_channel(t, RF2525E, 1, txpower=MAX_TXPOWER)
     vals = _rf_write_values(t)
     assert vals[0] == 0x000008AA                 # half-band pre-tune (ch1)
     assert len(vals) == 6

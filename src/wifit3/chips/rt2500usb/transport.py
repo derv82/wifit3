@@ -43,6 +43,7 @@ from .constants import (
     EEPROM_TIMEOUT,
     REGISTER_TIMEOUT,
     REGISTER_USB_BUSY_COUNT,
+    RF_SIZE,
     USB_EEPROM_READ,
     USB_MULTI_READ,
     USB_MULTI_WRITE,
@@ -77,6 +78,7 @@ class RT2500USBTransport:
         self.num_proto_errs = 0
         self.csr_cache = bytearray(CSR_CACHE_SIZE)   # csr.cache, kzalloc'd (rt2x00usb.c:775)
         self.csr_mutex = threading.Lock()            # rt2x00dev.c:1396
+        self.rf = [0] * (RF_SIZE // 4)               # rt2x00dev->rf, kzalloc'd (rt2x00usb.c:783)
 
     def rt2x00usb_check_usb_error(self, error: usb.core.USBError) -> bool:
         """[SRC] rt2x00usb.c:23-40. libusb reports -EPROTO as EIO."""

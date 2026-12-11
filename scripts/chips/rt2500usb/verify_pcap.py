@@ -24,11 +24,16 @@ sys.path.insert(0, str(REPO / "scripts" / "porting"))
 
 import rt2x00_pcap_replay as rp
 from pcap_slicer import parse_log
+from wifit3.chips.rt2500usb import chan as chan_module
 from wifit3.chips.rt2500usb import driver as driver_module
 from wifit3.chips.rt2500usb.constants import (
     MAC_CSR1,
     MAC_CSR20,
     MAC_CSR21,
+    MAX_TXPOWER,
+    PHY_CSR9,
+    PHY_CSR9_RF_VALUE,
+    RF3_TXPOWER,
     TXD_DESC_SIZE,
     TXD_W0_ACK,
     TXD_W0_DATABYTE_COUNT,
@@ -36,7 +41,7 @@ from wifit3.chips.rt2500usb.constants import (
     USB_MULTI_WRITE,
 )
 from wifit3.chips.rt2500usb.driver import RT2500USBDriver
-from wifit3.chips.rt2500usb.transport import get_field16
+from wifit3.chips.rt2500usb.transport import get_field16, set_field16
 
 PLUG_IN = "<hardware_plugin_and_initialization>"
 MODPROBE = re.compile(r"\bmodprobe\b")
@@ -71,6 +76,21 @@ WARM_CHECK_WAIVER = (
     "progress.md \"Warm reattach stays for now\". The C has no warm check: probe_hw "
     "(rt2500usb.c:1765-1767) goes straight to cold init. The capture is a cold plug-in, so the "
     "MAC_CSR1 read inside is_chip_warm (mac.py:116) is answered HOST_READY clear, with no wire op.")
+# conf->power_level the capture machine's regdomain gave the 2.4 GHz channels.
+CAPTURED_POWER_LEVEL = 20
+REGDOMAIN_TXPOWER_WAIVER = (
+    "RF3 TX power from the regdomain cap",
+    "wont-fix.md \"No regulatory domain: TX power takes the EEPROM/EFUSE cap only\". mac80211 caps "
+    "conf->power_level at the regdomain's limit and rt2x00lib_config passes it to config_channel / "
+    "config_txpower (rt2x00config.c:254, rt2500usb.c:660-663); wifit3 has no regdomain and passes the "
+    "channel's max_power, MAX_TXPOWER (rt2500usb.c:1731). Accepted only as the PHY_CSR9 write of an "
+    "rf_write(3): port = that word with TXPOWER_TO_DEV(31), wire = the same word with TXPOWER_TO_DEV(20).")
+
+
+def _phy_csr9(rf3: int, txpower: int) -> bytes:
+    """The PHY_CSR9 write rf_write(3) makes for ``rf3`` with ``txpower`` in RF3_TXPOWER."""
+    word = set_field16(rf3, RF3_TXPOWER, chan_module.TXPOWER_TO_DEV(txpower))
+    return set_field16(0, PHY_CSR9_RF_VALUE, word & 0xFFFF).to_bytes(2, "little")
 
 
 def _absorb_led_op(ops: list[dict], i: int) -> tuple[str, int] | None:
@@ -91,15 +111,27 @@ def captured_mpdu(urb: dict) -> bytes:
 
 class RT2500USBReplayDevice(rp.ReplayDevice):
     """Clears the port's TXD_W0_ACK where INJECTOR_NOACK_WAIVER applies, then byte-diffs; answers
-    WARM_CHECK_WAIVER's read with no wire op."""
+    WARM_CHECK_WAIVER's read with no wire op; substitutes REGDOMAIN_TXPOWER_WAIVER's PHY_CSR9 write."""
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.injector_noack_waived = 0
         self.in_is_chip_warm = False
         self.warm_check_waived = 0
+        self.rf3_word: int | None = None
+        self.regdomain_txpower_waived = 0
 
     def ctrl_transfer(self, bmRequestType, bRequest, wValue, wIndex, data_or_wLength, timeout=None):
+        if (self.rf3_word is not None and self.divergence is None and not bmRequestType & 0x80
+                and wIndex == PHY_CSR9):
+            if self.i < len(self.ops) and self.ops[self.i]["addr"] != PHY_CSR9:
+                self.drain()
+            op = self.ops[self.i] if self.i < len(self.ops) else None
+            if (op is not None and op["dir"] == "OUT" and op["addr"] == PHY_CSR9
+                    and bytes(data_or_wLength) == _phy_csr9(self.rf3_word, MAX_TXPOWER)
+                    and op["data"] == _phy_csr9(self.rf3_word, CAPTURED_POWER_LEVEL)):
+                data_or_wLength = op["data"]
+                self.regdomain_txpower_waived += 1
         if (self.in_is_chip_warm and self.divergence is None and bmRequestType & 0x80
                 and bRequest == USB_MULTI_READ and wIndex == MAC_CSR1):
             self.warm_check_waived += 1
@@ -200,6 +232,16 @@ def _verify(pcap: Path) -> tuple[int, str]:
             dev.in_is_chip_warm = False
 
     driver_module.is_chip_warm = is_chip_warm
+    real_rf_write = chan_module.rf_write
+
+    def rf_write(t, word: int, value: int) -> None:
+        dev.rf3_word = value if word == 3 else None
+        try:
+            real_rf_write(t, word, value)
+        finally:
+            dev.rf3_word = None
+
+    chan_module.rf_write = rf_write
     error = None
     try:
         asyncio.run(_walk(w, steps, urbs_per_step))
@@ -210,6 +252,7 @@ def _verify(pcap: Path) -> tuple[int, str]:
     finally:
         driver_module.RxReaderThread = real_rx_reader
         driver_module.is_chip_warm = real_is_chip_warm
+        chan_module.rf_write = real_rf_write
 
     complete = (error is None and dev.divergence is None and dev.i == len(ops)
                 and dev.tx_i == len(tx_urbs))
@@ -232,6 +275,7 @@ def _verify(pcap: Path) -> tuple[int, str]:
     print(f"  {LED_WAIVER[0]}: {dev.waived_hits[LED_WAIVER[0]]} hits, {dev.waived_ops[LED_WAIVER[0]]} ops. "
           f"{LED_WAIVER[1]}")
     print(f"  {WARM_CHECK_WAIVER[0]}: {dev.warm_check_waived}. {WARM_CHECK_WAIVER[1]}")
+    print(f"  {REGDOMAIN_TXPOWER_WAIVER[0]}: {dev.regdomain_txpower_waived}. {REGDOMAIN_TXPOWER_WAIVER[1]}")
     past = f"step {w.steps_done} '{steps[w.steps_done - 1]['cmd']}'" if w.steps_done else "no step"
     verdict = "PASS" if complete and audit_ok else "FAIL"
     if not audit_ok:

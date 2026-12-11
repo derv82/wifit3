@@ -31,7 +31,6 @@ from .constants import (
     BBP_R2_TX_IQ_FLIP,
     BBP_R14_RX_ANTENNA,
     BBP_R14_RX_IQ_FLIP,
-    DEFAULT_TXPOWER,
     EEPROM_ANTENNA_RX_DEFAULT,
     EEPROM_ANTENNA_TX_DEFAULT,
     MAX_TXPOWER,
@@ -190,14 +189,18 @@ _RF_TABLES: dict[int, dict[int, tuple[int, int, int, int]]] = {
 }
 
 
+def TXPOWER_TO_DEV(txpower: int) -> int:
+    """rt2500usb.h:841-842: clamp_t(u8, ...) casts to u8, then clamps."""
+    return min(max(txpower & 0xFF, MIN_TXPOWER), MAX_TXPOWER)
+
+
 def rf_write(t: RT2500USBTransport, word: int, value: int) -> None:
     """Serially program RF register ``word`` with a 20-bit ``value``
     (rt2500usb.c:179-206).
 
     PHY_CSR9 takes the low 16 bits; PHY_CSR10 takes bits 16-19 plus the
     20-bit-count + RF_BUSY trigger. ``word`` is not transmitted to the
-    chip (RF has no addressing here); it's kept only to mirror the kernel
-    call shape.
+    chip; it indexes the RF shadow ``t.rf``.
     """
     with t.csr_mutex:
         available, _ = t.regbusy_read(PHY_CSR10, PHY_CSR10_RF_BUSY)
@@ -210,13 +213,14 @@ def rf_write(t: RT2500USBTransport, word: int, value: int) -> None:
             reg = set_field16(reg, PHY_CSR10_RF_IF_SELECT, 0)
             reg = set_field16(reg, PHY_CSR10_RF_BUSY, 1)
             t.register_write_lock(PHY_CSR10, reg)
+            t.rf[word - 1] = value                  # rt2x00_rf_write (rt2x00.h:1056-1061)
 
 
 def config_channel(
     t: RT2500USBTransport,
     rf_type: int,
     channel: int,
-    txpower: int = DEFAULT_TXPOWER,
+    txpower: int,
 ) -> None:
     """Tune the RF to ``channel`` (rt2500usb.c:582-611).
 
@@ -229,10 +233,8 @@ def config_channel(
 
     rf1, rf2, rf3, rf4 = table[channel]
 
-    # TXpower into RF[3] (set_field16 is width-agnostic; RF3_TXPOWER is a
-    # 32-bit-space mask). TXPOWER_TO_DEV = clamp(txpower, 0, 31).
-    txp = max(MIN_TXPOWER, min(MAX_TXPOWER, txpower))
-    rf3 = set_field16(rf3, RF3_TXPOWER, txp)
+    # set_field16 is width-agnostic; RF3_TXPOWER is a 32-bit-space mask.
+    rf3 = set_field16(rf3, RF3_TXPOWER, TXPOWER_TO_DEV(txpower))
 
     # RF2525E: pre-tune RF[2] half a band higher, then RF[4] (584-604).
     if rf_type == RF2525E:
@@ -247,20 +249,11 @@ def config_channel(
         rf_write(t, 4, rf4)
 
 
-def config_txpower(
-    t: RT2500USBTransport,
-    txpower: int = DEFAULT_TXPOWER,
-    rf3: int = 0,
-) -> None:
-    """Set TX power without retuning (rt2500usb_config_txpower, 613-621).
-
-    The first ``rt2x00mac_config`` after radio-on runs CONF_CHANGE_POWER with
-    no channel: read RF[3] (the rt2x00 RF cache — 0 before any channel tune),
-    splice TXPOWER_TO_DEV into RF3_TXPOWER, rf_write(3). Channel tunes carry the
-    TX power in RF[3] themselves, so this standalone call happens just once.
-    """
-    txp = max(MIN_TXPOWER, min(MAX_TXPOWER, txpower))
-    rf_write(t, 3, set_field16(rf3, RF3_TXPOWER, txp))
+def config_txpower(t: RT2500USBTransport, txpower: int) -> None:
+    """Set TX power without retuning (rt2500usb_config_txpower, rt2500usb.c:613-622)."""
+    rf3 = t.rf[3 - 1]                               # rt2x00_rf_read (rt2x00.h:1049-1054)
+    rf3 = set_field16(rf3, RF3_TXPOWER, TXPOWER_TO_DEV(txpower))
+    rf_write(t, 3, rf3)
 
 
 def antenna_defaults(antenna_word: int) -> tuple[int, int]:
