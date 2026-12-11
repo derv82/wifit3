@@ -14,6 +14,7 @@ from __future__ import annotations
 import logging
 import struct
 import threading
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
@@ -77,7 +78,7 @@ from wifit3.chips.rt2500usb.mac import (
 )
 from wifit3.chips.rt2500usb import driver as rt2500usb_driver
 from wifit3.chips.rt2500usb import mac as rt2500usb_mac
-from wifit3.chips.rt2500usb.rx import Endpoints, parse_rx_urb
+from wifit3.chips.rt2500usb.rx import parse_rx_urb
 from wifit3.chips.rt2500usb.transport import get_field16, set_field16
 from wifit3.chips.rt2500usb.tx import _tx_data_len, build_tx_desc, build_tx_urb
 from wifit3.errors import BringUpError
@@ -491,8 +492,7 @@ async def test_connect_unknown_rf_fails_probe(rf_type, monkeypatch):
     drv = RT2500USBDriver(dev=None)
     drv.transport = t
     monkeypatch.setattr(drv, "_claim", lambda: None)
-    monkeypatch.setattr(rt2500usb_driver, "probe_endpoints",
-                        lambda dev: Endpoints(bulk_in=[0x81], bulk_out=[0x01]))
+    monkeypatch.setattr(rt2500usb_driver, "rt2x00usb_find_endpoints", lambda dev: (0x81, 0x01, 64))
     with pytest.raises(BringUpError, match="probe: Invalid RF chipset detected"):
         await drv.connect()
     assert all(w[0] != MAC_CSR19 for w in t.writes)
@@ -532,8 +532,7 @@ async def test_connect_rx_reader_before_radio_on_started_before_filter(warm, mon
     drv = RT2500USBDriver(dev=None)
     drv.transport = t
     monkeypatch.setattr(drv, "_claim", lambda: None)
-    monkeypatch.setattr(rt2500usb_driver, "probe_endpoints",
-                        lambda dev: Endpoints(bulk_in=[0x81], bulk_out=[0x01]))
+    monkeypatch.setattr(rt2500usb_driver, "rt2x00usb_find_endpoints", lambda dev: (0x81, 0x01, 64))
     monkeypatch.setattr(rt2500usb_driver, "read_rx_burst", lambda dev, ep: None)
     monkeypatch.setattr(rt2500usb_driver, "init_bbp", lambda t, eeprom: None)   # BBP[0] reads 0 here
     monkeypatch.setattr(rt2500usb_driver, "RxReaderThread", RecordingRxReader)
@@ -570,8 +569,7 @@ async def test_connect_enable_radio_failure_logs_as_the_c_and_fails(
     drv = RT2500USBDriver(dev=None)
     drv.transport = t
     monkeypatch.setattr(drv, "_claim", lambda: None)
-    monkeypatch.setattr(rt2500usb_driver, "probe_endpoints",
-                        lambda dev: Endpoints(bulk_in=[0x81], bulk_out=[0x01]))
+    monkeypatch.setattr(rt2500usb_driver, "rt2x00usb_find_endpoints", lambda dev: (0x81, 0x01, 64))
     monkeypatch.setattr(rt2500usb_driver, "RxReaderThread", MagicMock())
     with pytest.raises(BringUpError, match="Input/output error"):
         await drv.connect()
@@ -595,13 +593,70 @@ async def test_connect_ignores_a_set_state_timeout_in_config_ps(monkeypatch, cap
     drv = RT2500USBDriver(dev=None)
     drv.transport = t
     monkeypatch.setattr(drv, "_claim", lambda: None)
-    monkeypatch.setattr(rt2500usb_driver, "probe_endpoints",
-                        lambda dev: Endpoints(bulk_in=[0x81], bulk_out=[0x01]))
+    monkeypatch.setattr(rt2500usb_driver, "rt2x00usb_find_endpoints", lambda dev: (0x81, 0x01, 64))
     monkeypatch.setattr(rt2500usb_driver, "init_bbp", lambda t, eeprom: None)   # BBP[0] reads 0 here
     monkeypatch.setattr(rt2500usb_driver, "RxReaderThread", MagicMock())
     assert await drv.connect()
     assert [r.getMessage() for r in caplog.records if r.levelno == logging.ERROR] == [
         "Device failed to enter state 3 (-16)"]
+
+
+def _warm_driver_with_endpoints(monkeypatch, endpoints):
+    """A warm RT2570 whose interface 0 holds bulk ``endpoints`` (bEndpointAddress, wMaxPacketSize).
+    Returns the driver, its transport, the bulk-IN endpoints read and the bulk-OUT writes."""
+    interface = [SimpleNamespace(bEndpointAddress=address, bmAttributes=0x02, wMaxPacketSize=size)
+                 for address, size in endpoints]
+    written = []
+    dev = SimpleNamespace(get_active_configuration=lambda: {(0, 0): interface},
+                          write=lambda ep, buf, timeout: written.append((ep, bytes(buf))) or len(buf))
+    t = FakeTransport(_calibrated_eeprom())
+    t.regs[MAC_CSR0] = RT2570_VERSION_C
+    t.regs[MAC_CSR1] = MAC_CSR1_HOST_READY
+    t.device_present = True
+    drv = RT2500USBDriver(dev=dev)
+    drv.transport = t
+    monkeypatch.setattr(drv, "_claim", lambda: None)
+    reads = []
+    monkeypatch.setattr(rt2500usb_driver, "read_rx_burst", lambda dev, ep: reads.append(ep))
+    monkeypatch.setattr(rt2500usb_driver, "RxReaderThread", MagicMock())
+    return drv, t, reads, written
+
+
+@pytest.mark.parametrize("endpoints", [[(0x81, 64)], [(0x01, 64)]])
+async def test_connect_without_bulk_in_or_bulk_out_fails_with_epipe(endpoints, monkeypatch, caplog):
+    # rt2x00usb_find_endpoints (rt2x00usb.c:631-634), at ifup after probe_hw (rt2x00dev.c:1257, 1289)
+    drv, t, reads, written = _warm_driver_with_endpoints(monkeypatch, endpoints)
+    with pytest.raises(BringUpError, match="Broken pipe"):
+        await drv.connect()
+    assert [r.getMessage() for r in caplog.records if r.levelno == logging.ERROR] == [
+        "Bulk-in/Bulk-out endpoints not found"]
+    assert t.writes[-1][0] == MAC_CSR19
+    assert reads == []
+
+
+async def test_connect_reads_the_last_bulk_in_and_sends_on_the_first_bulk_out(monkeypatch):
+    # rt2x00usb_find_endpoints (rt2x00usb.c:612-623): every bulk-IN goes to rx, bulk-OUTs to tx[0], tx[1]...
+    drv, t, reads, written = _warm_driver_with_endpoints(
+        monkeypatch, [(0x81, 64), (0x01, 64), (0x82, 64), (0x02, 64)])
+    assert await drv.connect()
+    await drv.inject_frame(_synthetic_beacon())
+    assert set(reads) == {0x82}
+    assert [ep for ep, buf in written] == [0x01]
+
+
+@pytest.mark.parametrize("max_packet_size, frame_len, urb_len", [
+    (64, 428, 450),     # TXD + frame = 448, a multiple of 64
+    (512, 428, 448),
+    (512, 492, 514),    # TXD + frame = 512
+])
+async def test_inject_pads_against_the_bulk_out_max_packet_size(max_packet_size, frame_len, urb_len, monkeypatch):
+    # rt2x00usb_assign_endpoint usb_maxpacket (rt2x00usb.c:589-596); rt2500usb_get_tx_data_len (rt2500usb.c:1199-1211)
+    drv, t, reads, written = _warm_driver_with_endpoints(monkeypatch, [(0x81, 64), (0x01, max_packet_size)])
+    assert await drv.connect()
+    frame = _synthetic_beacon()
+    frame = frame + bytes(frame_len - len(frame))
+    await drv.inject_frame(frame)
+    assert [len(buf) for ep, buf in written] == [urb_len]
 
 
 def test_parse_eeprom_non_reference_rf_variant():
@@ -637,14 +692,14 @@ def test_build_tx_desc_ack_bit():
 
 
 def test_tx_data_len_rules():
-    assert _tx_data_len(46) == 46     # even, not a maxpacket multiple
-    assert _tx_data_len(45) == 46     # odd → round up to even
-    assert _tx_data_len(64) == 66     # exact maxpacket multiple → +2
+    assert _tx_data_len(46, 64) == 46     # even, not a maxpacket multiple
+    assert _tx_data_len(45, 64) == 46     # odd → round up to even
+    assert _tx_data_len(64, 64) == 66     # exact maxpacket multiple → +2
 
 
 def test_build_tx_urb_starts_with_desc():
     frame = _synthetic_beacon()
-    urb = build_tx_urb(frame, ack=False)
+    urb = build_tx_urb(frame, ack=False, usb_maxpacket=512)
     assert urb[:20] == build_tx_desc(len(frame), ack=False)
     assert urb[20:20 + len(frame)] == frame
     assert len(urb) % 2 == 0
@@ -694,7 +749,8 @@ async def test_driver_inject_frame_path():
     builds the TXD and bulk-outs it once. The descriptor carries the rt2x00 HW ACK-retry
     limit (_RETRY_LIMIT=15) in TXD_W0_RETRY_LIMIT."""
     drv = RT2500USBDriver(dev=FakeUsbDev())
-    drv._bulk_out_ep = 0x01
+    drv._tx_usb_endpoint = 0x01
+    drv._tx_usb_maxpacket = 512
     frame = _synthetic_beacon()
 
     await drv.inject_frame(frame)

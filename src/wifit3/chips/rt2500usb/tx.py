@@ -55,7 +55,6 @@ _CWMIN = 5
 _CWMAX = 10
 _RETRY_LIMIT = 15
 
-_USB_MAXPACKET_FS = 64          # RT2570 is full-speed; bulk maxpacket 64.
 _TX_TIMEOUT_MS = 200
 
 
@@ -88,7 +87,7 @@ def build_tx_desc(frame_len: int, *, ack: bool = False,
     return struct.pack("<5I", word0, word1, word2, 0, 0)
 
 
-def _tx_data_len(buf_len: int, usb_maxpacket: int = _USB_MAXPACKET_FS) -> int:
+def _tx_data_len(buf_len: int, usb_maxpacket: int) -> int:
     """rt2500usb_get_tx_data_len: even length, and never an exact multiple
     of the USB packet size (would need a ZLP the chip doesn't expect)."""
     length = (buf_len + 1) & ~1                 # roundup to 2
@@ -99,7 +98,7 @@ def _tx_data_len(buf_len: int, usb_maxpacket: int = _USB_MAXPACKET_FS) -> int:
 
 def build_tx_urb(frame: bytes, *, ack: bool = False,
                  retry_limit: int = _RETRY_LIMIT,
-                 usb_maxpacket: int = _USB_MAXPACKET_FS) -> bytes:
+                 usb_maxpacket: int) -> bytes:
     """TXD + frame, zero-padded to the length rt2x00usb would send."""
     buf = build_tx_desc(len(frame), ack=ack, retry_limit=retry_limit) + frame
     length = _tx_data_len(len(buf), usb_maxpacket)
@@ -110,7 +109,7 @@ def build_tx_urb(frame: bytes, *, ack: bool = False,
 
 def inject(dev: usb.core.Device, ep_out: int, frame: bytes,
            ack: bool = False, *, retry_limit: int = _RETRY_LIMIT,
-           usb_maxpacket: int = _USB_MAXPACKET_FS) -> int:
+           usb_maxpacket: int) -> int:
     """Send one raw 802.11 frame (no FCS) out the bulk-OUT endpoint.
     Returns the number of bytes written.
 

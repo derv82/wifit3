@@ -18,7 +18,9 @@ alignment-pad byte before the descriptor.
 """
 from __future__ import annotations
 
+import errno
 import logging
+import os
 import struct
 from dataclasses import dataclass
 from typing import Optional
@@ -35,41 +37,35 @@ from .constants import (
     RXD_W0_PHYSICAL_ERROR,
     RXD_W1_RSSI,
     RXD_W1_SIGNAL,
+    USB_ENDPOINT_MAXP_MASK,
 )
 
 logger = logging.getLogger(__name__)
 
 
-@dataclass(frozen=True)
-class Endpoints:
-    bulk_in: list[int]
-    bulk_out: list[int]
-
-    @property
-    def primary_bulk_in(self) -> int:
-        if not self.bulk_in:
-            raise RuntimeError("no bulk-IN endpoint found")
-        return self.bulk_in[0]
-
-
-def probe_endpoints(dev: usb.core.Device, *, interface: int = 0) -> Endpoints:
-    """Discover bulk endpoints. RT2570 exposes bulk EP 0x81 IN (RX) and
-    EP 0x01 OUT (TX)."""
-    cfg = dev.get_active_configuration()
-    intf = cfg[(interface, 0)]
-    bulk_in: list[int] = []
-    bulk_out: list[int] = []
-    for ep in intf:
-        addr = ep.bEndpointAddress
-        if (ep.bmAttributes & 0x03) != 0x02:   # bulk only
+def rt2x00usb_find_endpoints(dev: usb.core.Device) -> tuple[int, int, int]:
+    """rx->usb_endpoint, tx[0]'s usb_endpoint and usb_maxpacket, endpoints as addresses
+    (rt2x00usb.c:579-636)."""
+    rx_usb_endpoint = 0
+    tx_usb_endpoint = 0
+    tx_usb_maxpacket = 0
+    for ep_desc in dev.get_active_configuration()[(0, 0)]:
+        if ep_desc.bmAttributes & 0x03 != 0x02:
             continue
-        (bulk_in if addr & 0x80 else bulk_out).append(addr)
-    logger.debug(
-        "endpoints: bulk_in=%s bulk_out=%s",
-        [f"0x{e:02x}" for e in bulk_in],
-        [f"0x{e:02x}" for e in bulk_out],
-    )
-    return Endpoints(bulk_in=bulk_in, bulk_out=bulk_out)
+        if ep_desc.bEndpointAddress & 0x80:
+            rx_usb_endpoint = ep_desc.bEndpointAddress
+        elif not tx_usb_endpoint:
+            # Later bulk-OUTs go to tx[1], bcn, atim; mac80211 queues every frame on tx[0]:
+            # hw->queues 2 < IEEE80211_NUM_ACS (rt2x00dev.c:1135, iface.c:917-918).
+            tx_usb_endpoint = ep_desc.bEndpointAddress
+            tx_usb_maxpacket = ep_desc.wMaxPacketSize & USB_ENDPOINT_MAXP_MASK
+            if not tx_usb_maxpacket:
+                tx_usb_maxpacket = 1
+
+    if not rx_usb_endpoint or not tx_usb_endpoint:
+        logger.error("Bulk-in/Bulk-out endpoints not found")
+        raise IOError(errno.EPIPE, os.strerror(errno.EPIPE))
+    return rx_usb_endpoint, tx_usb_endpoint, tx_usb_maxpacket
 
 
 @dataclass(frozen=True)

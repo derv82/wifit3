@@ -96,6 +96,8 @@ REGISTER_BUSY_DELAY = 100       # microseconds
 # CSR_CACHE_SIZE: max bytes per multi-byte control transfer (rt2x00usb.h).
 CSR_CACHE_SIZE = 64
 
+USB_ENDPOINT_MAXP_MASK = 0x07ff     # include/uapi/linux/usb/ch9.h; usb_maxpacket -> usb_endpoint_maxp
+
 # ---------------------------------------------------------------------------
 # Register layout (rt2500usb.h:42-50)
 # ---------------------------------------------------------------------------

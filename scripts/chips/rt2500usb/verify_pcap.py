@@ -17,14 +17,12 @@ import re
 import sys
 import time
 from pathlib import Path
-from types import SimpleNamespace
 
 REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO / "src"))
 sys.path.insert(0, str(REPO / "scripts" / "porting"))
 
 import rt2x00_pcap_replay as rp
-import usb_capture
 from pcap_slicer import parse_log
 from wifit3.chips.rt2500usb import driver as driver_module
 from wifit3.chips.rt2500usb.constants import (
@@ -186,11 +184,9 @@ def _verify(pcap: Path) -> tuple[int, str]:
     print(f"{pcap.name}: card dev{card}, {len(ops)} control ops, {len(tx_urbs)} bulk-OUT URBs, "
           f"{len(steps)} main.log steps")
 
-    bulk_eps = {record.endpoint for record in usb_capture.read_usbmon_records(pcap)
-                if record.device_address == card and record.transfer_type == usb_capture.TransferType.BULK}
+    endpoints = rp.interface_endpoints(pcap, card)
     dev = RT2500USBReplayDevice(ops, absorb=_absorb_led_op, tx_urbs=tx_urbs)
-    dev.get_active_configuration = lambda: {(0, 0): [
-        SimpleNamespace(bEndpointAddress=ep, bmAttributes=0x02) for ep in sorted(bulk_eps)]}
+    dev.get_active_configuration = lambda: {(0, 0): endpoints}
     w = Walk(dev)
     real_rx_reader = driver_module.RxReaderThread
     driver_module.RxReaderThread = rp.RxReaderStub

@@ -99,7 +99,7 @@ from .mac import (
     start_queue_rx,
     stop_queue_rx,
 )
-from .rx import parse_rx_urb, probe_endpoints, read_rx_burst
+from .rx import parse_rx_urb, read_rx_burst, rt2x00usb_find_endpoints
 from ..rx_reader import RxReaderThread
 from .transport import RT2500USBTransport, get_field16, set_field16
 from .tx import inject as _tx_inject
@@ -219,8 +219,9 @@ class RT2500USBDriver(Driver):
         self._rx_callback: Optional[Callable[[dict], None]] = None
         self._on_lost: Optional[Callable[[Exception], None]] = None
         self._rx_reader: Optional[RxReaderThread] = None
-        self._bulk_in_ep: Optional[int] = None
-        self._bulk_out_ep: Optional[int] = None
+        self._rx_usb_endpoint = 0
+        self._tx_usb_endpoint = 0
+        self._tx_usb_maxpacket = 0
         self._claimed = False
 
         # EEPROM-derived, set at connect() time.
@@ -308,7 +309,7 @@ class RT2500USBDriver(Driver):
         try:
             for _ in range(3):
                 await loop.run_in_executor(
-                    None, read_rx_burst, self.dev, self._bulk_in_ep
+                    None, read_rx_burst, self.dev, self._rx_usb_endpoint
                 )
             return True
         except usb.core.USBError as e:
@@ -326,9 +327,6 @@ class RT2500USBDriver(Driver):
 
         try:
             await loop.run_in_executor(None, self._claim)
-            eps = await loop.run_in_executor(None, probe_endpoints, self.dev)
-            self._bulk_in_ep = eps.primary_bulk_in
-            self._bulk_out_ep = eps.bulk_out[0] if eps.bulk_out else None
             prog(0.1, "interface claimed")
 
             eeprom = await loop.run_in_executor(None, validate_eeprom, self.transport)
@@ -341,6 +339,10 @@ class RT2500USBDriver(Driver):
             # rt2500usb_probe_hw (rt2500usb.c:1765-1767): rfkill GPIO direction.
             await loop.run_in_executor(
                 None, self.transport.write16_mask, MAC_CSR19, MAC_CSR19_DIR0, 0
+            )
+            # rt2x00lib_start -> rt2x00lib_initialize -> rt2x00usb_initialize (rt2x00dev.c:1257, 1289; rt2x00usb.c:722)
+            self._rx_usb_endpoint, self._tx_usb_endpoint, self._tx_usb_maxpacket = await loop.run_in_executor(
+                None, rt2x00usb_find_endpoints, self.dev
             )
             warm = await loop.run_in_executor(None, is_chip_warm, self.transport)
             self._rx_reader = RxReaderThread(
@@ -413,7 +415,7 @@ class RT2500USBDriver(Driver):
 
     def _rx_read_once(self) -> Optional[bytes]:
         """One blocking bulk-IN read; None on a benign timeout."""
-        return read_rx_burst(self.dev, self._bulk_in_ep)
+        return read_rx_burst(self.dev, self._rx_usb_endpoint)
 
     def _rx_dispatch(self, buf: bytes) -> None:
         """Decode one RX URB → parse → rx callback (on the loop)."""
@@ -481,7 +483,7 @@ class RT2500USBDriver(Driver):
                 raise usb.core.USBError("device not present", errno=errno.ENODEV)
             stop_queue_rx(self.transport)
             try:
-                _tx_inject(self.dev, self._bulk_out_ep, frame_bytes)
+                _tx_inject(self.dev, self._tx_usb_endpoint, frame_bytes, usb_maxpacket=self._tx_usb_maxpacket)
             except usb.core.USBError as error:
                 if is_device_gone(error) or error.errno == errno.ENOENT:   # rt2x00usb.c:25-26, 330-333
                     self.transport.device_present = False
@@ -499,9 +501,6 @@ class RT2500USBDriver(Driver):
         full-speed chip's control endpoint. The seq is HW-assigned (see _stamp_tx_seq); the
         base already registered the frame's Addr2 for the ACK tally when armed. Only ever
         reached behind an explicit user action [[passive_by_default]]."""
-        if self._bulk_out_ep is None:
-            logger.error("rt2500usb: no bulk-OUT endpoint; cannot inject")
-            return
         loop = asyncio.get_event_loop()
         try:
             async with self._io_lock:

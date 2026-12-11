@@ -95,8 +95,8 @@ from wifit3.chips.rt2500usb.mac import (
 )
 from wifit3.chips.rt2500usb.rx import (
     parse_rx_urb,
-    probe_endpoints,
     read_rx_burst,
+    rt2x00usb_find_endpoints,
 )
 from wifit3.chips.rt2500usb.tx import inject as tx_inject
 from wifit3.chips.rt2500usb.transport import RT2500USBTransport, get_field16
@@ -351,8 +351,7 @@ def phase_rx(transport: RT2500USBTransport, dev, channel: int) -> None:
     step(f"Tune to channel {channel} + enable RX")
     config_channel(transport, rf_type, channel)
     apply_monitor_filter(transport)   # ensure DISABLE_RX clear (start_queue RX)
-    eps = probe_endpoints(dev)
-    ep = eps.primary_bulk_in
+    ep, _, _ = rt2x00usb_find_endpoints(dev)
     print(f"  draining bulk-IN 0x{ep:02x} for 10s on channel {channel}...")
 
     n_urbs = raw_drops = fcs_errors = 0
@@ -449,8 +448,7 @@ def phase_deauth(transport: RT2500USBTransport, dev, channel: int,
     config_channel(transport, rf_type, channel)
     ok(f"radio up, tuned to channel {channel}")
 
-    eps = probe_endpoints(dev)
-    ep_out = eps.bulk_out[0]
+    _, ep_out, usb_maxpacket = rt2x00usb_find_endpoints(dev)
     frame = _build_deauth(bssid_b, client_b)
     print(f"  deauth {bssid} -> {client}, {len(frame)}B frame, "
           f"{count}x on EP 0x{ep_out:02x}")
@@ -459,7 +457,7 @@ def phase_deauth(transport: RT2500USBTransport, dev, channel: int,
     sent_ok = 0
     for i in range(count):
         try:
-            n = tx_inject(dev, ep_out, frame)
+            n = tx_inject(dev, ep_out, frame, usb_maxpacket=usb_maxpacket)
             sent_ok += int(n > 0)
         except Exception as e:
             fail(f"inject #{i+1} raised: {e}")

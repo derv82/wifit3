@@ -12,7 +12,7 @@ from wifit3.errors import is_device_gone
 def _driver(monkeypatch, send) -> drv.RT2500USBDriver:
     monkeypatch.setattr(drv, "_tx_inject", send)
     d = drv.RT2500USBDriver(MagicMock())
-    d._bulk_out_ep = 0x01
+    d._tx_usb_endpoint = 0x01
     return d
 
 
