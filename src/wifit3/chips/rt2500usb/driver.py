@@ -345,8 +345,7 @@ class RT2500USBDriver(Driver):
             # rt2500usb_init_eeprom (rt2500usb.c:1425-1456): MAC_CSR0 read and RT check, then RF check.
             revision = await loop.run_in_executor(None, read_revision, self.transport)
             self._parse_eeprom(eeprom)
-            prog(0.25, f"EEPROM: MAC {self.mac_address}, RF 0x{self.rf_type:x}, "
-                       f"rssi_offset {self._rssi_offset}")
+            prog(0.25, f"EEPROM: MAC {self.mac_address}, RF 0x{self.rf_type:x}")
 
             # rt2500usb_probe_hw (rt2500usb.c:1765-1767): rfkill GPIO direction.
             await loop.run_in_executor(
@@ -362,6 +361,8 @@ class RT2500USBDriver(Driver):
                 self.SUPPORTED_CHANNELS += Driver.CHANNELS_2G
             if supported_bands & SUPPORT_BAND_5GHZ:
                 self.SUPPORTED_CHANNELS += [c for c in Driver.CHANNELS_5G + Driver.CHANNELS_DFS if c in RF_VALS_5222]
+            # rt2500usb_probe_hw (rt2500usb.c:1791) overwrites init_eeprom's EEPROM value.
+            self._rssi_offset = DEFAULT_RSSI_OFFSET
             # rt2x00lib_start -> rt2x00lib_initialize -> rt2x00usb_initialize (rt2x00dev.c:1257, 1289; rt2x00usb.c:722)
             self._rx_usb_endpoint, self._tx_usb_endpoint, self._tx_usb_maxpacket = await loop.run_in_executor(
                 None, rt2x00usb_find_endpoints, self.dev

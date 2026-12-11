@@ -609,6 +609,20 @@ async def test_connect_exposes_5ghz_channels_only_for_rf5222(rf_type, channels, 
     assert RT2500USBDriver.SUPPORTED_CHANNELS == list(range(1, 15))
 
 
+async def test_connect_overwrites_the_eeprom_rssi_offset_with_default_rssi_offset(monkeypatch):
+    # init_eeprom reads 119 (rt2500usb.c:1500-1502); probe_hw sets 120 (rt2500usb.c:1791)
+    t = FakeTransport(_synthetic_eeprom())
+    t.regs[MAC_CSR0] = RT2570_VERSION_C
+    drv = RT2500USBDriver(dev=None)
+    drv.transport = t
+    monkeypatch.setattr(drv, "_claim", lambda: None)
+    monkeypatch.setattr(rt2500usb_driver, "rt2x00usb_find_endpoints", lambda dev: (0x81, 0x01, 64))
+    monkeypatch.setattr(rt2500usb_driver, "init_bbp", lambda t, eeprom: None)   # BBP[0] reads 0 here
+    monkeypatch.setattr(rt2500usb_driver, "RxReaderThread", MagicMock())
+    assert await drv.connect()
+    assert drv._rssi_offset == 120
+
+
 async def test_set_channel_tunes_an_rf5222_5ghz_row(monkeypatch):
     # rf_vals_5222 channel 36 (rt2500usb.c:1633)
     t = FakeTransport(_eeprom_with_rf(RF5222))

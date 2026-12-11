@@ -9,7 +9,7 @@ The kernel locates the RXD at ``skb->data + (actual_length - desc_size)``
 and trims the skb to ``RXD_W0_DATABYTE_COUNT``. So:
   * RXD       = buf[-16:]            (4 x __le32)
   * frame     = buf[0 : DATABYTE_COUNT]
-  * RSSI dBm  = RXD_W1_RSSI - rssi_offset   (offset 120 unless EEPROM-set)
+  * RSSI dBm  = RXD_W1_RSSI - rssi_offset   (DEFAULT_RSSI_OFFSET 120, rt2500usb.c:1791)
   * RXD_W0 carries CRC/PHYSICAL error + OFDM/MY_BSS flags
 
 Verified against driver_captures/captures_rt2500usb/capture-2 frame 1453: a
