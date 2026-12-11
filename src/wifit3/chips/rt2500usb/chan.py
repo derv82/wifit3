@@ -62,9 +62,7 @@ from .transport import RT2500USBTransport, get_field16, set_field16
 # TXPOWER field, overwritten per-tune. rf4 == 0 means "no RF[4] write".
 # One table per RF chip, keyed by EEPROM_ANTENNA_RF_TYPE; all six are ported
 # 1:1 from the kernel rf_vals_* arrays so the driver tunes whatever synth the
-# card's EEPROM reports. Only the 2.4 GHz channels (1-14) are carried — the
-# driver is 2.4 GHz-only (SUPPORTED_CHANNELS), so RF5222's 5 GHz rows
-# (rt2500usb.c:1632-1659) are intentionally omitted.
+# card's EEPROM reports.
 
 # rt2500usb.c:1511-1526 (RF2522). rf4 == 0: RF2522 issues no RF[4] write.
 RF_VALS_2522: dict[int, tuple[int, int, int, int]] = {
@@ -163,8 +161,7 @@ RF2525E_HALFBAND: dict[int, int] = {
     13: 0x00000902, 14: 0x00000906,
 }
 
-# rt2500usb.c:1617-1630 (RF5222, 2.4 GHz rows only; 5 GHz rows omitted — the
-# driver is 2.4 GHz-only). RF5222 shares RF2525E/RF5222's TX I/Q flip but has
+# rt2500usb.c:1616-1660 (RF5222). RF5222 shares RF2525E/RF5222's TX I/Q flip but has
 # no half-band pre-tune (that is RF2525E-only in config_channel).
 RF_VALS_5222: dict[int, tuple[int, int, int, int]] = {
     1:  (0x00022020, 0x00001136, 0x00000101, 0x00000a0b),
@@ -181,6 +178,35 @@ RF_VALS_5222: dict[int, tuple[int, int, int, int]] = {
     12: (0x00022020, 0x000011a2, 0x00000101, 0x00000a0b),
     13: (0x00022020, 0x000011a6, 0x00000101, 0x00000a0b),
     14: (0x00022020, 0x000011ae, 0x00000101, 0x00000a1b),
+
+    # 802.11 UNI / HyperLan 2
+    36:  (0x00022010, 0x00018896, 0x00000101, 0x00000a1f),
+    40:  (0x00022010, 0x0001889a, 0x00000101, 0x00000a1f),
+    44:  (0x00022010, 0x0001889e, 0x00000101, 0x00000a1f),
+    48:  (0x00022010, 0x000188a2, 0x00000101, 0x00000a1f),
+    52:  (0x00022010, 0x000188a6, 0x00000101, 0x00000a1f),
+    66:  (0x00022010, 0x000188aa, 0x00000101, 0x00000a1f),     # the C's 66 (rt2500usb.c:1638), between 52 and 60
+    60:  (0x00022010, 0x000188ae, 0x00000101, 0x00000a1f),
+    64:  (0x00022010, 0x000188b2, 0x00000101, 0x00000a1f),
+
+    # 802.11 HyperLan 2
+    100: (0x00022010, 0x00008802, 0x00000101, 0x00000a0f),
+    104: (0x00022010, 0x00008806, 0x00000101, 0x00000a0f),
+    108: (0x00022010, 0x0000880a, 0x00000101, 0x00000a0f),
+    112: (0x00022010, 0x0000880e, 0x00000101, 0x00000a0f),
+    116: (0x00022010, 0x00008812, 0x00000101, 0x00000a0f),
+    120: (0x00022010, 0x00008816, 0x00000101, 0x00000a0f),
+    124: (0x00022010, 0x0000881a, 0x00000101, 0x00000a0f),
+    128: (0x00022010, 0x0000881e, 0x00000101, 0x00000a0f),
+    132: (0x00022010, 0x00008822, 0x00000101, 0x00000a0f),
+    136: (0x00022010, 0x00008826, 0x00000101, 0x00000a0f),
+
+    # 802.11 UNII
+    140: (0x00022010, 0x0000882a, 0x00000101, 0x00000a0f),
+    149: (0x00022020, 0x000090a6, 0x00000101, 0x00000a07),
+    153: (0x00022020, 0x000090ae, 0x00000101, 0x00000a07),
+    157: (0x00022020, 0x000090b6, 0x00000101, 0x00000a07),
+    161: (0x00022020, 0x000090be, 0x00000101, 0x00000a07),
 }
 
 _RF_TABLES: dict[int, dict[int, tuple[int, int, int, int]]] = {

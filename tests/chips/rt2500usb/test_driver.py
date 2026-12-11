@@ -452,8 +452,13 @@ def _expected_rf(table, channel, txpower):
 
 def test_rf_tables_cover_all_six_chips():
     for table in (RF_VALS_2522, RF_VALS_2523, RF_VALS_2524,
-                  RF_VALS_2525, RF_VALS_2525E, RF_VALS_5222):
+                  RF_VALS_2525, RF_VALS_2525E):
         assert set(table) == set(range(1, 15))
+    # rt2500usb.c:1616-1660, in the C's order (66 between 52 and 60)
+    assert list(RF_VALS_5222) == list(range(1, 15)) + [
+        36, 40, 44, 48, 52, 66, 60, 64,
+        100, 104, 108, 112, 116, 120, 124, 128, 132, 136,
+        140, 149, 153, 157, 161]
 
 
 def test_rf_vals_match_kernel_literals():
@@ -478,6 +483,18 @@ def test_config_channel_rf5222_no_halfband_with_rf4():
     vals = _rf_write_values(t)
     assert vals == _expected_rf(RF_VALS_5222, 6, MAX_TXPOWER)
     assert len(vals) == 4                       # RF2525E ch would be 6 (half-band pair)
+
+
+@pytest.mark.parametrize("channel, rf1, rf2, rf3, rf4", [
+    (36, 0x00022010, 0x00018896, 0x00000101, 0x00000a1f),     # rt2500usb.c:1633
+    (66, 0x00022010, 0x000188aa, 0x00000101, 0x00000a1f),     # rt2500usb.c:1638
+    (100, 0x00022010, 0x00008802, 0x00000101, 0x00000a0f),    # rt2500usb.c:1643
+    (149, 0x00022020, 0x000090a6, 0x00000101, 0x00000a07),    # rt2500usb.c:1656
+])
+def test_config_channel_rf5222_5ghz_rows(channel, rf1, rf2, rf3, rf4):
+    t = FakeTransport()
+    config_channel(t, RF5222, channel, txpower=MAX_TXPOWER)
+    assert _rf_write_values(t) == [rf1, rf2, set_field16(rf3, RF3_TXPOWER, MAX_TXPOWER), rf4]
 
 
 def test_config_channel_rf2525e_reference_unchanged():
@@ -519,6 +536,44 @@ async def test_connect_unknown_rf_fails_probe(rf_type, monkeypatch):
     with pytest.raises(BringUpError, match="probe: Invalid RF chipset detected"):
         await drv.connect()
     assert all(w[0] != MAC_CSR19 for w in t.writes)
+
+
+@pytest.mark.parametrize("rf_type, channels", [
+    (RF2525E, list(range(1, 15))),
+    (RF5222, list(range(1, 15)) + [36, 40, 44, 48, 149, 153, 157, 161, 52, 60, 64,
+                                   100, 104, 108, 112, 116, 120, 124, 128, 132, 136, 140]),
+])
+async def test_connect_exposes_5ghz_channels_only_for_rf5222(rf_type, channels, monkeypatch):
+    # rt2500usb_probe_hw_mode (rt2500usb.c:1714-1717): only RF5222 adds SUPPORT_BAND_5GHZ
+    t = FakeTransport(_eeprom_with_rf(rf_type))
+    t.regs[MAC_CSR0] = RT2570_VERSION_C
+    drv = RT2500USBDriver(dev=None)
+    drv.transport = t
+    monkeypatch.setattr(drv, "_claim", lambda: None)
+    monkeypatch.setattr(rt2500usb_driver, "rt2x00usb_find_endpoints", lambda dev: (0x81, 0x01, 64))
+    monkeypatch.setattr(rt2500usb_driver, "init_bbp", lambda t, eeprom: None)   # BBP[0] reads 0 here
+    monkeypatch.setattr(rt2500usb_driver, "RxReaderThread", MagicMock())
+    assert await drv.connect()
+    assert drv.SUPPORTED_CHANNELS == channels
+    assert RT2500USBDriver.SUPPORTED_CHANNELS == list(range(1, 15))
+
+
+async def test_set_channel_tunes_an_rf5222_5ghz_row(monkeypatch):
+    # rf_vals_5222 channel 36 (rt2500usb.c:1633)
+    t = FakeTransport(_eeprom_with_rf(RF5222))
+    t.regs[MAC_CSR0] = RT2570_VERSION_C
+    drv = RT2500USBDriver(dev=None)
+    drv.transport = t
+    monkeypatch.setattr(drv, "_claim", lambda: None)
+    monkeypatch.setattr(rt2500usb_driver, "rt2x00usb_find_endpoints", lambda dev: (0x81, 0x01, 64))
+    monkeypatch.setattr(rt2500usb_driver, "init_bbp", lambda t, eeprom: None)   # BBP[0] reads 0 here
+    monkeypatch.setattr(rt2500usb_driver, "RxReaderThread", MagicMock())
+    assert await drv.connect()
+    t.writes.clear()
+    await drv.set_channel(36)
+    assert _rf_write_values(t) == [
+        0x00022010, 0x00018896, set_field16(0x00000101, RF3_TXPOWER, MAX_TXPOWER), 0x00000a1f]
+    assert drv.current_channel == 36
 
 
 @pytest.mark.parametrize("warm", [False, True])

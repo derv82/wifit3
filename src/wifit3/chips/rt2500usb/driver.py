@@ -43,7 +43,7 @@ from wifit3.dot11.parser import WlanFrameParser
 
 from . import monitor
 from .bbp import bbp_read, eeprom_read, eeprom_write, init_bbp
-from .chan import antenna_defaults
+from .chan import RF_VALS_5222, antenna_defaults
 from .constants import (
     ANTENNA_SW_DIVERSITY,
     DEFAULT_RSSI_OFFSET,
@@ -89,6 +89,8 @@ from .constants import (
     RF2525E,
     RF5222,
     STATE_RADIO_ON,
+    SUPPORT_BAND_2GHZ,
+    SUPPORT_BAND_5GHZ,
 )
 from .mac import (
     config_filter,
@@ -202,8 +204,7 @@ def validate_eeprom(t: RT2500USBTransport) -> bytearray:
 class RT2500USBDriver(Driver):
     """Driver for the Ralink RT2570 (rt2500usb family)."""
 
-    # 2.4 GHz channels 1-14 — the band every RT2500 RF chip tunes (RF5222 also
-    # has 5 GHz rows, but this driver is 2.4 GHz-only; see chan.RF_VALS_5222).
+    # Until connect's probe_hw_mode: RF5222 adds its 5 GHz rows.
     SUPPORTED_CHANNELS = list(Driver.CHANNELS_2G)
     # NONE: rt2500usb has no hardware autoresponder — it can't ACK any MAC.
     FAKE_MAC = FakeMacSupport.NONE
@@ -340,6 +341,16 @@ class RT2500USBDriver(Driver):
             await loop.run_in_executor(
                 None, self.transport.write16_mask, MAC_CSR19, MAC_CSR19_DIR0, 0
             )
+            # rt2500usb_probe_hw_mode (rt2500usb.c:1696-1717); rt2x00lib_probe_hw_modes registers rows 0-13
+            # as 2 GHz and the rest as 5 GHz (rt2x00dev.c:1051-1077).
+            supported_bands = SUPPORT_BAND_2GHZ
+            if self.rf_type == RF5222:
+                supported_bands |= SUPPORT_BAND_5GHZ
+            self.SUPPORTED_CHANNELS = []
+            if supported_bands & SUPPORT_BAND_2GHZ:
+                self.SUPPORTED_CHANNELS += Driver.CHANNELS_2G
+            if supported_bands & SUPPORT_BAND_5GHZ:
+                self.SUPPORTED_CHANNELS += [c for c in Driver.CHANNELS_5G + Driver.CHANNELS_DFS if c in RF_VALS_5222]
             # rt2x00lib_start -> rt2x00lib_initialize -> rt2x00usb_initialize (rt2x00dev.c:1257, 1289; rt2x00usb.c:722)
             self._rx_usb_endpoint, self._tx_usb_endpoint, self._tx_usb_maxpacket = await loop.run_in_executor(
                 None, rt2x00usb_find_endpoints, self.dev
