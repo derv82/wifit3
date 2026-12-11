@@ -25,6 +25,7 @@ sys.path.insert(0, str(REPO / "src"))
 sys.path.insert(0, str(REPO / "scripts" / "porting"))
 
 import rt2x00_pcap_replay as rp
+import usb_capture
 from pcap_slicer import parse_log
 from wifit3.chips.rt5370 import driver as driver_module
 from wifit3.chips.rt5370.driver import RT5370Driver
@@ -128,8 +129,8 @@ def _verify(pcap: Path) -> int:
         k = bisect.bisect_right(starts, frame) - 1
         return f"step {k + 1} '{steps[k]['cmd']}'" if k >= 0 else "before the first step"
 
-    bulk_eps = {int(r[0], 0) for r in rp._tshark(
-        pcap, f"usb.device_address=={card} && usb.transfer_type==0x03", ["usb.endpoint_address"])}
+    bulk_eps = {record.endpoint for record in usb_capture.read_usbmon_records(pcap)
+                if record.device_address == card and record.transfer_type == usb_capture.TransferType.BULK}
     dev = rp.Rt2800ReplayDevice(ops, absorb=_absorb, tx_urbs=tx_urbs)
     dev.get_active_configuration = lambda: {(0, 0): [
         SimpleNamespace(bEndpointAddress=ep, bmAttributes=0x02) for ep in sorted(bulk_eps)]}

@@ -25,11 +25,13 @@ around a ReplayDevice and drives its per-milestone bring-up call sequence.
 """
 from __future__ import annotations
 
-import subprocess
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
+
+import usb_capture
+from usb_capture import TransferType
 
 REQ_MULTI_WRITE = 6
 REQ_MULTI_READ = 7
@@ -37,119 +39,69 @@ REQ_EEPROM_READ = 9
 TX_STA_FIFO = 0x1718    # rt2800.h:1931
 
 
-def _hex(s: str) -> bytes:
-    s = s.replace(":", "").strip()
-    return bytes.fromhex(s) if s else b""
-
-
-def _tshark(pcap: Path, display_filter: str, fields: list[str]) -> list[list[str]]:
-    cmd = ["tshark", "-r", str(pcap), "-Y", display_filter, "-T", "fields"]
-    for f in fields:
-        cmd += ["-e", f]
-    out = subprocess.run(cmd, capture_output=True, text=True, check=True).stdout
-    rows = []
-    for line in out.splitlines():
-        c = line.split("\t")
-        c += [""] * (len(fields) - len(c))
-        rows.append(c)
-    return rows
-
-
 def find_card_device(pcap: Path) -> int:
     """Device issuing the most rt2x00 register transfers (bRequest 6/7) == the card.
     Auto-detected so the harness never pins to a per-capture device number."""
-    rows = _tshark(pcap,
-                   "(usb.bmRequestType==0x40 || usb.bmRequestType==0xc0) && "
-                   "(usb.setup.bRequest==6 || usb.setup.bRequest==7)",
-                   ["usb.device_address"])
-    counts = Counter(r[0] for r in rows if r and r[0])
+    counts: Counter = Counter()
+    for record in usb_capture.read_usbmon_records(pcap):
+        setup = record.setup
+        if (setup is not None and setup[0] in (0x40, 0xC0)
+                and setup[1] in (REQ_MULTI_WRITE, REQ_MULTI_READ)):
+            counts[record.device_address] += 1
     if not counts:
         raise SystemExit(f"no rt2x00 (bRequest 6/7) traffic in {pcap.name}")
-    return int(counts.most_common(1)[0][0])
-
-
-_TT = {"0x00": "iso", "0x01": "interrupt", "0x02": "control", "0x03": "bulk"}
+    return counts.most_common(1)[0][0]
 
 
 def audit_coverage(pcap: Path, dev: int) -> bool:
     """Confront ALL of the card's traffic so the replay can't be silently blind to a
     channel. Control (vendor regs + EEPROM + FW chunks) is what we reproduce; bulk-IN is
     RX input we ignore; anything else is a blind spot worth investigating before a PASS."""
-    rows = _tshark(pcap, f"usb.device_address=={dev}",
-                   ["usb.transfer_type", "usb.endpoint_address"])
     seen: Counter = Counter()
-    for r in rows:
-        ttype = r[0] if r else ""
-        ep = r[1] if len(r) > 1 else ""
-        if ttype:
-            seen[(ttype, ep)] += 1
+    for record in usb_capture.read_usbmon_records(pcap):
+        if record.device_address == dev:
+            seen[(record.transfer_type, record.endpoint)] += 1
     print(f"  coverage audit (dev{dev}):")
     ok = True
     for (ttype, ep), n in sorted(seen.items()):
-        name = _TT.get(ttype, f"type{ttype}")
-        is_in = bool(ep) and (int(ep, 16) & 0x80)
-        if ttype == "0x02":
+        is_in = bool(ep & 0x80)
+        if ttype == TransferType.CONTROL:
             tag = "REPRODUCE  (control: vendor regs + EEPROM + FW chunks)"
-        elif ttype == "0x03" and is_in:
+        elif ttype == TransferType.BULK and is_in:
             tag = "input only (bulk-IN RX, chip->host)"
-        elif ttype == "0x03" and not is_in:
+        elif ttype == TransferType.BULK and not is_in:
             tag = "bulk-OUT TX URBs: compared only if the chip script rebuilds them"
         else:
-            tag = f"** BLIND SPOT: {name} {'IN' if is_in else 'OUT'} **"
+            tag = f"** BLIND SPOT: {ttype.name.lower()} {'IN' if is_in else 'OUT'} **"
             ok = False
-        print(f"     {name:9} ep {ep or '--':>4}  {n:>7}  {tag}")
+        print(f"     {ttype.name.lower():9} ep {f'0x{ep:02x}':>4}  {n:>7}  {tag}")
     return ok
 
 
 def extract_ops(pcap: Path, dev: int, window=None, start=None) -> list[dict]:
-    """Ordered control ops for the card. Each op is one vendor ctrl_transfer dict:
+    """Ordered vendor control ops for the card. Each op is one ctrl_transfer dict:
     ``{dir, breq, wval, addr (=wIndex), width (=wLength), data, frame}``.
 
-    The synchronous driver issues one transfer at a time, so submit ('S') and its
-    completion ('C') are adjacent. Write data is on the submit (``usb.data_fragment``);
-    read data is on the completion (``usb.control.Response``). No-data single ops carry
-    their value in ``wval`` and have ``width`` 0.
+    Vendor requests are bmRequestType 0x40 (OUT, data from the submit) / 0xC0 (IN, data
+    from the completion); standard requests (GET_DESCRIPTOR is bRequest 6, same number as
+    USB_MULTI_WRITE, but bmRequestType 0x80) are skipped. No-data single ops carry their
+    value in ``wval`` and have ``width`` 0. ``frame`` is the submit's frame.
 
     ``window`` = inclusive (first_frame, last_frame). ``start`` = a predicate
     ``op -> bool``; the stream is trimmed to begin at the first matching op (skipping any
     enumeration/preamble before the milestone of interest).
     """
-    fields = ["frame.number", "usb.urb_type", "usb.transfer_type", "usb.bmRequestType",
-              "usb.setup.bRequest", "usb.setup.wValue", "usb.setup.wIndex",
-              "usb.setup.wLength", "usb.data_fragment", "usb.control.Response"]
-    # Keep the query unfiltered on bmRequestType: a read's COMPLETION row carries no
-    # bmRequestType, so filtering it in the query would drop read values and break
-    # submit/completion pairing. Standard requests (GET_DESCRIPTOR is bRequest 6, same
-    # number as USB_MULTI_WRITE, but bmRequestType 0x80) are rejected in the loop instead.
-    flt = f"usb.device_address=={dev} && usb.transfer_type==0x02"
-    if window:
-        flt += f" && frame.number>={window[0]} && frame.number<={window[1]}"
-
     ops: list[dict] = []
-    pending = None  # an IN (read) submit awaiting its completion
-    for c in _tshark(pcap, flt, fields):
-        frame, utype, _ttype, brt, breq, wval, widx, wlen, dfrag, resp = c[:10]
-        utype = utype.strip("'")
-        if utype == "S":
-            brt_i = int(brt, 0) if brt else -1
-            if brt_i not in (0x40, 0xC0):         # not a vendor request -- skip standard
-                continue                          # (GET_DESCRIPTOR is bRequest 6 too)
-            op = {"breq": int(breq, 0) if breq else -1,
-                  "wval": int(wval, 0) if wval else 0,
-                  "addr": int(widx, 0) if widx else 0,
-                  "width": int(wlen, 0) if wlen else 0,
-                  "frame": int(frame)}
-            if brt_i == 0xC0:                     # IN / read -- value on the completion
-                op["dir"] = "IN"
-                pending = op
-            else:                                # OUT / write -- data on the submit
-                op["dir"] = "OUT"
-                op["data"] = _hex(dfrag)
-                ops.append(op)
-        elif utype == "C" and pending is not None:
-            pending["data"] = _hex(resp)
-            ops.append(pending)
-            pending = None
+    for usb_op in usb_capture.pair_submits_with_completions(usb_capture.read_usbmon_records(pcap)):
+        if usb_op.device_address != dev or usb_op.transfer_type != TransferType.CONTROL:
+            continue
+        if window and not window[0] <= usb_op.frame_number <= window[1]:
+            continue
+        if usb_op.request_type not in (0x40, 0xC0):
+            continue
+        ops.append({"dir": "IN" if usb_op.request_type == 0xC0 else "OUT",
+                    "breq": usb_op.request, "wval": usb_op.value, "addr": usb_op.index,
+                    "width": usb_op.length, "data": usb_op.data, "frame": usb_op.frame_number})
 
     if start is not None:
         for i, o in enumerate(ops):
@@ -161,27 +113,22 @@ def extract_ops(pcap: Path, dev: int, window=None, start=None) -> list[dict]:
 
 def extract_bulk_out(pcap: Path, dev: int) -> list[dict]:
     """Ordered bulk-OUT submissions (host->chip TX frames) for the card. Each op is
-    ``{ep, data (bytes), frame}``: the TXINFO+TXWI+802.11+pad payload the driver
+    ``{ep, data (bytes), frame}``: the TX descriptor + 802.11 + pad payload the driver
     wrote to a bulk-OUT endpoint, for ``ReplayDevice.write`` to byte-diff."""
-    rows = _tshark(pcap,
-                   f"usb.device_address=={dev} && usb.transfer_type==0x03 && "
-                   "usb.endpoint_address<0x80 && usb.capdata",
-                   ["frame.number", "usb.endpoint_address", "usb.capdata"])
     out = []
-    for frame, ep, data in rows:
-        payload = _hex(data)
-        if payload:
-            out.append({"ep": int(ep, 0), "data": payload, "frame": int(frame)})
+    for usb_op in usb_capture.pair_submits_with_completions(usb_capture.read_usbmon_records(pcap)):
+        if (usb_op.device_address == dev and usb_op.transfer_type == TransferType.BULK
+                and not usb_op.is_in and usb_op.data):
+            out.append({"ep": usb_op.endpoint, "data": usb_op.data, "frame": usb_op.frame_number})
     return out
 
 
 def frame_epochs(pcap: Path) -> tuple[list[int], list[float]]:
     """(frame_numbers, epochs) across the whole pcap, for mapping a frame to a main.log step."""
     nums, eps = [], []
-    for frame, epoch in _tshark(pcap, "frame", ["frame.number", "frame.time_epoch"]):
-        if frame and epoch:
-            nums.append(int(frame))
-            eps.append(float(epoch))
+    for record in usb_capture.read_usbmon_records(pcap):
+        nums.append(record.frame_number)
+        eps.append(record.timestamp)
     return nums, eps
 
 

@@ -24,6 +24,7 @@ sys.path.insert(0, str(REPO / "src"))
 sys.path.insert(0, str(REPO / "scripts" / "porting"))
 
 import rt2x00_pcap_replay as rp  # noqa: E402
+import usb_capture  # noqa: E402
 
 from wifit3.chips.rt2870 import chan, mac, monitor, rx, tx  # noqa: E402
 from wifit3.chips.rt2870 import constants as C  # noqa: E402
@@ -203,20 +204,21 @@ def validate_tx(pcap: Path, dev: int, channel_of_frame) -> tuple[int, int]:
 
 
 def validate_rx(pcap: Path, dev: int, ev, channel_of_frame) -> tuple[int, int, int]:
-    rows = rp._tshark(pcap, f"usb.device_address=={dev} && usb.endpoint_address==0x81 && "
-                      "usb.transfer_type==0x03 && usb.capdata", ["frame.number", "usb.capdata"])
+    rx_urbs = [usb_op for usb_op in usb_capture.pair_submits_with_completions(usb_capture.read_usbmon_records(pcap))
+               if usb_op.device_address == dev and usb_op.endpoint == 0x81
+               and usb_op.transfer_type == usb_capture.TransferType.BULK and usb_op.data]
     frames = beacons = 0
     t = SimpleNamespace(device_present=True, device_enabled_radio=True)
-    for num, data in rows:
-        ch = channel_of_frame(int(num))
-        received = rx.rt2x00lib_rxdone(t, rp._hex(data), ev, chan.config_lna_gain(ev, ch), ch <= 14)
+    for rx_urb in rx_urbs:
+        ch = channel_of_frame(rx_urb.frame_number)
+        received = rx.rt2x00lib_rxdone(t, rx_urb.data, ev, chan.config_lna_gain(ev, ch), ch <= 14)
         if received is None:
             continue
         mpdu, rxdesc = received
         frames += 1
         if mpdu[0] == 0x80 and WlanFrameParser.parse_80211_frame(mpdu, rxdesc.rssi) is not None:
             beacons += 1
-    return len(rows), frames, beacons
+    return len(rx_urbs), frames, beacons
 
 
 def run(cap: str | None = None) -> int:
@@ -236,8 +238,9 @@ def run(cap: str | None = None) -> int:
     print(f"{name}: card=dev{dev}, {len(full)} vendor ops -> walk {len(ops)} "
           f"(silicon=0x{csr0 >> 16:04x} rev=0x{csr0 & 0xFFFF:04x})")
 
-    _ReplayDev.bulk_eps = sorted({int(r[0], 0) for r in rp._tshark(
-        pcap, f"usb.device_address=={dev} && usb.transfer_type==0x03", ["usb.endpoint_address"])})
+    _ReplayDev.bulk_eps = sorted({record.endpoint for record in usb_capture.read_usbmon_records(pcap)
+                                  if record.device_address == dev
+                                  and record.transfer_type == usb_capture.TransferType.BULK})
     w = Walk(ops)
     out: dict = {}
     real_rx_reader = driver_module.RxReaderThread
