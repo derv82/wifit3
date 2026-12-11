@@ -58,7 +58,9 @@ _AIFS = 2
 _CWMIN = 5
 _CWMAX = 10
 
-_TX_TIMEOUT_MS = 200
+# The URB has no timeout (rt2x00usb.c:325-330); wifit3 can't hang, so a write the chip never drains
+# times out after 1000 ms and the frame is dropped.
+_TX_TIMEOUT_MS = 1000
 
 
 def ieee80211_has_a4(fc: int) -> bool:

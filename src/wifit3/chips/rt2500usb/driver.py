@@ -530,7 +530,7 @@ class RT2500USBDriver(Driver):
             no_ack = True
         # The RT2570 is half-duplex: while its RX engine is receiving a strong
         # co-channel signal (a target AP on its own channel), the bulk-OUT write
-        # DEFERS behind RX and routinely hits the 200 ms TX timeout, silently
+        # DEFERS behind RX and routinely hit the TX timeout (200 ms then), silently
         # dropping the frame. On the AP's channel that caps injection at ~37/s
         # (RX-engine disabled: ~1300/s), which throttles the injection-bound WEP
         # paths (chopchop, ARP replay). Quiescing the RX MAC engine for just the
