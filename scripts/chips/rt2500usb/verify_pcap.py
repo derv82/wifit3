@@ -1,225 +1,215 @@
-"""Acceptance gate: replay-diff the rt2500usb (Ralink RT2570) port against its
-cold-boot capture.
+"""Replay the rt2500usb driver against captures of the Linux rt2500usb driver on an RT2570 card.
 
-ONE monotonic walk, ONE cursor, fail-closed — the rt3070 gate's shape, adapted to
-the older 16-bit-CSR part. The replay is at the ``ctrl_transfer`` layer
-(``rt2x00_pcap_replay.ReplayDevice``) and the REAL ``chips/rt2500usb`` transport
-drives it, so every helper (regbusy poll, set_state's MAC_CSR17 poll, the indirect
-BBP/RF paths, the single-writes) replays with zero reimplementation.
+One ReplayDevice cursor; each main.log step drives the driver entry point it implies:
+plug-in or modprobe -> a new RT2500USBDriver.connect() minus the USB claim; ``iw set channel N``
+-> mac80211's two tunes, set_channel(1) + set_channel(N); each captured bulk-OUT URB of a step ->
+inject_frame() of its 802.11 frame, byte-diffed; rmmod -> close(). Exit 0 only if every op
+matched or was absorbed by a named waiver.
 
-  * matched     — the port's real handler reproduces the op byte-for-byte.
-  * waived      — an explicit, named, counted boundary for a producer that is NOT
-                  the rt2500usb kernel driver (aireplay-ng's bulk-OUT TX is out of
-                  the control stream; a slot is kept for any control op it triggers).
-  * unaccounted — anything else STOPS the walk and names the op: the porting
-                  frontier. PASS ⇔ zero unaccounted.
-
-We do not run airmon-ng / airodump-ng / iw / aireplay-ng against the port; the chip
-only sees register writes, so the *kernel-driver* writes those tools trigger are
-ours to reproduce. wifit3 is the trigger: connect() stands in for the probe + airmon
-monitor entry, the channel hopper for airodump/iw (per-hop tune_hop). rt2500usb has
-no periodic link_tuner, so there is no ~1 Hz async writer to dispatch.
-
-    uv run python scripts/chips/rt2500usb/verify_pcap.py [capture-1|capture-2|capture-3]
+    uv run python scripts/chips/rt2500usb/verify_pcap.py <capture dir | capture-N.pcap>
 """
 from __future__ import annotations
 
+import asyncio
+import bisect
+import logging
+import re
 import sys
 import time
-from collections import Counter
 from pathlib import Path
+from types import SimpleNamespace
 
 REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO / "src"))
 sys.path.insert(0, str(REPO / "scripts" / "porting"))
 
 import rt2x00_pcap_replay as rp
-from wifit3.chips.rt2500usb import bbp, chan, mac, monitor
-from wifit3.chips.rt2500usb.constants import (
-    EEPROM_ANTENNA,
-    EEPROM_ANTENNA_RF_TYPE,
-    MAC_CSR0,
-    PHY_CSR9,
-    RF3_TXPOWER,
-    TXRX_CSR2,
-    TXRX_CSR2_DISABLE_RX,
-    USB_DEVICE_MODE,
-    USB_EEPROM_READ,
-    USB_MODE_TEST,
-)
-from wifit3.chips.rt2500usb.chan import RF_VALS_2525E, RF2525E_HALFBAND
-from wifit3.chips.rt2500usb.transport import RT2500USBTransport, get_field16
+import usb_capture
+from pcap_slicer import parse_log
+from wifit3.chips.rt2500usb import driver as driver_module
+from wifit3.chips.rt2500usb.constants import TXD_DESC_SIZE, TXD_W0_ACK, TXD_W0_DATABYTE_COUNT
+from wifit3.chips.rt2500usb.driver import RT2500USBDriver
+from wifit3.chips.rt2500usb.transport import get_field16
 
-CAP_DIR = REPO / "driver_captures" / "captures_rt2500usb_2"
+PLUG_IN = "<hardware_plugin_and_initialization>"
+MODPROBE = re.compile(r"\bmodprobe\b")
+SET_CHANNEL = re.compile(r"\biw dev \S+ set channel (\d+)$")
+RMMOD = re.compile(r"\brmmod\b")
+# Steps whose kernel work connect() already does (ifup + monitor entry) or that only TX.
+NO_DRIVER_CALL = re.compile(r"\bip link set \S+ (down|up)$|\biw dev \S+ set type monitor$"
+                            r"|\bairmon-ng start\b|\baireplay-ng\b")
 
-# (half-band RF[2], RF[4]) low-16 → channel. RF2525E channel pairs share a
-# half-band (ch2/ch3 = 0x08ae), so the tune's first two PHY_CSR9 writes
-# (half-band then RF[4]) together identify the channel uniquely.
-_RF2525E_TUNE_KEY = {
-    (RF2525E_HALFBAND[ch] & 0xFFFF, RF_VALS_2525E[ch][3] & 0xFFFF): ch
-    for ch in RF2525E_HALFBAND
-}
+# mac80211 dflt_chandef: first channel of the first band (mac80211 main.c:1248-1269).
+MAC80211_DEFAULT_CHANNEL = 1
+CONNECT_TUNE_WAIVER = (
+    "connect() ends tuned to channel 1",
+    "wont-fix.md. The kernel's ifup tunes nothing (hw.conf.chandef is already dflt_chandef, "
+    "mac80211 main.c:1269); its first tune is the first iw set channel's release to "
+    "dflt_chandef (main.c:126-150). connect()'s channel-1 tune is byte-diffed against that "
+    "tune, so that step drives set_channel(N) only.")
+INJECTOR_NOACK_WAIVER = (
+    "TXD ACK of an injector NOACK frame",
+    "wont-fix.md \"No per-frame no-ACK\". The injector's radiotap TX_FLAGS NOACK sets "
+    "IEEE80211_TX_CTL_NO_ACK (mac80211 tx.c:2157-2158), so the C leaves ENTRY_TXD_ACK clear "
+    "(rt2x00queue.c:406-407) and writes TXD_W0_ACK 0 (rt2500usb.c:1070-1071); the port sets ACK "
+    "for a unicast addr1. Accepted only as that bit: wire ACK 0, port ACK 1, unicast addr1.")
 
-# aireplay-ng --test + -0 deauth ride bulk-OUT (out of the control stream); if it
-# triggers any control op, it lands here as a named, counted waiver.
-_AIREPLAY_TAIL = "aireplay --test + -0 deauth (human-fired TX; bulk-OUT out of the control gate)"
+
+def captured_mpdu(urb: dict) -> bytes:
+    """The 802.11 frame in a captured rt2500usb TX URB: TXD_W0_DATABYTE_COUNT bytes after the TXD."""
+    word0 = int.from_bytes(urb["data"][0:4], "little")
+    return urb["data"][TXD_DESC_SIZE:TXD_DESC_SIZE + get_field16(word0, TXD_W0_DATABYTE_COUNT)]
+
+
+class RT2500USBReplayDevice(rp.ReplayDevice):
+    """Clears the port's TXD_W0_ACK where INJECTOR_NOACK_WAIVER applies, then byte-diffs."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.injector_noack_waived = 0
+
+    def write(self, endpoint, data, timeout=None):
+        payload = bytes(data)
+        if self.divergence is None and self.tx_i < len(self.tx_urbs):
+            urb = self.tx_urbs[self.tx_i]
+            port_w0 = int.from_bytes(payload[0:4], "little")
+            wire_w0 = int.from_bytes(urb["data"][0:4], "little")
+            addr1 = captured_mpdu(urb)[4:10]
+            if (port_w0 & TXD_W0_ACK and not wire_w0 & TXD_W0_ACK
+                    and len(addr1) == 6 and not addr1[0] & 0x01):
+                payload = (port_w0 & ~TXD_W0_ACK).to_bytes(4, "little") + payload[4:]
+                self.injector_noack_waived += 1
+        return super().write(endpoint, payload, timeout)
 
 
 class Walk:
-    """One cursor over the whole capture. ``run`` drives a real port handler from
-    the cursor (a fresh ReplayDevice over the remaining ops wrapped in the real
-    transport); ``waive`` consumes one op of a named non-reproduced producer."""
-
-    def __init__(self, ops: list[dict]):
-        self.ops = ops
-        self.i = 0
-        self.waived: Counter = Counter()
-
-    def run(self, fn):
-        rd = rp.ReplayDevice(self.ops[self.i:])
-        result = fn(RT2500USBTransport(rd))
-        self.i += rd.i
-        return result
-
-    def peek(self, k: int = 0) -> dict | None:
-        j = self.i + k
-        return self.ops[j] if j < len(self.ops) else None
-
-    def waive(self, reason: str) -> None:
-        self.waived[reason] += 1
-        self.i += 1
+    def __init__(self, dev: RT2500USBReplayDevice):
+        self.dev = dev
+        self.driver: RT2500USBDriver | None = None
+        self.steps_done = 0
+        self.monitor_channel = MAC80211_DEFAULT_CHANNEL
+        self.connect_tune_unclaimed = False
+        self.connect_tune_waived = 0
+        self.rejected: list[int] = []
 
 
-def _is_init_start(o: dict) -> bool:
-    """init_registers opens with vendor_request_sw(USB_DEVICE_MODE, 0x0001,
-    USB_MODE_TEST) — an OUT single op, test-mode value in wValue (rt2500usb.c:770)."""
-    return (o["dir"] == "OUT" and o["breq"] == USB_DEVICE_MODE
-            and o["wval"] == USB_MODE_TEST and o["addr"] == 0x0001)
+async def _run_step(w: Walk, cmd: str, urbs: list[dict]) -> None:
+    """Drive the driver call ``cmd`` implies, then inject the step's TX URBs."""
+    tune = SET_CHANNEL.search(cmd)
+    if cmd == PLUG_IN or MODPROBE.search(cmd):
+        w.driver = RT2500USBDriver(w.dev)
+        w.driver._claim = lambda: None
+        await w.driver.connect()
+        w.monitor_channel = MAC80211_DEFAULT_CHANNEL
+        w.connect_tune_unclaimed = True
+    elif tune:
+        ch = int(tune.group(1))
+        if ch not in w.driver.SUPPORTED_CHANNELS:
+            w.rejected.append(ch)                   # unregistered channel: iw fails, no tune
+        elif ch != w.monitor_channel:               # cfg.c:1068-1070 skips an identical chandef
+            if w.connect_tune_unclaimed:
+                w.connect_tune_unclaimed = False
+                w.connect_tune_waived += 1
+            else:
+                await w.driver.set_channel(MAC80211_DEFAULT_CHANNEL)
+            await w.driver.set_channel(ch)
+            w.monitor_channel = ch
+    elif RMMOD.search(cmd):
+        await w.driver.close()
+    elif not NO_DRIVER_CALL.search(cmd):
+        raise LookupError(f"no driver call for main.log step: {cmd}")
+    for urb in urbs:
+        await w.driver.inject_frame(captured_mpdu(urb))
 
 
-def _peek_channel(ops: list[dict], i: int) -> int | None:
-    """Reverse-map the upcoming RF2525E tune to a channel from its first two
-    PHY_CSR9 writes — the half-band RF[2] pre-write and RF[4] (together unique
-    per channel). None if no RF tune appears in the window (not a channel hop)."""
-    phy9 = [int.from_bytes(o["data"], "little")
-            for o in ops[i:i + 12]
-            if o["dir"] == "OUT" and o["addr"] == PHY_CSR9 and o.get("data")]
-    if len(phy9) < 2:
-        return None
-    return _RF2525E_TUNE_KEY.get((phy9[0], phy9[1]))
+async def _walk(w: Walk, steps: list[dict], urbs_per_step: list[list[dict]]) -> None:
+    for step, urbs in zip(steps, urbs_per_step):
+        await _run_step(w, step["cmd"], urbs)
+        if w.dev.divergence is not None:            # raised inside the driver and swallowed there
+            raise w.dev.divergence
+        w.steps_done += 1
 
 
-def _walk_init(w: Walk, revision: int, eeprom: bytes, rf_type: int,
-               ant_tx: int, ant_rx: int, txpower: int) -> None:
-    """Deterministic cold bring-up + airmon monitor entry, one cursor, no
-    re-anchoring. init_registers + init_bbp (rt2500usb_enable_radio) then
-    enable_monitor (rt2x00lib_enable_radio tail → configure_filter → first
-    rt2x00mac_config → monitor filter)."""
-    w.run(lambda t: mac.init_registers(t, revision))           # linear CSR bring-up
-    w.run(lambda t: bbp.init_bbp(t, eeprom))                    # BBP defaults + EEPROM
-    w.run(lambda t: monitor.enable_monitor(t, rf_type, eeprom, ant_tx, ant_rx, txpower))
+def _verify(pcap: Path) -> tuple[int, str]:
+    log_dir = pcap.parent / f"{pcap.stem}_logs"
+    if not (log_dir / "main.log").is_file():
+        return 1, f"{pcap.name}: FAIL, no {log_dir / 'main.log'}"
+    card = rp.find_card_device(pcap)
+    audit_ok = rp.audit_coverage(pcap, card)
+    ops = rp.extract_ops(pcap, card)
+    tx_urbs = rp.extract_bulk_out(pcap, card)
+    steps = parse_log(str(log_dir / "main.log"))
+    nums, epochs = rp.frame_epochs(pcap)
+    starts = [nums[min(bisect.bisect_left(epochs, s["epoch"]), len(nums) - 1)] for s in steps]
+    ends = starts[1:] + [nums[-1] + 1]
+    urbs_per_step = [[u for u in tx_urbs if a <= u["frame"] < b] for a, b in zip(starts, ends)]
+    print(f"{pcap.name}: card dev{card}, {len(ops)} control ops, {len(tx_urbs)} bulk-OUT URBs, "
+          f"{len(steps)} main.log steps")
 
-
-def _walk_operational(w: Walk, rf_type: int, eeprom: bytes, ant_tx: int,
-                      ant_rx: int, txpower: int) -> dict | None:
-    """airodump/iw channel hops, with mac80211 monitor-filter reapplies
-    interleaved. Each TXRX_CSR2 read opens either a hop (its paired write sets
-    DISABLE_RX — rt2x00mac_config's stop_queue) or a filter reapply (write leaves
-    DISABLE_RX clear). The aireplay tail is the one named waiver."""
-    while w.i < len(w.ops):
-        o = w.peek()
-        if o["dir"] == "IN" and o["addr"] == TXRX_CSR2:
-            nxt = w.peek(1)
-            disable_rx = (nxt is not None and nxt["dir"] == "OUT"
-                          and nxt["addr"] == TXRX_CSR2 and nxt.get("data")
-                          and (int.from_bytes(nxt["data"], "little") & TXRX_CSR2_DISABLE_RX))
-            if disable_rx:                                      # stop_queue → channel hop
-                ch = _peek_channel(w.ops, w.i + 2)
-                if ch is not None:
-                    w.run(lambda t, ch=ch: monitor.tune_hop(
-                        t, rf_type, ch, eeprom, ant_tx, ant_rx, txpower))
-                    continue
-            else:                                              # monitor-filter reapply
-                w.run(lambda t: mac.config_filter(t, monitoring=True))
-                continue
-        # Unknown control op: if it is the human-fired aireplay tail, waive it;
-        # otherwise stop and name the frontier.
-        break
-    return w.peek()
-
-
-def run(cap: str | None = None) -> int:
-    time.sleep = lambda *a, **k: None        # replay needs no real settle delays
-    name = Path(cap or "capture-2").stem
-    pcap = CAP_DIR / f"{name}.pcap"
-    if not pcap.exists():
-        print(f"FAIL: no such capture {pcap}")
-        return 1
-
-    dev = rp.find_card_device(pcap)
-    rp.audit_coverage(pcap, dev)
-    full = rp.extract_ops(pcap, dev)
-
-    rev_op = next((o for o in full if o["dir"] == "IN" and o["addr"] == MAC_CSR0), None)
-    if rev_op is None:
-        print("FAIL: no MAC_CSR0 (revision) read in capture")
-        return 1
-    revision = int.from_bytes(rev_op["data"], "little")
-
-    ee = next((o for o in full if o["dir"] == "IN" and o["breq"] == USB_EEPROM_READ), None)
-    if ee is None:
-        print("FAIL: no EEPROM read in capture")
-        return 1
-    eeprom = ee["data"]
-    antenna_word = eeprom[EEPROM_ANTENNA * 2] | (eeprom[EEPROM_ANTENNA * 2 + 1] << 8)
-    rf_type = get_field16(antenna_word, EEPROM_ANTENNA_RF_TYPE)
-    ant_tx, ant_rx = chan.antenna_defaults(antenna_word)
-
-    # Anchor at the init_registers opener; everything before is enumeration/probe.
-    anchor = next((i for i, o in enumerate(full) if _is_init_start(o)), None)
-    if anchor is None:
-        print("FAIL: init_registers anchor (USB_MODE_TEST write) not in capture")
-        return 1
-    ops = full[anchor:]
-
-    # The captured run's TX power = the standalone config_txpower RF[3] write
-    # (RF3_TXPOWER field; the first operational PHY_CSR9 write). Derived, not
-    # assumed, so the gate self-describes the input it verifies against.
-    txpower = 0
-    for o in ops:
-        if o["dir"] == "OUT" and o["addr"] == PHY_CSR9 and o.get("data"):
-            txpower = get_field16(int.from_bytes(o["data"], "little"), RF3_TXPOWER & 0xFFFF)
-            break
-
-    print(f"{name}: card=dev{dev}, {len(full)} control ops -> walk {len(ops)} "
-          f"(MAC_CSR0=0x{revision:04x}, rf_type=0x{rf_type:x}, ant tx={ant_tx} rx={ant_rx}, "
-          f"txpower={txpower})")
-
-    w = Walk(ops)
+    bulk_eps = {record.endpoint for record in usb_capture.read_usbmon_records(pcap)
+                if record.device_address == card and record.transfer_type == usb_capture.TransferType.BULK}
+    dev = RT2500USBReplayDevice(ops, tx_urbs=tx_urbs)
+    dev.get_active_configuration = lambda: {(0, 0): [
+        SimpleNamespace(bEndpointAddress=ep, bmAttributes=0x02) for ep in sorted(bulk_eps)]}
+    w = Walk(dev)
+    real_rx_reader = driver_module.RxReaderThread
+    driver_module.RxReaderThread = rp.RxReaderStub
+    error = None
     try:
-        _walk_init(w, revision, eeprom, rf_type, ant_tx, ant_rx, txpower)
-    except rp.Divergence as e:
-        print(f"\nFAIL (init divergence) at op {w.i}:\n  {e}")
-        return 1
-    init_end = w.i
-    print(f"  init + monitor entry: reproduced {init_end} ops single-cursor")
+        asyncio.run(_walk(w, steps, urbs_per_step))
+    except rp.Divergence:
+        pass
+    except Exception as e:  # noqa: BLE001 -- a port exception ends the walk; reported below
+        error = e
+    finally:
+        driver_module.RxReaderThread = real_rx_reader
 
+    complete = (error is None and dev.divergence is None and dev.i == len(ops)
+                and dev.tx_i == len(tx_urbs))
+    if not complete:
+        k = w.steps_done
+        print(f"\nFIRST DIVERGENCE at op {dev.i}, TX URB {dev.tx_i}, driving step {k + 1}/{len(steps)} "
+              f"'{steps[k]['cmd'] if k < len(steps) else 'after the last step'}'")
+        if dev.divergence is not None:
+            print(f"  {dev.divergence}")
+        elif error is not None:
+            print(f"  {type(error).__name__}: {error}")
+        else:
+            print("  capture ops the driver did not emit")
+        if dev.i < len(ops):
+            print(f"  capture op: {rp.ReplayDevice._fmt(ops[dev.i])}")
+    print(f"iw channels rejected: {w.rejected or 'none'}")
+    print("waivers:")
+    print(f"  {CONNECT_TUNE_WAIVER[0]}: {w.connect_tune_waived}. {CONNECT_TUNE_WAIVER[1]}")
+    print(f"  {INJECTOR_NOACK_WAIVER[0]}: {dev.injector_noack_waived} TX URBs. {INJECTOR_NOACK_WAIVER[1]}")
+    past = f"step {w.steps_done} '{steps[w.steps_done - 1]['cmd']}'" if w.steps_done else "no step"
+    verdict = "PASS" if complete and audit_ok else "FAIL"
+    if not audit_ok:
+        verdict += " (coverage audit found a blind spot)"
+    return (0 if verdict == "PASS" else 1,
+            f"{pcap.name}: reached op {dev.i} of {len(ops)}, TX URB {dev.tx_i} of {len(tx_urbs)}, "
+            f"past {past}; {verdict}")
+
+
+def run(cap: str | None) -> int:
+    if cap is None:
+        print(__doc__)
+        return 2
+    logging.getLogger("wifit3").setLevel(logging.CRITICAL)
+    path = Path(cap)
+    pcaps = sorted(path.glob("capture-*.pcap")) if path.is_dir() else [path]
+    if not pcaps or not all(p.is_file() for p in pcaps):
+        print(f"FAIL: no captures at {path}")
+        return 1
+    real_sleep, time.sleep = time.sleep, lambda *a, **k: None
     try:
-        frontier = _walk_operational(w, rf_type, eeprom, ant_tx, ant_rx, txpower)
-    except rp.Divergence as e:
-        print(f"\nFAIL (operational divergence) at op {w.i}:\n  {e}")
-        return 1
-
-    for reason, n in w.waived.most_common():
-        print(f"  waived {n:5} ops  — {reason}")
-    if frontier is not None:
-        print(f"\nFRONTIER: reproduced {w.i} of {len(ops)} ops; first unaccounted op @{w.i} "
-              f"= {rp.ReplayDevice._fmt(frontier)} (frame {frontier.get('frame')})")
-        print("  ^ the next op to reproduce (port it, or add a named waiver).")
-        return 1
-
-    print(f"\nPASS: reproduced {w.i} of {len(ops)} ops — every op matched or explicitly waived.")
-    return 0
+        results = [_verify(p) for p in pcaps]
+    finally:
+        time.sleep = real_sleep
+    print()
+    for _, summary in results:
+        print(summary)
+    return max(code for code, _ in results)
 
 
 def main() -> int:
