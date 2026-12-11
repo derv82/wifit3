@@ -144,6 +144,24 @@ class RT2500USBTransport:
         self.csr_cache[:2] = bytes((val & 0xFF, (val >> 8) & 0xFF))
         self._vendor_request(USB_VENDOR_REQUEST_OUT, USB_MULTI_WRITE, 0, addr, bytes(self.csr_cache[:2]))
 
+    def register_multiwrite(self, offset: int, value: bytes) -> None:
+        """rt2500usb_register_multiwrite: rt2x00usb_vendor_request_buff (rt2x00usb.c:114-142)
+        sends ``value`` in CSR_CACHE_SIZE chunks under csr_mutex, stopping at the first failure."""
+        with self.csr_mutex:
+            tb = 0
+            off = offset
+            length = len(value)
+            while length:
+                bsize = min(CSR_CACHE_SIZE, length)
+                self.csr_cache[:bsize] = value[tb:tb + bsize]
+                status = self._vendor_request(USB_VENDOR_REQUEST_OUT, USB_MULTI_WRITE, 0, off,
+                                              bytes(self.csr_cache[:bsize]))
+                if status is None:
+                    break
+                tb += bsize
+                length -= bsize
+                off += bsize
+
     # ---- single-command writes (rt2x00usb_vendor_request_sw) ------------
     # No data phase: ``offset`` → wIndex, ``value`` → wValue. Used for
     # USB_DEVICE_MODE (set device mode) and USB_SINGLE_WRITE (1-byte CSR

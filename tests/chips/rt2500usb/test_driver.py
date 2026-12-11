@@ -16,7 +16,7 @@ import logging
 import struct
 import threading
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, call
 
 import pytest
 import usb.core
@@ -51,6 +51,7 @@ from wifit3.chips.rt2500usb.constants import (
     MAC_CSR0,
     MAC_CSR1,
     MAC_CSR1_HOST_READY,
+    MAC_CSR2,
     MAC_CSR19,
     MAC_CSR9,
     MAC_CSR17,
@@ -62,6 +63,7 @@ from wifit3.chips.rt2500usb.constants import (
     RF2522,
     RF2525E,
     RF3_TXPOWER,
+    REGISTER_TIMEOUT,
     RF5222,
     RT2570_VERSION_C,
     STATE_AWAKE,
@@ -75,7 +77,9 @@ from wifit3.chips.rt2500usb.constants import (
     TXRX_CSR21,
     USB_DEVICE_MODE,
     USB_MODE_TEST,
+    USB_MULTI_WRITE,
     USB_SINGLE_WRITE,
+    USB_VENDOR_REQUEST_OUT,
 )
 from wifit3.chips.rt2500usb import SUPPORTED_IDS
 from wifit3.chips.rt2500usb.driver import RT2500USBDriver, validate_eeprom
@@ -851,6 +855,30 @@ class FakeUsbDev:
         if len(b) == 2:
             self._regs[idx] = b[0] | (b[1] << 8)
         return len(b)
+
+
+async def test_enter_active_monitor_multiwrites_the_mac_into_mac_csr2_and_leaves_txrx_csr2():
+    # rt2500usb_config_intf CONFIG_UPDATE_MAC (rt2500usb.c:460-462): conf->mac as one 6-byte USB_MULTI_WRITE
+    drv = RT2500USBDriver(dev=MagicMock())
+    drv.transport.device_started = True
+    mac = bytes.fromhex("021122334455")
+
+    assert await drv.enter_active_monitor(mac, bytes.fromhex("02aabbccddee")) == mac
+
+    assert drv.dev.ctrl_transfer.call_args_list == [
+        call(USB_VENDOR_REQUEST_OUT, USB_MULTI_WRITE, 0, MAC_CSR2, mac, REGISTER_TIMEOUT // 2)]
+    assert all(c.args[3] != TXRX_CSR2 for c in drv.dev.ctrl_transfer.call_args_list)
+
+
+async def test_exit_active_monitor_multiwrites_a_zero_mac_into_mac_csr2():
+    # rt2x00mac_remove_interface -> rt2x00lib_config_intf(NULL): a zeroed conf.mac (rt2x00config.c:51-53)
+    drv = RT2500USBDriver(dev=MagicMock())
+    drv.transport.device_started = True
+
+    await drv.exit_active_monitor()
+
+    assert drv.dev.ctrl_transfer.call_args_list == [
+        call(USB_VENDOR_REQUEST_OUT, USB_MULTI_WRITE, 0, MAC_CSR2, bytes(6), REGISTER_TIMEOUT // 2)]
 
 
 async def test_driver_inject_frame_path():

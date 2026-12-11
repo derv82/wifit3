@@ -98,6 +98,7 @@ from .constants import (
 )
 from .mac import (
     config_filter,
+    config_intf,
     init_registers,
     is_chip_warm,
     led_enable,
@@ -210,8 +211,8 @@ class RT2500USBDriver(Driver):
 
     # Until connect's probe_hw_mode: RF5222 adds its 5 GHz rows.
     SUPPORTED_CHANNELS = list(Driver.CHANNELS_2G)
-    # NONE: rt2500usb has no hardware autoresponder — it can't ACK any MAC.
-    FAKE_MAC = FakeMacSupport.NONE
+    # rt2x00mac_add_interface writes any vif->addr as the self-MAC (rt2x00mac.c:257-258).
+    FAKE_MAC = FakeMacSupport.SPOOFABLE
 
     @classmethod
     def from_usb_device(cls, dev: usb.core.Device, id_entry: DeviceID) -> "RT2500USBDriver":
@@ -456,13 +457,35 @@ class RT2500USBDriver(Driver):
         """No-op: the monitor RX filter already admits the AP's ACK control frames. The
         cold/warm bring-up leaves TXRX_CSR2 with DROP_CONTROL (FIF_CONTROL) and DROP_NOT_TO_ME
         clear (mac.config_filter), so an ACK (FC=0xD4, even to a forged TA) reaches bulk-IN
-        with nothing to enable on the chip (the base arms the tally). The RT2570 has no
-        auto-ACK responder (FAKE_MAC.NONE), so this is RX-side only: it never emits an ACK."""
+        with nothing to enable on the chip (the base arms the tally). RX-side only: emitting
+        ACKs is enter_active_monitor."""
         return
 
     async def _disable_rx_acks(self) -> None:
         """No-op, matching _enable_rx_acks: the monitor RX filter is left untouched."""
         return
+
+    # ---- active monitor --------------------------------------------------
+    async def enter_active_monitor(self, mac: bytes, bssid: Optional[bytes] = None) -> bytes:
+        """rt2x00mac_add_interface (rt2x00mac.c:203-268): ``mac`` as the self-MAC. ``bssid`` is
+        ignored and the monitor filter (TXRX_CSR2) is left open."""
+        if not self.transport.device_present or not self.transport.device_started:   # rt2x00mac.c:216-218
+            raise usb.core.USBError("device not present", errno=errno.ENODEV)
+        async with self._io_lock:
+            await asyncio.get_event_loop().run_in_executor(None, self._config_intf, bytes(mac))
+        return bytes(mac)
+
+    async def exit_active_monitor(self) -> None:
+        """rt2x00mac_remove_interface (rt2x00mac.c:271-304): a zero self-MAC, rt2x00lib_config_intf's
+        NULL address (rt2x00config.c:51-53)."""
+        if not self.transport.device_present:   # rt2x00mac.c:282-285
+            return
+        async with self._io_lock:
+            await asyncio.get_event_loop().run_in_executor(None, self._config_intf, bytes(6))
+
+    def _config_intf(self, mac: bytes) -> None:
+        with self._hw_lock:
+            config_intf(self.transport, mac)
 
     # ---- channel tune ---------------------------------------------------
     def _tune(self, channel: int) -> None:
@@ -514,7 +537,7 @@ class RT2500USBDriver(Driver):
         """Build the 5x u32 TXD (HW retry limit 15, the rt2x00 aireplay value, in the 4-bit
         TXD_W0_RETRY_LIMIT field) and bulk-OUT [TXD][frame] once at 1 Mbps CCK. The RT2570
         retries up to that limit BLINDLY: the rt2x00 legacy MAC has no ACK-based early stop, so
-        a retransmit fires whether or not the AP ACKed (FAKE_MAC.NONE). Serialized under
+        a retransmit fires whether or not the AP ACKed. Serialized under
         _hw_lock (via _do_inject) so a send never collides with a channel tune on this
         full-speed chip's control endpoint. The seq is HW-assigned (see _stamp_tx_seq); the
         base already registered the frame's Addr2 for the ACK tally when armed. Only ever

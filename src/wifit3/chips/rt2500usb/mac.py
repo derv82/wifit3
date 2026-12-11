@@ -6,6 +6,7 @@ Port of rt2500usb.c:
   * rt2500usb_init_registers (766-879)                      -> init_registers
   * rt2500usb_set_state (981-1017)                          -> set_state
   * rt2500usb_config_filter (398-427)                       -> config_filter
+  * rt2500usb_config_intf (429-467)                         -> config_intf
 
 The init sequence matches driver_captures/captures_rt2500usb/capture-2 frames
 203-299 one-for-one (verified pre-port). RT2570 needs no firmware, so a
@@ -32,6 +33,7 @@ from .constants import (
     MAC_CSR1_BBP_RESET,
     MAC_CSR1_HOST_READY,
     MAC_CSR1_SOFT_RESET,
+    MAC_CSR2,
     MAC_CSR8,
     MAC_CSR8_MAX_FRAME_UNIT,
     MAC_CSR9,
@@ -328,3 +330,9 @@ def config_filter(t: RT2500USBTransport, filter_flags: int, monitoring: bool) ->
     t.write16(TXRX_CSR2, reg)
     logger.debug("config_filter(filter_flags=0x%x, monitoring=%s): TXRX_CSR2 = 0x%04x",
                  filter_flags, monitoring, reg)
+
+
+def config_intf(t: RT2500USBTransport, mac: bytes) -> None:
+    """rt2500usb_config_intf, CONFIG_UPDATE_MAC only (rt2500usb.c:460-462): ``mac`` into
+    MAC_CSR2..4 as one 6-byte multiwrite."""
+    t.register_multiwrite(MAC_CSR2, mac)
