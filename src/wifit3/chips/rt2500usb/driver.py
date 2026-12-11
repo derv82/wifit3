@@ -352,8 +352,9 @@ class RT2500USBDriver(Driver):
             try:
                 _tx_inject(self.dev, self._bulk_out_ep, frame_bytes)
             except usb.core.USBError as error:
-                if is_device_gone(error):            # rt2x00usb.c:330-333
+                if is_device_gone(error) or error.errno == errno.ENOENT:   # rt2x00usb.c:25-26, 330-333
                     self.transport.device_present = False
+                    raise usb.core.USBError("device not present", errno=errno.ENODEV) from error
                 raise
             finally:
                 start_queue_rx(self.transport)

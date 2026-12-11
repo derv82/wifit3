@@ -94,3 +94,30 @@ def test_a_failed_vendor_request_logs_the_negative_errno(caplog):
     RT2500USBTransport(dev).write16(0x1000, 1)
     assert [r.getMessage() for r in caplog.records] == [
         "Vendor Request 0x06 failed for offset 0x1000 with error -32"]
+
+
+def test_enoent_marks_the_device_gone():
+    """rt2x00usb_check_usb_error: -ENODEV or -ENOENT (rt2x00usb.c:25-26)."""
+    dev = MagicMock()
+    dev.ctrl_transfer.side_effect = usb.core.USBError("not found", errno=errno.ENOENT)
+    transport = RT2500USBTransport(dev)
+    with pytest.raises(usb.core.USBError) as excinfo:
+        transport.write16(0x1000, 1)
+    assert is_device_gone(excinfo.value)
+    assert dev.ctrl_transfer.call_count == 1
+
+
+def test_a_short_register_read_keeps_the_stale_csr_cache_tail():
+    """rt2x00usb_vendor_req_buff_lock copies buffer_length bytes out of csr.cache (rt2x00usb.c:104-108)."""
+    dev = MagicMock()
+    dev.ctrl_transfer.side_effect = [None, bytes([0x55])]
+    transport = RT2500USBTransport(dev)
+    transport.write16(0x1000, 0x2211)
+    assert transport.read16(0x1002) == 0x2255
+
+
+def test_a_short_eeprom_read_is_zero_filled():
+    """rt2x00usb_eeprom_read into the kzalloc'd eeprom (rt2500usb.c:1323, rt2x00usb.c:779)."""
+    dev = MagicMock()
+    dev.ctrl_transfer.return_value = bytes([0x72, 0x28])
+    assert RT2500USBTransport(dev).read_eeprom() == bytes([0x72, 0x28]) + bytes(C.EEPROM_SIZE - 2)

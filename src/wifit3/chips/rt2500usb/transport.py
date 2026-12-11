@@ -37,6 +37,7 @@ import usb.core
 from wifit3.errors import is_device_gone
 
 from .constants import (
+    CSR_CACHE_SIZE,
     EEPROM_SIZE,
     EEPROM_TIMEOUT,
     REGISTER_BUSY_DELAY,
@@ -73,15 +74,15 @@ class RT2500USBTransport:
         self.device_present = True   # DEVICE_STATE_PRESENT
         self.device_started = False  # DEVICE_STATE_STARTED, set once bring-up is done
         self.num_proto_errs = 0
+        self.csr_cache = bytearray(CSR_CACHE_SIZE)   # csr.cache, kzalloc'd (rt2x00usb.c:775)
 
     def rt2x00usb_check_usb_error(self, error: usb.core.USBError) -> bool:
-        """[SRC] rt2x00usb.c:23-40. libusb has no kernel -ENOENT (its NOT_FOUND is a transient
-        Windows stale handle) and reports -EPROTO as EIO."""
-        if is_device_gone(error):
+        """[SRC] rt2x00usb.c:23-40. libusb reports -EPROTO as EIO."""
+        if is_device_gone(error) or error.errno == errno.ENOENT:
             return True
         if not self.device_started:
             return False
-        if getattr(error, "errno", None) in (errno.EIO, errno.ETIMEDOUT):
+        if error.errno in (errno.EIO, errno.ETIMEDOUT):
             self.num_proto_errs += 1
         else:
             self.num_proto_errs = 0
@@ -114,15 +115,19 @@ class RT2500USBTransport:
     # ---- 2-byte (16-bit) CSR access -------------------------------------
     # wValue=0, wIndex=addr. See module docstring for the wValue/wIndex
     # convention (address in wIndex, not wValue).
+    # Both go through csr.cache (rt2x00usb.c:100-108): an IN copies 2 bytes out of it, so a
+    # short completion keeps the cache's stale tail.
     def read16(self, addr: int) -> int:
         data = self._vendor_request(USB_VENDOR_REQUEST_IN, USB_MULTI_READ, 0, addr, 2)
         if data is None:
             return 0          # rt2500usb.c:47-55 returns its uninitialised reg; 0 here
-        return int.from_bytes(bytes(data), "little")
+        received = bytes(data)
+        self.csr_cache[:len(received)] = received
+        return int.from_bytes(self.csr_cache[:2], "little")
 
     def write16(self, addr: int, val: int) -> None:
-        payload = bytes((val & 0xFF, (val >> 8) & 0xFF))
-        self._vendor_request(USB_VENDOR_REQUEST_OUT, USB_MULTI_WRITE, 0, addr, payload)
+        self.csr_cache[:2] = bytes((val & 0xFF, (val >> 8) & 0xFF))
+        self._vendor_request(USB_VENDOR_REQUEST_OUT, USB_MULTI_WRITE, 0, addr, bytes(self.csr_cache[:2]))
 
     # ---- single-command writes (rt2x00usb_vendor_request_sw) ------------
     # No data phase: ``offset`` → wIndex, ``value`` → wValue. Used for
@@ -162,8 +167,9 @@ class RT2500USBTransport:
 
         Kernel ``rt2x00usb_eeprom_read`` issues a single IN transfer with
         wValue=wIndex=0; the chip streams the whole EEPROM from byte 0.
-        There is no per-word addressing.
+        There is no per-word addressing. A failed or short read leaves the
+        kzalloc'd eeprom zero past the received bytes (rt2x00usb.c:779).
         """
         data = self._vendor_request(USB_VENDOR_REQUEST_IN, USB_EEPROM_READ,
                                     0, 0, length, EEPROM_TIMEOUT)
-        return bytes(length) if data is None else bytes(data)
+        return bytes(length) if data is None else bytes(data).ljust(length, b"\x00")
