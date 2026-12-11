@@ -18,7 +18,7 @@ framework layers flattened into wifit3's per-chip module shape):
       │   ├─ init_registers    + set_state(AWAKE)                        [M2a]
       │   └─ init_bbp          (PHY_CSR7/8 indirect)                     [M2b]
       ├─ config_ant            RF2525E TX I/Q flip + antenna             [M3]
-      ├─ apply_monitor_filter  TXRX_CSR2 accept-real / drop-noise        [M3]
+      ├─ enable_monitor        config_filter TXRX_CSR2 from FIF_* flags   [M3]
       ├─ set_channel(default)  RF2525E config_channel                    [M2c]
       └─ _rx_loop              EP 0x81 → RXD-at-end decode → parser      [M3]
 
@@ -79,6 +79,10 @@ from .constants import (
     EEPROM_NIC_CARDBUS_ACCEL,
     EEPROM_NIC_CCK_TX_POWER,
     EEPROM_NIC_DYN_BBP_TUNE,
+    FIF_ALLMULTI,
+    FIF_CONTROL,
+    FIF_OTHER_BSS,
+    FIF_PSPOLL,
     LED_MODE_DEFAULT,
     MAC_CSR19,
     MAC_CSR19_DIR0,
@@ -370,7 +374,8 @@ class RT2500USBDriver(Driver):
                 await loop.run_in_executor(None, start_queue_rx, self.transport)
                 self.transport.device_started = True            # rt2x00dev.c:1303
                 await loop.run_in_executor(
-                    None, config_filter, self.transport, True
+                    None, config_filter, self.transport,
+                    FIF_ALLMULTI | FIF_CONTROL | FIF_PSPOLL | FIF_OTHER_BSS, True
                 )
             elif warm:
                 # HOST_READY set but bulk-IN wedged. On Windows+WinUSB this

@@ -53,6 +53,10 @@ from wifit3.chips.rt2500usb.constants import (
     EEPROM_ANTENNA_RF_TYPE,
     EEPROM_MAC_ADDR_0,
     EEPROM_SIZE,
+    FIF_ALLMULTI,
+    FIF_CONTROL,
+    FIF_OTHER_BSS,
+    FIF_PSPOLL,
     MAC_CSR0,
     MAC_CSR1,
     MAC_CSR1_HOST_READY,
@@ -89,10 +93,11 @@ from wifit3.chips.rt2500usb.bbp import (
 )
 from wifit3.chips.rt2500usb.chan import antenna_defaults, config_ant, config_channel
 from wifit3.chips.rt2500usb.mac import (
-    apply_monitor_filter,
+    config_filter,
     init_registers,
     is_chip_warm,
     read_revision,
+    start_queue_rx,
 )
 from wifit3.chips.rt2500usb.rx import (
     parse_rx_urb,
@@ -103,7 +108,7 @@ from wifit3.chips.rt2500usb.tx import inject as tx_inject
 from wifit3.chips.rt2500usb.transport import RT2500USBTransport, get_field16
 from wifit3.dot11.parser import WlanFrameParser
 
-# After apply_monitor_filter: accept bits must be CLEAR (we surface these
+# After config_filter + start_queue_rx: accept bits must be CLEAR (we surface these
 # frames); error bits must be SET (drop CRC + PLCP + version — the RX loop
 # discards all of these anyway).
 _TXRX_CSR2_ACCEPT_MASK = (
@@ -247,7 +252,8 @@ def phase_macinit(transport: RT2500USBTransport) -> None:
     ok("init_registers completed (set_state reached AWAKE without timeout)")
 
     step("apply always-monitor RX filter (TXRX_CSR2 accept-all)")
-    apply_monitor_filter(transport)
+    config_filter(transport, FIF_ALLMULTI | FIF_CONTROL | FIF_PSPOLL | FIF_OTHER_BSS, monitoring=True)
+    start_queue_rx(transport)
 
     step("Verify writes survived")
     mac1 = transport.read16(MAC_CSR1)
@@ -351,7 +357,8 @@ def phase_rx(transport: RT2500USBTransport, dev, channel: int) -> None:
 
     step(f"Tune to channel {channel} + enable RX")
     config_channel(transport, rf_type, channel, MAX_TXPOWER)
-    apply_monitor_filter(transport)   # ensure DISABLE_RX clear (start_queue RX)
+    config_filter(transport, FIF_ALLMULTI | FIF_CONTROL | FIF_PSPOLL | FIF_OTHER_BSS, monitoring=True)
+    start_queue_rx(transport)
     ep, _, _ = rt2x00usb_find_endpoints(dev)
     print(f"  draining bulk-IN 0x{ep:02x} for 10s on channel {channel}...")
 
@@ -445,7 +452,8 @@ def phase_deauth(transport: RT2500USBTransport, dev, channel: int,
     rf_type = get_field16(antenna, EEPROM_ANTENNA_RF_TYPE)
     ant_tx, ant_rx = antenna_defaults(antenna)
     config_ant(transport, rf_type, ant_tx, ant_rx)
-    apply_monitor_filter(transport)
+    config_filter(transport, FIF_ALLMULTI | FIF_CONTROL | FIF_PSPOLL | FIF_OTHER_BSS, monitoring=True)
+    start_queue_rx(transport)
     config_channel(transport, rf_type, channel, MAX_TXPOWER)
     ok(f"radio up, tuned to channel {channel}")
 

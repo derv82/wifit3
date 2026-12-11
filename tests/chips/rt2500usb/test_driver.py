@@ -41,6 +41,10 @@ from wifit3.chips.rt2500usb.constants import (
     ANTENNA_A,
     ANTENNA_HW_DIVERSITY,
     EEPROM_SIZE,
+    FIF_ALLMULTI,
+    FIF_CONTROL,
+    FIF_OTHER_BSS,
+    FIF_PSPOLL,
     PHY_CSR5,
     PHY_CSR5_CCK_FLIP,
     PHY_CSR7,
@@ -76,7 +80,7 @@ from wifit3.chips.rt2500usb.constants import (
 from wifit3.chips.rt2500usb import SUPPORTED_IDS
 from wifit3.chips.rt2500usb.driver import RT2500USBDriver, validate_eeprom
 from wifit3.chips.rt2500usb.mac import (
-    apply_monitor_filter,
+    config_filter,
     init_registers,
     set_state,
 )
@@ -349,9 +353,9 @@ def test_parse_rx_urb_too_short():
 # ----------------------------------------------------------------------
 # Monitor filter
 # ----------------------------------------------------------------------
-def test_apply_monitor_filter_value():
+def test_config_filter_monitor_value():
     t = FakeTransport()
-    apply_monitor_filter(t)
+    config_filter(t, FIF_ALLMULTI | FIF_CONTROL | FIF_PSPOLL | FIF_OTHER_BSS, monitoring=True)
     # Accept real frames (accept bits clear); drop the CRC/PLCP/version error
     # classes the RX loop discards anyway.
     assert t.regs[TXRX_CSR2] == (

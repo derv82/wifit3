@@ -5,9 +5,9 @@ monitor interface comes up and when airodump/iw hop channels — the same code
 the driver runs at runtime and the pcap gate replays [[passive_by_default]]:
 
   enable_monitor (airmon-ng start, after rt2x00lib_start):
-    config_filter(monitoring=False) configure_filter, interface up
-    initial_config                  the first rt2x00mac_config (POWER|PS, no channel)
-    config_filter(monitoring=True)  configure_filter, monitor on (ToDS opens)
+    config_filter(total_flags, monitoring=False) configure_filter, interface up
+    initial_config                               the first rt2x00mac_config (POWER|PS, no channel)
+    config_filter(total_flags, monitoring=True)  configure_filter, monitor on (ToDS opens)
 
   tune_hop (airodump/iw channel set) = one rt2x00mac_config(CHANGE_CHANNEL):
     stop_queue_rx                   rt2x00mac_config brackets the config with
@@ -23,7 +23,7 @@ Source: rt2500usb.c + rt2x00{dev,mac,config}.c (rt2x00-source-v6.18).
 from __future__ import annotations
 
 from . import bbp, chan, mac
-from .constants import MAX_TXPOWER
+from .constants import FIF_ALLMULTI, FIF_CONTROL, FIF_OTHER_BSS, FIF_PSPOLL, MAX_TXPOWER
 from .transport import RT2500USBTransport
 
 
@@ -46,9 +46,11 @@ def enable_monitor(t: RT2500USBTransport, rf_type: int, eeprom: bytes,
                    ant_tx: int, ant_rx: int) -> None:
     """Bring up monitor mode: interface-up filter → initial config → monitor
     filter. Mirrors the airmon-ng start callback order."""
-    mac.config_filter(t, monitoring=False)        # configure_filter (interface up)
+    # mac80211 monitor default CONTROL|OTHER_BSS (iface.c:1920-1921, 1141-1143), as rt2x00mac.c:366-380 passes it
+    total_flags = FIF_ALLMULTI | FIF_CONTROL | FIF_PSPOLL | FIF_OTHER_BSS
+    mac.config_filter(t, total_flags, monitoring=False)        # configure_filter (interface up)
     initial_config(t, rf_type, eeprom, ant_tx, ant_rx)
-    mac.config_filter(t, monitoring=True)         # configure_filter (monitor on)
+    mac.config_filter(t, total_flags, monitoring=True)         # configure_filter (monitor on)
 
 
 def tune_hop(t: RT2500USBTransport, rf_type: int, channel: int, eeprom: bytes,

@@ -1,11 +1,11 @@
 """rt2500usb MAC bring-up: revision read, warm probe, register init,
-the MAC_CSR17 power-state handshake, and the always-monitor RX filter.
+the MAC_CSR17 power-state handshake, and the RX filter.
 
 Port of rt2500usb.c:
   * rt2500usb_init_eeprom rev/RF identification (1434-1446) -> read_revision
   * rt2500usb_init_registers (766-879)                      -> init_registers
   * rt2500usb_set_state (981-1017)                          -> set_state
-  * monitor-mode deviation (vs STA-mode config_filter)      -> apply_monitor_filter
+  * rt2500usb_config_filter (398-427)                       -> config_filter
 
 The init sequence matches driver_captures/captures_rt2500usb/capture-2 frames
 203-299 one-for-one (verified pre-port). RT2570 needs no firmware, so a
@@ -22,6 +22,10 @@ import time
 from .constants import (
     CIPHER_NONE,
     DATA_FRAME_SIZE,
+    FIF_ALLMULTI,
+    FIF_CONTROL,
+    FIF_FCSFAIL,
+    FIF_PLCPFAIL,
     IEEE80211_HEADER,
     MAC_CSR0,
     MAC_CSR1,
@@ -309,38 +313,18 @@ def config_ps(t: RT2500USBTransport) -> None:
     set_state(t, STATE_AWAKE)
 
 
-def config_filter(t: RT2500USBTransport, monitoring: bool) -> None:
-    """RX frame filter (rt2500usb_config_filter, 399-427).
-
-    Driven by the mac80211 FIF_* flags airmon sets: FIF_FCSFAIL / FIF_PLCPFAIL
-    OFF (so the chip drops CRC + PLCP errors — the RX loop discards them anyway,
-    and on this full-speed bus surfacing them floods it), FIF_CONTROL +
-    FIF_ALLMULTI ON, VERSION_ERROR always dropped, BROADCAST always accepted.
-    ``monitoring`` clears DROP_NOT_TO_ME + DROP_TODS so client→AP (ToDS) frames
-    from every BSS arrive. The resulting monitor value (0x0046) is exactly what
-    the kernel's airmon path writes — this matches the wire, not a
-    deviation. DISABLE_RX is owned by start/stop_queue_rx, not touched here.
-    """
+def config_filter(t: RT2500USBTransport, filter_flags: int, monitoring: bool) -> None:
+    """RX frame filter (rt2500usb_config_filter, 398-427). ``monitoring`` is CONFIG_MONITORING;
+    the intf_ap_count term of DROP_TODS is 0 (no AP interface)."""
     reg = t.read16(TXRX_CSR2)
-    reg = set_field16(reg, TXRX_CSR2_DROP_CRC, 1)            # !FIF_FCSFAIL
-    reg = set_field16(reg, TXRX_CSR2_DROP_PHYSICAL, 1)       # !FIF_PLCPFAIL
-    reg = set_field16(reg, TXRX_CSR2_DROP_CONTROL, 0)        # FIF_CONTROL
-    reg = set_field16(reg, TXRX_CSR2_DROP_NOT_TO_ME, 0 if monitoring else 1)
-    reg = set_field16(reg, TXRX_CSR2_DROP_TODS, 0 if monitoring else 1)
+    reg = set_field16(reg, TXRX_CSR2_DROP_CRC, int(not (filter_flags & FIF_FCSFAIL)))
+    reg = set_field16(reg, TXRX_CSR2_DROP_PHYSICAL, int(not (filter_flags & FIF_PLCPFAIL)))
+    reg = set_field16(reg, TXRX_CSR2_DROP_CONTROL, int(not (filter_flags & FIF_CONTROL)))
+    reg = set_field16(reg, TXRX_CSR2_DROP_NOT_TO_ME, int(not monitoring))
+    reg = set_field16(reg, TXRX_CSR2_DROP_TODS, int(not monitoring))
     reg = set_field16(reg, TXRX_CSR2_DROP_VERSION_ERROR, 1)
-    reg = set_field16(reg, TXRX_CSR2_DROP_MULTICAST, 0)      # FIF_ALLMULTI
+    reg = set_field16(reg, TXRX_CSR2_DROP_MULTICAST, int(not (filter_flags & FIF_ALLMULTI)))
     reg = set_field16(reg, TXRX_CSR2_DROP_BROADCAST, 0)
     t.write16(TXRX_CSR2, reg)
-    logger.debug("config_filter(monitoring=%s): TXRX_CSR2 = 0x%04x",
-                 monitoring, reg)
-
-
-def apply_monitor_filter(t: RT2500USBTransport) -> None:
-    """Convenience: open the monitor RX filter and enable the RX queue.
-
-    The bring-up calls config_filter / start_queue_rx in the kernel's
-    bracketed order; this one-shot wrapper (TXRX_CSR2 = 0x0046, DISABLE_RX
-    clear) is for the incremental HW-test phases and the post-warm reattach.
-    """
-    config_filter(t, monitoring=True)
-    start_queue_rx(t)
+    logger.debug("config_filter(filter_flags=0x%x, monitoring=%s): TXRX_CSR2 = 0x%04x",
+                 filter_flags, monitoring, reg)
