@@ -16,6 +16,9 @@ Bitfield masks are stored as raw ``(mask)`` ints; use the helpers in
 ``transport`` (get_field16 / set_field16) to extract/insert.
 """
 from __future__ import annotations
+
+from typing import NamedTuple
+
 from wifit3.chips.products import ASUS, Belkin, Buffalo, DLink, Gigabyte, Hercules, Linksys, MSI, NovaTech, ProductName, Ralink, Sagem, Siemens, Spairon, SureCom, VTech, Zinwell
 
 # ---------------------------------------------------------------------------
@@ -133,6 +136,60 @@ STATE_RADIO_ON = 4
 # enum cipher (rt2x00reg.h:101) + 802.11 header length (rt2x00.h:113).
 CIPHER_NONE = 0
 IEEE80211_HEADER = 24
+
+# enum ifs (rt2x00reg.h:80-82).
+IFS_BACKOFF = 0
+IFS_SIFS = 1
+
+# enum rate_modulation (rt2x00reg.h:124-126).
+RATE_MODE_CCK = 0
+RATE_MODE_OFDM = 1
+
+
+# struct rt2x00_rate (rt2x00lib.h:29-40): ratemask and mcs not ported (rt2500usb has no HT TX descriptor).
+class rt2x00_rate(NamedTuple):
+    flags: int
+    bitrate: int        # In 100kbit/s
+    plcp: int
+
+
+DEV_RATE_CCK = 0x0001
+DEV_RATE_OFDM = 0x0002
+DEV_RATE_SHORT_PREAMBLE = 0x0004
+
+# rt2x00dev.c:879-964. The 2.4 GHz band's bitrates start at [0], the 5 GHz band's at [4] (rt2x00dev.c:1056, 1073).
+rt2x00_supported_rates = (
+    rt2x00_rate(DEV_RATE_CCK, 10, 0x00),
+    rt2x00_rate(DEV_RATE_CCK | DEV_RATE_SHORT_PREAMBLE, 20, 0x01),
+    rt2x00_rate(DEV_RATE_CCK | DEV_RATE_SHORT_PREAMBLE, 55, 0x02),
+    rt2x00_rate(DEV_RATE_CCK | DEV_RATE_SHORT_PREAMBLE, 110, 0x03),
+    rt2x00_rate(DEV_RATE_OFDM, 60, 0x0b),
+    rt2x00_rate(DEV_RATE_OFDM, 90, 0x0f),
+    rt2x00_rate(DEV_RATE_OFDM, 120, 0x0a),
+    rt2x00_rate(DEV_RATE_OFDM, 180, 0x0e),
+    rt2x00_rate(DEV_RATE_OFDM, 240, 0x09),
+    rt2x00_rate(DEV_RATE_OFDM, 360, 0x0d),
+    rt2x00_rate(DEV_RATE_OFDM, 480, 0x08),
+    rt2x00_rate(DEV_RATE_OFDM, 540, 0x0c),
+)
+
+# 802.11 header fields (include/linux/ieee80211.h:44-246; IEEE80211_HT_CTL_LEN: v6.18.12 ieee80211.h:307).
+IEEE80211_FCTL_FTYPE = 0x000c
+IEEE80211_FCTL_STYPE = 0x00f0
+IEEE80211_FCTL_TODS = 0x0100
+IEEE80211_FCTL_FROMDS = 0x0200
+IEEE80211_FCTL_MOREFRAGS = 0x0400
+IEEE80211_FCTL_ORDER = 0x8000
+IEEE80211_SCTL_FRAG = 0x000F
+IEEE80211_FTYPE_MGMT = 0x0000
+IEEE80211_FTYPE_CTL = 0x0004
+IEEE80211_FTYPE_DATA = 0x0008
+IEEE80211_FTYPE_EXT = 0x000c
+IEEE80211_STYPE_RTS = 0x00B0
+IEEE80211_STYPE_QOS_DATA = 0x0080
+IEEE80211_QOS_CTL_LEN = 2
+IEEE80211_QOS_CTL_ACK_POLICY_NOACK = 0x0020
+IEEE80211_HT_CTL_LEN = 4
 
 # enum antenna (rt2x00reg.h:29-33).
 ANTENNA_SW_DIVERSITY = 0

@@ -83,6 +83,10 @@ from .constants import (
     FIF_CONTROL,
     FIF_OTHER_BSS,
     FIF_PSPOLL,
+    IEEE80211_FCTL_FTYPE,
+    IEEE80211_FTYPE_CTL,
+    IEEE80211_QOS_CTL_ACK_POLICY_NOACK,
+    IEEE80211_SCTL_FRAG,
     LED_MODE_DEFAULT,
     MAC_CSR19,
     MAC_CSR19_DIR0,
@@ -95,6 +99,7 @@ from .constants import (
     STATE_RADIO_ON,
     SUPPORT_BAND_2GHZ,
     SUPPORT_BAND_5GHZ,
+    rt2x00_supported_rates,
 )
 from .mac import (
     config_filter,
@@ -109,7 +114,7 @@ from .mac import (
 from .rx import parse_rx_urb, read_rx_burst, rt2x00usb_find_endpoints
 from ..rx_reader import RxReaderThread
 from .transport import RT2500USBTransport, get_field16, set_field16
-from .tx import inject as _tx_inject
+from .tx import ieee80211_get_qos_ctl, ieee80211_hdrlen, ieee80211_is_data_qos, inject as _tx_inject
 
 logger = logging.getLogger(__name__)
 
@@ -241,6 +246,7 @@ class RT2500USBDriver(Driver):
         self.mac_address: Optional[str] = None
         self.is_warm: bool = False
         self.current_channel: Optional[int] = None
+        self._seqno = 0                  # intf->seqno (rt2x00queue.c:218-219)
 
         # Device-op serialization. _io_lock serializes the COROUTINES (a hop vs
         # an inject). _hw_lock is the REAL hardware serializer held by the
@@ -509,6 +515,19 @@ class RT2500USBDriver(Driver):
 
     # ---- TX -------------------------------------------------------------
     def _do_inject(self, frame_bytes: bytes) -> None:
+        if len(frame_bytes) < 2:                # mac80211 tx.c:2346-2347
+            return
+        fc = int.from_bytes(frame_bytes[0:2], "little")
+        if len(frame_bytes) < ieee80211_hdrlen(fc):   # mac80211 tx.c:2349-2353
+            return
+        no_ack = False
+        # ieee80211_set_qos_hdr keeps an injected frame's QoS field but takes its Ack Policy (wme.c:207-211)
+        if ieee80211_is_data_qos(fc) and ieee80211_get_qos_ctl(frame_bytes) & IEEE80211_QOS_CTL_ACK_POLICY_NOACK:
+            no_ack = True
+        if len(frame_bytes) < 10:               # mac80211 tx.c:1945-1948
+            return
+        if frame_bytes[4] & 0x01:               # is_multicast_ether_addr(hdr->addr1) (mac80211 tx.c:1275-1277)
+            no_ack = True
         # The RT2570 is half-duplex: while its RX engine is receiving a strong
         # co-channel signal (a target AP on its own channel), the bulk-OUT write
         # DEFERS behind RX and routinely hits the 200 ms TX timeout, silently
@@ -522,9 +541,15 @@ class RT2500USBDriver(Driver):
         with self._hw_lock:
             if not self.transport.device_present:   # rt2x00mac.c:104-105
                 raise usb.core.USBError("device not present", errno=errno.ENODEV)
+            # The band's lowest rate (mac80211 rate.c:387-400): bitrates[0] of each band (rt2x00dev.c:1056, 1073)
+            if self.current_channel <= 14:
+                hwrate = rt2x00_supported_rates[0]
+            else:
+                hwrate = rt2x00_supported_rates[4]
             stop_queue_rx(self.transport)
             try:
-                _tx_inject(self.dev, self._tx_usb_endpoint, frame_bytes, usb_maxpacket=self._tx_usb_maxpacket)
+                _tx_inject(self.dev, self._tx_usb_endpoint, frame_bytes, not no_ack, hwrate,
+                           usb_maxpacket=self._tx_usb_maxpacket)
             except usb.core.USBError as error:
                 if is_device_gone(error) or error.errno == errno.ENOENT:   # rt2x00usb.c:25-26, 330-333
                     self.transport.device_present = False
@@ -534,14 +559,8 @@ class RT2500USBDriver(Driver):
                 start_queue_rx(self.transport)
 
     async def _inject_frame(self, frame_bytes: bytes) -> None:
-        """Build the 5x u32 TXD (HW retry limit 15, the rt2x00 aireplay value, in the 4-bit
-        TXD_W0_RETRY_LIMIT field) and bulk-OUT [TXD][frame] once at 1 Mbps CCK. The RT2570
-        retries up to that limit BLINDLY: the rt2x00 legacy MAC has no ACK-based early stop, so
-        a retransmit fires whether or not the AP ACKed. Serialized under
-        _hw_lock (via _do_inject) so a send never collides with a channel tune on this
-        full-speed chip's control endpoint. The seq is HW-assigned (see _stamp_tx_seq); the
-        base already registered the frame's Addr2 for the ACK tally when armed. Only ever
-        reached behind an explicit user action [[passive_by_default]]."""
+        """One 802.11 frame at the band's lowest rate, retry limit 0. TXD_W0_ACK is set unless addr1 is a group
+        address or QoS Ack Policy is NoAck. Only ever reached behind an explicit user action [[passive_by_default]]."""
         loop = asyncio.get_event_loop()
         try:
             async with self._io_lock:
@@ -556,9 +575,18 @@ class RT2500USBDriver(Driver):
             return
 
     def _stamp_tx_seq(self, frame_bytes: bytes) -> bytes:
-        """The chip assigns the 802.11 sequence number (TXD_W0_NEW_SEQ=1 +
-        TXRX_CSR1_AUTO_SEQUENCE set at init), so the frame goes out unchanged."""
-        return frame_bytes
+        """rt2x00queue_create_tx_descriptor_seq's software seqno (REQUIRE_SW_SEQNO, rt2500usb.c:1785;
+        rt2x00queue.c:207-223), for a frame with a seq_ctrl field (mac80211 tx.c:836-840)."""
+        if len(frame_bytes) < 2:
+            return frame_bytes
+        fc = int.from_bytes(frame_bytes[0:2], "little")
+        hdrlen = ieee80211_hdrlen(fc)
+        if (fc & IEEE80211_FCTL_FTYPE) == IEEE80211_FTYPE_CTL or hdrlen < 24 or len(frame_bytes) < hdrlen:
+            return frame_bytes
+        self._seqno = (self._seqno + 0x10) & 0xFFFF     # atomic_add_return(0x10, &intf->seqno)
+        seq_ctrl = int.from_bytes(frame_bytes[22:24], "little")
+        seq_ctrl = (seq_ctrl & IEEE80211_SCTL_FRAG) | self._seqno
+        return frame_bytes[:22] + seq_ctrl.to_bytes(2, "little") + frame_bytes[24:]
 
     # ---- teardown -------------------------------------------------------
     async def close(self) -> None:

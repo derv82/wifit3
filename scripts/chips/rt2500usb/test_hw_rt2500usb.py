@@ -104,6 +104,7 @@ from wifit3.chips.rt2500usb.rx import (
     read_rx_burst,
     rt2x00usb_find_endpoints,
 )
+from wifit3.chips.rt2500usb.constants import rt2x00_supported_rates
 from wifit3.chips.rt2500usb.tx import inject as tx_inject
 from wifit3.chips.rt2500usb.transport import RT2500USBTransport, get_field16
 from wifit3.dot11.parser import WlanFrameParser
@@ -426,13 +427,13 @@ def _mac_to_bytes(s: str) -> bytes:
 def _build_deauth(bssid: bytes, client: bytes, reason: int = 7) -> bytes:
     """AP→client deauth (matches the capture's aireplay frame): addr1=client,
     addr2=addr3=bssid, reason=7 (class-3 frame from nonassociated STA).
-    Sequence is left 0 — the chip fills it (TXD NEW_SEQ + AUTO_SEQUENCE)."""
+    Sequence is left 0."""
     import struct as _s
     return (
         b"\xc0\x00"            # FC: mgmt / deauth
         + b"\x00\x00"          # duration
         + client + bssid + bssid
-        + b"\x00\x00"          # seq (chip-assigned)
+        + b"\x00\x00"          # seq
         + _s.pack("<H", reason)
     )
 
@@ -466,7 +467,7 @@ def phase_deauth(transport: RT2500USBTransport, dev, channel: int,
     sent_ok = 0
     for i in range(count):
         try:
-            n = tx_inject(dev, ep_out, frame, usb_maxpacket=usb_maxpacket)
+            n = tx_inject(dev, ep_out, frame, False, rt2x00_supported_rates[0], usb_maxpacket=usb_maxpacket)
             sent_ok += int(n > 0)
         except Exception as e:
             fail(f"inject #{i+1} raised: {e}")

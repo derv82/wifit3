@@ -40,7 +40,7 @@ from wifit3.chips.mt7921au.constants import MT_TXD3_NO_ACK as MT7921AU_TXD3_NO_A
 from wifit3.chips.mt7921au.driver import MT7921AUDriver
 from wifit3.chips.mt7925au.constants import MT_TXD3_NO_ACK as MT7925AU_TXD3_NO_ACK
 from wifit3.chips.mt7925au.driver import MT7925AUDriver
-from wifit3.chips.rt2500usb.constants import TXD_W0_NEW_SEQ as RT2500USB_TXD_W0_NEW_SEQ
+from wifit3.chips.rt2500usb.constants import TXD_W0_ACK as RT2500USB_TXD_W0_ACK
 from wifit3.chips.rt2500usb.driver import RT2500USBDriver
 from wifit3.chips.rt3572.constants import RT_RT3572
 from wifit3.chips.rt3572.constants import TXWI_W1_ACK as RT3572_TXWI_W1_ACK
@@ -184,6 +184,7 @@ def build_rt2500usb(dev: RecordingUsbDevice) -> Driver:
     driver = RT2500USBDriver.from_usb_device(dev, first_id(rt2500usb.SUPPORTED_IDS))
     driver._tx_usb_endpoint = 0x01
     driver._tx_usb_maxpacket = 64
+    driver.current_channel = 1
     return driver
 
 
@@ -329,9 +330,8 @@ DRIVER_CASES: dict[str, DriverCase] = {
                            no_ack_bit=DescriptorBit(16, MT7921AU_TXD3_NO_ACK)),
     "mt7925au": DriverCase(build_mt7925au, 68, 68, hw_seq_bit=None,
                            no_ack_bit=DescriptorBit(16, MT7925AU_TXD3_NO_ACK)),
-    # rt2500usb never requests an ACK, on purpose (docs/ACKS.md).
-    "rt2500usb": DriverCase(build_rt2500usb, 20, 20,
-                            hw_seq_bit=DescriptorBit(0, RT2500USB_TXD_W0_NEW_SEQ)),
+    "rt2500usb": DriverCase(build_rt2500usb, 20, 20, hw_seq_bit=None,
+                            ack_request_bit=DescriptorBit(0, RT2500USB_TXD_W0_ACK)),
     "rt3572": DriverCase(build_rt3572, 20, 20, hw_seq_bit=None,
                             ack_request_bit=DescriptorBit(8, RT3572_TXWI_W1_ACK)),
     "rt2870": DriverCase(build_rt2870, 20, 20, hw_seq_bit=None,

@@ -45,6 +45,8 @@ from wifit3.chips.rt2500usb.constants import (
     FIF_CONTROL,
     FIF_OTHER_BSS,
     FIF_PSPOLL,
+    IFS_BACKOFF,
+    IFS_SIFS,
     PHY_CSR5,
     PHY_CSR5_CCK_FLIP,
     PHY_CSR7,
@@ -75,11 +77,26 @@ from wifit3.chips.rt2500usb.constants import (
     TXRX_CSR2_DROP_PHYSICAL,
     TXRX_CSR2_DROP_VERSION_ERROR,
     TXRX_CSR21,
+    TXD_W0_ACK,
+    TXD_W0_DATABYTE_COUNT,
+    TXD_W0_IFS,
+    TXD_W0_MORE_FRAG,
+    TXD_W0_NEW_SEQ,
+    TXD_W0_OFDM,
+    TXD_W0_RETRY_LIMIT,
+    TXD_W1_AIFS,
+    TXD_W1_CWMAX,
+    TXD_W1_CWMIN,
+    TXD_W2_PLCP_LENGTH_HIGH,
+    TXD_W2_PLCP_LENGTH_LOW,
+    TXD_W2_PLCP_SERVICE,
+    TXD_W2_PLCP_SIGNAL,
     USB_DEVICE_MODE,
     USB_MODE_TEST,
     USB_MULTI_WRITE,
     USB_SINGLE_WRITE,
     USB_VENDOR_REQUEST_OUT,
+    rt2x00_supported_rates,
 )
 from wifit3.chips.rt2500usb import SUPPORTED_IDS
 from wifit3.chips.rt2500usb.driver import RT2500USBDriver, validate_eeprom
@@ -784,27 +801,65 @@ def test_parse_eeprom_non_reference_rf_variant():
 
 
 # ----------------------------------------------------------------------
-# TX descriptor build (vs capture deauth ground truth)
+# TX descriptor build: the shapes of the captured aireplay-ng TX URBs, fields from the C
 # ----------------------------------------------------------------------
-def test_build_tx_desc_matches_capture_deauth():
-    # capture-1 frame 9895: 26-byte deauth at 1 Mbps CCK, no ACK.
-    txd = build_tx_desc(26, ack=False)
-    assert struct.unpack("<5I", txd) == (0x001A10F0, 0x0000A580, 0x00F00400, 0, 0)
+_STA = bytes([0x02, 0x11, 0x22, 0x33, 0x44, 0x55])
+_AP = bytes([0x02, 0x66, 0x77, 0x88, 0x99, 0xAA])
+_BROADCAST = b"\xff" * 6
 
 
-def test_build_tx_desc_plcp_length_scales():
-    # PLCP length = (frame_len + 4 FCS) * 8 µs at 1 Mbps.
-    txd = build_tx_desc(100, ack=False)
-    word2 = struct.unpack("<5I", txd)[2]
-    plcp_len = ((word2 >> 16) & 0xFF) | (((word2 >> 24) & 0xFF) << 8)
-    assert plcp_len == (100 + 4) * 8
+def _txd_fields(txd: bytes) -> dict[str, int]:
+    word0, word1, word2, word3, word4 = struct.unpack("<5I", txd)
+    assert (word3, word4) == (0, 0)
+    return {
+        "retry_limit": get_field16(word0, TXD_W0_RETRY_LIMIT),
+        "more_frag": get_field16(word0, TXD_W0_MORE_FRAG),
+        "ack": get_field16(word0, TXD_W0_ACK),
+        "ofdm": get_field16(word0, TXD_W0_OFDM),
+        "new_seq": get_field16(word0, TXD_W0_NEW_SEQ),
+        "ifs": get_field16(word0, TXD_W0_IFS),
+        "length": get_field16(word0, TXD_W0_DATABYTE_COUNT),
+        "aifs": get_field16(word1, TXD_W1_AIFS),
+        "cw_min": get_field16(word1, TXD_W1_CWMIN),
+        "cw_max": get_field16(word1, TXD_W1_CWMAX),
+        "signal": get_field16(word2, TXD_W2_PLCP_SIGNAL),
+        "service": get_field16(word2, TXD_W2_PLCP_SERVICE),
+        "plcp_length": (get_field16(word2, TXD_W2_PLCP_LENGTH_HIGH) << 8) | get_field16(word2, TXD_W2_PLCP_LENGTH_LOW),
+    }
 
 
-def test_build_tx_desc_ack_bit():
-    no_ack = struct.unpack("<5I", build_tx_desc(26, ack=False))[0]
-    with_ack = struct.unpack("<5I", build_tx_desc(26, ack=True))[0]
-    assert not (no_ack & 0x200)      # TXD_W0_ACK clear
-    assert with_ack & 0x200          # TXD_W0_ACK set
+@pytest.mark.parametrize("frame, ack, first_fragment", [
+    (b"\x40\x00" + bytes(2) + _BROADCAST + _STA + _BROADCAST + bytes(2) + b"\x00\x00" + bytes(16), False, True),
+    (b"\x40\x00" + bytes(2) + _BROADCAST + _STA + _BROADCAST + bytes(2) + b"\x00\x04test" + bytes(17), False, True),
+    (b"\xb4\x00" + bytes(2) + _AP + _STA, True, False),                                 # RTS
+    (b"\x48\x01" + bytes(2) + _AP + _STA + _AP + bytes(2), True, True),                 # null data
+    (b"\xb0\x00" + bytes(2) + _AP + _STA + _AP + bytes(2) + bytes(6), True, True),      # auth
+    (b"\xc0\x00" + bytes(2) + _STA + _AP + _AP + bytes(2) + b"\x07\x00", True, True),   # deauth
+])
+def test_build_tx_desc_captured_frame_shapes(frame, ack, first_fragment):
+    # rt2x00queue_create_tx_descriptor + _plcp (rt2x00queue.c:226-282, 384-479), rt2500usb_write_tx_desc
+    # (rt2500usb.c:1056-1111); 1 Mbps CCK: GET_DURATION(len + 4, 10), no residual.
+    fields = _txd_fields(build_tx_desc(frame, ack, rt2x00_supported_rates[0]))
+    assert fields == {
+        "retry_limit": 0, "more_frag": 0, "ack": int(ack), "ofdm": 0, "new_seq": int(first_fragment),
+        "ifs": IFS_BACKOFF if first_fragment else IFS_SIFS, "length": len(frame),
+        "aifs": 2, "cw_min": 5, "cw_max": 10,
+        "signal": 0x00, "service": 0x04, "plcp_length": (len(frame) + 4) * 8 * 10 // 10,
+    }
+
+
+def test_build_tx_desc_more_fragments():
+    frame = b"\x08\x04" + bytes(2) + _AP + _STA + _AP + bytes(2) + bytes(8)
+    assert _txd_fields(build_tx_desc(frame, True, rt2x00_supported_rates[0]))["more_frag"] == 1
+
+
+def test_build_tx_desc_ofdm_6mbps():
+    # rt2x00_supported_rates[4]; OFDM PLCP length is the byte count split 6/6 bits (rt2x00queue.c:257-260)
+    frame = b"\xc0\x00" + bytes(2) + _STA + _AP + _AP + bytes(2) + b"\x07\x00" + bytes(100)
+    fields = _txd_fields(build_tx_desc(frame, True, rt2x00_supported_rates[4]))
+    data_length = len(frame) + 4
+    assert (fields["ofdm"], fields["signal"], fields["service"]) == (1, 0x0b, 0x04)
+    assert fields["plcp_length"] == (((data_length >> 6) & 0x3f) << 8) | (data_length & 0x3f)
 
 
 def test_tx_data_len_rules():
@@ -815,8 +870,8 @@ def test_tx_data_len_rules():
 
 def test_build_tx_urb_starts_with_desc():
     frame = _synthetic_beacon()
-    urb = build_tx_urb(frame, ack=False, usb_maxpacket=512)
-    assert urb[:20] == build_tx_desc(len(frame), ack=False)
+    urb = build_tx_urb(frame, False, rt2x00_supported_rates[0], usb_maxpacket=512)
+    assert urb[:20] == build_tx_desc(frame, False, rt2x00_supported_rates[0])
     assert urb[20:20 + len(frame)] == frame
     assert len(urb) % 2 == 0
 
@@ -885,16 +940,17 @@ async def test_exit_active_monitor_multiwrites_a_zero_mac_into_mac_csr2():
 
 
 async def test_driver_inject_frame_path():
-    """The base inject_frame → _stamp_tx_seq (HW-assigned seq, unchanged) → _inject_frame
-    builds the TXD and bulk-outs it once. The descriptor carries the rt2x00 HW ACK-retry
-    limit (_RETRY_LIMIT=15) in TXD_W0_RETRY_LIMIT."""
+    """The base inject_frame → _stamp_tx_seq → _inject_frame builds the TXD and bulk-outs it once."""
     drv = RT2500USBDriver(dev=FakeUsbDev())
     drv._tx_usb_endpoint = 0x01
     drv._tx_usb_maxpacket = 512
+    drv.current_channel = 1
     frame = _synthetic_beacon()
 
     await drv.inject_frame(frame)
 
     ep, buf = drv.dev.last_write
     assert ep == 0x01
-    assert buf[:20] == build_tx_desc(len(frame), retry_limit=15)
+    stamped = frame[:22] + (0x10).to_bytes(2, "little") + frame[24:]
+    assert buf[:20] == build_tx_desc(stamped, False, rt2x00_supported_rates[0])
+    assert buf[20:20 + len(frame)] == stamped
