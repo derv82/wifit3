@@ -38,7 +38,7 @@ def listen(t, secs: float) -> int:
     while time.perf_counter() < end:
         buf = t.bulk_in()
         if buf:
-            for _frame, _rssi in iter_frames(buf):
+            for _frame, _rssi in iter_frames(t, buf):
                 n += 1
     return n
 

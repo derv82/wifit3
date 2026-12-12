@@ -7,8 +7,8 @@ at `RXDESC_SIZE + drvinfo_sz + shift_sz`; the next packet is at `_RND8(that + pk
 
 We deliver NORMAL_RX frames; a CRC/ICV-error packet ends the walk, as the vendor's. The monitor RCR sets APPFCS, so pkt_len includes the trailing 4-byte FCS; we drop it so the
 delivered frame ends at the MPDU end — the FCS-stripped convention every other wifit3 driver
-follows. RSSI from the PHY-status report is a coarse pwdb for now (precise jaguar2 parsing is a
-later refinement; beacon detection does not need it).
+follows. Each frame's RSSI is the radiotap dBm antenna signal, phy_info.recv_signal_power
+(rtw_radiotap.c:285-288).
 """
 from __future__ import annotations
 
@@ -16,8 +16,7 @@ from typing import Iterator, Tuple
 
 RXDESC_SIZE = 24
 FCS_LEN = 4
-RSSI_UNKNOWN = -128
-RSSI_FLOOR = -110       # a frame we received but couldn't measure the power of: the pwdb noise floor
+PHYDM_MAX_RF_PATH = 4
 
 
 def _rnd8(x: int) -> int:
@@ -30,41 +29,34 @@ def _s8(v: int) -> int:
     return v - 256 if v >= 128 else v
 
 
-def _path_rssi(pwdb: int) -> int | None:
-    """One RX path's `pwdb` byte -> dBm (`pwdb - 110` as the vendor's `s8 rx_pow`), or None when the
-    byte is not a real measurement. `pwdb` is a 0..~95 power index; the HW emits a high byte for a
-    failed AGC read on a marginal frame. `>=0x80` wraps via s8 to the noise floor (-110..-1) and is
-    kept (vendor-faithful — a saturating 0xfd reads -113, not +143), but `pwdb` in 111..145 yields an
-    impossible >0 dBm — a garbage reading, so we reject it rather than let it poison the per-AP mean
-    (HW-observed: weak adjacent-channel bleed frames report pwdb~122-130 -> +12/+20 dBm)."""
-    rssi = _s8(pwdb - 110)
-    return None if rssi > 0 else rssi
+def odm_phy_status_query(t, phy_sts: bytes | memoryview) -> int:
+    """recv_signal_power (dBm) from the jgr2 PHY status: phydm_reset_phy_info then phydm_rx_physts_2nd_type
+    (phydm_phystatus.c:200-212,3014-3033,3093-3146). Type1 and type2 merged: same rx_pwr max on 8822B."""
+    recv_signal_power = -110
+    page = phy_sts[0] & 0xF
+    if page == 0:
+        rx_pow = _s8(phy_sts[1] - 110)
+        if not t.dm_dig_table.cck_new_agc:
+            rx_pow = 0                     # phydm_get_cck_rssi has no 8822B case (phydm_phystatus.c:697-812)
+        recv_signal_power = rx_pow
+    elif page in (1, 2):
+        num_rf_path = 2                    # ODM_IC_2SS (phydm.c:277-278)
+        rx_pwr_db = -120
+        rx_count = 0
+        for i in range(PHYDM_MAX_RF_PATH):
+            if not (t.rxpath & (1 << i)):   # dm->rx_ant_status
+                continue
+            rx_count += 1
+            if rx_count > num_rf_path:
+                break
+            rx_pwr = _s8(phy_sts[1 + i] - 110)
+            if rx_pwr > rx_pwr_db:
+                rx_pwr_db = rx_pwr
+        recv_signal_power = rx_pwr_db
+    return recv_signal_power
 
 
-def _decode_rssi(phy_status: bytes) -> int:
-    """RSSI (dBm) from the 8822b jaguar2 PHY-status report `[SRC] phydm_get_phy_sts_type0/1`.
-
-    The report is a `phy_sts_rpt_jgr2_type{0,1,2}`; `page = byte0[3:0]` selects it (0 = CCK / type0,
-    1·2 = OFDM / type1·2). For CCK, 8822b runs new-CCK-AGC (`0xA9C[17]=1`, HW-confirmed), so the RSSI
-    is `pwdb(byte1) - 110` — the `!cck_new_agc` lna/vga-table path (`phydm_get_cck_rssi`) is dead on
-    this card (`cck_lna_gain_table` is 8197F-only). For OFDM, each path's `pwdb[i]` is `byte[1+i]`;
-    RSSI is the strongest *valid* active-path power (paths A·B on this 2T2R card, `rx_ant_status=0x3`).
-    Per-path garbage bytes are dropped (`_path_rssi`); if no path is valid we fall back to the floor,
-    since the frame did pass CRC. The vendor hides these garbage per-frame reads via per-STA IIR
-    smoothing (`phydm_process_rssi_for_dm`); we report per-frame, so we filter instead."""
-    if len(phy_status) < 2:
-        return RSSI_UNKNOWN
-    page = phy_status[0] & 0xF
-    if page == 0:                                              # type0 (CCK), new-CCK-AGC
-        r = _path_rssi(phy_status[1])
-        return r if r is not None else RSSI_FLOOR
-    if page in (1, 2) and len(phy_status) >= 3:                # type1/2 (OFDM): strongest valid path
-        cand = [r for r in (_path_rssi(phy_status[1]), _path_rssi(phy_status[2])) if r is not None]
-        return max(cand) if cand else RSSI_FLOOR               # active paths A, B (2T2R)
-    return RSSI_UNKNOWN
-
-
-def iter_frames(buf: bytes) -> Iterator[Tuple[bytes, int]]:
+def iter_frames(t, buf: bytes) -> Iterator[Tuple[bytes, int]]:
     """recvbuf2recvframe (rtl8822bu_recv.c:72-170): yields (mpdu, rssi) for each NORMAL_RX packet."""
     pbuf = 0
     transfer_len = len(buf)
@@ -91,7 +83,8 @@ def iter_frames(buf: bytes) -> Iterator[Tuple[bytes, int]]:
         if not c2h:
             start = pbuf + RXDESC_SIZE + drvinfo_sz + shift_sz
             mpdu = buf[start:start + pkt_len - FCS_LEN]      # drop the appended FCS
-            rssi = _decode_rssi(buf[pbuf + RXDESC_SIZE:start]) if physt else RSSI_UNKNOWN
+            # pre_recv_entry: the phy status at RXDESC_OFFSET whatever drvinfo_sz; physt=0 keeps the memset 0.
+            rssi = odm_phy_status_query(t, memoryview(buf)[pbuf + RXDESC_SIZE:]) if physt else 0
             yield mpdu, rssi
 
         pkt_offset = _rnd8(pkt_offset)

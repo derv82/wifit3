@@ -2,12 +2,19 @@
 
 RX is environment-dependent, so it is not covered by the byte-for-byte pcap differ.
 These synthetic-buffer tests pin the rx_pkt_desc walk (FCS strip, C2H skip, crc/icv end)
-and, above all, the jgr2 PHY-status RSSI decode — including the fix that rejects
-saturated pwdb bytes (HW-observed pwdb 111-145 -> impossible >0 dBm) instead of
-letting them poison the per-AP mean.
+and the jgr2 PHY-status recv_signal_power (phydm_phystatus.c:2697-2949,3014-3033,3093-3146).
 """
+from unittest.mock import MagicMock
+
 from wifit3.chips.rtl8822bu_dkms import rx
-from wifit3.chips.rtl8822bu_dkms.rx import RSSI_FLOOR, RSSI_UNKNOWN, _decode_rssi, _path_rssi
+from wifit3.chips.rtl8822bu_dkms.transport import Rtl8822buTransport
+
+
+def _t(rxpath=0x3, cck_new_agc=True):
+    t = Rtl8822buTransport(MagicMock())
+    t.rxpath = rxpath
+    t.dm_dig_table.cck_new_agc = cck_new_agc
+    return t
 
 
 def _desc(pkt_len, drvinfo_sz=0, shift_sz=0, crc=0, icv=0, physt=0, c2h=0):
@@ -26,7 +33,7 @@ def _pkt(payload_with_fcs, drvinfo_sz=0, shift_sz=0, drvinfo=b"", **kw):
 
 
 def _frames(buf):
-    return [f for f, _ in rx.iter_frames(buf)]
+    return [f for f, _ in rx.iter_frames(_t(), buf)]
 
 
 # --- rx_pkt_desc walk -------------------------------------------------------
@@ -60,55 +67,46 @@ def test_fcs_only_packet_delivered_empty():
     assert _frames(_pkt(b"\xde\xad\xbe\xef") + _pkt(b"KEEP" + b"\x00\x00\x00\x00")) == [b"", b"KEEP"]
 
 
-def test_no_physt_reports_unknown_rssi():
-    (frame, rssi), = rx.iter_frames(_pkt(b"WXYZ" + b"\x00\x00\x00\x00", physt=0))
-    assert frame == b"WXYZ" and rssi == RSSI_UNKNOWN
+def _rssi(t, phy_sts, drvinfo_sz=32):
+    (_, rssi), = rx.iter_frames(t, _pkt(b"WXYZ" + b"\x00\x00\x00\x00", drvinfo_sz=drvinfo_sz, physt=1,
+                                        drvinfo=phy_sts))
+    return rssi
 
-
-# --- jgr2 RSSI decode + saturated-pwdb rejection ----------------------------
 
 def _cck(pwdb):
     return bytes([0, pwdb]) + b"\x00" * 30
 
 
-def _ofdm(pwdb_a, pwdb_b):
-    return bytes([1, pwdb_a, pwdb_b]) + b"\x00" * 29
+def _ofdm(pwdb_a, pwdb_b, page=1):
+    return bytes([page, pwdb_a, pwdb_b]) + b"\x00" * 29
 
 
-def test_path_rssi_valid_and_rejected():
-    assert _path_rssi(43) == -67            # 43 - 110
-    assert _path_rssi(95) == -15            # strong but valid
-    assert _path_rssi(254) == -112          # >=0x80 sentinel wraps to the floor (kept)
-    assert _path_rssi(122) is None          # impossible +12 dBm -> rejected
-    assert _path_rssi(145) is None          # impossible +35 dBm -> rejected
+def test_no_physt_keeps_memset_zero():
+    (frame, rssi), = rx.iter_frames(_t(), _pkt(b"WXYZ" + b"\x00\x00\x00\x00", physt=0))
+    assert frame == b"WXYZ" and rssi == 0
 
 
-def test_cck_normal_and_sentinel():
-    assert _decode_rssi(_cck(43)) == -67
-    assert _decode_rssi(_cck(254)) == -112
+def test_cck_new_agc_pwdb_minus_110_as_s8():
+    assert _rssi(_t(), _cck(43)) == -67
+    assert _rssi(_t(), _cck(254)) == -112
+    assert _rssi(_t(), _cck(122)) == 12
 
 
-def test_cck_saturated_pwdb_falls_to_floor():
-    # HW-observed weak-bleed CCK beacon: pwdb 122 -> was +12 dBm, now floored.
-    assert _decode_rssi(_cck(122)) == RSSI_FLOOR
+def test_cck_old_agc_is_zero_on_8822b():
+    assert _rssi(_t(cck_new_agc=False), _cck(43)) == 0
 
 
-def test_ofdm_takes_strongest_valid_path():
-    assert _decode_rssi(_ofdm(34, 32)) == -76        # max(-76, -78)
-    assert _decode_rssi(_ofdm(20, 34)) == -76        # path B stronger
+def test_ofdm_max_over_rx_ant_status_paths():
+    assert _rssi(_t(), _ofdm(34, 32)) == -76
+    assert _rssi(_t(), _ofdm(20, 34, page=2)) == -76
+    assert _rssi(_t(), _ofdm(130, 35)) == 20
+    assert _rssi(_t(rxpath=0x2), _ofdm(34, 20)) == -90
 
 
-def test_ofdm_bad_path_rescued_by_good_path():
-    # path A garbage (130 -> +20), path B valid (35 -> -75): report path B, not +20.
-    assert _decode_rssi(_ofdm(130, 35)) == -75
-    assert _decode_rssi(_ofdm(122, 30)) == -80
+def test_page_3_keeps_reset_minus_110():
+    assert _rssi(_t(), _ofdm(34, 32, page=3)) == -110
 
 
-def test_ofdm_all_paths_saturated_falls_to_floor():
-    assert _decode_rssi(_ofdm(130, 140)) == RSSI_FLOOR
-
-
-def test_rssi_through_iter_frames():
-    (_, rssi), = rx.iter_frames(
-        _pkt(b"WXYZ" + b"\x00\x00\x00\x00", drvinfo_sz=32, physt=1, drvinfo=_ofdm(130, 35)))
-    assert rssi == -75
+def test_physt_without_drvinfo_parses_after_the_descriptor():
+    (_, rssi), = rx.iter_frames(_t(), _pkt(bytes([1, 50, 60, 0]) + b"\x00\x00\x00\x00", physt=1))
+    assert rssi == -50

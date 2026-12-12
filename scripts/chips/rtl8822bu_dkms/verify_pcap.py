@@ -255,7 +255,8 @@ def step_op_indices(pcap: Path, ops: list[dict]) -> list[tuple[int, str]]:
     return steps
 
 
-async def drive(cursor: ReplayCursor, steps: list[tuple[int, str]], counts: Counter) -> None:
+async def drive(cursor: ReplayCursor, steps: list[tuple[int, str]], counts: Counter,
+                drivers: list[ReplayDriver]) -> None:
     """A plug-in or modprobe step is a new driver + connect(), rmmod is close(), `set channel N` sets the
     channel input. Between steps a tune's first read is set_channel(), the tick's first read is the watchdog
     tick, a bulk-OUT is inject_frame(). Stops at the first op nothing claims."""
@@ -273,6 +274,7 @@ async def drive(cursor: ReplayCursor, steps: list[tuple[int, str]], counts: Coun
                     channel = int(set_channel.group(1))
                 elif cmd == PLUGIN_STEP or MODPROBE_STEP.search(cmd):
                     driver = ReplayDriver.from_usb_device(cursor, None)
+                    drivers.append(driver)
                     await driver.connect()
                     counts["connect"] += 1
                 elif RMMOD_STEP.search(cmd) and driver is not None:
@@ -304,12 +306,12 @@ async def drive(cursor: ReplayCursor, steps: list[tuple[int, str]], counts: Coun
             await driver._reader.stop()
 
 
-def _decode_rx(bufs: list[bytes]) -> tuple[int, int]:
-    """The captured bulk-IN through the driver's RX decode: (frames, beacons)."""
+def _decode_rx(t, bufs: list[bytes]) -> tuple[int, int]:
+    """The captured bulk-IN through the driver's RX decode with the replayed driver's state: (frames, beacons)."""
     frames_count = 0
     beacons = 0
     for buf in bufs:
-        for frame, rssi in rx.iter_frames(buf):
+        for frame, rssi in rx.iter_frames(t, buf):
             frames_count += 1
             parsed = WlanFrameParser.parse_80211_frame(frame, rssi)
             if parsed is not None and parsed.type == "beacon":
@@ -343,10 +345,11 @@ def run(cap: str | None = None) -> int:
     configuration, speed = captured_configuration(pcap, dev_addr)
     cursor = ReplayCursor(ops, configuration, speed)
     counts: Counter = Counter()
+    drivers: list[ReplayDriver] = []
     with mock.patch("time.sleep", return_value=None), \
             mock.patch("usb.util.release_interface"), mock.patch("usb.util.dispose_resources"):
         try:
-            asyncio.run(drive(cursor, steps, counts))
+            asyncio.run(drive(cursor, steps, counts, drivers))
         except rp.Divergence:
             pass                            # latched in cursor._diverged
 
@@ -357,7 +360,7 @@ def run(cap: str | None = None) -> int:
         if waiver.frames:
             print(f"  waived {len(waiver.frames)} ops: {waiver.name} ({waiver.kind}) "
                   f"[f{waiver.frames[0]}-f{waiver.frames[-1]}] -- {waiver.why}")
-    frames_count, beacons = _decode_rx(bulk_in)
+    frames_count, beacons = _decode_rx(drivers[-1].transport, bulk_in)
     print(f"RX decode: {len(bulk_in)} bulk-IN buffers -> {frames_count} frames, {beacons} beacons")
     if cursor._diverged is not None:
         print(f"DIVERGENCE: {cursor._diverged}")

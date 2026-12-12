@@ -77,7 +77,7 @@ def _rnd8(x):
     return (x + 7) & ~7
 
 
-def _rx_descriptor_stats(buf, acc):
+def _rx_descriptor_stats(t, buf, acc):
     """Walk the aggregated bulk-IN buffer WITHOUT iter_frames' good-frame filter, tallying each
     24-byte rx_pkt_desc by category. Settles WHY 0 frames parse from real bytes: are they genuinely
     crc_err/icv_err (BB demods but the bits are corrupt -> cal), c2h reports, or is the walk
@@ -105,7 +105,7 @@ def _rx_descriptor_stats(buf, acc):
         acc[cat] += 1
         if len(acc["samples"]) < 8:
             phy = buf[off + 24:off + 24 + drvinfo_sz] if physt else b""
-            rssi = rx._decode_rssi(phy) if phy else "?"
+            rssi = rx.odm_phy_status_query(t, buf[off + 24:]) if physt else "?"
             acc["samples"].append(
                 f"len={pkt_len:>4} crc={crc_err} icv={icv_err} c2h={c2h} drv={drvinfo_sz} "
                 f"sh={shift_sz} physt={physt} rssi={rssi}  phy={phy[:8].hex()}")
@@ -208,7 +208,7 @@ def _rxstats(t, channel, dwell, rcr, txpwr_pg=None, rfe_type=None):
             continue
         bufs += 1
         nbytes += len(buf)
-        _rx_descriptor_stats(buf, acc)
+        _rx_descriptor_stats(t, buf, acc)
     print(f"\n[RXSTATS] ch {channel}, {dwell:g}s: {bufs} bufs / {nbytes} B, {acc['pkts']} packets")
     print(f"  good={acc['good']}  crc_err={acc['crc_err']}  icv_err={acc['icv_err']}  "
           f"c2h={acc['c2h']}  runt={acc['runt']}  zero_len={acc['zero_len']}  "
@@ -239,7 +239,7 @@ def _dwell_count(t, dwell, rssi, total, wd=None):
             continue
         raw_bufs += 1
         raw_bytes += len(buf)
-        for frame, r in rx.iter_frames(buf):
+        for frame, r in rx.iter_frames(t, buf):
             total += 1
             ch_frames += 1
             parsed = WlanFrameParser.parse_80211_frame(frame, r)

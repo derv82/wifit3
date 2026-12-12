@@ -94,7 +94,7 @@ class Tally:
         self.sec0 = None
         self.buckets = defaultdict(lambda: defaultdict(int))
 
-    def walk(self, buf: bytes, now: float | None = None):
+    def walk(self, t, buf: bytes, now: float | None = None):
         if now is not None and self.sec0 is None:
             self.sec0 = now
         sec = int(now - self.sec0) if now is not None else -1
@@ -129,7 +129,7 @@ class Tally:
                     self.buckets[sec]["cck" if _is_cck(rate) else "ofdm"] += 1
                 start = off + rx.RXDESC_SIZE + drvinfo_sz + shift_sz
                 mpdu = buf[start:start + pkt_len - rx.FCS_LEN]
-                rssi = rx._decode_rssi(buf[off + rx.RXDESC_SIZE:start]) if physt else None
+                rssi = rx.odm_phy_status_query(t, buf[off + rx.RXDESC_SIZE:]) if physt else None
                 parsed = WlanFrameParser.parse_80211_frame(mpdu, rssi)
                 if parsed and parsed.type == "beacon":
                     b = (parsed.bssid or "").lower()
@@ -254,7 +254,7 @@ def main() -> int:
                         break
                     buf = t.bulk_in()
                     if buf:
-                        tally.walk(buf, now)
+                        tally.walk(t, buf, now)
                 ofdm = sum(c["good"] for r, c in tally.by_rate.items() if not _is_cck(r))
                 cck = sum(c["good"] for r, c in tally.by_rate.items() if _is_cck(r))
                 best = max(((sum(n for rr, n in pr.items() if _is_cck(rr)), b)
@@ -311,7 +311,7 @@ def main() -> int:
                 while time.monotonic() - s0 < seg:
                     buf = t.bulk_in()
                     if buf:
-                        seg_tally.walk(buf, time.monotonic())
+                        seg_tally.walk(t, buf, time.monotonic())
                 foc = target
                 if not foc:
                     rows = sorted(((sum(n for r, n in pr.items() if _is_cck(r)), b)
@@ -340,7 +340,7 @@ def main() -> int:
                 last_wd = now
             buf = t.bulk_in()
             if buf:
-                tally.walk(buf, now)
+                tally.walk(t, buf, now)
         if wd is not None:
             print(f"  [watchdog] converged IGI 0xC50=0x{t.read32(0x0C50) & 0x7F:02x}  "
                   f"0xA0A=0x{t.read8(0x0A0A):02x}  (DigState cur_ig=0x{wd.cur_ig_value:02x}, "
