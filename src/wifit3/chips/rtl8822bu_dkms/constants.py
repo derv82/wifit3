@@ -168,12 +168,13 @@ REG_BCN_CTRL = 0x0550                  # clear BIT(3), set BIT(4)
 REG_TXDMA_STATUS = 0x0210              # dlfw_end_flow: write BIT(2)
 REG_SYS_CLK_CTRL = 0x0008              # pltfm_reset clock-sync (8822b): +1 BIT(6)
 REG_FW_DBG7 = 0x10FC
+ILLEGAL_KEY_GROUP = 0xFAAAAA00         # [SRC] halmac_fw_88xx.c:24
 
 # dl_rsvd_page (the bulk send bracket) [SRC] halmac_common_88xx.c:314
 REG_FIFOPAGE_CTRL_2 = 0x0204           # bcn-head | BIT(15); +1 BIT(7) = bcn-valid poll
 BIT_MASK_BCN_HEAD_1_V1 = 0xFFF
 REG_FWHW_TXQ_CTRL = 0x0420             # +2 BIT(6)
-RSVD_PG_BOUNDARY_FWDL = 0              # txff_alloc.rsvd_boundary is still 0 at FW-download time [WIRE]
+RSVD_PG_BOUNDARY_FWDL = 0              # txff_alloc.rsvd_boundary = 0 [SRC] halmac_init_88xx.c:109
 
 # iDDMA copy engine [SRC] halmac_fw_88xx.c:754,783, halmac_reg2.h:6657-6659, halmac_bit2.h
 REG_DDMA_CH0SA = 0x1200
@@ -185,6 +186,7 @@ BIT_DDMACH0_CHKSUM_STS = 1 << 27       # set after a copy => checksum mismatch
 BIT_DDMACH0_RESET_CHKSUM_STS = 1 << 25
 BIT_DDMACH0_CHKSUM_CONT = 1 << 24
 BIT_MASK_DDMACH0_DLEN = 0x3FFFF
+HALMC_DDMA_POLLING_COUNT = 1000        # [SRC] halmac_fw_88xx.h:23
 
 # MCUFW_CTRL DL-OK / ready bits [SRC] halmac_bit2.h:12842,12993-13096, halmac_fw_88xx.c:648-661
 BIT_FW_DW_RDY = 1 << 14

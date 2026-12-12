@@ -18,6 +18,8 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
+import usb.core
+
 from .constants import (
     BIT_DDMACH0_CHKSUM_CONT,
     BIT_DDMACH0_CHKSUM_EN,
@@ -54,6 +56,8 @@ from .constants import (
     H2C_PKT_HDR_SIZE,
     H2C_PKT_SIZE,
     HALMAC_DMA_MAPPING_HIGH,
+    HALMC_DDMA_POLLING_COUNT,
+    ILLEGAL_KEY_GROUP,
     LTECOEX_ACCESS_CTRL,
     LTECOEX_REG_OFFSET_DL,
     MAC_HIDDEN_RPT_TOTAL,
@@ -70,6 +74,7 @@ from .constants import (
     REG_DDMA_CH0SA,
     REG_FIFOPAGE_CTRL_2,
     REG_FIFOPAGE_INFO_1,
+    REG_FW_DBG7,
     REG_FWHW_TXQ_CTRL,
     REG_H2CQ_CSR,
     REG_HMEBOX0,
@@ -105,8 +110,6 @@ from .constants import (
     WLAN_FW_HDR_SIZE,
 )
 
-_POLL_CAP = 1_000_000        # generous; the replay matches on the recorded read
-
 _FW_PATH = Path(__file__).with_name("assets") / "rtl8822bu_fw.bin"
 
 
@@ -131,11 +134,14 @@ def load_firmware_blob() -> bytes:
 
 
 def parse_fw_header(blob: bytes) -> FwHeader:
-    """start_dlfw_88xx header decode [SRC] halmac_fw_88xx.c:246-257. The MEM_USAGE
-    BIT(4) gates emem; each present segment carries an extra 8-byte checksum. The high
-    bit of each address is a flag the downloader masks off."""
+    """chk_fw_size_88xx + the start_dlfw_88xx header decode [SRC] halmac_fw_88xx.c:319-352,246-257.
+    The MEM_USAGE BIT(4) gates emem; each present segment carries an extra 8-byte checksum. The
+    high bit of each address is a flag the downloader masks off."""
     def le32(off: int) -> int:
         return struct.unpack_from("<I", blob, off)[0]
+
+    if len(blob) < WLAN_FW_HDR_SIZE:
+        raise RuntimeError("RTL8822BU: FW size error (HALMAC_RET_FW_SIZE_ERR)")
 
     dmem_size = le32(WLAN_FW_HDR_DMEM_SIZE) + WLAN_FW_HDR_CHKSUM_SIZE
     imem_size = le32(WLAN_FW_HDR_IMEM_SIZE) + WLAN_FW_HDR_CHKSUM_SIZE
@@ -145,7 +151,7 @@ def parse_fw_header(blob: bytes) -> FwHeader:
 
     real = WLAN_FW_HDR_SIZE + dmem_size + imem_size + emem_size
     if real != len(blob):
-        raise ValueError(f"RTL8822BU FW size {len(blob)} != header-derived {real}")
+        raise RuntimeError(f"RTL8822BU: FW size {len(blob)} != real size {real} (HALMAC_RET_FW_SIZE_ERR)")
 
     return FwHeader(
         dmem_addr=le32(WLAN_FW_HDR_DMEM_ADDR) & ~(1 << 31),
@@ -208,34 +214,89 @@ def build_fwdl_beacon_txdesc(pkt_size: int, bmc: bool) -> bytes:
 
 
 # --- HALMAC download_firmware_88xx (the register + bulk sequence) -------------
-def _txfifo_wait_empty(t) -> None:
-    """txfifo_is_empty_88xx(chk_num=10) [SRC] halmac_common_88xx.c:3271 — gate FW DL on a
-    drained TX FIFO. Fixed 10 checks of REG_TXPKT_EMPTY == 0xFF and +1 bits[2:1] == 0x06."""
+def _txfifo_is_empty(t) -> bool:
+    """txfifo_is_empty_88xx(chk_num=10) [SRC] halmac_common_88xx.c:3270-3292 — 10 checks of
+    REG_TXPKT_EMPTY == 0xFF and +1 bits[2:1] == 0x06."""
     for _ in range(10):
         if t.read8(REG_TXPKT_EMPTY) != 0xFF:
-            raise RuntimeError("RTL8822BU: TX FIFO not empty before FW download")
+            return False
         if (t.read8(REG_TXPKT_EMPTY + 1) & 0x06) != 0x06:
-            raise RuntimeError("RTL8822BU: TX FIFO not empty before FW download")
+            return False
+    return True
+
+
+def _txfifo_wait_empty(t, timeout: int) -> bool:
+    """rtw_halmac_txfifo_wait_empty [SRC] hal_halmac.c:3802-3854 (CONFIG_RTW_DEBUG=y, Makefile:163);
+    ``timeout`` in ms."""
+    start_time = time.monotonic()
+    while True:
+        empty = _txfifo_is_empty(t)
+        if empty:
+            break
+        if timeout:
+            pass_time = (time.monotonic() - start_time) * 1000
+            if pass_time > timeout:
+                break
+        if t.surprise_removed:                     # RTW_CANNOT_IO
+            break
+        time.sleep(0.002)
+
+    if not empty:
+        dbg_reg = [0x210, 0x230, 0x234, 0x238, 0x23C, 0x240, 0x418, 0x10FC, 0x10F8, 0x11F4, 0x11F8]
+        if not t.surprise_removed:
+            for reg in dbg_reg:
+                t.read32(reg)
+        return False
+    return True
+
+
+def _mac_reg_dump(t) -> None:
+    """mac_reg_dump [SRC] core/rtw_debug.c:306-341 (CONFIG_RTL8822B); the C only prints the values."""
+    for i in range(0x0, 0x800, 4):
+        t.read32(i)
+    for i in range(0x1000, 0x1800, 4):
+        t.read32(i)
+
+
+def _debug_dlfw_fail(t) -> None:
+    """_debug_dlfw_fail [SRC] hal_halmac.c:3163-3228; the C only prints the values."""
+    t.read16(0x80)
+    t.read32(0x10F8)
+    for _ in range(5):
+        t.read32(0x10FC)
+
+    t.write8(0x3A, 0x28)
+    t.read8(0x3A)
+    t.write8(0xF6, 0x1)
+    t.read8(0xF6)
+    for _ in range(5):
+        t.read32(0xC0)
+
+    _mac_reg_dump(t)
+
+    time.sleep(10)
+    t.read16(0x80)
 
 
 def _ltecoex_read(t, offset: int) -> int:
-    """ltecoex_reg_read_88xx [SRC] halmac_common_88xx.c:3338 — indirect LTE-coex read."""
-    for _ in range(_POLL_CAP):
-        if t.read8(LTECOEX_ACCESS_CTRL + 3) & (1 << 5):
-            break
-    else:
-        raise RuntimeError("RTL8822BU: ltecoex not ready (read)")
+    """ltecoex_reg_read_88xx [SRC] halmac_common_88xx.c:3337-3357 — indirect LTE-coex read; the
+    50 us retry delay is sub-ms."""
+    cnt = 10000
+    while (t.read8(LTECOEX_ACCESS_CTRL + 3) & (1 << 5)) == 0:
+        if cnt == 0:
+            raise RuntimeError("RTL8822BU: lte ready(R) (HALMAC_RET_LTECOEX_READY_FAIL)")
+        cnt -= 1
     t.write32(LTECOEX_ACCESS_CTRL, 0x800F0000 | offset)
     return t.read32(REG_LTECOEX_READ_DATA)
 
 
 def _ltecoex_write(t, offset: int, value: int) -> None:
-    """ltecoex_reg_write_88xx [SRC] halmac_common_88xx.c:3369."""
-    for _ in range(_POLL_CAP):
-        if t.read8(LTECOEX_ACCESS_CTRL + 3) & (1 << 5):
-            break
-    else:
-        raise RuntimeError("RTL8822BU: ltecoex not ready (write)")
+    """ltecoex_reg_write_88xx [SRC] halmac_common_88xx.c:3368-3388; the 50 us retry delay is sub-ms."""
+    cnt = 10000
+    while (t.read8(LTECOEX_ACCESS_CTRL + 3) & (1 << 5)) == 0:
+        if cnt == 0:
+            raise RuntimeError("RTL8822BU: lte ready(W) (HALMAC_RET_LTECOEX_READY_FAIL)")
+        cnt -= 1
     t.write32(REG_LTECOEX_WRITE_DATA, value)
     t.write32(LTECOEX_ACCESS_CTRL, 0xC00F0000 | offset)
 
@@ -260,10 +321,11 @@ def _pltfm_reset(t) -> None:
 
 def _dl_rsvd_page(t, pg_addr: int, buf: bytes, beacon: bool = False,
                   rsvd_boundary: int = RSVD_PG_BOUNDARY_FWDL) -> None:
-    """dl_rsvd_page_88xx [SRC] halmac_common_88xx.c:314 — bracket the bulk send with the
-    FIFOPAGE/CR/TXQ save+set, then send (txdesc + buf) on bulk-OUT, then poll bcn-valid and
-    restore. ``beacon`` selects the full dump_mgntframe descriptor (2nd download) vs the simple
-    not-xmitframe one (1st download)."""
+    """dl_rsvd_page_88xx [SRC] halmac_common_88xx.c:313-373 — bracket the bulk send with the
+    FIFOPAGE/CR/TXQ save+set, then send (txdesc + buf) on bulk-OUT, then poll bcn-valid; the
+    restore (DL_RSVD_PG_END) runs on failure too. ``beacon`` selects the full dump_mgntframe
+    descriptor (2nd download) vs the simple not-xmitframe one (1st download)."""
+    status = None
     pg_addr &= BIT_MASK_BCN_HEAD_1_V1
     t.write16(REG_FIFOPAGE_CTRL_2, pg_addr | (1 << 15))
     cr1 = t.read8(REG_CR + 1)
@@ -277,17 +339,23 @@ def _dl_rsvd_page(t, pg_addr: int, buf: bytes, beacon: bool = False,
         desc = build_fwdl_beacon_txdesc(len(buf), bmc=bool(buf[4] & 1))
     else:
         desc = build_fw_txdesc(len(buf))
-    t.bulk_out(desc + buf)
-
-    for _ in range(_POLL_CAP):
-        if t.read8(REG_FIFOPAGE_CTRL_2 + 1) & (1 << 7):
-            break
+    try:
+        t.bulk_out(desc + buf)
+    except usb.core.USBError:                      # PLTFM_SEND_RSVD_PAGE == 0
+        status = RuntimeError("RTL8822BU: send rvsd pg(pltfm) (HALMAC_RET_DL_RSVD_PAGE_FAIL)")
     else:
-        raise RuntimeError("RTL8822BU: bcn-valid poll timed out in rsvd-page DL")
+        cnt = 1000                                 # the 10 us retry delay is sub-ms
+        while not (t.read8(REG_FIFOPAGE_CTRL_2 + 1) & (1 << 7)):
+            cnt -= 1
+            if cnt == 0:
+                status = RuntimeError("RTL8822BU: bcn valid (HALMAC_RET_POLLING_BCN_VALID_FAIL)")
+                break
 
     t.write16(REG_FIFOPAGE_CTRL_2, (rsvd_boundary & BIT_MASK_BCN_HEAD_1_V1) | (1 << 15))
     t.write8(REG_FWHW_TXQ_CTRL + 2, txq2)
     t.write8(REG_CR + 1, cr1)
+    if status is not None:
+        raise status
 
 
 def _send_fwpkt(t, pg_addr: int, chunk: bytes, beacon: bool = False,
@@ -300,24 +368,24 @@ def _send_fwpkt(t, pg_addr: int, chunk: bytes, beacon: bool = False,
 
 
 def _iddma_dlfw(t, src: int, dest: int, length: int, first: bool) -> None:
-    """iddma_dlfw_88xx [SRC] halmac_fw_88xx.c:753 — DDMA-copy the staged packet from TXBUF
-    into MCU mem with a running checksum (continued after the first block)."""
-    for _ in range(_POLL_CAP):
-        if not (t.read32(REG_DDMA_CH0CTRL) & BIT_DDMACH0_OWN):
-            break
-    else:
-        raise RuntimeError("RTL8822BU: DDMA ch0 not ready")
+    """iddma_dlfw_88xx + iddma_en_88xx [SRC] halmac_fw_88xx.c:753-800 — DDMA-copy the staged
+    packet from TXBUF into MCU mem with a running checksum (continued after the first block)."""
+    cnt = HALMC_DDMA_POLLING_COUNT
+    while t.read32(REG_DDMA_CH0CTRL) & BIT_DDMACH0_OWN:
+        cnt -= 1
+        if cnt == 0:
+            raise RuntimeError("RTL8822BU: ch0 ready (HALMAC_RET_DDMA_FAIL)")
     ctrl = BIT_DDMACH0_CHKSUM_EN | BIT_DDMACH0_OWN | (length & BIT_MASK_DDMACH0_DLEN)
     if not first:
         ctrl |= BIT_DDMACH0_CHKSUM_CONT
     t.write32(REG_DDMA_CH0SA, src)
     t.write32(REG_DDMA_CH0DA, dest)
     t.write32(REG_DDMA_CH0CTRL, ctrl)
-    for _ in range(_POLL_CAP):
-        if not (t.read32(REG_DDMA_CH0CTRL) & BIT_DDMACH0_OWN):
-            break
-    else:
-        raise RuntimeError("RTL8822BU: DDMA ch0 copy timed out")
+    cnt = HALMC_DDMA_POLLING_COUNT
+    while t.read32(REG_DDMA_CH0CTRL) & BIT_DDMACH0_OWN:
+        cnt -= 1
+        if cnt == 0:
+            raise RuntimeError("RTL8822BU: iddma en (HALMAC_RET_DDMA_FAIL)")
 
 
 def _check_fw_chksum(t, dest: int) -> None:
@@ -363,28 +431,44 @@ def _start_dlfw(t, blob: bytes, hdr: FwHeader, beacon: bool = False,
 
 
 def _dlfw_end_flow(t) -> None:
-    """dlfw_end_flow_88xx [SRC] halmac_fw_88xx.c:647 — finish DDMA, verify the IMEM/DMEM
-    checksum bits, set FW-download-ready, enable the CPU, and poll FW-ready (0xC078)."""
+    """dlfw_end_flow_88xx [SRC] halmac_fw_88xx.c:647-684 — finish DDMA, verify the IMEM/DMEM
+    checksum bits, set FW-download-ready, enable the CPU, and poll FW-ready (0xC078); the 50 us
+    retry delay is sub-ms."""
     t.write32(REG_TXDMA_STATUS, 1 << 2)
     fw_ctrl = t.read16(REG_MCUFW_CTRL)
     if (fw_ctrl & MCUFW_CTRL_IDMEM_CHKSUM) != MCUFW_CTRL_IDMEM_CHKSUM:
         raise RuntimeError("RTL8822BU: IMEM/DMEM checksum not OK after FW download")
     t.write16(REG_MCUFW_CTRL, (fw_ctrl | BIT_FW_DW_RDY) & ~(1 << 0))
     _wlan_cpu_en(t, enable=True)
-    for _ in range(_POLL_CAP):
-        if t.read16(REG_MCUFW_CTRL) == MCUFW_CTRL_FW_EXIST:    # 0xC078 == FW ready
-            return
-    raise RuntimeError("RTL8822BU: FW-ready (0x80==0xC078) poll timed out")
+    cnt = 5000
+    while t.read16(REG_MCUFW_CTRL) != MCUFW_CTRL_FW_EXIST:
+        if cnt == 0:
+            if (t.read32(REG_FW_DBG7) & 0xFFFFFF00) == ILLEGAL_KEY_GROUP:
+                raise RuntimeError("RTL8822BU: Key!! (HALMAC_RET_ILLEGAL_KEY_FAIL)")
+            raise RuntimeError("RTL8822BU: Check 0x80 = 0xC078 fail (HALMAC_RET_FW_READY_CHK_FAIL)")
+        cnt -= 1
 
 
 def download(t, blob: bytes, beacon: bool = False,
              rsvd_boundary: int = RSVD_PG_BOUNDARY_FWDL) -> None:
-    """download_firmware_88xx [SRC] halmac_fw_88xx.c:115 — the full HALMAC iDDMA FW upload:
-    wait TX-FIFO empty, back up + reconfigure the TXDMA/HIQ/beacon path, reset the platform,
-    stream dmem+imem via the rsvd-page + DDMA loop, restore the saved registers, then run the
-    FW-ready end flow. LTE-coex 0x38 is saved/restored around the whole thing. ``beacon`` picks the
+    """download_fw(re_dl=0) [SRC] hal_halmac.c:3350-3402 — wait the TX FIFO empty (2 s), then
+    _download_firmware; on its failure, _debug_dlfw_fail."""
+    if not _txfifo_wait_empty(t, 2000):
+        raise RuntimeError("RTL8822BU: Fail to wait txfifo empty")
+    try:
+        _download_firmware(t, blob, beacon=beacon, rsvd_boundary=rsvd_boundary)
+    except RuntimeError:
+        _debug_dlfw_fail(t)
+        raise
+
+
+def _download_firmware(t, blob: bytes, beacon: bool, rsvd_boundary: int) -> None:
+    """download_firmware_88xx [SRC] halmac_fw_88xx.c:115-231 — the full HALMAC iDDMA FW upload:
+    back up + reconfigure the TXDMA/HIQ/beacon path, reset the platform, stream dmem+imem via the
+    rsvd-page + DDMA loop, restore the saved registers, then run the FW-ready end flow. LTE-coex
+    0x38 is saved/restored around the whole thing, on failure too (DLFW_FAIL). ``beacon`` picks the
     full dump_mgntframe TX descriptor (2nd download, not_xmitframe_fw_dl=0) vs the simple one."""
-    _txfifo_wait_empty(t)
+    hdr = parse_fw_header(blob)
     lte_backup = _ltecoex_read(t, LTECOEX_REG_OFFSET_DL)
     _wlan_cpu_en(t, enable=False)
 
@@ -409,12 +493,28 @@ def download(t, blob: bytes, beacon: bool = False,
     assert len(backups) == DLFW_RESTORE_REG_NUM
 
     _pltfm_reset(t)
-    _start_dlfw(t, blob, parse_fw_header(blob), beacon=beacon, rsvd_boundary=rsvd_boundary)
+    status = None
+    try:
+        _start_dlfw(t, blob, hdr, beacon=beacon, rsvd_boundary=rsvd_boundary)
+    except RuntimeError as e:
+        status = e
 
     for reg, width, value in backups:           # restore_mac_reg_88xx [SRC] halmac_fw_88xx.c:620
         (t.write8 if width == 1 else t.write16 if width == 2 else t.write32)(reg, value)
 
-    _dlfw_end_flow(t)
+    if status is None:
+        try:
+            _dlfw_end_flow(t)
+        except RuntimeError as e:
+            status = e
+
+    if status is not None:
+        # DLFW_FAIL: disable FWDL_EN, re-enable the CPU, restore ltecoex 0x38
+        t.write8(REG_MCUFW_CTRL, t.read8(REG_MCUFW_CTRL) & ~(1 << 0))
+        t.write8(REG_SYS_FUNC_EN + 1, t.read8(REG_SYS_FUNC_EN + 1) | (1 << 2))
+        _ltecoex_write(t, LTECOEX_REG_OFFSET_DL, lte_backup)
+        raise status
+
     _ltecoex_write(t, LTECOEX_REG_OFFSET_DL, lte_backup)
 
 
@@ -493,6 +593,25 @@ def send_general_info(t, rfe_type: int, chip_ver: int, fw_tx_boundary: int,
     _send_general_info_by_reg(t, rfe_type, chip_ver, rf_type_drv, tx_ant, rx_ant)
 
 
+def _is_fw_read_cmd_down(t, msgbox_num: int) -> bool:
+    """_is_fw_read_cmd_down [SRC] hal_halmac.c:4070-4088 — up to 101 reads, 1 ms apart."""
+    read_down = False
+    retry_cnts = 100
+    while True:
+        valid = t.read8(REG_HMETFR) & (1 << msgbox_num)
+        if valid == 0:
+            read_down = True
+        else:
+            time.sleep(0.001)
+        if read_down or retry_cnts == 0:
+            break
+        retry_cnts -= 1
+
+    if not read_down:
+        t.read8(REG_HMETFR)
+    return read_down
+
+
 def _send_general_info_by_reg(t, rfe_type: int, chip_ver: int, rf_type_drv: int,
                               tx_ant: int, rx_ant: int) -> None:
     """_send_general_info_by_reg [SRC] hal_halmac.c — a companion 8-byte reg-H2C (class/cmd +
@@ -506,11 +625,8 @@ def _send_general_info_by_reg(t, rfe_type: int, chip_ver: int, rf_type_drv: int,
     h2c[4] = (rx_ant & 0xF) | ((tx_ant & 0xF) << 4)
 
     # rtw_halmac_send_h2c, box 0: wait the box free (HMETFR BIT0), then ext then cmd.
-    for _ in range(100):
-        if (t.read8(REG_HMETFR) & (1 << 0)) == 0:
-            break
-    else:
-        raise RuntimeError("RTL8822BU: HMEBOX 0 never went free")
+    if not _is_fw_read_cmd_down(t, 0):
+        raise RuntimeError("RTL8822BU: fw read cmd failed")
     t.write32(REG_HMEBOX_E0, int.from_bytes(h2c[4:8], "little"))
     t.write32(REG_HMEBOX0, int.from_bytes(h2c[0:4], "little"))
 

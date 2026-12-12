@@ -7,7 +7,17 @@ full byte-for-byte download verification lives in the pcap gate
 from unittest.mock import MagicMock, call
 
 from wifit3.chips.rtl8822bu_dkms import firmware
-from wifit3.chips.rtl8822bu_dkms.constants import C2H_DBG, REG_C2HEVT_MSG_NORMAL
+import pytest
+
+from wifit3.chips.rtl8822bu_dkms.constants import (
+    C2H_DBG,
+    REG_C2HEVT_MSG_NORMAL,
+    REG_FW_DBG7,
+    REG_HMETFR,
+    REG_MCUFW_CTRL,
+    REG_SYS_FUNC_EN,
+    REG_TXPKT_EMPTY,
+)
 
 
 def test_blob_loads_with_expected_size():
@@ -55,3 +65,59 @@ def test_mac_hidden_rpt_poll_gives_up_after_800_ms_of_10_ms_sleeps(monkeypatch):
     assert t.read8.call_args_list == [call(REG_C2HEVT_MSG_NORMAL)] * 80
     assert sleeps == [0.010] * 80
     assert t.write8.call_args_list == [call(REG_C2HEVT_MSG_NORMAL, C2H_DBG)]
+
+
+def test_txfifo_not_empty_waits_2_s_of_2_ms_sleeps_then_dumps_11_regs(monkeypatch):
+    sleeps = []
+    monkeypatch.setattr(firmware.time, "sleep", sleeps.append)
+    monkeypatch.setattr(firmware.time, "monotonic", lambda: sum(sleeps))
+    t = MagicMock()
+    t.surprise_removed = False
+    t.read8.return_value = 0
+
+    with pytest.raises(RuntimeError):
+        firmware.download(t, firmware.load_firmware_blob())
+
+    assert t.read8.call_args_list == [call(REG_TXPKT_EMPTY)] * 1002
+    assert sleeps == [0.002] * 1001
+    assert t.read32.call_args_list == [call(r) for r in (
+        0x210, 0x230, 0x234, 0x238, 0x23C, 0x240, 0x418, 0x10FC, 0x10F8, 0x11F4, 0x11F8)]
+    assert t.write8.call_args_list == []
+
+
+def test_fw_ready_timeout_polls_5001_times_then_dlfw_fail_and_debug_dump(monkeypatch):
+    sleeps = []
+    monkeypatch.setattr(firmware.time, "sleep", sleeps.append)
+    t = MagicMock()
+    t.surprise_removed = False
+    t.read8.return_value = 0xFF
+    t.read16.return_value = 0x0050
+    t.read32.return_value = 0
+
+    with pytest.raises(RuntimeError, match="0xC078"):
+        firmware.download(t, firmware.load_firmware_blob())
+
+    mcufw_reads = [c for c in t.read16.call_args_list if c == call(REG_MCUFW_CTRL)]
+    assert len(mcufw_reads) == 1 + 1 + 5001 + 2      # start_dlfw, end-flow chksum, poll, debug x2
+    assert call(REG_FW_DBG7) in t.read32.call_args_list
+    writes = t.write8.call_args_list
+    i = writes.index(call(REG_MCUFW_CTRL, 0xFE))
+    assert writes[i + 1] == call(REG_SYS_FUNC_EN + 1, 0xFF)
+    assert writes[i + 2:] == [call(0x3A, 0x28), call(0xF6, 0x1)]
+    assert sleeps == [10]
+
+
+def test_hmebox_busy_reads_101_times_1_ms_apart_then_raises(monkeypatch):
+    sleeps = []
+    monkeypatch.setattr(firmware.time, "sleep", sleeps.append)
+    t = MagicMock()
+    t.read8.return_value = 0x01
+    t.read16.return_value = 0
+    t.read32.return_value = 0x0000FF01
+
+    with pytest.raises(RuntimeError):
+        firmware.send_general_info(t, 0, 0, 0, 0)
+
+    hmetfr_reads = [c for c in t.read8.call_args_list if c == call(REG_HMETFR)]
+    assert len(hmetfr_reads) == 101 + 1
+    assert sleeps == [0.001] * 101
