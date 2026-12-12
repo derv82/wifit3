@@ -18,7 +18,7 @@ or when it sets shared state.
 - close() runs only when the app quits; there's no in-app disconnect.
 - Bring-up: MediaTek cold-boots on every load. Realtek and Ralink reattach
   warm where possible; follow how the existing drivers of that vendor do it.
-- connect() ends tuned to channel 1.
+- connect() ends tuned to channel 1; a 5 GHz-only chip ends on the C's 5 GHz start channel.
 - Sub-ms waits (udelay, usleep_range < 1 ms): no sleep, re-read. A real wait
   uses time.sleep; asyncio.sleep rounds to the 15.6 ms Windows tick.
 - No hardware key table use. Init-time writes that clear it are ported.
