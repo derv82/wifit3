@@ -34,8 +34,8 @@ from pcap_slicer import parse_log
 from wifit3.chips.rtl8822bu_dkms import rx
 from wifit3.chips.rtl8822bu_dkms.chan import RF_0x18
 from wifit3.chips.rtl8822bu_dkms.constants import (
-    BIT_CTRLFLT13EN, BIT_DIS_TSF_UDT, REG_BCN_CTRL, REG_LED_CFG, REG_MSR, REG_PAGE_SWITCH_CONFIRM, REG_RXFLTMAP1,
-    REG_TXDMA_STATUS, TX_DESC_SIZE_88XX,
+    BIT_CTRLFLT13EN, BIT_DIS_TSF_UDT, PACKET_OFFSET_SZ, REG_BCN_CTRL, REG_LED_CFG, REG_MSR, REG_PAGE_SWITCH_CONFIRM,
+    REG_RXFLTMAP1, REG_TXDMA_STATUS, TX_DESC_SIZE_88XX,
 )
 from wifit3.chips.rtl8822bu_dkms.driver import Rtl8822buDkmsDriver, rtw_dynamic_chk_wk_hdl
 from wifit3.dot11.parser import WlanFrameParser
@@ -294,7 +294,8 @@ async def drive(cursor: ReplayCursor, steps: list[tuple[int, str]], counts: Coun
                 await driver.set_channel(channel)
                 counts["set_channel"] += 1
             elif op["dir"] == "BULK":
-                await driver.inject_frame(op["data"][TX_DESC_SIZE_88XX:])
+                pkt_offset = (int.from_bytes(op["data"][4:8], "little") >> 24) & 0x1F    # PKT_OFFSET word1[24:29]
+                await driver.inject_frame(op["data"][TX_DESC_SIZE_88XX + pkt_offset * PACKET_OFFSET_SZ:])
                 counts["inject_frame"] += 1
             else:
                 return

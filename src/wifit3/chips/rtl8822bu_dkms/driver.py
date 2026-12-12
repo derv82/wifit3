@@ -11,7 +11,7 @@ RXFLTMAP0/1/2=0xFFFF but the RXFLTMAP1 ACK bit). RX frames decode via `rx.iter_f
 rx_pkt_desc + jaguar2 phy-status RSSI, FCS-stripped).
 
 `scripts/chips/rtl8822bu_dkms/test_hw.py` exercises it standalone. `inject_frame` sends one frame
-(`tx.build_inject_txdesc` + `usb_write_port`); the agent never fires live TX.
+(rtw_monitor_xmit_entry: `tx.build_inject_txdesc` + `usb_write_port`); the agent never fires live TX.
 """
 from __future__ import annotations
 
@@ -29,7 +29,9 @@ from wifit3.dot11.parser import WlanFrameParser
 from ..rx_reader import RxReaderThread
 from . import bringup, chan, dm_watchdog, efuse, led, mac, tx, txpower
 from .constants import (
-    BIT_CTRLFLT13EN, DESC_RATE1M, DESC_RATE6M, RATEID_IDX_B, RATEID_IDX_G, REG_RXFLTMAP1, Ant_x2,
+    BIT_CTRLFLT13EN, DESC_RATE1M, DESC_RATE24M, DESC_RATEVHTSS1MCS9, RATEID_IDX_B, RATEID_IDX_BGN_40M_1SS,
+    RATEID_IDX_VHT_1SS, RATEID_IDX_VHT_2SS, RATEID_IDX_VHT_3SS, REG_RXFLTMAP1, RF_1T1R, RF_2T2R, RF_2T4R, RF_3T3R,
+    RTW_IEEE80211_FCTL_FTYPE, RTW_IEEE80211_FTYPE_DATA, Ant_x2,
 )
 from .rx import iter_frames
 from .transport import Rtl8822buTransport, rtl8822bu_interface_configure, rtw_halmac_usb_get_bulkout_id
@@ -272,13 +274,31 @@ class Rtl8822buDkmsDriver(Driver):
         self._channel = channel
 
     async def _inject_frame(self, frame_bytes: bytes) -> None:
-        """Build the fill_fake_txdesc descriptor (`tx.build_inject_txdesc`, HW ACK-retry limit
-        12) and bulk-OUT the frame once. Live TX is the user's explicit
-        action — the agent never calls this; the descriptor build is unit-tested in test_tx.py (no
-        TX in the passive capture to pcap-diff)."""
-        hw_rate, rate_id = ((DESC_RATE6M, RATEID_IDX_G) if self._channel is not None and self._channel > 14
-                            else (DESC_RATE1M, RATEID_IDX_B))
-        payload = tx.build_inject_txdesc(bytes(frame_bytes), hw_rate=hw_rate, rate_id=rate_id)
+        """rtw_monitor_xmit_entry (rtw_xmit.c:4871-4952) -> dump_mgntframe -> rtw_dump_xframe
+        (rtl8822bu_xmit.c:373-457)."""
+        pframe = bytes(frame_bytes)
+        frame_ctl = int.from_bytes(pframe[0:2], "little")
+        if (frame_ctl & RTW_IEEE80211_FCTL_FTYPE) == RTW_IEEE80211_FTYPE_DATA:
+            # update_monitor_frame_attrib (rtw_mlme_ext.c:7628-7686), CONFIG_80211AC_VHT: raid by pHalData->rf_type,
+            # rate MGN_VHT1SS_MCS9.
+            rf_type = self.transport.rf_type
+            if rf_type == RF_1T1R:
+                raid = RATEID_IDX_VHT_1SS
+            elif rf_type == RF_2T2R or rf_type == RF_2T4R:
+                raid = RATEID_IDX_VHT_2SS
+            elif rf_type == RF_3T3R:
+                raid = RATEID_IDX_VHT_3SS
+            else:
+                raid = RATEID_IDX_BGN_40M_1SS
+            hw_rate = DESC_RATEVHTSS1MCS9                  # MRateToHwRate(MGN_VHT1SS_MCS9)
+            if pframe[16:22] == b"\xff" * 6 or pframe[4:10] == b"\xff" * 6:   # is_broadcast_mac_addr(addr3 / addr1)
+                hw_rate = DESC_RATE24M                     # MRateToHwRate(MGN_24M)
+        else:
+            # update_mgntframe_attrib (rtw_mlme_ext.c:7760-7765): tx_rate is init_mlme_ext_priv's CCK 1M on every
+            # band (rtw_mlme_ext.c:1362-1365, rtw_channel 1, 11B in the wireless mode); monitor mode never updates it.
+            raid = RATEID_IDX_B                            # rtw_get_mgntframe_raid(WIRELESS_11B)
+            hw_rate = DESC_RATE1M                          # MRateToHwRate(MGN_1M)
+        payload = tx.build_inject_txdesc(self.transport, pframe, hw_rate=hw_rate, rate_id=raid)
         bulkout_id = rtw_halmac_usb_get_bulkout_id(self.transport, payload)    # rtl8822bu_xmit.c:428
         loop = asyncio.get_running_loop()
         async with self._io_lock:
