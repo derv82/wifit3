@@ -216,10 +216,10 @@ RSVD_PG_H2CQ_NUM = 8
 RSVD_PG_CPU_INSTRUCTION_NUM = 0
 RSVD_PG_FW_TXBUF_NUM = 4
 RSVD_PG_CSIBUF_NUM = 0
-# rsvd_drv_pg_num: the morrownr driver's reserved-page need rounds up to HALMAC_RSVD_PG_NUM8
-# (8 pages) via _cfg_drv_rsvd_pg_num before init_mac_cfg. [SRC] hal_halmac.c:3132,2861-2940;
-# [WIRE] confirmed by rsvd_boundary=0x07CC (1996) and h2cq_addr=0x3FA00.
-RSVD_PG_DRV_NUM_8822BU = 8
+# rtw_hal_get_rsvd_page_num inputs [SRC] halmac_88xx_cfg.h:23, rtw_xmit.h:107,217
+TX_PAGE_SIZE_88XX = 128
+MAX_BEACON_LEN = 512
+TXDESC_SIZE = 48
 
 # DMA-channel ids [SRC] halmac_type.h:596-599 (EXTRA=0, LOW=1, NORMAL=2, HIGH=3)
 DMA_MAPPING_EXTRA, DMA_MAPPING_LOW, DMA_MAPPING_NORMAL, DMA_MAPPING_HIGH = 0, 1, 2, 3

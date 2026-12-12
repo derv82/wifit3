@@ -17,6 +17,7 @@ Ported from:
 """
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 
 from . import pwrseq
@@ -42,6 +43,7 @@ from .constants import (
     C2H_PKT_BUF,
     HALMAC_TRNSFER_NORMAL,
     MAC_TRX_ENABLE,
+    MAX_BEACON_LEN,
     MCUFW_CTRL_FW_EXIST,
     PG_NUM_NORMAL_3BULKOUT,
     REG_AFE_CTRL1,
@@ -125,7 +127,6 @@ from .constants import (
     RQPN_NORMAL_3BULKOUT,
     RSVD_PG_CPU_INSTRUCTION_NUM,
     RSVD_PG_CSIBUF_NUM,
-    RSVD_PG_DRV_NUM_8822BU,
     RSVD_PG_FW_TXBUF_NUM,
     RSVD_PG_H2C_EXTRAINFO_NUM,
     RSVD_PG_H2C_STATICINFO_NUM,
@@ -136,7 +137,9 @@ from .constants import (
     RXAGG_USB_TIMEOUT_USB3,
     SYS_FUNC_EN,
     TX_FIFO_SIZE_8822B,
+    TX_PAGE_SIZE_88XX,
     TX_PAGE_SIZE_SHIFT,
+    TXDESC_SIZE,
     TXDMA_MAP_SHIFTS,
     WLAN_AMPDU_MAX_TIME,
     WLAN_BAR_MODE_CTRL_HI,
@@ -163,7 +166,8 @@ from .constants import (
 )
 
 _SYS_CFG2_USB3 = 0x20            # REG_SYS_CFG2+3 value that marks a USB3 link
-_POLL_CAP = 1_000_000
+
+logger = logging.getLogger(__name__)
 
 
 def _enable_bb_rf(t, enable: bool, pcb_info: int = 0) -> None:
@@ -349,25 +353,80 @@ def set_trx_fifo_info() -> TxffAlloc:
     return _set_trx_fifo_info()
 
 
+def _PageNum(_Len: int, _Size: int) -> int:
+    """PageNum [SRC] hal_com.h:225."""
+    return (_Len // _Size) + (1 if _Len & (_Size - 1) else 0)
+
+
+def rtw_hal_get_rsvd_page_num() -> int:
+    """rtw_hal_get_rsvd_page_num [SRC] hal_com.c:12472 -> _rtw_hal_set_fw_rsvd_page(page_num) count
+    (hal_com.c:12017-12397): not WOW, nr_assoc_if == 0; MCC/BT-coex/LPS_PG/WOWLAN compiled out."""
+    PageSize = TX_PAGE_SIZE_88XX                    # HAL_DEF_TX_PAGE_SIZE -> HALMAC_HW_PAGE_SIZE
+    TxDescLen = TXDESC_SIZE
+    TotalPageNum = 0
+    BeaconLength = MAX_BEACON_LEN - TxDescLen
+    TotalPageNum += _PageNum(TxDescLen + BeaconLength, PageSize)
+    PSPollLength = 16                               # rtw_hal_construct_PSPoll (hal_com.c:7996)
+    TotalPageNum += _PageNum(TxDescLen + PSPollLength, PageSize)
+    NullDataLength = 24                             # sizeof(struct rtw_ieee80211_hdr_3addr)
+    TotalPageNum += _PageNum(TxDescLen + NullDataLength, PageSize)
+    QosNullLength = 26                              # sizeof(struct rtw_ieee80211_hdr_3addr_qos)
+    TotalPageNum += _PageNum(TxDescLen + QosNullLength, PageSize)
+    return TotalPageNum
+
+
+def _cfg_drv_rsvd_pg_num() -> int:
+    """_cfg_drv_rsvd_pg_num [SRC] hal_halmac.c:3126-3160 with _rsvd_page_num_drv2halmac
+    (hal_halmac.c:2861-2880) and cfg_drv_rsvd_pg_num_88xx (halmac_common_88xx.c:2928-2961) merged."""
+    num = rtw_hal_get_rsvd_page_num()
+    if num <= 8:
+        return 8
+    if num <= 16:
+        return 16
+    if num <= 24:
+        return 24
+    if num <= 32:
+        return 32
+    if num <= 64:
+        return 64
+    if num <= 128:
+        return 128
+    if num > 256:
+        logger.warning("RTL8822BU: Fail to allocate RSVD page(%d)!! The MAX RSVD page number is 256...", num)
+    return 256
+
+
 def _set_trx_fifo_info() -> TxffAlloc:
     """set_trx_fifo_info_8822b [SRC] halmac_init_8822b.c:643 + pg_num_parser_88xx
     [SRC] halmac_init_88xx.c:812 — pure page arithmetic (no IO). NORMAL mode, no RX-expand/LA."""
-    tx_fifo_pg_num = TX_FIFO_SIZE_8822B >> TX_PAGE_SIZE_SHIFT           # 2048
-    rsvd_pg_num = (RSVD_PG_DRV_NUM_8822BU + RSVD_PG_H2C_EXTRAINFO_NUM
+    rsvd_drv_pg_num = _cfg_drv_rsvd_pg_num()        # init_mac_flow, before init_mac_cfg (hal_halmac.c:3490)
+    tx_fifo_pg_num = TX_FIFO_SIZE_8822B >> TX_PAGE_SIZE_SHIFT
+    rsvd_pg_num = (rsvd_drv_pg_num + RSVD_PG_H2C_EXTRAINFO_NUM
                    + RSVD_PG_H2C_STATICINFO_NUM + RSVD_PG_H2CQ_NUM
                    + RSVD_PG_CPU_INSTRUCTION_NUM + RSVD_PG_FW_TXBUF_NUM
-                   + RSVD_PG_CSIBUF_NUM)                                # 52
-    acq_pg_num = tx_fifo_pg_num - rsvd_pg_num                          # 1996
-    cur = tx_fifo_pg_num
-    cur -= RSVD_PG_CSIBUF_NUM
-    cur -= RSVD_PG_FW_TXBUF_NUM
-    rsvd_fw_txbuf_addr = cur                                          # 2044
-    cur -= RSVD_PG_CPU_INSTRUCTION_NUM
-    cur -= RSVD_PG_H2CQ_NUM
-    rsvd_h2cq_addr = cur                                               # 2036
+                   + RSVD_PG_CSIBUF_NUM)
+    if rsvd_pg_num > tx_fifo_pg_num:
+        raise RuntimeError("RTL8822BU: set trx fifo (HALMAC_RET_CFG_TXFIFO_PAGE_FAIL)")
+    acq_pg_num = tx_fifo_pg_num - rsvd_pg_num
+    rsvd_boundary = tx_fifo_pg_num - rsvd_pg_num
+    cur_pg_addr = tx_fifo_pg_num
+    cur_pg_addr -= RSVD_PG_CSIBUF_NUM
+    cur_pg_addr -= RSVD_PG_FW_TXBUF_NUM
+    rsvd_fw_txbuf_addr = cur_pg_addr
+    cur_pg_addr -= RSVD_PG_CPU_INSTRUCTION_NUM
+    cur_pg_addr -= RSVD_PG_H2CQ_NUM
+    rsvd_h2cq_addr = cur_pg_addr
+    cur_pg_addr -= RSVD_PG_H2C_STATICINFO_NUM
+    cur_pg_addr -= RSVD_PG_H2C_EXTRAINFO_NUM
+    cur_pg_addr -= rsvd_drv_pg_num
+    rsvd_drv_addr = cur_pg_addr
+    if rsvd_boundary != rsvd_drv_addr:
+        raise RuntimeError("RTL8822BU: set trx fifo (HALMAC_RET_CFG_TXFIFO_PAGE_FAIL)")
     pg = PG_NUM_NORMAL_3BULKOUT
     pub_pg = acq_pg_num - pg["hq"] - pg["lq"] - pg["nq"] - pg["exq"] - pg["gap"]
-    return TxffAlloc(rsvd_boundary=acq_pg_num, rsvd_h2cq_addr=rsvd_h2cq_addr,
+    if acq_pg_num < pg["hq"] + pg["lq"] + pg["nq"] + pg["exq"] + pg["gap"]:
+        raise RuntimeError(f"RTL8822BU: acqnum = {acq_pg_num} (HALMAC_RET_CFG_TXFIFO_PAGE_FAIL)")
+    return TxffAlloc(rsvd_boundary=rsvd_boundary, rsvd_h2cq_addr=rsvd_h2cq_addr,
                      rsvd_fw_txbuf_addr=rsvd_fw_txbuf_addr,
                      high_pg=pg["hq"], low_pg=pg["lq"], normal_pg=pg["nq"],
                      extra_pg=pg["exq"], pub_pg=pub_pg)
@@ -407,17 +466,17 @@ def _priority_queue_cfg(t, alloc: TxffAlloc) -> None:
     t.write8(REG_TXDMA_OFFSET_CHK + 1, t.read8(REG_TXDMA_OFFSET_CHK + 1) | (1 << 1))
 
     t.write8(REG_AUTO_LLT_V1, t.read8(REG_AUTO_LLT_V1) | BIT_AUTO_INIT_LLT_V1)
-    for _ in range(_POLL_CAP):
-        if not (t.read8(REG_AUTO_LLT_V1) & BIT_AUTO_INIT_LLT_V1):
-            break
-    else:
-        raise RuntimeError("RTL8822BU: auto-init LLT timed out")
+    cnt = 1000
+    while t.read8(REG_AUTO_LLT_V1) & BIT_AUTO_INIT_LLT_V1:
+        cnt -= 1
+        if cnt == 0:
+            raise RuntimeError("RTL8822BU: auto-init LLT (HALMAC_RET_INIT_LLT_FAIL)")
     t.write8(REG_CR + 3, HALMAC_TRNSFER_NORMAL)
 
 
 def _init_h2c(t, alloc: TxffAlloc) -> None:
     """init_h2c_8822b [SRC] halmac_init_8822b.c:792 — point the H2C ring at its reserved pages
-    and arm it, then read back the free space (a sanity read, no effect on the wire IO)."""
+    and arm it, then check the ring's free space is the whole ring."""
     h2cq_addr = alloc.rsvd_h2cq_addr << TX_PAGE_SIZE_SHIFT
     h2cq_size = RSVD_PG_H2CQ_NUM << TX_PAGE_SIZE_SHIFT
     t.write32(REG_H2C_HEAD, (t.read32(REG_H2C_HEAD) & 0xFFFC0000) | h2cq_addr)
@@ -426,21 +485,42 @@ def _init_h2c(t, alloc: TxffAlloc) -> None:
     t.write8(REG_H2C_INFO, (t.read8(REG_H2C_INFO) & 0xFC) | 0x01)
     t.write8(REG_H2C_INFO, (t.read8(REG_H2C_INFO) & 0xFB) | 0x04)
     t.write8(REG_TXDMA_OFFSET_CHK + 1, (t.read8(REG_TXDMA_OFFSET_CHK + 1) & 0x7F) | 0x80)
-    t.read32(REG_H2C_PKT_WRITEADDR)            # get_h2c_buf_free_space: hw wptr / fw rptr
-    t.read32(REG_H2C_PKT_READADDR)
+    buf_size = h2cq_size
+    hw_wptr = t.read32(REG_H2C_PKT_WRITEADDR) & 0x3FFFF     # get_h2c_buf_free_space_88xx
+    fw_rptr = t.read32(REG_H2C_PKT_READADDR) & 0x3FFFF      # (halmac_common_88xx.c:674-690)
+    if hw_wptr >= fw_rptr:
+        buf_fs = buf_size - (hw_wptr - fw_rptr)
+    else:
+        buf_fs = fw_rptr - hw_wptr
+    if buf_size != buf_fs:
+        raise RuntimeError("RTL8822BU: get h2c free space error! (HALMAC_RET_GET_H2C_SPACE_ERR)")
+
+
+def _fwff_is_empty(t) -> bool:
+    """fwff_is_empty_88xx [SRC] halmac_init_88xx.c:897-913; the 50 us retry delay is sub-ms."""
+    cnt = 5000
+    while t.read16(REG_FWFF_CTRL) != t.read16(REG_FWFF_PKT_INFO):
+        if cnt == 0:
+            logger.error("RTL8822BU: polling fwff empty fail")
+            return False
+        cnt -= 1
+    return True
 
 
 def init_trx_cfg(t) -> None:
-    """init_trx_cfg_8822b [SRC] halmac_init_8822b.c — queue mapping, CR TRX enable, the FWFF
-    drain, page/priority config, and the H2C ring. (FW-fast-forward is not enabled here, so the
-    en_fwff branch reduces to a single REG_WMAC_FWPKT_CR read.)"""
+    """init_trx_cfg_8822b [SRC] halmac_init_8822b.c:417-472 — queue mapping, CR TRX enable, the FWFF
+    drain, page/priority config, and the H2C ring."""
     _txdma_queue_mapping(t)
-    en_fwff = t.read8(REG_WMAC_FWPKT_CR) & BIT_FWEN     # 0 on this boot -> no fwff drain
+    en_fwff = t.read8(REG_WMAC_FWPKT_CR) & BIT_FWEN
+    if en_fwff:
+        t.write8(REG_WMAC_FWPKT_CR, t.read8(REG_WMAC_FWPKT_CR) & ~BIT_FWEN)
+        if not _fwff_is_empty(t):
+            logger.error("RTL8822BU: fwff is not empty")
     t.write8(REG_CR, 0)
     t.write16(REG_FWFF_CTRL, t.read16(REG_FWFF_PKT_INFO))
     t.write8(REG_CR, MAC_TRX_ENABLE)
     if en_fwff:
-        raise NotImplementedError("RTL8822BU: FW-fast-forward enable path unobserved")
+        t.write8(REG_WMAC_FWPKT_CR, t.read8(REG_WMAC_FWPKT_CR) | BIT_FWEN)
     t.write32(REG_H2CQ_CSR, 1 << 31)
     alloc = _set_trx_fifo_info()
     _priority_queue_cfg(t, alloc)
@@ -542,7 +622,8 @@ def init_mac_flow_tail(t) -> None:
 def init_misc(t) -> None:
     """[SRC] rtl8822b_init_misc (rtl8822b_halinit.c:215) — the last step of rtl8822b_init.
 
-    CUT_D (not A/B), so the 5G-only-cut branch is a software no-op. Wire ops, in order:
+    TODO rtl8822b_halinit.c:227-246 A/B-cut registry branch (5G only, channel 149, no RX STBC) is
+    unported. Wire ops, in order:
     invalidate_cam_all (CAMCMD POLLING|CLR), rcr_clear(AICV|ACRC32) on RCR, clear the RX ctrl-frame
     filter (RXFLTMAP1=0), enable the MAC security engine (REG_CR|=MAC_SEC_EN), ack xmit-mgmt
     (TXQ_CTRL EN_QUEUE_RPT, CONFIG_XMIT_ACK), rcr_add(TCPOFLD_EN, CONFIG_TCP_CSUM_OFFLOAD_RX), and the
