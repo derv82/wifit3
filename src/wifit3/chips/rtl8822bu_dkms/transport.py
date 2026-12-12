@@ -91,6 +91,8 @@ class Rtl8822buTransport:
         self.usb_speed = RTW_USB_SPEED_UNKNOWN
         self.UsbBulkOutSize = 0
         self.pq_map = [HALMAC_DMA_MAPPING_EXTRA] * HALMAC_PQ_MAP_NUM   # halmac adapter, zeroed (halmac_api.c:147-155)
+        self.not_xmitframe_fw_dl = 0    # pHalData, zeroed
+        self.LastHMEBoxNum = 0          # pHalData, zeroed
         self.continual_io_error = 0
         self.surprise_removed = False
 
@@ -269,6 +271,17 @@ def rtl8822bu_interface_configure(t) -> None:
         t.UsbBulkOutSize = USB_HIGH_SPEED_BULK_SIZE
     else:
         t.UsbBulkOutSize = USB_FULL_SPEED_BULK_SIZE
+
+
+def rtw_usb_bulk_size_boundary(t, buf_len: int) -> bool:
+    """[SRC] include/usb_ops.h:139-150"""
+    if t.usb_speed == RTW_USB_SPEED_3:
+        rst = buf_len % USB_SUPER_SPEED_BULK_SIZE == 0
+    elif t.usb_speed == RTW_USB_SPEED_2:
+        rst = buf_len % USB_HIGH_SPEED_BULK_SIZE == 0
+    else:
+        rst = buf_len % USB_FULL_SPEED_BULK_SIZE == 0
+    return rst
 
 
 def rtw_halmac_usb_get_bulkout_id(t, buf: bytes) -> int:

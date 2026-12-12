@@ -13,6 +13,8 @@ from wifit3.chips.rtl8822bu_dkms.constants import (
     C2H_DBG,
     REG_C2HEVT_MSG_NORMAL,
     REG_FW_DBG7,
+    REG_HMEBOX0,
+    REG_HMEBOX_E0,
     REG_HMETFR,
     REG_MCUFW_CTRL,
     REG_SYS_FUNC_EN,
@@ -36,21 +38,6 @@ def test_header_parse_matches_blob():
     assert (h.dmem_addr, h.imem_addr) == (0x00200000, 0x00000000)
     # header (64) + dmem + imem + emem accounts for every byte.
     assert 64 + h.dmem_size + h.imem_size + h.emem_size == 161240
-
-
-def test_fw_txdesc_matches_capture():
-    # Golden 48-byte TX descriptor of the first FW packet (4096 B chunk) from capture-1:
-    # TXPKTSIZE=0x1000, OFFSET=0x30, QSEL=0x10 (beacon), XOR-16 checksum 0x0030 @ byte 28.
-    golden = bytes.fromhex(
-        "00103000" "00100000" + "00" * 20 + "30000000" + "00" * 16)
-    assert firmware.build_fw_txdesc(4096) == golden
-    # The descriptor's own checksum (XOR of all 16 LE u16 words) is self-consistent: zero.
-    d = firmware.build_fw_txdesc(3025)
-    assert sum(int.from_bytes(d[2 * i:2 * i + 2], "little") for i in range(16)) % 2 == 0
-    chk = 0
-    for i in range(16):
-        chk ^= int.from_bytes(d[2 * i:2 * i + 2], "little")
-    assert chk == 0
 
 
 def test_mac_hidden_rpt_poll_gives_up_after_800_ms_of_10_ms_sleeps(monkeypatch):
@@ -111,6 +98,8 @@ def test_hmebox_busy_reads_101_times_1_ms_apart_then_raises(monkeypatch):
     sleeps = []
     monkeypatch.setattr(firmware.time, "sleep", sleeps.append)
     t = MagicMock()
+    t.surprise_removed = False
+    t.LastHMEBoxNum = 0
     t.read8.return_value = 0x01
     t.read16.return_value = 0
     t.read32.return_value = 0x0000FF01
@@ -121,3 +110,19 @@ def test_hmebox_busy_reads_101_times_1_ms_apart_then_raises(monkeypatch):
     hmetfr_reads = [c for c in t.read8.call_args_list if c == call(REG_HMETFR)]
     assert len(hmetfr_reads) == 101 + 1
     assert sleeps == [0.001] * 101
+
+
+def test_reg_h2c_rotates_the_hmebox_mod_4():
+    t = MagicMock()
+    t.surprise_removed = False
+    t.LastHMEBoxNum = 3
+    t.read8.return_value = 0x00
+    t.read16.return_value = 0
+    t.read32.return_value = 0x0000FF01
+
+    firmware.send_general_info(t, 0, 0, 0, 0)
+    firmware.send_general_info(t, 0, 0, 0, 0)
+
+    assert [c.args[0] for c in t.write32.call_args_list] == [
+        REG_HMEBOX_E0 + 12, REG_HMEBOX0 + 12, REG_HMEBOX_E0, REG_HMEBOX0]
+    assert t.LastHMEBoxNum == 1

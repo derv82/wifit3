@@ -40,6 +40,7 @@ def cold_bringup(t):
     rsvd_boundary = const.RSVD_PG_BOUNDARY_FWDL     # txff_alloc.rsvd_boundary until init_trx_cfg
     bMacPwrCtrlOn = rtl8822b_power_on(t, info.chip_ver, False)
     t.write8(const.REG_C2HEVT_MSG_NORMAL, const.C2H_DEFEATURE_RSVD)
+    t.not_xmitframe_fw_dl = 1
     # rtl8822b_fw_dl -> rtw_halmac_dlfw (rtl8822b_mac.c:106-158, hal_halmac.c:3964-4002)
     ret_fwdl = False
     bMacPwrCtrlOn = rtl8822b_power_on(t, info.chip_ver, bMacPwrCtrlOn)
@@ -54,6 +55,7 @@ def cold_bringup(t):
             ret_fwdl = True
         except RuntimeError:
             pass
+    t.not_xmitframe_fw_dl = 0
     if ret_fwdl:
         firmware.read_mac_hidden_rpt(t)
     if bMacPwrCtrlOn:                               # rtl8822b_power_off (rtl8822b_halinit.c:112-131)
@@ -68,8 +70,7 @@ def cold_bringup(t):
 
     # --- cycle 2: rtl8822b_hal_init (the real init) ---
     mac.power_on(t, info.chip_ver)         # cold power-on (reuse)
-    firmware.download(t, firmware.load_firmware_blob(), beacon=True,
-                      rsvd_boundary=rsvd_boundary)
+    firmware.download(t, firmware.load_firmware_blob(), rsvd_boundary=rsvd_boundary)
     mac.init_mac_cfg(t, len(t.RtOutPipe))       # halmac_set_bulkout_num(d->RtNumOutPipes) hal_halmac.c:3495
     mac.init_mac_flow_tail(t)
     firmware.send_general_info(t, e.rfe_type, info.chip_ver,

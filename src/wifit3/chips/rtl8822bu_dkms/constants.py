@@ -94,7 +94,9 @@ RATEID_IDX_B = 8                        # [SRC] fill_fake_txdesc RATE_ID: 2.4 GH
 RATEID_IDX_G = 7                        # 5 GHz / OFDM-only (G)
 DESC_RATE1M = 0x00                      # [SRC] hal_com.h DESC_RATE1M — CCK 1M (2.4 GHz inject default)
 DESC_RATE6M = 0x04                      # OFDM 6M (5 GHz inject default)
-PACKET_OFFSET_SZ = 8
+PACKET_OFFSET_SZ = 8                    # [SRC] rtl8822bu_hal.h:25
+OFFSET_SZ = 0                           # [SRC] rtl8822bu.h:45
+RTW_DEFAULT_MGMT_MACID = 1              # [SRC] drv_types.h:886
 
 # --- _send_general_info: the two FW-offload H2C packets ----------------------
 # [SRC] hal_halmac.c _send_general_info + halmac_fw_88xx.c:1115,1142 proc_send_*_info_88xx +
@@ -135,10 +137,13 @@ FIFO_DUMP_DATA_BASE = 0x8000          # the 4KB pkt-buf data window (R32 at base
 FIFO_TX_START_PG = 0x780              # TX-FIFO start-page bias [SRC] read_buf_88xx:2063
 
 # _send_general_info_by_reg: the companion reg-H2C over the HMEBOX [SRC] hal_halmac.c
-# _send_general_info_by_reg + rtw_halmac_send_h2c. Box 0 (LastHMEBoxNum reset to 0 at FW DL).
+# _send_general_info_by_reg + rtw_halmac_send_h2c.
 REG_HMETFR = 0x01CC                   # [SRC] halmac_reg2.h:1137 (box-free flags, BIT(box))
 REG_HMEBOX0 = 0x01D0                  # [SRC] :1138 (cmd bytes 0..3)
 REG_HMEBOX_E0 = 0x01F0                # [SRC] :1186 (ext bytes 4..7)
+MAX_H2C_BOX_NUMS = 4                  # [SRC] hal_halmac.h:31-33
+MESSAGE_BOX_SIZE = 4
+EX_MESSAGE_BOX_SIZE = 4
 GENINFO_REG_CMD_ID = 0x0C            # [byte0 0:5]
 GENINFO_REG_CLASS = 0x02            # [byte0 5:3]
 GENINFO_RF_TYPE_DRV = 0x00          # _rf_type_halmac2drv(rf_type) [WIRE]
@@ -220,6 +225,7 @@ RSVD_PG_CSIBUF_NUM = 0
 TX_PAGE_SIZE_88XX = 128
 MAX_BEACON_LEN = 512
 TXDESC_SIZE = 48
+TXDESC_OFFSET = TXDESC_SIZE + PACKET_OFFSET_SZ   # [SRC] rtl8822bu_hal.h:27
 
 # enum halmac_dma_mapping [SRC] halmac_type.h:595-599 (HIGH is above, :161)
 HALMAC_DMA_MAPPING_EXTRA = 0
