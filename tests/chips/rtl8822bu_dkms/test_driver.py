@@ -74,3 +74,12 @@ async def test_set_channel_rejects_an_unsupported_channel_before_any_write():
     with pytest.raises(SetChannelError):
         await drv.set_channel(200)
     assert drv.transport.method_calls == []
+
+
+async def test_set_channel_to_the_current_channel_writes_nothing():
+    """rtl8822b_phy.c:1056: same channel and BW sets neither bSwChnl nor bSetChnlBW, so no register IO."""
+    drv = object.__new__(Rtl8822buDkmsDriver)     # skip __init__ (no USB device needed)
+    drv.transport = MagicMock()
+    drv._channel = 6
+    await drv.set_channel(6)
+    assert drv.transport.method_calls == []

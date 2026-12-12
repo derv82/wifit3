@@ -12,6 +12,8 @@ is still 0 here, so ccapar takes col 1 (2.4G/2R) and phydm_rfe is a no-op (chann
 """
 from __future__ import annotations
 
+import time
+
 from . import chan, sipi
 from .constants import RF_1T1R
 
@@ -288,12 +290,14 @@ def _stop_ic_trx(t, st: DmState, revert: bool) -> bool:
     clear; the replay feeds an already-idle value so the loop breaks on read 1), pause all TX
     queues (0x520[23:16]=0xFF), kill OFDM RX CCA (0x838[1]) + the CCK block. REVERT undoes them."""
     if not revert:                                          # PHYDM_SET
-        _set_bb_dbg_port(t, st, DBGPORT_PRI_3, 0x0)
+        if not _set_bb_dbg_port(t, st, DBGPORT_PRI_3, 0x0):
+            return False
         idle = False
         for _ in range(100):
             if (_get_bb_dbg_port_val(t) & ((1 << 17) | (1 << 3))) == 0:
                 idle = True
                 break
+            time.sleep(0.001)
         _release_bb_dbg_port(t, st)
         if not idle:
             return False
@@ -532,10 +536,10 @@ def _config_rx_path(t, rx_path: int) -> None:
 
 def config_trx_mode(t, central_ch: int = 0, tx_path: int = BB_PATH_AB,
                     rx_path: int = BB_PATH_AB, sel_1ss: int = BB_PATH_A,
-                    rfe_type: int = 3, cut: int = 3) -> None:
+                    rfe_type: int = 3, cut: int = 3) -> bool:
     """[SRC] config_phydm_trx_mode_8822b — 2T2R path/mode config after the BB/RF tables.
     `rfe_type`/`cut` pick the FEM CCA table + eFEM 0x83c gate in the trailing ccapar (reference
-    rfe 3 / D-cut -> iFEM-RFE, no 0x83c)."""
+    rfe 3 / D-cut -> iFEM-RFE, no 0x83c). False when the RF mode table write fails 100 times."""
     sipi.set_bb_reg(t, 0x0C08, 0xFFFF, 0x3231 if (tx_path | rx_path) & BB_PATH_A else 0x1111)
     sipi.set_bb_reg(t, 0x0E08, 0xFFFF, 0x3231 if (tx_path | rx_path) & BB_PATH_B else 0x1111)
     _config_tx_path(t, tx_path, sel_1ss, sel_1ss)
@@ -546,6 +550,8 @@ def config_trx_mode(t, central_ch: int = 0, tx_path: int = BB_PATH_AB,
         sipi.set_rf_reg(t, sipi.RF_PATH_A, RF_0x33, _FULL, 0x00001)
         if sipi.read_rf_reg(t, sipi.RF_PATH_A, RF_0x33, _FULL) == 0x00001:
             break
+    else:
+        return False
     # Normal mode (not MP/antenna-test): the path-A 3-wire mode-table tail.
     sipi.set_rf_reg(t, sipi.RF_PATH_A, RF_0xEF, _FULL, 0x80000)
     sipi.set_rf_reg(t, sipi.RF_PATH_A, RF_0x33, _FULL, 0x00001)
@@ -557,3 +563,4 @@ def config_trx_mode(t, central_ch: int = 0, tx_path: int = BB_PATH_AB,
     chan._ccapar_by_rfe(t, central_ch, True, rfe_type, cut,   # central_ch 0 -> col 1 (2.4G/2R)
                         ant_2r=(rx_path == BB_PATH_AB))
     # phydm_rfe_8822b(central_ch): channel 0 -> returns without writing.
+    return True

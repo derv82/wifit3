@@ -6,7 +6,7 @@ spur reset (phydm_spur_calibration_8822b -> phydm_dsde_init). This is the work a
 `iw set channel N` triggers in the vendor driver — verified hop-by-hop against the cold-boot
 capture's airodump `--band abg` sweep (see scripts/chips/rtl8822bu_dkms/verify_channels.py).
 
-The band switch (config_phydm_switch_band_8822b, only on a 2.4<->5 crossing) and the bandwidth
+The band switch (config_phydm_switch_band_8822b, first tune and 2.4<->5 crossings) and the bandwidth
 re-apply (mac_switch_bandwidth=HALMAC cfg_bw + config_phydm_switch_bandwidth_8822b) complete
 switch_chnl_and_set_bw and are ported below (`switch_band`, `_mac_switch_bandwidth`,
 `_switch_bandwidth_20`). The per-channel DPK the vendor runs after TXAGC is the lone deferred tail
@@ -133,19 +133,13 @@ def _ccapar_by_rfe(t, ch: int, bw20: bool, rfe_type: int = _REF_RFE_TYPE,
         sipi.set_bb_reg(t, 0x0838, 0xF0, 0x5)
 
 
-def _spur_reset(t, ch: int, bw20: bool, rf_2t2r: bool = True, rfe_type: int = 3,
-                is_scan: bool = False) -> None:
-    """[SRC] phydm_spur_calibration_8822b:
-    In Linux C (phydm_hal_api8822b.c:1542): if *dm->is_scan_in_process: return.
-    When scanning/hopping, clear NBI/CSI notch masks (0x880-0x89C, 0x874[0], 0x87C, 0xC20/E20).
-    Never run dynamic notch elimination during channel scanning/hopping."""
+def _spur_reset(t, ch: int, bw20: bool, rf_2t2r: bool = True, rfe_type: int = 3) -> None:
+    """[SRC] phydm_spur_calibration_8822b. Its *dm->is_scan_in_process early return never fires here:
+    bScanInProcess is false in monitor mode (no WIFI_UNDER_SURVEY, hal_dm.c:1876-1879)."""
     sipi.set_bb_reg(t, 0x087C, 1 << 13, 0x0)
     sipi.set_bb_reg(t, 0x0C20, 1 << 28, 0x0)
     sipi.set_bb_reg(t, 0x0E20, 1 << 28, 0x0)
-    if is_scan:
-        _dsde_init(t)
-    else:
-        _dynamic_spur_det_eliminate(t, ch, bw20, rf_2t2r, rfe_type)
+    _dynamic_spur_det_eliminate(t, ch, bw20, rf_2t2r, rfe_type)
 
 
 def _dsde_init(t) -> None:
@@ -300,7 +294,7 @@ def _dsde_ch_idx(ch: int, bw20: bool) -> int:
 
 
 def switch_channel(t, ch: int, rf_2t2r: bool = True, bw20: bool = True,
-                   rfe_type: int = _REF_RFE_TYPE, cut: int = 3, is_scan: bool = False) -> None:
+                   rfe_type: int = _REF_RFE_TYPE, cut: int = 3) -> None:
     """[SRC] config_phydm_switch_channel_8822b — set RF channel + per-channel BB, both paths."""
     rf18 = sipi.read_rf_reg(t, sipi.RF_PATH_A, RF_0x18)
     if logger.isEnabledFor(logging.DEBUG):
@@ -356,7 +350,7 @@ def switch_channel(t, ch: int, rf_2t2r: bool = True, bw20: bool = True,
 
     _igi_toggle(t)
     _ccapar_by_rfe(t, ch, bw20, rfe_type, cut, rf_2t2r)
-    _spur_reset(t, ch, bw20, rf_2t2r, rfe_type, is_scan=is_scan)
+    _spur_reset(t, ch, bw20, rf_2t2r, rfe_type)
 
 
 def _rfe_pinmux(t, ch: int, rfe_type: int, ant_2r: bool, cut: int) -> None:
@@ -490,8 +484,8 @@ def _switch_band_rxhp(t, ch: int, soml_on: bool, rfe_type: int) -> None:
 
 
 def switch_band(t, ch: int, rf_2t2r: bool, rx_ant: int, rfe_type: int = _REF_RFE_TYPE,
-                cut: int = 3, is_scan: bool = False) -> None:
-    """[SRC] config_phydm_switch_band_8822b — 2.4<->5 band swap (only on a crossing).
+                cut: int = 3) -> None:
+    """[SRC] config_phydm_switch_band_8822b — 2.4<->5 band swap (first tune and every crossing).
 
     The SoML branch reads 0x19a8[31] (the replay feeds it), then the RxHP seed + RFE pinmux both
     resolve by rfe_type. Reference rfe 3, SoML-on: 2.4 GHz -> 0x08108492, 5 GHz -> 0x08108000.
@@ -522,7 +516,7 @@ def switch_band(t, ch: int, rf_2t2r: bool, rx_ant: int, rfe_type: int = _REF_RFE
     if rf_2t2r:
         sipi.set_rf_reg(t, sipi.RF_PATH_B, RF_0x18, sipi.RFREGOFFSETMASK, rf18)
     _rfe_pinmux(t, ch, rfe_type, rx_ant == BB_PATH_AB, cut)   # phydm_rfe_8822b dispatch
-    _spur_reset(t, ch, True, rf_2t2r, rfe_type, is_scan=is_scan)
+    _spur_reset(t, ch, True, rf_2t2r, rfe_type)
 
 
 def _wifi_only_switch_antenna(t, ch: int) -> None:
@@ -551,7 +545,7 @@ def _mac_switch_bandwidth(t, ch: int, pri_idx: int = 0) -> None:
 
 
 def _switch_bandwidth_20(t, ch: int, rf_2t2r: bool, rx_ant: int, rfe_type: int = _REF_RFE_TYPE,
-                         cut: int = 3, is_scan: bool = False) -> None:
+                         cut: int = 3) -> None:
     """[SRC] config_phydm_switch_bandwidth_8822b (CHANNEL_WIDTH_20) + its tail helpers."""
     rf18 = sipi.read_rf_reg(t, sipi.RF_PATH_A, RF_0x18)
     val32 = (t.read32(0x08AC) & 0xFFCFFC00)            # | CHANNEL_WIDTH_20 (== 0)
@@ -567,7 +561,7 @@ def _switch_bandwidth_20(t, ch: int, rf_2t2r: bool, rx_ant: int, rfe_type: int =
     sipi.set_bb_reg(t, 0x0C20, 1 << 31, 0x1)
     sipi.set_bb_reg(t, 0x0E20, 1 << 31, 0x1)
     _ccapar_by_rfe(t, ch, True, rfe_type, cut, rx_ant == BB_PATH_AB)
-    _spur_reset(t, ch, True, rf_2t2r, rfe_type, is_scan=is_scan)
+    _spur_reset(t, ch, True, rf_2t2r, rfe_type)
     # phydm_bw_fixed_setting (BW20) + phydm_bw_fixed_enable
     sipi.set_bb_reg(t, 0x0840, 0xF, 0x0)
     sipi.set_bb_reg(t, 0x0840, 1 << 4, 0x1)
@@ -579,32 +573,25 @@ def _switch_bandwidth_20(t, ch: int, rf_2t2r: bool, rx_ant: int, rfe_type: int =
 
 def set_channel_bw(t, ch: int, prev_ch: int | None = None,
                    txpwr_pg: "txpower.TxpwrPG | None" = None, rfe_type: int = _REF_RFE_TYPE,
-                   cut: int = 3, is_scan: bool = False) -> None:
+                   cut: int = 3) -> None:
     """Runtime hop (20 MHz): band switch (when the band changes) + channel + bandwidth + TX power.
 
     [SRC] switch_chnl_and_set_bw_by_drv steps 1-3, then rtl8822b_set_tx_power_level.
-    config_phydm_switch_band_8822b establishes the target band's RX path — CCK enable (`0x808[28]`),
-    the iFEM RFE antenna switch (`0xCB0/0xCA0`), the `0x8CC/0x8D8` RX config — so it must run whenever
-    the band changes. The cold-init RF tables leave the synth in the 5 GHz band, so the FIRST tune
-    (`prev_ch` None) to a 2.4 GHz channel is a band change and runs it: skip it there and the 2.4 GHz
-    RX path is never wired to the antenna, so the BB hears only the noise floor and every frame fails
-    FCS. (switch_band(ch1)+switch_channel+bandwidth reproduces the capture's initial channel-set,
-    f20001+, 165 ops byte-for-byte.) `txpwr_pg` drives the per-channel TXAGC write; pass None to stop
-    before it. The per-channel DPK the vendor runs after TXAGC is deferred (TX pre-distortion).
+    The first tune (`prev_ch` None) always switches band: init_hw_mlme_ext starts current_band_type
+    at BAND_MAX (rtw_mlme_ext.c:1293), so need_switch_band is true (rtl8822b_phy.c:742-765).
+    `txpwr_pg` drives the per-channel TXAGC write; pass None to stop before it. The per-channel DPK
+    the vendor runs after TXAGC is deferred (TX pre-distortion).
     `rfe_type`/`cut` are the runtime EFUSE/chip-cut discriminators (default = the pcap card's iFEM,
     D-cut); they select the FEM CCA table + RFE pinmux + SoML RxHP arm for a non-reference board.
     """
     rf_2t2r = t.rf_type > RF_1T1R                  # dm->rf_type
     rx_ant = t.rxpath                              # dm->rx_ant_status, set by config_phydm_trx_mode_8822b
-    prev_band_5g = True if prev_ch is None else prev_ch > 14   # cold-init default band = 5 GHz
-    band_changed = prev_band_5g != (ch > 14)
+    band_changed = prev_ch is None or (prev_ch > 14) != (ch > 14)
     if band_changed:
-        switch_band(t, ch, rf_2t2r, rx_ant, rfe_type, cut, is_scan=is_scan)
-    elif prev_ch is None and ch > 35:
-        _rfe_pinmux(t, ch, rfe_type, rx_ant == BB_PATH_AB, cut)
-    switch_channel(t, ch, rf_2t2r=rf_2t2r, rfe_type=rfe_type, cut=cut, is_scan=is_scan)
+        switch_band(t, ch, rf_2t2r, rx_ant, rfe_type, cut)
+    switch_channel(t, ch, rf_2t2r=rf_2t2r, rfe_type=rfe_type, cut=cut)
     _mac_switch_bandwidth(t, ch)
-    _switch_bandwidth_20(t, ch, rf_2t2r, rx_ant, rfe_type, cut, is_scan=is_scan)
+    _switch_bandwidth_20(t, ch, rf_2t2r, rx_ant, rfe_type, cut)
     if band_changed:                                 # wifi-only coex band-notify (after the channel
         _wifi_only_switch_antenna(t, ch)             # set, matching the wire) — routes RX to the
     if txpwr_pg is not None:                          # band's antenna (0xCBC[9:8]); without it the

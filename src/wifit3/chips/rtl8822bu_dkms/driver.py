@@ -133,7 +133,7 @@ class Rtl8822buDkmsDriver(Driver):
                 val16 |= 1 << 8
                 t.write16(REG_RXFLTMAP1, val16)
                 chan.set_channel_bw(t, _DEFAULT_CHANNEL, txpwr_pg=self._txpwr_pg,
-                                    rfe_type=self._rfe_type, cut=self._cut, is_scan=True)
+                                    rfe_type=self._rfe_type, cut=self._cut)
 
             await loop.run_in_executor(None, init_hw_mlme_ext, self.transport)
             await loop.run_in_executor(None, mac.set_opmode_port0, self.transport)   # rtw_hal_init_opmode
@@ -261,6 +261,8 @@ class Rtl8822buDkmsDriver(Driver):
     async def set_channel(self, channel: int, scan: bool = False) -> None:
         if channel not in self.SUPPORTED_CHANNELS:
             raise SetChannelError(f"RTL8822BU: channel {channel} not supported")
+        if channel == self._channel:                # same channel and BW: nothing to set (rtl8822b_phy.c:1056)
+            return
         loop = asyncio.get_running_loop()
         prev = self._channel
         if logger.isEnabledFor(logging.DEBUG):
@@ -270,7 +272,7 @@ class Rtl8822buDkmsDriver(Driver):
 
         def _tune(t):
             chan.set_channel_bw(t, channel, prev_ch=prev, txpwr_pg=self._txpwr_pg,
-                                rfe_type=self._rfe_type, cut=self._cut, is_scan=True)
+                                rfe_type=self._rfe_type, cut=self._cut)
 
         async with self._io_lock:
             await loop.run_in_executor(None, _tune, self.transport)
