@@ -17,6 +17,17 @@ from . import bb, cal, chipid, coex, efuse, firmware, mac, phy_cond, rf, txbf, u
 from . import constants as const
 
 
+def rtl8822b_power_on(t, chip_ver: int, bMacPwrCtrlOn: bool) -> bool:
+    """rtl8822b_power_on (rtl8822b_halinit.c:82-109); returns bMacPwrCtrlOn, which equals its _SUCCESS."""
+    if bMacPwrCtrlOn:
+        return True
+    try:
+        mac.power_on(t, chip_ver)
+    except RuntimeError:
+        return False
+    return True
+
+
 def cold_bringup(t):
     """Run the full two-cycle cold init; return (chip_info, efuse_data)."""
     info = chipid.get_chip_info(t)         # HALMAC chip-id / cut (R 0xFC, R 0xF1)
@@ -24,17 +35,32 @@ def cold_bringup(t):
     chipid.read_chip_version(t)            # rtw chip-version (R 0xF0/0xF4/0x68)
     e = efuse.read_efuse(t)                # HALMAC physical EFUSE dump + PG parse
 
-    # --- cycle 1: hal_read_mac_hidden_rpt (power-on + FW + MAC + FW-info + C2H + power-off) ---
-    mac.power_on(t, info.chip_ver)
-    t.write8(const.REG_C2HEVT_MSG_NORMAL, const.C2H_DEFEATURE_RSVD)
-    firmware.download(t, firmware.load_firmware_blob())
-    mac.init_mac_cfg(t)
-    mac.init_mac_flow_tail(t)
+    # --- cycle 1: hal_read_mac_hidden_rpt (hal_com.c:1529-1594); rtl8822b_read_efuse ignores its result ---
     alloc = mac.set_trx_fifo_info()
-    firmware.send_general_info(t, e.rfe_type, info.chip_ver,
-                               alloc.rsvd_fw_txbuf_addr - alloc.rsvd_boundary, alloc.rsvd_h2cq_addr)
-    firmware.read_mac_hidden_rpt(t)
-    mac.power_off(t, info.chip_ver)
+    rsvd_boundary = const.RSVD_PG_BOUNDARY_FWDL     # txff_alloc.rsvd_boundary until init_trx_cfg
+    bMacPwrCtrlOn = rtl8822b_power_on(t, info.chip_ver, False)
+    t.write8(const.REG_C2HEVT_MSG_NORMAL, const.C2H_DEFEATURE_RSVD)
+    # rtl8822b_fw_dl -> rtw_halmac_dlfw (rtl8822b_mac.c:106-158, hal_halmac.c:3964-4002)
+    ret_fwdl = False
+    bMacPwrCtrlOn = rtl8822b_power_on(t, info.chip_ver, bMacPwrCtrlOn)
+    if bMacPwrCtrlOn:
+        try:
+            firmware.download(t, firmware.load_firmware_blob())
+            rsvd_boundary = alloc.rsvd_boundary
+            mac.init_mac_cfg(t)
+            mac.init_mac_flow_tail(t)
+            firmware.send_general_info(t, e.rfe_type, info.chip_ver,
+                                       alloc.rsvd_fw_txbuf_addr - alloc.rsvd_boundary, alloc.rsvd_h2cq_addr)
+            ret_fwdl = True
+        except RuntimeError:
+            pass
+    if ret_fwdl:
+        firmware.read_mac_hidden_rpt(t)
+    if bMacPwrCtrlOn:                               # rtl8822b_power_off (rtl8822b_halinit.c:112-131)
+        try:
+            mac.power_off(t, info.chip_ver)
+        except RuntimeError:
+            pass
     efuse.read_phydm_trim(t)               # 3 cached PG-trim reads
     # rtw_init_pwrctrl_priv (rtw_pwrctrl.c:2242,2259): HW_VAR_SET_RPWM (rtl8822bu_ops.c:82-94)
     rpwm = 0
@@ -43,7 +69,7 @@ def cold_bringup(t):
     # --- cycle 2: rtl8822b_hal_init (the real init) ---
     mac.power_on(t, info.chip_ver)         # cold power-on (reuse)
     firmware.download(t, firmware.load_firmware_blob(), beacon=True,
-                      rsvd_boundary=alloc.rsvd_boundary)
+                      rsvd_boundary=rsvd_boundary)
     mac.init_mac_cfg(t)
     mac.init_mac_flow_tail(t)
     firmware.send_general_info(t, e.rfe_type, info.chip_ver,

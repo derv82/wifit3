@@ -241,7 +241,7 @@ class Rtl8822buDkmsDriver(Driver):
             if progress_cb:
                 progress_cb(1.0, f"Tuned to channel {_DEFAULT_CHANNEL} @ 20 MHz (monitor)")
             return True
-        except (IOError, usb.core.USBError, NotImplementedError) as e:
+        except (IOError, usb.core.USBError, RuntimeError, ValueError) as e:
             raise BringUpError("bring-up", str(e)) from e
 
     def _log_detected_config(self, info, e) -> None:

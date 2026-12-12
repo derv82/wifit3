@@ -169,6 +169,26 @@ def test_autoload_fail_skips_the_dump_and_fails_the_probe(monkeypatch):
     assert t.read8.call_args_list == [call(REG_SYS_EEPROM_CTRL)]
 
 
+def test_efuse_read_fail_leaves_the_map_0xff_and_fails_the_probe(monkeypatch):
+    def read_hw_efuse(_t, _offset, _size):
+        raise RuntimeError("HALMAC_RET_EFUSE_R_FAIL")
+    monkeypatch.setattr(efuse_mod, "_read_hw_efuse", read_hw_efuse)
+    t = MagicMock()
+    t.read8.return_value = BIT_AUTOLOAD_SUS
+
+    with pytest.raises(BringUpError, match="Empty EFUSE"):
+        efuse_mod.read_efuse(t)
+
+
+def test_efuse_parse_fail_leaves_the_map_0xff_and_fails_the_probe(monkeypatch):
+    monkeypatch.setattr(efuse_mod, "_read_hw_efuse", lambda _t, _offset, _size: b"\x00" * EFUSE_SIZE_8822B)
+    t = MagicMock()
+    t.read8.return_value = BIT_AUTOLOAD_SUS
+
+    with pytest.raises(BringUpError, match="Empty EFUSE"):
+        efuse_mod.read_efuse(t)
+
+
 def test_physical_map_reads_blank_the_reserved_protected_bytes():
     phy = bytes(range(256)) * 4
     t = MagicMock()

@@ -4,7 +4,10 @@ The shipped blob is the morrownr ``array_mp_8822b_fw_nic`` (v30.20, 161240 B); t
 full byte-for-byte download verification lives in the pcap gate
 (``scripts/chips/rtl8822bu_dkms/verify_pcap.py``) once the iDDMA download is wired.
 """
+from unittest.mock import MagicMock, call
+
 from wifit3.chips.rtl8822bu_dkms import firmware
+from wifit3.chips.rtl8822bu_dkms.constants import C2H_DBG, REG_C2HEVT_MSG_NORMAL
 
 
 def test_blob_loads_with_expected_size():
@@ -38,3 +41,17 @@ def test_fw_txdesc_matches_capture():
     for i in range(16):
         chk ^= int.from_bytes(d[2 * i:2 * i + 2], "little")
     assert chk == 0
+
+
+def test_mac_hidden_rpt_poll_gives_up_after_800_ms_of_10_ms_sleeps(monkeypatch):
+    sleeps = []
+    monkeypatch.setattr(firmware.time, "sleep", sleeps.append)
+    monkeypatch.setattr(firmware.time, "monotonic", lambda: sum(sleeps))
+    t = MagicMock()
+    t.read8.return_value = 0
+
+    firmware.read_mac_hidden_rpt(t)
+
+    assert t.read8.call_args_list == [call(REG_C2HEVT_MSG_NORMAL)] * 80
+    assert sleeps == [0.010] * 80
+    assert t.write8.call_args_list == [call(REG_C2HEVT_MSG_NORMAL, C2H_DBG)]

@@ -14,6 +14,7 @@ against the recorded bulk-OUT packets.
 from __future__ import annotations
 
 import struct
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -515,15 +516,27 @@ def _send_general_info_by_reg(t, rfe_type: int, chip_ver: int, rf_type_drv: int,
 
 
 def read_mac_hidden_rpt(t) -> None:
-    """The tail of hal_read_mac_hidden_rpt [SRC] hal_com.c:1560-1577 — after FW download + the
+    """The tail of hal_read_mac_hidden_rpt [SRC] hal_com.c:1558-1574 — after FW download + the
     general info, poll REG_C2HEVT_MSG_NORMAL until the FW posts C2H_MAC_HIDDEN_RPT, read the
     13-byte report, then acknowledge with C2H_DBG. The report decodes the MAC's wl-func/bw/proto
     caps into hal_spec, which wifit3 (monitor-focused) does not consume, so the bytes are read to
     match the wire and discarded. The request marker (C2H_DEFEATURE_RSVD) is written earlier,
     before FW download."""
-    for _ in range(_POLL_CAP):
-        if t.read8(REG_C2HEVT_MSG_NORMAL) == C2H_MAC_HIDDEN_RPT:
-            for i in range(MAC_HIDDEN_RPT_TOTAL):
-                t.read8(REG_C2HEVT_MSG_NORMAL + 2 + i)
+    cnt = 0
+    timeout_ms = 800
+    min_cnt = 10
+    start = time.monotonic()
+    while True:
+        cnt += 1
+        id = t.read8(REG_C2HEVT_MSG_NORMAL)
+        if id == C2H_MAC_HIDDEN_RPT:
             break
+        time.sleep(0.010)
+        if not ((time.monotonic() - start) * 1000 < timeout_ms or cnt < min_cnt):
+            break
+
+    if id == C2H_MAC_HIDDEN_RPT:
+        for i in range(MAC_HIDDEN_RPT_TOTAL):
+            t.read8(REG_C2HEVT_MSG_NORMAL + 2 + i)
+
     t.write8(REG_C2HEVT_MSG_NORMAL, C2H_DBG)

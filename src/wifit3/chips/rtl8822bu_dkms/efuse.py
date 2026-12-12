@@ -341,13 +341,17 @@ def read_efuse(t) -> Efuse8822b:
     eeprom_or_efuse = bool(val8 & BIT_EERPOMSEL)
     bautoload_fail_flag = not (val8 & BIT_AUTOLOAD_SUS)
 
-    # EFUSE_ShadowMapUpdate (rtw_efuse.c:3226-3270): the map stays 0xFF unless autoload succeeded.
+    # EFUSE_ShadowMapUpdate (rtw_efuse.c:3226-3270): the map stays 0xFF unless autoload succeeded
+    # and rtw_halmac_read_logical_efuse_map succeeds (rtw_efuse.c:3243-3246, halmac_efuse_88xx.c:563-588).
     phy_map = b""
     log_map = b"\xff" * EEPROM_SIZE_8822B
     if not bautoload_fail_flag:
-        _switch_efuse_bank_wifi(t)
-        phy_map = _read_hw_efuse(t, 0, EFUSE_SIZE_8822B)
-        log_map = _eeprom_parser(phy_map)
+        try:
+            _switch_efuse_bank_wifi(t)
+            phy_map = _read_hw_efuse(t, 0, EFUSE_SIZE_8822B)
+            log_map = _eeprom_parser(phy_map)
+        except (RuntimeError, ValueError):
+            pass
     log_map = _rtw_mask_map_read(log_map)
     eeprom_id_valid = _u16le(log_map, 0) == RTL_EEPROM_ID
     autoload_fail = not eeprom_id_valid
