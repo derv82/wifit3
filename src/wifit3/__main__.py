@@ -42,27 +42,11 @@ async def _smoke() -> None:
         raise RuntimeError("chip discovery found no driver packages (PyInstaller bundling break)")
 
 
-def _require_interactive_terminal() -> None:
-    """Fail fast when stdin is not a terminal.
-
-    Textual's Linux input thread selects on stdin; once a pipe is closed it reads EOF
-    immediately, again and again, and the app keeps running at 100% CPU with no window.
-    A TUI needs a terminal, so refuse instead of spinning silently.
-    """
-    import sys
-
-    try:
-        interactive = sys.stdin.isatty()
-    except (AttributeError, OSError, ValueError):
-        interactive = False
-    if not interactive:
-        sys.stderr.write("wifit3: stdin is not a terminal; run wifit3 from a TTY\n")
-        raise SystemExit(2)
-
-
 def main() -> None:
     """Parse CLI args, then run the headless smoke test or launch the TUI."""
     import argparse
+    import os
+    import sys
 
     from wifit3 import __version__
 
@@ -100,7 +84,16 @@ def main() -> None:
     except Exception:
         pass
 
-    _require_interactive_terminal()
+    # Textual's Linux input thread spins at 100% CPU on stdin EOF. `textual serve` pipes stdin
+    # on purpose and sets TEXTUAL_DRIVER.
+    if not os.environ.get("TEXTUAL_DRIVER"):
+        try:
+            interactive = sys.stdin.isatty()
+        except (AttributeError, OSError, ValueError):
+            interactive = False
+        if not interactive:
+            sys.stderr.write("wifit3: stdin is not a terminal; run wifit3 from a TTY\n")
+            raise SystemExit(2)
 
     WifiteApp(cli_log_level=cli_log_level).run()
 
