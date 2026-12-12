@@ -11,8 +11,12 @@ See RTL8822BU_DKMS.md for the per-step citations.
 """
 from __future__ import annotations
 
+import logging
+
 from . import bb, cal, chipid, coex, efuse, firmware, led, mac, phy_cond, rf, txbf, usbphy
 from . import constants as const
+
+logger = logging.getLogger(__name__)
 
 
 def rtl8822b_power_on(t, chip_ver: int, bMacPwrCtrlOn: bool) -> bool:
@@ -24,6 +28,17 @@ def rtl8822b_power_on(t, chip_ver: int, bMacPwrCtrlOn: bool) -> bool:
     except RuntimeError:
         return False
     return True
+
+
+def rtl8822b_power_off(t, chip_ver: int, bMacPwrCtrlOn: bool) -> bool:
+    """rtl8822b_power_off (rtl8822b_halinit.c:112-131); returns bMacPwrCtrlOn, FALSE once it runs."""
+    if not bMacPwrCtrlOn:
+        return False
+    try:
+        mac.power_off(t, chip_ver)
+    except RuntimeError:
+        logger.error("rtl8822b_power_off: Power OFF Fail!!")
+    return False
 
 
 def cold_bringup(t):
@@ -59,11 +74,7 @@ def cold_bringup(t):
         mac_hidden_rpt = firmware.read_mac_hidden_rpt(t)
     chipid.c2h_mac_hidden_rpt_hdl(t, mac_hidden_rpt[:const.MAC_HIDDEN_RPT_LEN])
     # c2h_mac_hidden_rpt_2_hdl decodes only for 8188F/8188GTV (hal_com.c:1510-1521)
-    if bMacPwrCtrlOn:                               # rtl8822b_power_off (rtl8822b_halinit.c:112-131)
-        try:
-            mac.power_off(t, info.chip_ver)
-        except RuntimeError:
-            pass
+    bMacPwrCtrlOn = rtl8822b_power_off(t, info.chip_ver, bMacPwrCtrlOn)
     efuse.rtw_phydm_read_efuse(t, e.phy_map)
     # rtw_init_drv_sw (os_intfs.c:2937-2949)
     chipid.rtw_hal_rfpath_init(t)

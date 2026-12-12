@@ -7,6 +7,7 @@ from wifit3.chips.rtl8822bu_dkms import mac
 from wifit3.chips.rtl8822bu_dkms.constants import (
     BIT_TCPOFLD_EN,
     REG_AUTO_LLT_V1,
+    REG_CPU_DMEM_CON,
     REG_CR,
     REG_FIFOPAGE_INFO_1,
     REG_FIFOPAGE_INFO_2,
@@ -87,3 +88,14 @@ def test_monitor_rcr_without_app_physts_in_the_cache_configures_phy_status_first
     mac.enable_monitor(t)
     writes = [c.args for c in t.write8.call_args_list]
     assert writes[1] == (REG_RX_DRVINFO_SZ, 4)               # rtl8822b_rcr_config -> config_rx_info(PHY_STATUS)
+
+
+def test_power_on_fails_when_the_chip_stays_on_through_the_off_on_recovery():
+    """rtw_halmac_poweron (hal_halmac.c:2743-2779): PWR_UNCHANGE, power off, PWR_UNCHANGE again -> err -2, no
+    init_system_cfg."""
+    t = _transport({})
+    with pytest.raises(RuntimeError, match="power state unchange"):
+        mac.power_on(t, 3)
+    assert [c.args[0] for c in t.read8.call_args_list].count(REG_CR) == 3
+    assert (0x0093, 0xC4) in [c.args for c in t.write8.call_args_list]        # card_dis_flow ran
+    assert [c.args for c in t.write32.call_args_list if c.args[0] == REG_CPU_DMEM_CON] == []

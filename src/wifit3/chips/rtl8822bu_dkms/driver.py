@@ -62,6 +62,25 @@ def rtw_dynamic_chk_wk_hdl(t: Rtl8822buTransport) -> dm_watchdog.FaCnt:
     return dm_watchdog.rtl8822b_phy_haldm_watchdog(t)    # rtw_hal_dm_watchdog (hal_intf.c:1123-1128)
 
 
+def rtw_hal_deinit(t: Rtl8822buTransport, chip_ver: int) -> None:
+    """rtw_hal_deinit (hal_intf.c:659-672) -> rtl8822bu_deinit (rtl8822bu_halinit.c:227-253) -> rtl8822b_deinit
+    (rtl8822b_halinit.c:330-347) -> rtw_halmac_deinit_hal (hal_halmac.c:3723-3746): deinit_usb_cfg_88xx does no IO.
+    LED_CTL_POWER_OFF's swledoff returns on RTW_CANNOT_RUN (rtl8822bu_led.c:72-77)."""
+    led.hal_deinit_misc(t)
+    bringup.rtl8822b_power_off(t, chip_ver, True)
+
+
+def rtw_dev_unload(t: Rtl8822buTransport, chip_ver: int) -> None:
+    """rtw_dev_unload (os_intfs.c:4826-4889) from rtw_intf_stop on: no IO in rtw_stop_drv_threads."""
+    if mac.check_ips_status(t):
+        logger.info("rtw_dev_unload: driver in IPS-FWLPS")
+    else:
+        logger.info("rtw_dev_unload: driver not in IPS")
+    if not t.surprise_removed:
+        rtw_hal_deinit(t, chip_ver)
+        t.surprise_removed = True
+
+
 class Rtl8822buDkmsDriver(Driver):
     SUPPORTED_CHANNELS: ClassVar[List[int]] = Driver.CHANNELS_2G + Driver.CHANNELS_5G + Driver.CHANNELS_DFS
     FAKE_MAC = FakeMacSupport.SPOOFABLE
@@ -83,6 +102,7 @@ class Rtl8822buDkmsDriver(Driver):
         self._io_lock = asyncio.Lock()
         self._watchdog_task: Optional[asyncio.Task] = None
         self._tx_led_task: Optional[asyncio.Task] = None
+        self.bup = False
         self._dbg_frames = 0
         self._dbg_beacons = 0
 
@@ -159,6 +179,7 @@ class Rtl8822buDkmsDriver(Driver):
 
             # The runtime PHYDM watchdog (~2 s cadence) carries t.dm_dig_table from the AGC load, dig_init
             # and the tune. Reads FA counters, adapts IGI (0xC50/0xE50), resets the counters.
+            self.bup = True                         # os_intfs.c:4074, before the dynamic_chk_timer :4086
             self._watchdog_task = loop.create_task(self._watchdog_loop())
 
             if progress_cb:
@@ -341,15 +362,27 @@ class Rtl8822buDkmsDriver(Driver):
             await loop.run_in_executor(None, mac.set_mac_addr, self.transport, mac_str)
 
     async def close(self) -> None:
-        if self._watchdog_task is not None:
-            self._watchdog_task.cancel()
-            self._watchdog_task = None
+        """rtw_dev_remove on rmmod (usb_intf.c:1378-1437); netdev_close and LeaveAllPowerSaveMode do no IO in monitor
+        mode. The RX reader stops before drv_stopped, on which bulk_in raises ENODEV (usb_read_port returns quietly)."""
+        loop = asyncio.get_running_loop()
         if self._tx_led_task is not None:
             await self._tx_led_task
             self._tx_led_task = None
-        if self._reader is not None:
-            await self._reader.stop()
-            self._reader = None
+        async with self._io_lock:
+            if self._reader is not None:                # rtw_intf_stop (os_intfs.c:4850)
+                await self._reader.stop()
+                self._reader = None
+            self.transport.drv_stopped = True           # rtw_set_drv_stopped (usb_intf.c:1414)
+            if self._watchdog_task is not None:         # rtw_stop_cmd_thread (usb_intf.c:1415)
+                self._watchdog_task.cancel()
+                await asyncio.wait([self._watchdog_task])
+                self._watchdog_task = None
+            if self.bup:
+                try:
+                    await loop.run_in_executor(None, rtw_dev_unload, self.transport, self._cut)
+                except usb.core.USBError as e:
+                    logger.debug("rtw_dev_unload: %s", e)
+                self.bup = False
         try:
             usb.util.release_interface(self.transport.dev, 0)
         except usb.core.USBError as e:

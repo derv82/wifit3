@@ -396,13 +396,20 @@ def init_system_cfg(t) -> None:
 
 
 def power_on(t, chip_ver: int) -> None:
-    """rtw_halmac_poweron [SRC] hal/hal_halmac.c:2705 — the full USB power-on, including the
-    warm-reboot off->on workaround (which only fires on an already-powered chip)."""
+    """rtw_halmac_poweron [SRC] hal/hal_halmac.c:2701-2790 — the full USB power-on, including the
+    warm-reboot off->on workaround (which only fires on an already-powered chip). Raises where it returns an error."""
     pre_init_system_cfg(t)
     if _mac_pwr_switch(t, chip_ver, power_on=True):
-        # warm chip: force off then on again [SRC] hal_halmac.c:2768-2772
-        _mac_pwr_switch(t, chip_ver, power_on=False)
-        _mac_pwr_switch(t, chip_ver, power_on=True)
+        # warm chip: force off then on again; the power-off status is not checked [SRC] hal_halmac.c:2771-2775
+        try:
+            _mac_pwr_switch(t, chip_ver, power_on=False)
+        except RuntimeError:
+            pass
+        unchanged = _mac_pwr_switch(t, chip_ver, power_on=True)
+        logger.warning("rtw_halmac_poweron: Power state abnormal, try to recover...%s",
+                       "FAIL!" if unchanged else "OK")
+        if unchanged:                                        # err = -2 [SRC] hal_halmac.c:2776-2779
+            raise RuntimeError("RTL8822BU: rtw_halmac_poweron: power state unchange after the off/on recovery")
     init_system_cfg(t)
 
 
@@ -719,6 +726,12 @@ def dm_DynamicUsbTxAgg(t) -> None:
     t.rxagg_usb_timeout = 0x01
     t.rxagg_usb_size = 0x01
     rtw_halmac_rx_agg_switch(t)
+
+
+def check_ips_status(t) -> bool:
+    """rtl8822b_ops.c:712-726; the RTW_INFO's own reads of 0x100 / 0x86 run only at that log level."""
+    val8 = t.read8(REG_CR)
+    return val8 == REG_CR_DISABLED
 
 
 def xmit_status_check(t) -> None:

@@ -47,6 +47,13 @@ def hal_init_misc(t) -> None:
     pinmux_wl_led_mode(t, HALMAC_WLLED_MODE_SW_CTRL)    # _led_mode_drv2halmac(3)
 
 
+def hal_deinit_misc(t) -> None:
+    """hal_deinit_misc (rtl8822bu_halinit.c:214-225): init_hwled returns; bRegUseLed -> the disable arm of
+    rtw_halmac_led_cfg(d, FALSE, 3) (hal_halmac.c:5121-5133). pinmux_free_func_8822b does no IO."""
+    pinmux_wl_led_mode(t, HALMAC_WLLED_MODE_SW_CTRL)
+    pinmux_wl_led_sw_ctrl(t, False)
+
+
 def pinmux_wl_led_sw_ctrl(t, on: bool) -> None:
     """pinmux_wl_led_sw_ctrl_88xx (halmac_gpio_88xx.c:74-83), via rtw_halmac_led_switch (hal_halmac.c:5155-5165)."""
     value8 = t.read8(REG_LED_CFG + 2)

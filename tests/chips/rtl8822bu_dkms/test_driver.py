@@ -76,3 +76,12 @@ async def test_set_channel_to_the_current_channel_writes_nothing():
     drv._channel = 6
     await drv.set_channel(6)
     assert drv.transport.method_calls == []
+
+
+async def test_close_before_bring_up_completes_does_no_register_io():
+    """rtw_dev_unload (os_intfs.c:4833): bup FALSE skips rtw_hal_deinit."""
+    t = MagicMock()
+    drv = Rtl8822buDkmsDriver(t)
+    await drv.close()
+    assert [c for c in t.method_calls if c[0].startswith(("read", "write"))] == []
+    assert t.drv_stopped is True
