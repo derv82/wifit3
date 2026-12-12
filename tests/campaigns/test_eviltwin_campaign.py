@@ -19,6 +19,7 @@ from wifit3.dot11.parser import WlanFrameParser
 from wifit3.crack.handshake import crackable_pairs
 from wifit3.models import AccessPoint, Handshake, HandshakeMessage
 from wifit3.persist.save import save_handshake
+from wifit3.wlan.lease import Lease
 from wifit3.wlan.sink import WlanSink
 
 _BSSID = "94:83:c4:8c:3f:78"
@@ -71,9 +72,21 @@ class _FakeArray:
         self.injected_beacons: list[bytes] = []
         self.stray_beacons: dict = {}
         self.evil_twins: set = set()
+        self.heard_aps: list[AccessPoint] = []
 
     def select_iface(self, channel):
         return None
+
+    def lease(self, channel=None, iface=None, fake_mac=None, active_monitor=True, register_mac=True,
+              bssid=None, enable_rx_acks=False):
+        return Lease(self, iface, channel=channel, fake_mac=fake_mac, active_monitor=active_monitor,
+                     register_mac=register_mac, bssid=bssid, enable_rx_acks=enable_rx_acks)
+
+    async def wait_until(self, condition, timeout, poll=0.05):
+        return bool(condition())
+
+    def get_access_points(self, include_eviltwin=True):
+        return [ap for ap in self.heard_aps if include_eviltwin or ap.bssid not in self.evil_twins]
 
     def record_injected_eapol(self, frame) -> None:
         self.seeded_m1.append(bytes(frame))
@@ -209,7 +222,7 @@ async def test_csa_return_counts_down_to_the_target_channel():
 
 
 async def test_arms_punts_and_tears_down():
-    array, twin, punt = _FakeArray(), _FakeIface(), _FakeIface(11)
+    array, twin, punt = _FakeArray(), _FakeIface(6), _FakeIface(6)
     array.access_points[_BSSID] = SimpleNamespace(handshakes={})   # nothing crackable yet
     camp = EvilTwinCampaign(array, _target(), _input(twin, punt, modes=(PuntMode.DEAUTH, PuntMode.CSA)))
     task = asyncio.create_task(camp._loop())
@@ -218,9 +231,9 @@ async def test_arms_punts_and_tears_down():
     await task
     await camp.teardown()
     assert twin.fake_mac_arms >= 1                    # twin armed on the exact BSSID
-    assert twin.current_channel == 11                 # restored to the target channel on teardown
+    assert twin.current_channel == 6                  # back on its pre-campaign channel
     assert twin.sent                                  # twin beaconed
-    assert punt.current_channel == 11 and punt.sent   # punt ran on the target channel
+    assert punt.current_channel == 6 and punt.sent    # punted, then back on its pre-campaign channel
     assert twin.fake_mac_clears == 1                  # torn down once
     assert array.injected_beacons == []               # same BSSID: the target's record is used
     assert not camp.captured
@@ -333,7 +346,7 @@ def test_record_injected_beacon_reuses_the_beacon_handler():
 
 
 async def test_run_drives_loop_and_restores_channel():
-    array, twin, punt = _FakeArray(), _FakeIface(), _FakeIface(11)
+    array, twin, punt = _FakeArray(), _FakeIface(6), _FakeIface(11)
     array.select_iface = lambda channel: punt        # the base _drive liveness election
     array.access_points[_BSSID] = SimpleNamespace(handshakes={})
     camp = EvilTwinCampaign(array, _target(), _input(twin, punt, modes=(PuntMode.CSA,)))
@@ -344,7 +357,7 @@ async def test_run_drives_loop_and_restores_channel():
     finally:
         Campaign.active = None
     assert twin.fake_mac_arms >= 1                    # _loop actually ran (not skipped)
-    assert twin.current_channel == 11                # teardown restored the twin channel
+    assert twin.current_channel == 6                 # teardown restored the twin channel
     assert punt.sent                                 # the CSA punt went out the TX card
 
 
@@ -360,3 +373,29 @@ def test_m2_pairs_with_the_resent_m1_whose_replay_counter_it_echoes():
     sink.update(WlanFrameParser.parse_80211_frame(m2, -40), "card0", 11)
     pairs = crackable_pairs(sink.access_points[_BSSID].handshakes[_CLIENT])
     assert len(pairs) == 1 and pairs[0].anonce_frame.replay_hex == "0000000000000003"
+
+
+async def test_twin_bssid_already_beaconing_on_the_twin_channel_fails_the_start():
+    twin_s = "02:00:00:00:00:02"
+    array, twin, punt = _FakeArray(), _FakeIface(6), _FakeIface(11)
+    array.heard_aps.append(AccessPoint(bssid=twin_s, channel=1))
+    camp = EvilTwinCampaign(array, _target(), _input(twin, punt, bssid=twin_s))
+    await camp._loop()
+    await camp.teardown()
+    assert camp.error is not None and camp.fakeap is None
+    assert twin.fake_mac_arms == 0 and twin.current_channel == 6
+    assert twin_s not in array.evil_twins
+
+
+async def test_a_previous_twin_on_the_twin_bssid_does_not_fail_the_start():
+    twin_s = "02:00:00:00:00:02"
+    array, twin, punt = _FakeArray(), _FakeIface(6), _FakeIface(11)
+    array.heard_aps.append(AccessPoint(bssid=twin_s, channel=1))
+    array.evil_twins.add(twin_s)
+    camp = EvilTwinCampaign(array, _target(), _input(twin, punt, modes=(), bssid=twin_s))
+    task = asyncio.create_task(camp._loop())
+    await asyncio.sleep(0.05)
+    camp.stopped = True
+    await task
+    await camp.teardown()
+    assert camp.error is None and twin.fake_mac_arms == 1

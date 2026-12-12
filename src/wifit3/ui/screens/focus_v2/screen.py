@@ -1366,7 +1366,9 @@ class FocusViewV2(Screen):
 
     def _finish_eviltwin(self, camp) -> None:
         """Reap a finished EvilTwin (user-stopped, or captured and released the radio itself)."""
-        if camp.captured:
+        if camp.error is not None:
+            self._log(f"[bold red]✗ EvilTwin failed:[/bold red] {escape(camp.error)}")
+        elif camp.captured:
             self._log("[bold green]✓ EvilTwin captured a crackable handshake[/bold green]")
         else:
             self._log("[bold red]EvilTwin stopped[/bold red]")

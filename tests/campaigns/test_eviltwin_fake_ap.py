@@ -33,12 +33,6 @@ class FakeIface:
         self.current_channel = channel
         return True
 
-    async def set_fake_mac(self, mac=None, bssid=None):
-        return ":".join(f"{b:02x}" for b in bssid)
-
-    async def clear_fake_mac(self) -> None:
-        pass
-
 
 _ELEMID_TIM = 5
 _ELEMID_HT_CAPABILITIES = 45
@@ -300,31 +294,22 @@ async def test_auth_to_a_different_bssid_ignored():
     assert fap.stats.auth == 0 and fap.stats.clients == {} and fap.iface.sent == []
 
 
-class _LifecycleIface(FakeIface):
-    def __init__(self, clear_error=None):
-        super().__init__()
-        self.clears = 0
-        self._clear_error = clear_error
-
-    async def clear_fake_mac(self) -> None:
-        self.clears += 1
-        if self._clear_error is not None:
-            raise self._clear_error
-
-
 class _RxSource:
-    def __init__(self):
+    def __init__(self, unregister_error=None):
         self.registered = 0
+        self._unregister_error = unregister_error
 
     def register_rx_callback(self, cb) -> None:
         self.registered += 1
 
     def unregister_rx_callback(self, cb) -> None:
         self.registered -= 1
+        if self._unregister_error is not None:
+            raise self._unregister_error
 
 
 async def test_stop_is_idempotent_and_reaps_the_beacon_task():
-    iface, rx = _LifecycleIface(), _RxSource()
+    iface, rx = FakeIface(), _RxSource()
     fap = FakeAP(iface, _bss(_SSID.encode("utf-8")), 0, rx_source=rx)
     await fap.start()
     await _flush()
@@ -332,16 +317,17 @@ async def test_stop_is_idempotent_and_reaps_the_beacon_task():
     await fap.stop()
     await fap.stop()
     assert task.done() and fap._beacon_task is None
-    assert rx.registered == 0 and iface.clears == 1
+    assert rx.registered == 0
 
 
 async def test_stop_surfaces_a_teardown_failure_after_cleaning_up():
-    iface, rx = _LifecycleIface(clear_error=RuntimeError("clear failed")), _RxSource()
+    iface, rx = FakeIface(), _RxSource(unregister_error=RuntimeError("unregister failed"))
     fap = FakeAP(iface, _bss(_SSID.encode("utf-8")), 0, rx_source=rx)
     await fap.start()
-    with pytest.raises(RuntimeError, match="clear failed"):
+    task = fap._beacon_task
+    with pytest.raises(RuntimeError, match="unregister failed"):
         await fap.stop()
-    assert rx.registered == 0
+    assert task.done()
 
 
 @pytest.fixture
@@ -409,7 +395,7 @@ async def test_reassoc_starts_a_fresh_m1_sequence(sleeps):
 
 
 async def test_stop_cancels_the_pending_m1_resends(sleeps):
-    iface, rx = _LifecycleIface(), _RxSource()
+    iface, rx = FakeIface(), _RxSource()
     fap = FakeAP(iface, _bss(_SSID.encode("utf-8")), 0, rx_source=rx)
     await fap.start()
     fap.on_rx(_parse(auth_req(_BSSID, _CLIENT)))
