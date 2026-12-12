@@ -1,18 +1,63 @@
-"""RTL8822BU runtime PHYDM watchdog — the per-hop + ~2 s loop the vendor runs during RX.
-
-Ports `phydm_watchdog` (phydm.c:2384) for the jaguar2 (11AC) path. The loop reads the BB
-false-alarm / CCA / CRC32 counters, then DIG adapts the RX IGI (0xC50/0xE50) from those counts.
-Without it the IGI is frozen at the `dig_init` seed and the RX gain never tracks the channel's
-false-alarm rate — measured as a far lower beacon rate than the vendor capture sustains.
+"""RTL8822BU runtime PHYDM watchdog: `rtl8822b_phy_haldm_watchdog` (rtl8822b_phy.c:485) and `phydm_watchdog`
+(phydm.c:2384) for the jaguar2 (11AC) path, unlinked.
 
 Every `odm_get_bb_reg` is a full 32-bit BB read (a control read of the BB address); the field mask
-is applied in software. So the read SEQUENCE is what the byte-for-byte gate checks.
+is applied in software.
 """
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 
 from . import sipi
+from .constants import REG_RCR
+
+MASKDWORD = 0xFFFFFFFF
+
+# phydm.h:201
+PHYDM_WATCH_DOG_PERIOD = 2
+
+# Debug-port priorities phydm_debug.h:317-320
+DBGPORT_RELEASE, DBGPORT_PRI_1, DBGPORT_PRI_3 = 0, 1, 3
+
+# phydm_pre_define.h:232-312, 316-323
+ODM_RATE6M, ODM_RATE54M, ODM_RATEMCS0, ODM_RATEMCS31 = 0x04, 0x0B, 0x0C, 0x2B
+ODM_RATEVHTSS1MCS0, ODM_RATEVHTSS1MCS9, ODM_RATEVHTSS2MCS9 = 0x2C, 0x35, 0x3F
+ODM_RATEVHTSS3MCS9, ODM_RATEVHTSS4MCS9 = 0x49, 0x53
+PHYDM_SPEC_RATE_6M, PHYDM_SPEC_RATE_9M, PHYDM_SPEC_RATE_12M, PHYDM_SPEC_RATE_18M = 0xB, 0xF, 0xA, 0xE
+PHYDM_SPEC_RATE_24M, PHYDM_SPEC_RATE_36M, PHYDM_SPEC_RATE_48M, PHYDM_SPEC_RATE_54M = 0x9, 0xD, 0x8, 0xC
+PHYDM_SET_FAIL, PHYDM_SET_SUCCESS = 0, 1
+
+# Environment monitor phydm_ccx.h:38-140
+MAX_ENV_MNTR_TIME = 8
+MS_TO_4US_RATIO = 250
+CCA_CAP = 14
+CLM_PERIOD_MAX = 65535
+NHM_PERIOD_MAX = 65534
+NHM_TH_NUM = 11
+NHM_RPT_NUM = 12
+FAHM_INCLU_FA = 1 << 0
+FAHM_INCLU_CRC_ERR = 1 << 2
+FAHM_PERIOD_MAX = 65534
+FAHM_TH_NUM = 11
+NHM_SUCCESS, CLM_SUCCESS, FAHM_SUCCESS = 1 << 0, 1 << 1, 1 << 2
+CLM_RELEASE, CLM_LV_1 = 0, 1
+NHM_RELEASE, NHM_LV_1 = 0, 1
+FAHM_RELEASE, FAHM_LV_1 = 0, 1
+NHM_CNT_ALL, NHM_CNT_INIT = 0, 2
+NHM_EXCLUDE_CCA, NHM_CCA_INIT = 0, 2
+NHM_EXCLUDE_TXON, NHM_TXON_INIT = 0, 2
+NHM_BACKGROUND = 0
+CLM_BACKGROUND = 0
+FAHM_BACKGROUND = 0
+
+
+def IGI_2_NHM_TH(igi: int) -> int:
+    return igi << 1
+
+
+def BYTE_2_DWORD(B3: int, B2: int, B1: int, B0: int) -> int:
+    return (B3 << 24) | (B2 << 16) | (B1 << 8) | B0
+
 
 # DIG boundary constants (CE driver, DIG_HW==0) [SRC] phydm_dig.h:39-54
 DIG_MAX_COVERAGE = 0x26                  # DIG_MAX_COVERAGR — unlinked upper
@@ -33,23 +78,25 @@ EDCCA_HL_DIFF_NORMAL = 8
 
 @dataclass
 class FaCnt:
-    """[SRC] phydm_fa_struct — the false-alarm / CCA / CRC32 counter snapshot DIG consumes."""
+    """[SRC] phydm_fa_struct (dm->false_alm_cnt): the counters DIG / CCK-PD consume, the debug-port words and the
+    CRC32 cnt2 rates."""
     cck_fail: int = 0
     ofdm_fail: int = 0
     cnt_all: int = 0
     cck_cca: int = 0
     ofdm_cca: int = 0
     cnt_cca_all: int = 0
+    dbg_port0: int = 0
+    edcca_flag: bool = False
+    ofdm2_rate_idx: int = 0
+    ht2_rate_idx: int = 0
+    vht2_rate_idx: int = 0
 
 
-def fa_cnt_statistics_ac(t) -> FaCnt:
-    """[SRC] phydm_fa_cnt_statistics_ac (phydm_dig.c:1801) — read the jaguar2 FA/CCA/CRC32 counters.
-
-    The 20-read sequence (0xF50, 0xFCC, 0xFC8, 0xFCC, 0xFD0, 0xFBC, 0xFC0, 0xFC4, 0xFC8, 0xF48, 0xA5C,
-    0xF08, 0xF04, 0xF14, 0xF1C, 0xF10, 0xF18, 0xF0C, 0xF54, 0x808) is byte-identical to the watchdog's
-    wire. Only `cnt_all` (total FA) and `cnt_cca_all` (total CCA) feed DIG; the rest are read (the HW
-    requires the read to advance the counter latch) but kept only where DIG needs them."""
-    fa = FaCnt()
+def fa_cnt_statistics_ac(t) -> None:
+    """[SRC] phydm_fa_cnt_statistics_ac (phydm_dig.c:1801) — read the jaguar2 FA/CCA/CRC32 counters into
+    t.false_alm_cnt. Only the counters DIG and CCK-PD consume are kept."""
+    fa = t.false_alm_cnt
     t.read32(0xF50)                                # {cck,ofdm}_txen — unused by DIG
     t.read32(0xFCC)                                # cck_txon (LWORD)
     t.read32(0xFC8)                                # ofdm_txon (HWORD)
@@ -78,7 +125,104 @@ def fa_cnt_statistics_ac(t) -> FaCnt:
     else:
         fa.cnt_all = fa.ofdm_fail
         fa.cnt_cca_all = fa.ofdm_cca
-    return fa
+
+
+def phydm_bb_dbg_port_clock_en(t, enable: bool) -> None:
+    """phydm_bb_dbg_port_clock_en (phydm_debug.c:104-115), ODM_IC_11AC_2_SERIES."""
+    sipi.set_bb_reg(t, 0x198C, 0x7, 0x7 if enable else 0)
+
+
+def phydm_bb_dbg_port_header_sel(t, header_idx: int) -> None:
+    """phydm_bb_dbg_port_header_sel (phydm_debug.c:79-102), 11AC."""
+    sipi.set_bb_reg(t, 0x08F8, 0x3C00000, header_idx)
+
+
+def phydm_set_bb_dbg_port(t, curr_dbg_priority: int, debug_port: int) -> bool:
+    """phydm_set_bb_dbg_port (phydm_debug.c:132-155), 11AC; dm->pre_dbg_priority is t.pre_dbg_priority."""
+    if curr_dbg_priority > t.pre_dbg_priority:
+        phydm_bb_dbg_port_clock_en(t, True)
+        sipi.set_bb_reg(t, 0x08FC, MASKDWORD, debug_port)
+        t.pre_dbg_priority = curr_dbg_priority
+        return True
+    return False
+
+
+def phydm_release_bb_dbg_port(t) -> None:
+    """phydm_release_bb_dbg_port (phydm_debug.c:157-166)."""
+    phydm_bb_dbg_port_clock_en(t, False)
+    phydm_bb_dbg_port_header_sel(t, 0)
+    t.pre_dbg_priority = DBGPORT_RELEASE
+
+
+def phydm_get_bb_dbg_port_val(t) -> int:
+    """phydm_get_bb_dbg_port_val (phydm_debug.c:168-180), 11AC."""
+    return sipi.get_bb_reg(t, 0x0FA0, MASKDWORD)
+
+
+def phydm_get_edcca_report(t) -> int:
+    """phydm_get_edcca_report (phydm_dig.c:1914-1934), 8822B: adaptivity_dbg_port = 0x209 for 11AC
+    (phydm_adaptivity.c:745-746)."""
+    val = 0
+    if phydm_set_bb_dbg_port(t, DBGPORT_PRI_1, 0x209):
+        val = (phydm_get_bb_dbg_port_val(t) & (1 << 29)) >> 29
+        phydm_release_bb_dbg_port(t)
+    return val
+
+
+def phydm_get_dbg_port_info(t) -> None:
+    """phydm_get_dbg_port_info (phydm_dig.c:1936-1955), not JGR3."""
+    fa_t = t.false_alm_cnt
+    if phydm_set_bb_dbg_port(t, DBGPORT_PRI_1, 0x0):
+        fa_t.dbg_port0 = phydm_get_bb_dbg_port_val(t)
+        phydm_release_bb_dbg_port(t)
+    fa_t.edcca_flag = bool(phydm_get_edcca_report(t))
+
+
+def phydm_set_crc32_cnt2_rate(t, rate_idx: int) -> None:
+    """phydm_set_crc32_cnt2_rate (phydm_dig.c:1957-2019), PHYDM_IC_AC (reg 0xB04), with the rate helpers
+    phydm_is_*_rate, phydm_legacy_rate_2_spec_rate, phydm_rate_2_rate_digit, phydm_rate_to_num_ss
+    (phydm_rainfo.c:32-128)."""
+    fa_t = t.false_alm_cnt
+    rate_7f = rate_idx & 0x7F
+    if ODM_RATE6M <= rate_7f <= ODM_RATE54M:
+        legacy_spec_rate_t = (PHYDM_SPEC_RATE_6M, PHYDM_SPEC_RATE_9M, PHYDM_SPEC_RATE_12M, PHYDM_SPEC_RATE_18M,
+                              PHYDM_SPEC_RATE_24M, PHYDM_SPEC_RATE_36M, PHYDM_SPEC_RATE_48M, PHYDM_SPEC_RATE_54M)
+        idx = rate_idx - ODM_RATE6M if ODM_RATE6M <= rate_idx <= ODM_RATE54M else 0
+        sipi.set_bb_reg(t, 0x0B04, 0x0000F000, legacy_spec_rate_t[idx])
+        fa_t.ofdm2_rate_idx = rate_idx
+    elif ODM_RATEMCS0 <= rate_7f <= ODM_RATEMCS31:
+        sipi.set_bb_reg(t, 0x0B04, 0x007F0000, rate_7f - ODM_RATEMCS0)
+        fa_t.ht2_rate_idx = rate_idx
+    elif rate_7f >= ODM_RATEVHTSS1MCS0:
+        rate = (rate_7f - ODM_RATEVHTSS1MCS0) % 10
+        if rate_idx <= ODM_RATEVHTSS1MCS9:
+            ss = 1
+        elif rate_idx <= ODM_RATEVHTSS2MCS9:
+            ss = 2
+        elif rate_idx <= ODM_RATEVHTSS3MCS9:
+            ss = 3
+        elif rate_idx <= ODM_RATEVHTSS4MCS9:
+            ss = 4
+        else:
+            ss = 1
+        sipi.set_bb_reg(t, 0x0B04, 0x0F000000, rate)
+        sipi.set_bb_reg(t, 0x0B04, 0x30000000, ss - 1)
+        fa_t.vht2_rate_idx = rate_idx
+
+
+def phydm_false_alarm_counter_statistics(t) -> None:
+    """phydm_false_alarm_counter_statistics (phydm_dig.c:2072-2199), 11AC. phydm_fa_cnt_cal_fa_duration and the
+    CRC32 totals / PCRs are software only and feed DIG only for fa_source != 0 (dig_init sets 0, phydm_dig.c:1023)."""
+    fa_t = t.false_alm_cnt
+    fa_cnt_statistics_ac(t)
+    phydm_get_dbg_port_info(t)
+    false_alarm_counter_reg_reset(t)
+    if not fa_t.ofdm2_rate_idx:
+        phydm_set_crc32_cnt2_rate(t, ODM_RATE6M)
+    if not fa_t.ht2_rate_idx:
+        phydm_set_crc32_cnt2_rate(t, ODM_RATEMCS0)
+    if not fa_t.vht2_rate_idx:
+        phydm_set_crc32_cnt2_rate(t, ODM_RATEVHTSS1MCS0)
 
 
 def false_alarm_counter_reg_reset(t) -> None:
@@ -220,16 +364,514 @@ def phydm_rrsr_mask(t) -> None:
     sipi.set_bb_reg(t, 0x0440, 0xFFFFF, t.rrsr_val_init)
 
 
+def phydm_get_condi_num_8822b(t) -> int:
+    """phydm_get_condi_num_8822b (phydm_hal_api8822b.c:933-956) via phydm_phy_info_update (phydm.c:539-545). Only
+    the debug print reads condi_num."""
+    sipi.set_bb_reg(t, 0x1988, 1 << 22, 0x1)
+    return sipi.get_bb_reg(t, 0x0F84, (1 << 17) | (1 << 16) | 0xFFFF)
+
+
+def phydm_hwsetting_8822b(t) -> None:
+    """phydm_hwsetting_8822b (phydm_rtl8822b.c:539-579) with p_advance_ota = rtw_advnace_ota = 0 (os_intfs.c:681,1556).
+    dm->rssi_min stays 0 unlinked (phydm_rssi_monitor.c:122-123, 186), so phydm_dynamic_switch_htstf_mumimo_8822b
+    (:30-38) takes rssi_min < 35 and phydm_dynamic_ant_weighting_8822b (:428-462) the AGC-weighting arm on either
+    band; bhtstfdisabled and is_disable_dym_ant_weighting are set only by phydm debug commands."""
+    sipi.set_bb_reg(t, 0x08D8, 1 << 17, 0x0)
+    sipi.set_bb_reg(t, 0x098C, MASKDWORD, 0x43440000)
+    sipi.get_bb_reg(t, 0x0F94, (1 << 0) | (1 << 1) | (1 << 2))
+
+
+def phydm_bw_fixed_setting(t) -> None:
+    """phydm_bw_fixed_setting (phydm_api.c:800-835) at CHANNEL_WIDTH_20, the only bandwidth the port tunes, then
+    phydm_bw_fixed_enable(FUNC_ENABLE) (:787-798)."""
+    sipi.set_bb_reg(t, 0x0840, 0xF, 0x0)
+    sipi.set_bb_reg(t, 0x0840, 1 << 4, 0x1)
+
+
+@dataclass
+class CcxInfo:
+    """struct ccx_info (phydm_ccx.h), dm->dm_ccx_info. The *_manual_ctrl flags stay 0 and clm_mntr_mode stays
+    CLM_DRIVER_MNTR: only the phydm debug commands change them (phydm_ccx.c:1050, 1544-1549, 2464)."""
+    nhm_app: int = NHM_BACKGROUND
+    nhm_igi: int = 0
+    nhm_th: list[int] = field(default_factory=lambda: [0] * NHM_TH_NUM)
+    nhm_ongoing: bool = False
+    nhm_set_lv: int = NHM_RELEASE
+    nhm_period: int = 0
+    nhm_include_cca: int = 0
+    nhm_include_txon: int = 0
+    nhm_divider_opt: int = 0
+    nhm_trigger_time: int = 0
+    nhm_result: list[int] = field(default_factory=lambda: [0] * NHM_RPT_NUM)
+    nhm_rpt_sum: int = 0
+    clm_app: int = CLM_BACKGROUND
+    clm_ongoing: bool = False
+    clm_set_lv: int = CLM_RELEASE
+    clm_period: int = 0
+    clm_trigger_time: int = 0
+    clm_result: int = 0
+    fahm_app: int = FAHM_BACKGROUND
+    fahm_igi: int = 0
+    fahm_th: list[int] = field(default_factory=lambda: [0] * FAHM_TH_NUM)
+    fahm_ongoing: bool = False
+    fahm_set_lv: int = FAHM_RELEASE
+    fahm_period: int = 0
+    fahm_numer_opt: int = 0
+    fahm_denom_opt: int = 0
+    fahm_inclu_cck: bool = False
+    fahm_trigger_time: int = 0
+    fahm_result: list[int] = field(default_factory=lambda: [0] * NHM_RPT_NUM)
+    fahm_result_sum: int = 0
+    fahm_denom_result: int = 0
+    ccx_watchdog_result: int = 0
+
+
+def phydm_ccx_hw_restart(t) -> None:
+    """phydm_ccx_hw_restart (phydm_ccx.c:58-78), 11AC: disable NHM/CLM/FAHM, toggle 0x994[8]."""
+    sipi.set_bb_reg(t, 0x0994, 0x7, 0x0)
+    sipi.set_bb_reg(t, 0x0994, 1 << 8, 0x0)
+    sipi.set_bb_reg(t, 0x0994, 1 << 8, 0x1)
+
+
+def phydm_nhm_racing_release(t) -> None:
+    """phydm_nhm_racing_release (phydm_ccx.c:91-109). The DIG resume needs an nhm_app other than BACKGROUND/ACS,
+    set only by the IEEE 11K / debug triggers."""
+    ccx = t.dm_ccx_info
+    ccx.nhm_ongoing = False
+    ccx.nhm_set_lv = NHM_RELEASE
+    ccx.nhm_app = NHM_BACKGROUND
+
+
+def phydm_nhm_racing_ctrl(t, nhm_lv: int) -> int:
+    """phydm_nhm_racing_ctrl (phydm_ccx.c:111-134)."""
+    ccx = t.dm_ccx_info
+    set_result = PHYDM_SET_SUCCESS
+    if ccx.nhm_ongoing:
+        if nhm_lv <= ccx.nhm_set_lv:
+            set_result = PHYDM_SET_FAIL
+        else:
+            phydm_ccx_hw_restart(t)
+            ccx.nhm_ongoing = False
+    if set_result:
+        ccx.nhm_set_lv = nhm_lv
+    return set_result
+
+
+def phydm_nhm_trigger(t) -> None:
+    """phydm_nhm_trigger (phydm_ccx.c:136-158), 11AC."""
+    ccx = t.dm_ccx_info
+    sipi.set_bb_reg(t, 0x0994, 1 << 1, 0)
+    sipi.set_bb_reg(t, 0x0994, 1 << 1, 1)
+    ccx.nhm_trigger_time = t.phydm_sys_up_time
+    ccx.nhm_ongoing = True
+
+
+def phydm_nhm_get_result(t) -> bool:
+    """phydm_nhm_get_result (phydm_ccx.c:312-418) with phydm_nhm_check_rdy (:161-189), 11AC."""
+    ccx = t.dm_ccx_info
+    sipi.set_bb_reg(t, 0x0994, 1 << 1, 0)
+    if not sipi.get_bb_reg(t, 0x0FB4, 1 << 16):
+        phydm_nhm_racing_release(t)
+        return False
+    for i, reg in ((0, 0x0FA8), (4, 0x0FAC), (8, 0x0FB0)):
+        ccx.nhm_result[i:i + 4] = t.read32(reg).to_bytes(4, "little")
+    t.read32(0x0FB4)                               # nhm_duration, debug print only
+    nhm_rpt_sum_tmp = sum(ccx.nhm_result) & 0xFFFF
+    ccx.nhm_rpt_sum = nhm_rpt_sum_tmp & 0xFF
+    phydm_nhm_racing_release(t)
+    if nhm_rpt_sum_tmp > 255:
+        return False
+    return True
+
+
+def phydm_nhm_set_th_reg(t) -> None:
+    """phydm_nhm_set_th_reg (phydm_ccx.c:420-468), 11AC."""
+    ccx = t.dm_ccx_info
+    sipi.set_bb_reg(t, 0x0998, MASKDWORD, BYTE_2_DWORD(ccx.nhm_th[3], ccx.nhm_th[2], ccx.nhm_th[1], ccx.nhm_th[0]))
+    sipi.set_bb_reg(t, 0x099C, MASKDWORD, BYTE_2_DWORD(ccx.nhm_th[7], ccx.nhm_th[6], ccx.nhm_th[5], ccx.nhm_th[4]))
+    sipi.set_bb_reg(t, 0x09A0, 0xFF, ccx.nhm_th[8])
+    sipi.set_bb_reg(t, 0x0994, 0xFFFF0000, BYTE_2_DWORD(0, 0, ccx.nhm_th[10], ccx.nhm_th[9]))
+
+
+def phydm_nhm_th_update_chk(t) -> tuple[bool, list[int], int]:
+    """phydm_nhm_th_update_chk (phydm_ccx.c:471-583), NHM_BACKGROUND (the other applications come from the ACS,
+    IEEE 11K and debug triggers). Returns (is_update, nhm_th, igi_new)."""
+    ccx = t.dm_ccx_info
+    igi_curr = sipi.get_bb_reg(t, 0x0C50, 0x7F)   # phydm_get_igi(dm, BB_PATH_A)
+    th_tmp = (igi_curr - CCA_CAP) & 0xFF
+    th_step = 2
+    nhm_th = [0] * NHM_TH_NUM
+    if igi_curr < 0x10:
+        return False, nhm_th, 0
+    if ccx.nhm_igi != igi_curr or ccx.nhm_app != NHM_BACKGROUND:
+        nhm_th[0] = IGI_2_NHM_TH(th_tmp) & 0xFF
+        for i in range(1, 11):
+            nhm_th[i] = (nhm_th[0] + IGI_2_NHM_TH(th_step * i)) & 0xFF
+        return True, nhm_th, igi_curr
+    return False, nhm_th, 0
+
+
+def phydm_nhm_set(t, include_tx: int, include_cca: int, divi_opt: int, period: int) -> None:
+    """phydm_nhm_set (phydm_ccx.c:585-668), 11AC, NHM_BACKGROUND (DIG free run)."""
+    ccx = t.dm_ccx_info
+    if (include_tx != ccx.nhm_include_txon or include_cca != ccx.nhm_include_cca
+            or divi_opt != ccx.nhm_divider_opt):
+        val_tmp = (divi_opt << 3) | (include_tx << 2) | (include_cca << 1) | 1   # BIT_2_BYTE
+        sipi.set_bb_reg(t, 0x0994, 0xF00, val_tmp)
+        ccx.nhm_include_txon = include_tx
+        ccx.nhm_include_cca = include_cca
+        ccx.nhm_divider_opt = divi_opt
+    if period != ccx.nhm_period:
+        sipi.set_bb_reg(t, 0x0990, 0xFFFF0000, period)
+        ccx.nhm_period = period
+    is_update, nhm_th, igi = phydm_nhm_th_update_chk(t)
+    if is_update:
+        ccx.nhm_app = NHM_BACKGROUND
+        ccx.nhm_igi = igi
+        ccx.nhm_th = nhm_th
+        phydm_nhm_set_th_reg(t)
+
+
+def phydm_nhm_mntr_racing_chk(t) -> bool:
+    """phydm_nhm_mntr_racing_chk (phydm_ccx.c:824-848)."""
+    ccx = t.dm_ccx_info
+    sys_return_time = ccx.nhm_trigger_time + MAX_ENV_MNTR_TIME
+    return ccx.nhm_app != NHM_BACKGROUND and sys_return_time > t.phydm_sys_up_time
+
+
+def phydm_nhm_mntr_chk(t, monitor_time: int) -> bool:
+    """phydm_nhm_mntr_chk (phydm_ccx.c:851-882) with phydm_nhm_mntr_set (:671-699)."""
+    if phydm_nhm_mntr_racing_chk(t):
+        return False
+    if monitor_time == 0:
+        return False
+    if phydm_nhm_racing_ctrl(t, NHM_LV_1) == PHYDM_SET_FAIL:
+        return False
+    if monitor_time >= 262:
+        nhm_time = NHM_PERIOD_MAX
+    else:
+        nhm_time = monitor_time * MS_TO_4US_RATIO
+    phydm_nhm_set(t, NHM_EXCLUDE_TXON, NHM_EXCLUDE_CCA, NHM_CNT_ALL, nhm_time)
+    return True
+
+
+def phydm_nhm_mntr_result(t) -> bool:
+    """phydm_nhm_mntr_result (phydm_ccx.c:885-914). phydm_nhm_get_utility is software only (ACS / debug)."""
+    if phydm_nhm_mntr_racing_chk(t):
+        return False
+    return phydm_nhm_get_result(t)
+
+
+def phydm_nhm_init(t) -> None:
+    """phydm_nhm_init (phydm_ccx.c:916-956)."""
+    ccx = t.dm_ccx_info
+    ccx.nhm_app = NHM_BACKGROUND
+    ccx.nhm_igi = 0xFF
+    ccx.nhm_ongoing = False
+    ccx.nhm_set_lv = NHM_RELEASE
+    is_update, nhm_th, igi = phydm_nhm_th_update_chk(t)
+    if is_update:
+        ccx.nhm_th = nhm_th
+        ccx.nhm_igi = igi
+        phydm_nhm_set_th_reg(t)
+    ccx.nhm_period = 0
+    ccx.nhm_include_cca = NHM_CCA_INIT
+    ccx.nhm_include_txon = NHM_TXON_INIT
+    ccx.nhm_divider_opt = NHM_CNT_INIT
+
+
+def phydm_clm_racing_release(t) -> None:
+    """phydm_clm_racing_release (phydm_ccx.c:1115-1126)."""
+    ccx = t.dm_ccx_info
+    ccx.clm_ongoing = False
+    ccx.clm_set_lv = CLM_RELEASE
+    ccx.clm_app = CLM_BACKGROUND
+
+
+def phydm_clm_racing_ctrl(t, clm_lv: int) -> int:
+    """phydm_clm_racing_ctrl (phydm_ccx.c:1128-1151)."""
+    ccx = t.dm_ccx_info
+    set_result = PHYDM_SET_SUCCESS
+    if ccx.clm_ongoing:
+        if clm_lv <= ccx.clm_set_lv:
+            set_result = PHYDM_SET_FAIL
+        else:
+            phydm_ccx_hw_restart(t)
+            ccx.clm_ongoing = False
+    if set_result:
+        ccx.clm_set_lv = clm_lv
+    return set_result
+
+
+def phydm_clm_setting(t, clm_period: int) -> None:
+    """phydm_clm_setting (phydm_ccx.c:1206-1229), 11AC."""
+    ccx = t.dm_ccx_info
+    if ccx.clm_period != clm_period:
+        sipi.set_bb_reg(t, 0x0990, 0xFFFF, clm_period)
+        ccx.clm_period = clm_period
+
+
+def phydm_clm_trigger(t) -> None:
+    """phydm_clm_trigger (phydm_ccx.c:1231-1253), 11AC."""
+    ccx = t.dm_ccx_info
+    sipi.set_bb_reg(t, 0x0994, 1 << 0, 0x0)
+    sipi.set_bb_reg(t, 0x0994, 1 << 0, 0x1)
+    ccx.clm_trigger_time = t.phydm_sys_up_time
+    ccx.clm_ongoing = True
+
+
+def phydm_clm_get_result(t) -> bool:
+    """phydm_clm_get_result (phydm_ccx.c:1303-1344) with phydm_clm_check_rdy (:1256-1286), 11AC."""
+    ccx = t.dm_ccx_info
+    sipi.set_bb_reg(t, 0x0994, 1 << 0, 0x0)
+    if not sipi.get_bb_reg(t, 0x0FA4, 1 << 16):
+        phydm_clm_racing_release(t)
+        return False
+    ccx.clm_result = sipi.get_bb_reg(t, 0x0FA4, 0xFFFF)
+    phydm_clm_racing_release(t)
+    return True
+
+
+def phydm_clm_mntr_racing_chk(t) -> bool:
+    """phydm_clm_mntr_racing_chk (phydm_ccx.c:1378-1402)."""
+    ccx = t.dm_ccx_info
+    sys_return_time = ccx.clm_trigger_time + MAX_ENV_MNTR_TIME
+    return ccx.clm_app != CLM_BACKGROUND and sys_return_time > t.phydm_sys_up_time
+
+
+def phydm_clm_mntr_chk(t, monitor_time: int) -> bool:
+    """phydm_clm_mntr_chk (phydm_ccx.c:1405-1433), CLM_DRIVER_MNTR, with phydm_clm_mntr_set (:1347-1375)."""
+    ccx = t.dm_ccx_info
+    if phydm_clm_mntr_racing_chk(t):
+        return False
+    if monitor_time == 0:
+        return False
+    if phydm_clm_racing_ctrl(t, CLM_LV_1) == PHYDM_SET_FAIL:
+        return False
+    if monitor_time >= 262:
+        clm_period = CLM_PERIOD_MAX
+    else:
+        clm_period = monitor_time * MS_TO_4US_RATIO
+    ccx.clm_app = CLM_BACKGROUND
+    phydm_clm_setting(t, clm_period)
+    return True
+
+
+def phydm_clm_mntr_result(t) -> bool:
+    """phydm_clm_mntr_result (phydm_ccx.c:1436-1474), CLM_DRIVER_MNTR. phydm_clm_get_utility is software only."""
+    if phydm_clm_mntr_racing_chk(t):
+        return False
+    return phydm_clm_get_result(t)
+
+
+def phydm_clm_init(t) -> None:
+    """phydm_clm_init (phydm_ccx.c:1490-1502)."""
+    ccx = t.dm_ccx_info
+    ccx.clm_ongoing = False
+    ccx.clm_period = 0
+    phydm_clm_setting(t, 65535)
+
+
+def phydm_fahm_racing_release(t) -> None:
+    """phydm_fahm_racing_release (phydm_ccx.c:1770-1787). The DIG resume needs a fahm_app other than
+    BACKGROUND/ACS, set only by the debug trigger."""
+    ccx = t.dm_ccx_info
+    ccx.fahm_ongoing = False
+    ccx.fahm_set_lv = FAHM_RELEASE
+    ccx.fahm_app = FAHM_BACKGROUND
+
+
+def phydm_fahm_racing_ctrl(t, lv: int) -> int:
+    """phydm_fahm_racing_ctrl (phydm_ccx.c:1789-1812)."""
+    ccx = t.dm_ccx_info
+    set_result = PHYDM_SET_SUCCESS
+    if ccx.fahm_ongoing:
+        if lv <= ccx.fahm_set_lv:
+            set_result = PHYDM_SET_FAIL
+        else:
+            phydm_ccx_hw_restart(t)
+            ccx.fahm_ongoing = False
+    if set_result:
+        ccx.fahm_set_lv = lv
+    return set_result
+
+
+def phydm_fahm_trigger(t) -> None:
+    """phydm_fahm_trigger (phydm_ccx.c:1814-1842), PHYDM_IC_AC."""
+    ccx = t.dm_ccx_info
+    sipi.set_bb_reg(t, 0x0994, 1 << 2, 0)
+    sipi.set_bb_reg(t, 0x0994, 1 << 2, 1)
+    ccx.fahm_trigger_time = t.phydm_sys_up_time
+    ccx.fahm_ongoing = True
+
+
+def phydm_fahm_get_result(t) -> bool:
+    """phydm_fahm_get_result (phydm_ccx.c:1948-2022) with phydm_fahm_check_rdy (:1845-1874), PHYDM_IC_AC."""
+    ccx = t.dm_ccx_info
+    if not sipi.get_bb_reg(t, 0x1F98, 1 << 31):
+        phydm_fahm_racing_release(t)
+        return False
+    fahm_rpt_sum_tmp = 0
+    for i in range(6):
+        value32 = sipi.get_bb_reg(t, 0x1F80 + (i << 2), MASKDWORD)
+        ccx.fahm_result[i * 2] = value32 & 0xFFFF
+        ccx.fahm_result[i * 2 + 1] = (value32 & 0xFFFF0000) >> 16
+        fahm_rpt_sum_tmp += ccx.fahm_result[i * 2] + ccx.fahm_result[i * 2 + 1]
+    ccx.fahm_result_sum = fahm_rpt_sum_tmp & 0xFFFF
+    ccx.fahm_denom_result = sipi.get_bb_reg(t, 0x1F98, 0xFFFF)
+    phydm_fahm_racing_release(t)
+    if fahm_rpt_sum_tmp > 0xFFFF:
+        return False
+    return True
+
+
+def phydm_fahm_set_th_reg(t) -> None:
+    """phydm_fahm_set_th_reg (phydm_ccx.c:2024-2077), PHYDM_IC_AC."""
+    th = t.dm_ccx_info.fahm_th
+    sipi.set_bb_reg(t, 0x1C38, 0xFFFFFF00, BYTE_2_DWORD(0, th[2], th[1], th[0]))
+    sipi.set_bb_reg(t, 0x1C78, 0xFFFFFF00, BYTE_2_DWORD(0, th[5], th[4], th[3]))
+    sipi.set_bb_reg(t, 0x1C7C, 0xFFFF0000, BYTE_2_DWORD(0, 0, th[7], th[6]))
+    sipi.set_bb_reg(t, 0x1CB8, 0xFFFFFF00, BYTE_2_DWORD(0, th[10], th[9], th[8]))
+
+
+def phydm_fahm_th_update_chk(t) -> tuple[bool, list[int], int]:
+    """phydm_fahm_th_update_chk (phydm_ccx.c:2080-2153), FAHM_BACKGROUND (the other applications come from the ACS
+    and debug triggers). Returns (is_update, fahm_th, igi_new)."""
+    ccx = t.dm_ccx_info
+    igi_curr = sipi.get_bb_reg(t, 0x0C50, 0x7F)   # phydm_get_igi(dm, BB_PATH_A)
+    th_tmp = (igi_curr - CCA_CAP) & 0xFF
+    th_step = 2
+    fahm_th = [0] * FAHM_TH_NUM
+    if igi_curr < 0x10:
+        return False, fahm_th, 0
+    if ccx.fahm_igi != igi_curr or ccx.fahm_app != FAHM_BACKGROUND:
+        fahm_th[0] = IGI_2_NHM_TH(th_tmp) & 0xFF
+        for i in range(1, 11):
+            fahm_th[i] = (fahm_th[0] + IGI_2_NHM_TH(th_step * i)) & 0xFF
+        return True, fahm_th, igi_curr
+    return False, fahm_th, 0
+
+
+def phydm_fahm_set(t, numer_opt: int, denom_opt: int, period: int) -> None:
+    """phydm_fahm_set (phydm_ccx.c:2155-2252), PHYDM_IC_AC, FAHM_BACKGROUND (DIG free run)."""
+    ccx = t.dm_ccx_info
+    if numer_opt != ccx.fahm_numer_opt or denom_opt != ccx.fahm_denom_opt:
+        sipi.set_bb_reg(t, 0x0994, 0xE0, numer_opt)
+        sipi.set_bb_reg(t, 0x0994, 0x7000, denom_opt)
+        ccx.fahm_numer_opt = numer_opt
+        ccx.fahm_denom_opt = denom_opt
+        ccx.fahm_inclu_cck = ((numer_opt | denom_opt) & FAHM_INCLU_FA) == 0
+        sipi.set_bb_reg(t, 0x0994, 1 << 4, int(ccx.fahm_inclu_cck))
+    if period != ccx.fahm_period:
+        sipi.set_bb_reg(t, 0x1CF8, 0xFFFF00, period)
+        ccx.fahm_period = period
+    is_update, fahm_th, igi = phydm_fahm_th_update_chk(t)
+    if is_update:
+        ccx.fahm_app = FAHM_BACKGROUND
+        ccx.fahm_igi = igi
+        ccx.fahm_th = fahm_th
+        phydm_fahm_set_th_reg(t)
+
+
+def phydm_fahm_mntr_racing_chk(t) -> bool:
+    """phydm_fahm_mntr_racing_chk (phydm_ccx.c:2285-2309)."""
+    ccx = t.dm_ccx_info
+    sys_return_time = ccx.fahm_trigger_time + MAX_ENV_MNTR_TIME
+    return ccx.fahm_app != FAHM_BACKGROUND and sys_return_time > t.phydm_sys_up_time
+
+
+def phydm_fahm_mntr_chk(t, monitor_time: int) -> bool:
+    """phydm_fahm_mntr_chk (phydm_ccx.c:2312-2335) with phydm_fahm_mntr_set (:2255-2282)."""
+    if phydm_fahm_mntr_racing_chk(t):
+        return False
+    if monitor_time == 0:
+        return False
+    if phydm_fahm_racing_ctrl(t, FAHM_LV_1) == PHYDM_SET_FAIL:
+        return False
+    if monitor_time >= 262:
+        fahm_time = FAHM_PERIOD_MAX
+    else:
+        fahm_time = monitor_time * MS_TO_4US_RATIO
+    phydm_fahm_set(t, FAHM_INCLU_FA, FAHM_INCLU_CRC_ERR, fahm_time)
+    return True
+
+
+def phydm_fahm_mntr_result(t) -> bool:
+    """phydm_fahm_mntr_result (phydm_ccx.c:2338-2357). phydm_fahm_get_utility is software only."""
+    if phydm_fahm_mntr_racing_chk(t):
+        return False
+    return phydm_fahm_get_result(t)
+
+
+def phydm_fahm_init(t) -> None:
+    """phydm_fahm_init (phydm_ccx.c:2359-2404), PHYDM_IC_AC."""
+    ccx = t.dm_ccx_info
+    ccx.fahm_app = FAHM_BACKGROUND
+    ccx.fahm_igi = 0xFF
+    ccx.fahm_ongoing = False
+    ccx.fahm_set_lv = FAHM_RELEASE
+    is_update, fahm_th, igi = phydm_fahm_th_update_chk(t)
+    if is_update:
+        ccx.fahm_th = fahm_th
+        ccx.fahm_igi = igi
+        phydm_fahm_set_th_reg(t)
+    ccx.fahm_period = 0
+    ccx.fahm_numer_opt = 0
+    ccx.fahm_denom_opt = 0
+    ccx.fahm_inclu_cck = False
+    sipi.set_bb_reg(t, 0x0994, 1 << 3, 1)
+
+
+def phydm_env_mntr_result_watchdog(t) -> None:
+    """phydm_env_mntr_result_watchdog (phydm_ccx.c:3377-3412); IFS_CLM is not built for 8822B."""
+    ccx = t.dm_ccx_info
+    ccx.ccx_watchdog_result = 0
+    if phydm_nhm_mntr_result(t):
+        ccx.ccx_watchdog_result |= NHM_SUCCESS
+    if phydm_clm_mntr_result(t):
+        ccx.ccx_watchdog_result |= CLM_SUCCESS
+    if phydm_fahm_mntr_result(t):
+        ccx.ccx_watchdog_result |= FAHM_SUCCESS
+
+
+def phydm_env_mntr_set_watchdog(t) -> None:
+    """phydm_env_mntr_set_watchdog (phydm_ccx.c:3414-3445); IFS_CLM is not built for 8822B."""
+    if phydm_nhm_mntr_chk(t, 262):
+        phydm_nhm_trigger(t)
+    if phydm_clm_mntr_chk(t, 262):
+        phydm_clm_trigger(t)
+    if phydm_fahm_mntr_chk(t, 262):
+        phydm_fahm_trigger(t)
+
+
 def phydm_watchdog(t, st: DigState) -> FaCnt:
-    """The runtime PHYDM loop wifit3 runs every ~2 s + after each hop: read the FA/CCA counters, adapt
-    the RX IGI from them, then reset the counters for the next window. This is the functional core of
-    `phydm_watchdog` (phydm.c:2384) — the part that keeps RX gain tracking the channel. Other watchdog
-    members the vendor also runs (TX-power tracking, cfo/ra) are TX/association-specific and never run in
-    monitor; see RTL8822BU_DKMS.md."""
-    fa = fa_cnt_statistics_ac(t)
-    false_alarm_counter_reg_reset(t)                 # latch counters after reading (per the vendor order)
-    phydm_dig(t, st, fa)                             # RX IGI (0xC50/0xE50) from total FA
-    cck_pd_th(t, st, fa)                             # CCK PD threshold (0xA0A) from CCK FA
-    adaptivity(t, st)                                # EDCCA thresholds (0x8A4) from the new IGI
+    """phydm_watchdog (phydm.c:2384-2480), unlinked, 8822B support_ability (phydm.c:1149-1163). No IO:
+    phydm_rssi_monitor_check, the debug messages, phydm_receiver_blocking (not built for 8822B),
+    phydm_noisy_detection, phydm_update_power_training_state / phydm_tx_path_diversity (abilities off),
+    phydm_cfo_tracking (crystal_cap already at def_x_cap), phydm_adaptive_soml (ability off), odm_dtc
+    (CONFIG_DM_RESP_TXAGC off), phydm_common_info_self_reset."""
+    t.phydm_sys_up_time += PHYDM_WATCH_DOG_PERIOD    # phydm_common_info_self_update (phydm.c:485)
+    phydm_get_condi_num_8822b(t)                     # phydm_phy_info_update
+    phydm_hwsetting_8822b(t)                         # phydm_hw_setting
+    phydm_env_mntr_result_watchdog(t)
+    phydm_false_alarm_counter_statistics(t)
+    fa = t.false_alm_cnt
+    phydm_dig(t, st, fa)
+    cck_pd_th(t, st, fa)                             # phydm_cck_pd_th
+    adaptivity(t, st)                                # phydm_adaptivity
     phydm_rrsr_mask(t)                               # phydm_ra_info_watchdog (phydm.c:2435)
+    # TODO halrf_watchdog (halrf.c:1404-1423): phydm_rf_watchdog thermal TX-power tracking and
+    # halrf_dpk_track are unported.
+    phydm_bw_fixed_setting(t)                        # phydm_dyn_bw_indication (phydm.c:3802-3824), unlinked
+    phydm_env_mntr_set_watchdog(t)
     return fa
+
+
+def rtl8822b_phy_haldm_watchdog(t) -> FaCnt:
+    """rtl8822b_phy_haldm_watchdog (rtl8822b_phy.c:485-579), FW not in LPS. HW_VAR_FWLPS_RF_ON
+    (rtl8822b_ops.c:2730-2753) reads REG_RCR (hal_com.c:3527-3535) unless surprise-removed; bFwPSAwake gates only
+    check_rxfifo_full, no IO with rtw_check_hw_status = 0 (os_intfs.c:348). rtw_phydm_watchdog (hal_dm.c:1860-1936)
+    does no IO before phydm_watchdog."""
+    if not t.surprise_removed:
+        t.read32(REG_RCR)
+    return phydm_watchdog(t, t.dm_dig_table)

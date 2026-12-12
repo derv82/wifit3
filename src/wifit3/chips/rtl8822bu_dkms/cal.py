@@ -23,21 +23,17 @@ RF_0xEF, RF_0x33, RF_0x3E, RF_0x3F = 0xEF, 0x33, 0x3E, 0x3F
 _FULL = sipi.RFREGOFFSETMASK          # 20-bit RF-register mask
 MASKDWORD = 0xFFFFFFFF                 # full 32-bit BB write (plain write32, no RMW)
 
-# Debug-port priorities [SRC] phydm_debug.h:317 (RELEASE=0 lowest .. PRI_3=3 highest).
-DBGPORT_RELEASE, DBGPORT_PRI_1, DBGPORT_PRI_3 = 0, 1, 3
-
 
 class DmState:
     """The parts of PHYDM's `struct dm_struct` whose register *writes* are computed from cached
     values, so a correct replay must carry them between the functions that set and use them.
-    The DIG table and cck_new_agc are `t.dm_dig_table` (dm_watchdog.DigState).
+    The DIG table and cck_new_agc are `t.dm_dig_table` (dm_watchdog.DigState); dm->pre_dbg_priority is
+    `t.pre_dbg_priority`.
 
-    - pre_dbg_priority  `dm->pre_dbg_priority`; set_bb_dbg_port only fires when priority rises.
     - tx_queue_bitmap / ccktx_path  `api->...`; saved on stop_ic_trx SET, restored on REVERT.
     """
 
     def __init__(self) -> None:
-        self.pre_dbg_priority = DBGPORT_RELEASE
         self.tx_queue_bitmap = 0
         self.ccktx_path = 0
 
@@ -145,34 +141,11 @@ def cck_pd_init(t) -> None:
 
 
 def env_monitor_init(t) -> None:
-    """[SRC] phydm_env_monitor_init (phydm_ccx.c:3447) — NHM + CLM environment-monitor seed.
-
-    phydm_ccx_hw_restart (11AC reg 0x994): disable NHM/CLM/FAHM then toggle BIT(8). phydm_nhm_init →
-    phydm_nhm_th_update_chk(NHM_BACKGROUND) derives 11 thresholds from the live IGI
-    (`th[i] = ((igi - CCA_CAP=14) << 1) + IGI_2_NHM_TH(2)*i`, IGI_2_NHM_TH(x)=x<<1) and
-    phydm_nhm_set_th_reg packs them into 0x998/0x99c/0x9a0[7:0]/0x994[31:16]. phydm_clm_init →
-    phydm_clm_setting(65535) writes the CLM period to 0x990[15:0]."""
-    sipi.set_bb_reg(t, 0x0994, 0x7, 0x0)              # ccx_hw_restart: disable NHM/CLM/FAHM
-    sipi.set_bb_reg(t, 0x0994, 1 << 8, 0x0)
-    sipi.set_bb_reg(t, 0x0994, 1 << 8, 0x1)
-    igi = sipi.get_bb_reg(t, 0x0C50, 0x7F)            # phydm_get_igi(path A)
-    th0 = (igi - 14) << 1
-    th = [(th0 + 4 * i) & 0xFF for i in range(11)]    # th_step 2 -> +IGI_2_NHM_TH(2*i) = +4*i
-    sipi.set_bb_reg(t, 0x0998, 0xFFFFFFFF, th[3] << 24 | th[2] << 16 | th[1] << 8 | th[0])
-    sipi.set_bb_reg(t, 0x099C, 0xFFFFFFFF, th[7] << 24 | th[6] << 16 | th[5] << 8 | th[4])
-    sipi.set_bb_reg(t, 0x09A0, 0xFF, th[8])
-    sipi.set_bb_reg(t, 0x0994, 0xFFFF0000, th[10] << 8 | th[9])
-    sipi.set_bb_reg(t, 0x0990, 0xFFFF, 65535)         # phydm_clm_setting period
-    # phydm_fahm_init: same IGI-derived thresholds (FAHM_BACKGROUND) -> 0x1c38/0x1c78/0x1c7c/0x1cb8
-    # (PHYDM_IC_AC packing), then count-OFDM-pkt enable 0x994[3].
-    fi = sipi.get_bb_reg(t, 0x0C50, 0x7F)
-    f0 = (fi - 14) << 1
-    f = [(f0 + 4 * i) & 0xFF for i in range(11)]
-    sipi.set_bb_reg(t, 0x1C38, 0xFFFFFF00, f[2] << 16 | f[1] << 8 | f[0])
-    sipi.set_bb_reg(t, 0x1C78, 0xFFFFFF00, f[5] << 16 | f[4] << 8 | f[3])
-    sipi.set_bb_reg(t, 0x1C7C, 0xFFFF0000, f[7] << 8 | f[6])
-    sipi.set_bb_reg(t, 0x1CB8, 0xFFFFFF00, f[10] << 16 | f[9] << 8 | f[8])
-    sipi.set_bb_reg(t, 0x0994, 1 << 3, 1)             # phydm_fahm_init: count OFDM pkt
+    """[SRC] phydm_env_monitor_init (phydm_ccx.c:3447-3467): NHM + CLM + FAHM; IFS_CLM is not built for 8822B."""
+    dm_watchdog.phydm_ccx_hw_restart(t)
+    dm_watchdog.phydm_nhm_init(t)
+    dm_watchdog.phydm_clm_init(t)
+    dm_watchdog.phydm_fahm_init(t)
 
 
 def adaptivity_init(t) -> None:
@@ -226,38 +199,6 @@ def rf_init(t) -> None:
 
 # --- DC-cancellation BB primitives [SRC] phydm_api.c / phydm_debug.c / phydm_dig.c (11AC paths) ---
 
-def _bb_dbg_port_clock_en(t, enable: bool) -> None:
-    """[SRC] phydm_bb_dbg_port_clock_en — 11AC_2: gate the debug-port clock 0x198C[2:0]."""
-    sipi.set_bb_reg(t, 0x198C, 0x7, 0x7 if enable else 0x0)
-
-
-def _bb_dbg_port_header_sel(t, header_idx: int) -> None:
-    """[SRC] phydm_bb_dbg_port_header_sel — 11AC: debug-port header select 0x8F8[25:22]."""
-    sipi.set_bb_reg(t, 0x08F8, 0x3C00000, header_idx)
-
-
-def _set_bb_dbg_port(t, st: DmState, priority: int, debug_port: int) -> bool:
-    """[SRC] phydm_set_bb_dbg_port — only fires when priority rises; 11AC: clock-en + 0x8FC."""
-    if priority > st.pre_dbg_priority:
-        _bb_dbg_port_clock_en(t, True)
-        sipi.set_bb_reg(t, 0x08FC, MASKDWORD, debug_port)
-        st.pre_dbg_priority = priority
-        return True
-    return False
-
-
-def _release_bb_dbg_port(t, st: DmState) -> None:
-    """[SRC] phydm_release_bb_dbg_port — clock off + header 0 + drop priority."""
-    _bb_dbg_port_clock_en(t, False)
-    _bb_dbg_port_header_sel(t, 0)
-    st.pre_dbg_priority = DBGPORT_RELEASE
-
-
-def _get_bb_dbg_port_val(t) -> int:
-    """[SRC] phydm_get_bb_dbg_port_val — 11AC: read the debug port at 0xFA0."""
-    return t.read32(0x0FA0)
-
-
 def _stop_3_wire(t, revert: bool) -> None:
     """[SRC] phydm_stop_3_wire — 11AC: 0xC00/0xE00[3:0] = 7 (start) or 4 (stop)."""
     v = 0x7 if revert else 0x4
@@ -288,15 +229,15 @@ def _stop_ic_trx(t, st: DmState, revert: bool) -> bool:
     clear; the replay feeds an already-idle value so the loop breaks on read 1), pause all TX
     queues (0x520[23:16]=0xFF), kill OFDM RX CCA (0x838[1]) + the CCK block. REVERT undoes them."""
     if not revert:                                          # PHYDM_SET
-        if not _set_bb_dbg_port(t, st, DBGPORT_PRI_3, 0x0):
+        if not dm_watchdog.phydm_set_bb_dbg_port(t, dm_watchdog.DBGPORT_PRI_3, 0x0):
             return False
         idle = False
         for _ in range(100):
-            if (_get_bb_dbg_port_val(t) & ((1 << 17) | (1 << 3))) == 0:
+            if (dm_watchdog.phydm_get_bb_dbg_port_val(t) & ((1 << 17) | (1 << 3))) == 0:
                 idle = True
                 break
             time.sleep(0.001)
-        _release_bb_dbg_port(t, st)
+        dm_watchdog.phydm_release_bb_dbg_port(t)
         if not idle:
             return False
         st.tx_queue_bitmap = t.read8(0x0522)                # save TX-queue pause bitmap
@@ -335,14 +276,14 @@ def dc_cancellation(t, st: DmState) -> None:
             return
         dm_watchdog.odm_write_dig(t, t.dm_dig_table, 0x7E)
         _stop_3_wire(t, revert=False)
-        if not _set_bb_dbg_port(t, st, DBGPORT_PRI_1, 0x200 if path == 0 else 0x202):
+        if not dm_watchdog.phydm_set_bb_dbg_port(t, dm_watchdog.DBGPORT_PRI_1, 0x200 if path == 0 else 0x202):
             return
-        _bb_dbg_port_header_sel(t, 0x0)
+        dm_watchdog.phydm_bb_dbg_port_header_sel(t, 0x0)
         sipi.set_bb_reg(t, 0x0A78, 0xFF00, 0x0)            # disable CCK DCNF
         _stop_ck320(t, True)
-        reg_value32[path] = _get_bb_dbg_port_val(t)        # the measured DC word
+        reg_value32[path] = dm_watchdog.phydm_get_bb_dbg_port_val(t)   # the measured DC word
         _stop_ck320(t, False)
-        _release_bb_dbg_port(t, st)
+        dm_watchdog.phydm_release_bb_dbg_port(t)
         _stop_3_wire(t, revert=True)
         dm_watchdog.odm_write_dig(t, t.dm_dig_table, 0x20)
         _stop_ic_trx(t, st, revert=True)

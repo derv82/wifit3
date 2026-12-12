@@ -23,7 +23,7 @@ import libusb_package
 import usb.core
 import usb.util
 
-from wifit3.chips.rtl8822bu_dkms import bringup, cal, chipid
+from wifit3.chips.rtl8822bu_dkms import bringup, cal, chipid, dm_watchdog
 from wifit3.chips.rtl8822bu_dkms.transport import Rtl8822buTransport, rtl8822bu_interface_configure
 
 USB_VID, USB_PID = 0x2357, 0x0138
@@ -48,7 +48,7 @@ def main() -> int:
 
     # --- instrument cal's dc_cancellation poll (G12) ---
     dbg = {"n": 0, "vals": []}
-    orig_dbg = cal._get_bb_dbg_port_val
+    orig_dbg = dm_watchdog.phydm_get_bb_dbg_port_val
 
     def wrapped_dbg(t):
         v = orig_dbg(t)
@@ -56,7 +56,7 @@ def main() -> int:
         if len(dbg["vals"]) < 16:
             dbg["vals"].append(v)
         return v
-    cal._get_bb_dbg_port_val = wrapped_dbg
+    dm_watchdog.phydm_get_bb_dbg_port_val = wrapped_dbg
 
     stops = []
     orig_stop = cal._stop_ic_trx

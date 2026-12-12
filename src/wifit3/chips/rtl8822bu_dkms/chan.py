@@ -24,7 +24,7 @@ from __future__ import annotations
 
 import logging
 
-from . import sipi, txpower
+from . import dm_watchdog, sipi, txpower
 from .constants import RF_1T1R
 
 logger = logging.getLogger(__name__)
@@ -708,9 +708,7 @@ def _switch_bandwidth_20(t, ch: int, rf_2t2r: bool, rx_ant: int, rfe_type: int =
     sipi.set_bb_reg(t, 0x0E20, 1 << 31, 0x1)
     _ccapar_by_rfe(t, ch, True, rfe_type, cut, rx_ant == BB_PATH_AB)
     _spur_reset(t, ch, True, rf_2t2r, rfe_type)
-    # phydm_bw_fixed_setting (BW20) + phydm_bw_fixed_enable
-    sipi.set_bb_reg(t, 0x0840, 0xF, 0x0)
-    sipi.set_bb_reg(t, 0x0840, 1 << 4, 0x1)
+    dm_watchdog.phydm_bw_fixed_setting(t)
     # Toggle RX path to avoid the RX dead-zone, then IGI to enter RX mode
     sipi.set_bb_reg(t, 0x0808, 0xFF, 0x0)
     sipi.set_bb_reg(t, 0x0808, 0xFF, rx_ant | (rx_ant << 4))

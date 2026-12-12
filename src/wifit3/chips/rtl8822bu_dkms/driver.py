@@ -51,13 +51,13 @@ _HARDWARE_VERIFIED_RFE_CUTS = frozenset({(2, 3), (_REF_RFE_TYPE, _REF_CUT)})
 
 
 def rtw_dynamic_chk_wk_hdl(t: Rtl8822buTransport) -> dm_watchdog.FaCnt:
-    """rtw_dynamic_chk_wk_hdl (rtw_cmd.c:2992-3040). rtw_mi_dynamic_chk_wk_hdl does no IO unlinked.
-    TODO rtw_cmd.c:3012-3039 rtw_hal_dm_watchdog wrapper (turbo EDCCA, rtl8822b_phy_haldm_watchdog) and
-    rtw_hal_periodic_tsf_update_chk are unported; the tick runs phydm_watchdog in their place."""
+    """rtw_dynamic_chk_wk_hdl (rtw_cmd.c:2992-3040). No IO in monitor mode: rtw_mi_dynamic_chk_wk_hdl,
+    rtw_hal_turbo_edca (hal_dm.c:637-640, unlinked), rtw_ps_processor (rtw_pwrctrl.c:285-293, PS_DENY_MONITOR_MODE),
+    rtw_hal_periodic_tsf_update_chk (hal_com.c:3446-3502, no tsf_update_required)."""
     mac.xmit_status_check(t)
     mac.linked_status_check(t)
     mac.dm_DynamicUsbTxAgg(t)
-    return dm_watchdog.phydm_watchdog(t, t.dm_dig_table)
+    return dm_watchdog.rtl8822b_phy_haldm_watchdog(t)    # rtw_hal_dm_watchdog (hal_intf.c:1123-1128)
 
 
 class Rtl8822buDkmsDriver(Driver):
