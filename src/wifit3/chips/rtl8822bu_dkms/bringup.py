@@ -8,8 +8,7 @@ power-off), then the real `rtl8822b_hal_init` cycle (cold power-on + FW + MAC + 
 (`driver.connect`) and the gate call this, so the hardware path and the verified path are the
 same code. Returns the chip info + EFUSE data the channel tune needs (rfe_type, chip_ver).
 
-The two `[WIRE]`-pinned stray ops (`W 0x00AA`, `W 0xFE58`) bracket the inter-cycle power-off; the
-2nd cycle's `send_general_info` carries the real 2T2R get_trx_path config (rf_type 2, ant 3/3,
+The 2nd cycle's `send_general_info` carries the real 2T2R get_trx_path config (rf_type 2, ant 3/3,
 package 7). See RTL8822BU_DKMS.md for the per-step citations.
 """
 from __future__ import annotations
@@ -35,10 +34,11 @@ def cold_bringup(t):
     firmware.send_general_info(t, e.rfe_type, info.chip_ver,
                                alloc.rsvd_fw_txbuf_addr - alloc.rsvd_boundary, alloc.rsvd_h2cq_addr)
     firmware.read_mac_hidden_rpt(t)
-    t.write16(0x00AA, 0x8000)              # [WIRE] post-C2H op before the power-off
     mac.power_off(t, info.chip_ver)
     efuse.read_phydm_trim(t)               # 3 cached PG-trim reads
-    t.write8(0xFE58, 0x00)                 # [WIRE] RPWM clear before the 2nd power-on
+    # rtw_init_pwrctrl_priv (rtw_pwrctrl.c:2242,2259): HW_VAR_SET_RPWM (rtl8822bu_ops.c:82-94)
+    rpwm = 0
+    t.write8(const.REG_USB_HRPWM_8822B, rpwm & 0xC1)
 
     # --- cycle 2: rtl8822b_hal_init (the real init) ---
     mac.power_on(t, info.chip_ver)         # cold power-on (reuse)

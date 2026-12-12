@@ -348,6 +348,7 @@ RXAGG_USB_TIMEOUT_OTHER = 0x20
 # --- power-state detection markers (mac_pwr_switch_usb_8822b) --------------
 # [SRC] hal/halmac/halmac_88xx/halmac_8822b/halmac_usb_8822b.c:44-92
 REG_RPWM = 0xFE58                      # :44  (RPWM — leave-32K toggle)
+REG_USB_HRPWM_8822B = 0xFE58           # [SRC] rtl8822bu.h:24 (HW_VAR_SET_RPWM)
 MCUFW_CTRL_FW_EXIST = 0xC078           # :47  REG_MCUFW_CTRL value == FW still loaded
 REG_CR_DISABLED = 0xEA                 # :54  REG_CR value == chip already disabled
 
