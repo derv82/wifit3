@@ -172,7 +172,5 @@ Names match the vendor C — grep `driver-source/` to cross-reference.
 - `cck_capref.py` — the vendor's own bulk-IN from the BT-on `captures_rtl88x2bu/capture-1.pcap`
   15 s FIXED-CH1 window, tallied as `cck_diag` does (the A/B reference).
 - `poll_probe.py` — live convergence of dc_cancellation's BB-idle poll and config_trx_mode's RF 0x33 poll.
-- `driver_rx_probe.py` — one-off, safe to delete; broken (reads `Rtl8822buDkmsDriver.SUPPORTED_IDS`,
-  which moved to the package `__init__`).
 
 ## Debug log
