@@ -136,6 +136,7 @@ class Rtl8822buTransport:
         self.rxagg_usb_timeout = 0      # pHalData, zeroed
         self.continual_io_error = 0
         self.surprise_removed = False
+        self.drv_stopped = False
 
     def usb_dvobj_init(self) -> None:
         """usb_dvobj_init [SRC] os_dep/linux/usb_intf.c:562-662: the in/out pipes of the bound interface's
@@ -171,12 +172,16 @@ class Rtl8822buTransport:
     # --- vendor control transfers (with the ON-section page-switch mirror) ---
     def usbctrl_vendorreq(self, reqtype: int, addr: int, pdata: bytearray) -> None:
         """[SRC] os_dep/linux/usb_ops_linux.c:26-205: up to 10 tries (one from 0x1000 up), each failure
-        logged, then the 0x4E0 mirror. ENODEV or 5 failures in a row mark the device removed and raise."""
+        logged, then the 0x4E0 mirror. ESHUTDOWN/ENODEV or 5 failures in a row mark the device removed and raise;
+        a request over MAX_VENDOR_REQ_CMD_SIZE is logged and not sent."""
         if self.surprise_removed:  # RTW_CANNOT_IO, :58-61
             raise usb.core.USBError("surprise removed", errno=errno.ENODEV)
         value = addr & 0xFFFF
         is_read = reqtype == REALTEK_USB_VENQT_READ
         length = len(pdata)
+        if length > MAX_VENDOR_REQ_CMD_SIZE:
+            logger.info("[usbctrl_vendorreq] Buffer len error ,vendor request failed")
+            return
         for vendorreq_times in range(1, MAX_USBCTRL_VENDORREQ_TIMES + 1):
             io_buf = bytearray(length) if is_read else bytearray(pdata)
             try:
@@ -185,7 +190,7 @@ class Rtl8822buTransport:
                                                 length if is_read else pdata, CTRL_TIMEOUT_MS)
             except usb.core.USBError as e:
                 status = -(e.errno or errno.EIO)
-                if is_device_gone(e):
+                if status == -errno.ESHUTDOWN or is_device_gone(e):
                     self.surprise_removed = True
             else:
                 status = len(result) if is_read else result
@@ -247,9 +252,6 @@ class Rtl8822buTransport:
         return int.from_bytes(self._read(addr, 4), "little")
 
     def writeN(self, addr: int, data: bytes) -> None:
-        data = bytes(data)
-        if len(data) > MAX_VENDOR_REQ_CMD_SIZE:
-            raise ValueError(f"vendor write {len(data)} > {MAX_VENDOR_REQ_CMD_SIZE} B")
         self.usbctrl_vendorreq(REALTEK_USB_VENQT_WRITE, addr, bytearray(data))
 
     def write8(self, addr: int, val: int) -> None:
@@ -270,24 +272,43 @@ class Rtl8822buTransport:
         self.dev.write(self.RtOutPipe[addr], data, _BULK_TIMEOUT_MS)
 
     def usb_write_port(self, bulkout_id: int, data: bytes) -> None:
-        """TX on RtOutPipe[bulkout_id]: a failed write drops the frame. [SRC] os_dep/linux/usb_ops_linux.c:567-700,
-        ffaddr2pipehdl :285-311."""
-        if self.surprise_removed:  # RTW_CANNOT_TX, :581-589
-            raise usb.core.USBError("surprise removed", errno=errno.ENODEV)
+        """TX on RtOutPipe[bulkout_id] and usb_write_port_complete's status handling; a failed write drops the
+        frame. [SRC] os_dep/linux/usb_ops_linux.c:432-565,567-700, ffaddr2pipehdl :285-311."""
+        if self.surprise_removed or self.drv_stopped:  # RTW_CANNOT_TX, :581-589
+            raise usb.core.USBError("surprise removed or driver stopped", errno=errno.ENODEV)
         try:
             self.dev.write(self.RtOutPipe[bulkout_id], data, _BULK_TIMEOUT_MS)
         except usb.core.USBError as e:
-            logger.info("usb_write_port, status=%d", -(e.errno or errno.EIO))  # :673
+            status = -(e.errno or errno.EIO)
             if is_device_gone(e):
+                logger.info("usb_write_port, status=%d", status)  # :673
                 self.surprise_removed = True
                 raise
+            # libusb submit-only failures, and its timeout (the C's URB has none): :671-682
+            if -status in (errno.ETIMEDOUT, errno.ENOMEM, errno.EBUSY, errno.ENOSYS, errno.EINVAL):
+                logger.info("usb_write_port, status=%d", status)
+                return
+            logger.info("###=> urb_write_port_complete status(%d)", status)
+            if -status in (errno.EPIPE, errno.EPROTO, errno.EIO):  # libusb reports EPROTO as EIO
+                pass  # sreset_set_wifi_error_status: DBG_CONFIG_ERROR_DETECT only (rtw_sreset.c:78-84)
+            elif -status == errno.EINPROGRESS:
+                pass
+            elif -status == errno.ENOENT:
+                logger.info("usb_write_port_complete: -ENOENT")
+            elif -status == errno.ECONNRESET:
+                logger.info("usb_write_port_complete: -ECONNRESET")
+            elif -status == errno.ESHUTDOWN:
+                self.drv_stopped = True
+            else:
+                self.surprise_removed = True
+                logger.info("bSurpriseRemoved=TRUE")
 
     def bulk_in(self, size: int = MAX_RECVBUF_SZ, timeout: int = RX_TIMEOUT_MS):
         """One blocking bulk-IN read on RtInPipe[0] (ffaddr2pipehdl RECV_BULK_IN_ADDR, usb_ops_linux.c:290-291).
         None on a benign timeout (quiet channel; WinUSB reports errno 10060 with no 'timeout' substring) or a
         transfer usb_read_port_complete drops (usb_ops_linux.c:940-943)."""
-        if self.surprise_removed:  # RTW_CANNOT_RX. usb_ops_linux.c:1012
-            raise usb.core.USBError("surprise removed", errno=errno.ENODEV)
+        if self.surprise_removed or self.drv_stopped:  # RTW_CANNOT_RX. usb_ops_linux.c:1012
+            raise usb.core.USBError("surprise removed or driver stopped", errno=errno.ENODEV)
         try:
             data = bytes(self.dev.read(self.RtInPipe[0] | usb.util.ENDPOINT_IN, size, timeout))
         except usb.core.USBTimeoutError:
