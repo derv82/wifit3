@@ -31,7 +31,7 @@ import usb.util
 from wifit3.chips.rtl8822bu_dkms import (
     SUPPORTED_IDS, bb, bringup, chan, chipid, dm_watchdog, mac, rx, sipi, txpower,
 )
-from wifit3.chips.rtl8822bu_dkms.transport import Rtl8822buTransport
+from wifit3.chips.rtl8822bu_dkms.transport import Rtl8822buTransport, rtl8822bu_interface_configure
 from wifit3.dot11.parser import WlanFrameParser
 
 CHANNELS_2G = list(range(1, 14))
@@ -326,6 +326,8 @@ def main() -> int:
         return _fail(f"claim_interface(0): {e}  (a running wifit3 may hold the card)")
 
     t = Rtl8822buTransport(dev)
+    t.usb_dvobj_init()
+    rtl8822bu_interface_configure(t)
     try:
         info = chipid.get_chip_info(t)
         print(f"  chip_ver (cut) = {info.chip_ver}")

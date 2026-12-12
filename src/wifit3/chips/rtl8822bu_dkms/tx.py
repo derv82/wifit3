@@ -33,7 +33,7 @@ def build_inject_txdesc(frame: bytes, *, qsel: int = TXDESC_QSEL_MGNT, macid: in
     flag for the USE_RATE path), DISQSELSEQ + EN_HWSEQ (HW stamps the sequence number; !qos_en). BMC
     (word0[24]) when addr1 (frame[4]) is group-addressed. Field offsets [SRC] halmac_tx_desc_nic.h;
     XOR-16 checksum over the first 32 bytes [SRC] halmac_common_8822b.c fill_txdesc_check_sum_8822b.
-    Rides bulk-OUT EP 0x05 (MGNT qsel -> HIGH pipe -> RtOutPipe[0]). Only the frame's own seqctl varies
+    Rides RtOutPipe[bulkout_id] (MGNT qsel -> pq_map[MG] -> bulk-OUT id). Only the frame's own seqctl varies
     per send (HW-assigned), so the 48-byte descriptor is byte-identical to the captured aireplay TX.
 
     `retry_limit` fills the 6-bit RTS_DATA_RTY_LMT (the HW ACK-retry cap); the default is 12, the

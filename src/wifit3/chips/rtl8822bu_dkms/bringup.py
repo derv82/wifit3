@@ -47,7 +47,7 @@ def cold_bringup(t):
         try:
             firmware.download(t, firmware.load_firmware_blob())
             rsvd_boundary = alloc.rsvd_boundary
-            mac.init_mac_cfg(t)
+            mac.init_mac_cfg(t, len(t.RtOutPipe))   # halmac_set_bulkout_num(d->RtNumOutPipes) hal_halmac.c:3495
             mac.init_mac_flow_tail(t)
             firmware.send_general_info(t, e.rfe_type, info.chip_ver,
                                        alloc.rsvd_fw_txbuf_addr - alloc.rsvd_boundary, alloc.rsvd_h2cq_addr)
@@ -70,7 +70,7 @@ def cold_bringup(t):
     mac.power_on(t, info.chip_ver)         # cold power-on (reuse)
     firmware.download(t, firmware.load_firmware_blob(), beacon=True,
                       rsvd_boundary=rsvd_boundary)
-    mac.init_mac_cfg(t)
+    mac.init_mac_cfg(t, len(t.RtOutPipe))       # halmac_set_bulkout_num(d->RtNumOutPipes) hal_halmac.c:3495
     mac.init_mac_flow_tail(t)
     firmware.send_general_info(t, e.rfe_type, info.chip_ver,
                                alloc.rsvd_fw_txbuf_addr - alloc.rsvd_boundary, alloc.rsvd_h2cq_addr,

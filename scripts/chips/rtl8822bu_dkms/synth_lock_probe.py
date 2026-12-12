@@ -24,7 +24,7 @@ import usb.util
 from wifit3.chips.rtl8822bu_dkms import bringup, chan, mac, sipi, txpower
 from wifit3.chips.rtl8822bu_dkms.driver import Rtl8822buDkmsDriver
 from wifit3.chips.rtl8822bu_dkms.rx import iter_frames
-from wifit3.chips.rtl8822bu_dkms.transport import Rtl8822buTransport
+from wifit3.chips.rtl8822bu_dkms.transport import Rtl8822buTransport, rtl8822bu_interface_configure
 
 
 def stuck(t) -> int:
@@ -72,7 +72,9 @@ def main() -> int:
         except Exception:
             pass
         usb.util.claim_interface(dev, 0)
-        t = Rtl8822buTransport(dev, bulk_out_ep=0x05)
+        t = Rtl8822buTransport(dev)
+        t.usb_dvobj_init()
+        rtl8822bu_interface_configure(t)
         try:
             pg = cold_boot(t)
             s0 = stuck(t)

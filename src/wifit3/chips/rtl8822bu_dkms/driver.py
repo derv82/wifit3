@@ -32,7 +32,7 @@ from ..rx_reader import RxReaderThread
 from . import bringup, chan, dm_watchdog, led, mac, sipi, tx, txpower
 from .constants import DESC_RATE1M, DESC_RATE6M, RATEID_IDX_B, RATEID_IDX_G, Ant_x2
 from .rx import FCS_LEN, RXDESC_SIZE, _rnd8, iter_frames
-from .transport import Rtl8822buTransport
+from .transport import Rtl8822buTransport, rtl8822bu_interface_configure, rtw_halmac_usb_get_bulkout_id
 
 logger = logging.getLogger(__name__)
 
@@ -40,7 +40,6 @@ USB_VID_REALTEK = 0x2357
 USB_PID_T3U_PLUS = 0x0138
 _DEFAULT_CHANNEL = 1
 _HEAL_5G_CHANNEL = 36                           # 5 GHz channel used to re-cycle a stuck cold synth
-_BULK_OUT_EP_TX = 0x05                          # 8822b bulk-OUT (FW/TX)
 CHANNELS_2G = list(range(1, 15))
 CHANNELS_5G = [36, 40, 44, 48, 52, 56, 60, 64, 100, 104, 108, 112, 116, 120, 124,
                128, 132, 136, 140, 144, 149, 153, 157, 161, 165]
@@ -162,7 +161,7 @@ class Rtl8822buDkmsDriver(Driver):
 
     @classmethod
     def from_usb_device(cls, dev: usb.core.Device, id_entry: DeviceID) -> "Rtl8822buDkmsDriver":
-        return cls(Rtl8822buTransport(dev, bulk_out_ep=_BULK_OUT_EP_TX))
+        return cls(Rtl8822buTransport(dev))
 
     def register_rx_callback(self, cb: Callable[[dict], None]) -> None:
         self._rx_cb = cb
@@ -191,6 +190,8 @@ class Rtl8822buDkmsDriver(Driver):
         loop = asyncio.get_running_loop()
         try:
             await loop.run_in_executor(None, self._claim)
+            self.transport.usb_dvobj_init()
+            rtl8822bu_interface_configure(self.transport)
 
             if progress_cb:
                 progress_cb(0.1, "Cold bring-up: chip-ID / EFUSE / FW / MAC / BB / RF")
@@ -417,9 +418,10 @@ class Rtl8822buDkmsDriver(Driver):
         hw_rate, rate_id = ((DESC_RATE6M, RATEID_IDX_G) if self._channel is not None and self._channel > 14
                             else (DESC_RATE1M, RATEID_IDX_B))
         payload = tx.build_inject_txdesc(bytes(frame_bytes), hw_rate=hw_rate, rate_id=rate_id)
+        bulkout_id = rtw_halmac_usb_get_bulkout_id(self.transport, payload)    # rtl8822bu_xmit.c:428
         loop = asyncio.get_running_loop()
         async with self._io_lock:
-            await loop.run_in_executor(None, self.transport.usb_write_port, payload)
+            await loop.run_in_executor(None, self.transport.usb_write_port, bulkout_id, payload)
 
     def _stamp_tx_seq(self, frame_bytes: bytes) -> bytes:
         """Realtek HW assigns the 802.11 sequence number (the txdesc sets EN_HWSEQ), so the

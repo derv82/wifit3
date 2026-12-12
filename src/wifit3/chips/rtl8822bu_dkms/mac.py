@@ -38,14 +38,31 @@ from .constants import (
     BIT_RXDMA_AGG_EN,
     BIT_SHIFT_BLK_DESC_NUM,
     BIT_SHIFT_DMA_AGG_TO,
+    BIT_SHIFT_TXDMA_BEQ_MAP,
+    BIT_SHIFT_TXDMA_BKQ_MAP,
+    BIT_SHIFT_TXDMA_HIQ_MAP,
+    BIT_SHIFT_TXDMA_MGQ_MAP,
+    BIT_SHIFT_TXDMA_VIQ_MAP,
+    BIT_SHIFT_TXDMA_VOQ_MAP,
     BIT_WL_PLATFORM_RST,
     BLK_DESC_NUM,
     C2H_PKT_BUF,
+    HALMAC_PG_NUM_2BULKOUT_8822B,
+    HALMAC_PG_NUM_3BULKOUT_8822B,
+    HALMAC_PG_NUM_4BULKOUT_8822B,
+    HALMAC_PQ_MAP_BE,
+    HALMAC_PQ_MAP_BK,
+    HALMAC_PQ_MAP_HI,
+    HALMAC_PQ_MAP_MG,
+    HALMAC_PQ_MAP_VI,
+    HALMAC_PQ_MAP_VO,
+    HALMAC_RQPN_2BULKOUT_8822B,
+    HALMAC_RQPN_3BULKOUT_8822B,
+    HALMAC_RQPN_4BULKOUT_8822B,
     HALMAC_TRNSFER_NORMAL,
     MAC_TRX_ENABLE,
     MAX_BEACON_LEN,
     MCUFW_CTRL_FW_EXIST,
-    PG_NUM_NORMAL_3BULKOUT,
     REG_AFE_CTRL1,
     REG_AMPDU_MAX_TIME_V1,
     REG_AUTO_LLT_V1,
@@ -124,7 +141,6 @@ from .constants import (
     REG_WMAC_FWPKT_CR,
     REG_WMAC_OPTION_FUNCTION,
     REG_WMAC_TRXPTCL_CTL,
-    RQPN_NORMAL_3BULKOUT,
     RSVD_PG_CPU_INSTRUCTION_NUM,
     RSVD_PG_CSIBUF_NUM,
     RSVD_PG_FW_TXBUF_NUM,
@@ -140,7 +156,6 @@ from .constants import (
     TX_PAGE_SIZE_88XX,
     TX_PAGE_SIZE_SHIFT,
     TXDESC_SIZE,
-    TXDMA_MAP_SHIFTS,
     WLAN_AMPDU_MAX_TIME,
     WLAN_BAR_MODE_CTRL_HI,
     WLAN_BCN_DMA_TIME,
@@ -337,16 +352,11 @@ def power_off(t, chip_ver: int) -> None:
 # --- MAC init for RX: init_trx_cfg (queue mapping + FIFO/page alloc + TRX enable) ----------
 @dataclass
 class TxffAlloc:
-    """The TX-FIFO page layout set_trx_fifo_info computes for NORMAL mode on this card
-    (3 bulk-OUT, 2048-page FIFO). All values are wire-verified."""
+    """The TX-FIFO page layout set_trx_fifo_info computes for NORMAL mode (2048-page FIFO)."""
     rsvd_boundary: int      # 1996 (0x7CC) — first reserved page = ACQ page count
     rsvd_h2cq_addr: int     # 2036 — H2CQ page base
     rsvd_fw_txbuf_addr: int  # 2044 — FW-TXBUF page base (general-info FW_TX_BOUNDARY)
-    high_pg: int            # 64
-    low_pg: int             # 64
-    normal_pg: int          # 64
-    extra_pg: int           # 0
-    pub_pg: int             # 1803 (0x70B)
+    acq_pg_num: int         # 1996
 
 
 def set_trx_fifo_info() -> TxffAlloc:
@@ -397,8 +407,8 @@ def _cfg_drv_rsvd_pg_num() -> int:
 
 
 def _set_trx_fifo_info() -> TxffAlloc:
-    """set_trx_fifo_info_8822b [SRC] halmac_init_8822b.c:643 + pg_num_parser_88xx
-    [SRC] halmac_init_88xx.c:812 — pure page arithmetic (no IO). NORMAL mode, no RX-expand/LA."""
+    """set_trx_fifo_info_8822b [SRC] halmac_init_8822b.c:643 — pure page arithmetic (no IO). NORMAL mode,
+    no RX-expand/LA."""
     rsvd_drv_pg_num = _cfg_drv_rsvd_pg_num()        # init_mac_flow, before init_mac_cfg (hal_halmac.c:3490)
     tx_fifo_pg_num = TX_FIFO_SIZE_8822B >> TX_PAGE_SIZE_SHIFT
     rsvd_pg_num = (rsvd_drv_pg_num + RSVD_PG_H2C_EXTRAINFO_NUM
@@ -422,33 +432,53 @@ def _set_trx_fifo_info() -> TxffAlloc:
     rsvd_drv_addr = cur_pg_addr
     if rsvd_boundary != rsvd_drv_addr:
         raise RuntimeError("RTL8822BU: set trx fifo (HALMAC_RET_CFG_TXFIFO_PAGE_FAIL)")
-    pg = PG_NUM_NORMAL_3BULKOUT
-    pub_pg = acq_pg_num - pg["hq"] - pg["lq"] - pg["nq"] - pg["exq"] - pg["gap"]
-    if acq_pg_num < pg["hq"] + pg["lq"] + pg["nq"] + pg["exq"] + pg["gap"]:
-        raise RuntimeError(f"RTL8822BU: acqnum = {acq_pg_num} (HALMAC_RET_CFG_TXFIFO_PAGE_FAIL)")
     return TxffAlloc(rsvd_boundary=rsvd_boundary, rsvd_h2cq_addr=rsvd_h2cq_addr,
-                     rsvd_fw_txbuf_addr=rsvd_fw_txbuf_addr,
-                     high_pg=pg["hq"], low_pg=pg["lq"], normal_pg=pg["nq"],
-                     extra_pg=pg["exq"], pub_pg=pub_pg)
+                     rsvd_fw_txbuf_addr=rsvd_fw_txbuf_addr, acq_pg_num=acq_pg_num)
 
 
-def _txdma_queue_mapping(t) -> None:
-    """txdma_queue_mapping_8822b [SRC] halmac_init_8822b.c:477 — pack each AC's DMA channel
-    (rqpn_parser, NORMAL/3-bulkout) into REG_TXDMA_PQ_MAP. Yields 0xF5A0 on this card."""
+def _txdma_queue_mapping(t, bulkout_num: int) -> None:
+    """txdma_queue_mapping_8822b [SRC] halmac_init_8822b.c:477-516; rqpn_parser_88xx (halmac_init_88xx.c:867-894)
+    sets adapter->pq_map from the NORMAL row."""
+    if bulkout_num == 2:
+        cur_rqpn_sel = HALMAC_RQPN_2BULKOUT_8822B
+    elif bulkout_num == 3:
+        cur_rqpn_sel = HALMAC_RQPN_3BULKOUT_8822B
+    elif bulkout_num == 4:
+        cur_rqpn_sel = HALMAC_RQPN_4BULKOUT_8822B
+    else:
+        raise RuntimeError("RTL8822BU: invalid intf (HALMAC_RET_NOT_SUPPORT)")
+    t.pq_map = list(cur_rqpn_sel)
     value16 = 0
-    for ac, shift in TXDMA_MAP_SHIFTS.items():
-        value16 |= RQPN_NORMAL_3BULKOUT[ac] << shift
+    value16 |= t.pq_map[HALMAC_PQ_MAP_HI] << BIT_SHIFT_TXDMA_HIQ_MAP
+    value16 |= t.pq_map[HALMAC_PQ_MAP_MG] << BIT_SHIFT_TXDMA_MGQ_MAP
+    value16 |= t.pq_map[HALMAC_PQ_MAP_BK] << BIT_SHIFT_TXDMA_BKQ_MAP
+    value16 |= t.pq_map[HALMAC_PQ_MAP_BE] << BIT_SHIFT_TXDMA_BEQ_MAP
+    value16 |= t.pq_map[HALMAC_PQ_MAP_VI] << BIT_SHIFT_TXDMA_VIQ_MAP
+    value16 |= t.pq_map[HALMAC_PQ_MAP_VO] << BIT_SHIFT_TXDMA_VOQ_MAP
     t.write16(REG_TXDMA_PQ_MAP, value16)
 
 
-def _priority_queue_cfg(t, alloc: TxffAlloc) -> None:
+def _priority_queue_cfg(t, alloc: TxffAlloc, bulkout_num: int) -> None:
     """priority_queue_cfg_8822b [SRC] halmac_init_8822b.c:521 — write the per-queue page counts
     and boundaries, kick the auto-LLT init, and set NORMAL transfer mode."""
-    t.write16(REG_FIFOPAGE_INFO_1, alloc.high_pg)
-    t.write16(REG_FIFOPAGE_INFO_2, alloc.low_pg)
-    t.write16(REG_FIFOPAGE_INFO_3, alloc.normal_pg)
-    t.write16(REG_FIFOPAGE_INFO_4, alloc.extra_pg)
-    t.write16(REG_FIFOPAGE_INFO_5, alloc.pub_pg)
+    if bulkout_num == 2:
+        cur_pg_num = HALMAC_PG_NUM_2BULKOUT_8822B
+    elif bulkout_num == 3:
+        cur_pg_num = HALMAC_PG_NUM_3BULKOUT_8822B
+    elif bulkout_num == 4:
+        cur_pg_num = HALMAC_PG_NUM_4BULKOUT_8822B
+    else:
+        raise RuntimeError("RTL8822BU: interface not support (HALMAC_RET_NOT_SUPPORT)")
+    # pg_num_parser_88xx [SRC] halmac_init_88xx.c:812-864
+    hpq_num, npq_num, lpq_num, expq_num, gapq_num = cur_pg_num
+    pubq_num = alloc.acq_pg_num - hpq_num - lpq_num - npq_num - expq_num - gapq_num
+    if alloc.acq_pg_num < hpq_num + lpq_num + npq_num + expq_num + gapq_num:
+        raise RuntimeError(f"RTL8822BU: acqnum = {alloc.acq_pg_num} (HALMAC_RET_CFG_TXFIFO_PAGE_FAIL)")
+    t.write16(REG_FIFOPAGE_INFO_1, hpq_num)
+    t.write16(REG_FIFOPAGE_INFO_2, lpq_num)
+    t.write16(REG_FIFOPAGE_INFO_3, npq_num)
+    t.write16(REG_FIFOPAGE_INFO_4, expq_num)
+    t.write16(REG_FIFOPAGE_INFO_5, pubq_num)
     t.write32(REG_RQPN_CTRL_2, t.read32(REG_RQPN_CTRL_2) | (1 << 31))
     t.write16(REG_FIFOPAGE_CTRL_2, alloc.rsvd_boundary)
     t.write8(REG_FWHW_TXQ_CTRL + 2, t.read8(REG_FWHW_TXQ_CTRL + 2) | (1 << 4))
@@ -507,10 +537,10 @@ def _fwff_is_empty(t) -> bool:
     return True
 
 
-def init_trx_cfg(t) -> None:
+def init_trx_cfg(t, bulkout_num: int) -> None:
     """init_trx_cfg_8822b [SRC] halmac_init_8822b.c:417-472 — queue mapping, CR TRX enable, the FWFF
     drain, page/priority config, and the H2C ring."""
-    _txdma_queue_mapping(t)
+    _txdma_queue_mapping(t, bulkout_num)
     en_fwff = t.read8(REG_WMAC_FWPKT_CR) & BIT_FWEN
     if en_fwff:
         t.write8(REG_WMAC_FWPKT_CR, t.read8(REG_WMAC_FWPKT_CR) & ~BIT_FWEN)
@@ -523,7 +553,7 @@ def init_trx_cfg(t) -> None:
         t.write8(REG_WMAC_FWPKT_CR, t.read8(REG_WMAC_FWPKT_CR) | BIT_FWEN)
     t.write32(REG_H2CQ_CSR, 1 << 31)
     alloc = _set_trx_fifo_info()
-    _priority_queue_cfg(t, alloc)
+    _priority_queue_cfg(t, alloc, bulkout_num)
     _init_h2c(t, alloc)
     t.write8(REG_TXDMA_PQ_MAP, t.read8(REG_TXDMA_PQ_MAP) | (1 << 0))   # USB
 
@@ -575,9 +605,10 @@ def init_wmac_cfg(t) -> None:
     t.write8(REG_WMAC_OPTION_FUNCTION + 4, WLAN_MAC_OPT_NORM_FUNC1)   # NORMAL transfer mode
 
 
-def init_mac_cfg(t) -> None:
-    """init_mac_cfg_88xx [SRC] halmac_init_88xx.c:504 — the four MAC sub-configs in order."""
-    init_trx_cfg(t)
+def init_mac_cfg(t, bulkout_num: int) -> None:
+    """init_mac_cfg_88xx [SRC] halmac_init_88xx.c:504 — the four MAC sub-configs in order. ``bulkout_num`` is
+    halmac_set_bulkout_num's adapter->bulkout_num."""
+    init_trx_cfg(t, bulkout_num)
     init_protocol_cfg(t)
     init_edca_cfg(t)
     init_wmac_cfg(t)

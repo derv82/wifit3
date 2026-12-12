@@ -10,15 +10,18 @@ import asyncio
 import bisect
 import logging
 import re
+import subprocess
 import sys
 import threading
 from array import array
 from collections import Counter
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Optional
 from unittest import mock
 
 import usb.core
+import usb.util
 
 REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO / "src"))
@@ -39,7 +42,6 @@ DEFAULT_CAP = REPO / "driver_captures" / "no-airmon" / "rtl8822bu_dkms-t4u-bt-of
 READ_RF_0x18_A = 0x2800 + (RF_0x18 << 2)
 # The watchdog tick's first op: xmit_status_check reads REG_TXDMA_STATUS (rtl8822b_ops.c:852, rtw_cmd.c:3000).
 TICK_FIRST_READ = REG_TXDMA_STATUS
-BULK_IN_EP = 0x84               # every capture: the bulk-IN of the WiFi interface
 RX_IDLE_S = 0.01
 
 PLUGIN_STEP = "<hardware_plugin_and_initialization>"
@@ -60,12 +62,36 @@ def _is_read(op: dict, addr: int) -> bool:
     return op["dir"] == "IN" and op["wval"] == addr
 
 
-class ReplayCursor(rp.ReplayDevice):
-    """ReplayDevice plus a bulk-OUT endpoint check; bulk-IN idles (the RX reader is stubbed out)."""
+def captured_configuration(pcap: Path, dev: int) -> tuple[list[SimpleNamespace], int]:
+    """The card's GET_DESCRIPTOR(CONFIGURATION) response as PyUSB-shaped interfaces, and the link speed its bulk
+    wMaxPacketSize implies (64 full, 512 high, 1024 super: USB 2.0 5.8.3, USB 3.2 9.6.6)."""
+    fields = ("usb.bInterfaceClass", "usb.bNumEndpoints", "usb.bEndpointAddress", "usb.bmAttributes",
+              "usb.wMaxPacketSize")
+    out = subprocess.run(["tshark", "-r", str(pcap), "-Y", f"usb.device_address=={dev} && usb.bNumEndpoints",
+                          "-T", "fields", *(arg for field in fields for arg in ("-e", field))],
+                         capture_output=True, text=True, check=True).stdout.splitlines()[0]
+    classes, counts, addresses, attributes, sizes = ([int(v, 0) for v in column.split(",")]
+                                                     for column in out.split("\t"))
+    endpoints = [SimpleNamespace(bEndpointAddress=a, bmAttributes=m) for a, m in zip(addresses, attributes)]
+    starts = [sum(counts[:i]) for i in range(len(counts))]
+    interfaces = [SimpleNamespace(bInterfaceClass=c, endpoints=lambda e=tuple(endpoints[k:k + n]): e)
+                  for c, k, n in zip(classes, starts, counts)]
+    bulk_size = next(size for size, m in zip(sizes, attributes) if m & 0x03 == usb.util.ENDPOINT_TYPE_BULK)
+    return interfaces, {64: usb.util.SPEED_FULL, 512: usb.util.SPEED_HIGH, 1024: usb.util.SPEED_SUPER}[bulk_size]
 
-    def __init__(self, ops: list[dict]):
+
+class ReplayCursor(rp.ReplayDevice):
+    """ReplayDevice plus the captured descriptors and a bulk-OUT endpoint check; bulk-IN idles (the RX reader is
+    stubbed out)."""
+
+    def __init__(self, ops: list[dict], configuration: list[SimpleNamespace], speed: int):
         super().__init__(ops)
+        self.configuration = configuration
+        self.speed = speed
         self.rx_idle = threading.Event()
+
+    def get_active_configuration(self) -> list[SimpleNamespace]:
+        return self.configuration
 
     def write(self, endpoint, data, timeout=None):
         if self._diverged is None and self.i < len(self.ops):
@@ -120,7 +146,6 @@ async def drive(cursor: ReplayCursor, steps: list[tuple[int, str]], counts: Coun
                     channel = int(set_channel.group(1))
                 elif cmd == PLUGIN_STEP or MODPROBE_STEP.search(cmd):
                     driver = ReplayDriver.from_usb_device(cursor, None)
-                    driver.transport._in_ep = BULK_IN_EP      # skips the PyUSB descriptor walk; no wire op
                     await driver.connect()
                     counts["connect"] += 1
                 elif RMMOD_STEP.search(cmd) and driver is not None:
@@ -183,7 +208,8 @@ def run(cap: str | None = None) -> int:
         tag = " *" if o["wval"] == 0x04E0 else ""
         print(f"    [{k:3}] f{o['frame']:<7} {_fmt(o)}{tag}")
 
-    cursor = ReplayCursor(ops)
+    configuration, speed = captured_configuration(pcap, dev_addr)
+    cursor = ReplayCursor(ops, configuration, speed)
     counts: Counter = Counter()
     with mock.patch("time.sleep", return_value=None), \
             mock.patch("usb.util.release_interface"), mock.patch("usb.util.dispose_resources"):

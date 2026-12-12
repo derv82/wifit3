@@ -8,6 +8,7 @@ from unittest.mock import MagicMock
 from wifit3.chips.rtl8822bu_dkms.constants import (
     DESC_RATE1M,
     DESC_RATE6M,
+    HALMAC_RQPN_4BULKOUT_8822B,
     RATEID_IDX_B,
     RATEID_IDX_G,
 )
@@ -83,7 +84,7 @@ async def test_driver_inject_uses_1m_cck_on_2ghz():
     driver = Rtl8822buDkmsDriver(MagicMock())
     driver._channel = 1
     sent = []
-    driver.transport.usb_write_port = sent.append
+    driver.transport.usb_write_port = lambda bulkout_id, data: sent.append(data)
     await driver.inject_frame(_DEAUTH_UNICAST)
     assert int.from_bytes(sent[0][0x10:0x14], "little") & 0x7F == DESC_RATE1M
     assert (int.from_bytes(sent[0][4:8], "little") >> 16) & 0x1F == RATEID_IDX_B
@@ -93,7 +94,7 @@ async def test_driver_inject_uses_6m_ofdm_on_5ghz():
     driver = Rtl8822buDkmsDriver(MagicMock())
     driver._channel = 149
     sent = []
-    driver.transport.usb_write_port = sent.append
+    driver.transport.usb_write_port = lambda bulkout_id, data: sent.append(data)
     await driver.inject_frame(_DEAUTH_UNICAST)
     assert int.from_bytes(sent[0][0x10:0x14], "little") & 0x7F == DESC_RATE6M
     assert (int.from_bytes(sent[0][4:8], "little") >> 16) & 0x1F == RATEID_IDX_G
@@ -105,3 +106,10 @@ def test_g_id_tracks_addr1_group_bit():
     # (broadcast probe-req G_ID=63, unicast deauth G_ID=0); a hardcoded 63 broke unicast injection.
     assert (int.from_bytes(build_inject_txdesc(_DEAUTH_BCAST)[8:12], "little") >> 24) & 0x3F == 0x3F
     assert (int.from_bytes(build_inject_txdesc(_DEAUTH_UNICAST)[8:12], "little") >> 24) & 0x3F == 0x00
+
+
+async def test_driver_inject_rides_the_extra_queue_pipe_with_four_bulkouts():
+    driver = Rtl8822buDkmsDriver(MagicMock())
+    driver.transport.pq_map = list(HALMAC_RQPN_4BULKOUT_8822B)
+    await driver.inject_frame(_DEAUTH_UNICAST)
+    assert driver.transport.usb_write_port.call_args.args[0] == 3     # MGNT -> pq_map[MG] = EXQ -> id 3

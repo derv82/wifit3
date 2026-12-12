@@ -80,7 +80,7 @@ async def test_inject_builds_descriptor_with_hw_retry_limit():
     d = _driver()
     frame = _deauth()
     await d.inject_frame(frame)   # base entry -> _stamp_tx_seq -> _inject_frame
-    sent = d.transport.usb_write_port.call_args.args[0]
+    sent = d.transport.usb_write_port.call_args.args[1]
     rty = (int.from_bytes(sent[0x10:0x14], "little") >> 18) & 0x3F   # RTS_DATA_RTY_LMT
     assert rty == 12
     assert sent[48:] == frame        # HW-stamp: 48-B descriptor then the frame unchanged

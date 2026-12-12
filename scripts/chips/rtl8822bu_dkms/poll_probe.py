@@ -24,7 +24,7 @@ import usb.core
 import usb.util
 
 from wifit3.chips.rtl8822bu_dkms import bringup, cal, chipid
-from wifit3.chips.rtl8822bu_dkms.transport import Rtl8822buTransport
+from wifit3.chips.rtl8822bu_dkms.transport import Rtl8822buTransport, rtl8822bu_interface_configure
 
 USB_VID, USB_PID = 0x2357, 0x0138
 
@@ -69,6 +69,8 @@ def main() -> int:
     cal._stop_ic_trx = wrapped_stop
 
     t = Rtl8822buTransport(dev)
+    t.usb_dvobj_init()
+    rtl8822bu_interface_configure(t)
     try:
         info = chipid.get_chip_info(t)
         print(f"  chip cut = {info.chip_ver}")

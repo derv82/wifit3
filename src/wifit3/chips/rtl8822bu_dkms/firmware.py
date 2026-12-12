@@ -109,6 +109,7 @@ from .constants import (
     WLAN_FW_HDR_MEM_USAGE,
     WLAN_FW_HDR_SIZE,
 )
+from .transport import rtw_halmac_usb_get_bulkout_id
 
 _FW_PATH = Path(__file__).with_name("assets") / "rtl8822bu_fw.bin"
 
@@ -339,8 +340,9 @@ def _dl_rsvd_page(t, pg_addr: int, buf: bytes, beacon: bool = False,
         desc = build_fwdl_beacon_txdesc(len(buf), bmc=bool(buf[4] & 1))
     else:
         desc = build_fw_txdesc(len(buf))
+    pkt = desc + buf
     try:
-        t.bulk_out(desc + buf)
+        t.bulk_out(rtw_halmac_usb_get_bulkout_id(t, pkt), pkt)
     except usb.core.USBError:                      # PLTFM_SEND_RSVD_PAGE == 0
         status = RuntimeError("RTL8822BU: send rvsd pg(pltfm) (HALMAC_RET_DL_RSVD_PAGE_FAIL)")
     else:
@@ -532,7 +534,8 @@ def _send_h2c(t, pkt: bytes) -> None:
     """send_h2c_pkt_88xx [SRC] halmac_common_88xx.c:641 — over USB this is the bulk-OUT of a
     H2C-qsel not-xmitframe packet (txdesc + the 32-byte H2C buffer). The H2C ring has free space
     (set in init_h2c) so no register poll precedes it."""
-    t.bulk_out(build_fw_txdesc(H2C_PKT_SIZE, qsel=TXDESC_QSEL_H2C_CMD, offset=0) + pkt)
+    buf = build_fw_txdesc(H2C_PKT_SIZE, qsel=TXDESC_QSEL_H2C_CMD, offset=0) + pkt
+    t.bulk_out(rtw_halmac_usb_get_bulkout_id(t, buf), buf)
 
 
 def _dump_h2cq_fifo(t, rsvd_h2cq_addr: int) -> bytes:
