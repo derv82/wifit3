@@ -55,6 +55,12 @@ The CPU Crack / Hashcat launch modals show `Probed SSIDs (152)` but never which 
 `Show` button beside it opens a modal with a read-only multi-line box of this session's probed
 SSIDs (not their variants), with `Copy` and a primary `Close`.
 
+### AP statistics in the filter bar
+
+- Encryption filter: show the AP count per option: `WPA2 (5 APs)`, `WPA3 (1 AP)`, `WEP (0 APs)`.
+- Channel filter: show the AP count after each channel's band, and dim the band:
+  `CH  1    [dim](2.4 GHz)[/dim] (34 APs)`.
+
 ------------
 
 ### Vault: any `.pcap`/`.cap` dropped into `captures/`
