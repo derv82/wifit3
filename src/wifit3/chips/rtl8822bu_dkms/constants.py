@@ -119,6 +119,8 @@ BIT_SHIFT_CHIP_VER = 12                # :2461
 BIT_MASK_CHIP_VER = 0xF                # :2462
 RF_TYPE_1T1R = 0                       # HAL_RF_TYPE_E [SRC] HalVerDef.h:76-85
 RF_TYPE_2T2R = 2
+A_CUT_VERSION = 0                      # HAL_CUT_VERSION_E [SRC] HalVerDef.h:56-57
+B_CUT_VERSION = 1
 # enum rf_type [SRC] include/cmn_info/rtw_sta_info.h:79-97
 RF_1T1R = 0
 RF_1T2R = 1

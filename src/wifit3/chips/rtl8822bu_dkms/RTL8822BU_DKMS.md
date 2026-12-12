@@ -108,11 +108,19 @@ and loaded with `rtw_led_ctrl=0`; the verify_pcap captures are from that build.
 - **Unknown chip IDs.** get_chip_info accepts the 8821C/8814B/8197F/8822C/8812F IDs as the C does
   (halmac_api.c:517-543) and the port continues as an 8822B; the C, with only the 8822B HALMAC API
   built, reaches no defined failure (halmac_init_88xx.c:386-405, hal_halmac.c:1258-1261).
-- **A/B-cut init not ported.** rtl8822b_init_misc's A/B-cut branch (5 GHz only, channel 149, no RX STBC,
-  rtl8822b_halinit.c:227-246) is a TODO in `mac.init_misc`; both captured cards are D-cut.
+- **A/B cut: 5 GHz only, starts on channel 149.** rtl8822b_init_misc (rtl8822b_halinit.c:227-246) writes
+  wireless_mode 5G and channel 149 to registrypriv at ifup, after probe already read them (cur_channel
+  rtw_mlme_ext.c:1353, channel set os_intfs.c:3044 -> rtw_chplan.c:416-419, wiphy bands
+  ioctl_cfg80211.c:9934-9945), so the C still offers 2.4 GHz and tunes channel 1. wifit3 applies them: `connect()`
+  sets `SUPPORTED_CHANNELS` to 5 GHz + DFS and ends on channel 149. The stbc_cap change has no register write.
+  Both captured cards are D-cut.
 - **C2H packets in RX are dropped.** The C dispatches them (rtl8822bu_recv.c:137-142 ->
   rtl8822b_c2h_handler_no_io, rtl8822b_cmd.c:518-689); most leaves have no consumer in wifit3 and the
   TX reports fall under "no TX status". TODO in `rx.iter_frames`.
+- **No TX status.** `inject_frame` is fire-and-forget. The C reports a frame's TX result in the CCX C2H
+  (C2H_EXTEND / C2H_SUB_CMD_ID_CCX_RPT, rtl8822b_cmd.c:583-588 -> c2h_ccx_rpt :381-395 -> rtw_ack_tx_done,
+  rtw_xmit.c:6666), which dump_mgntframe_and_wait_ack_timeout waits on (rtw_mlme_ext.c:7858-7894). Porting that
+  C2H path would give a blocking `inject_frame` that returns the TX result.
 - **FW download guards.** The POWER_STATE_INVALID and send_general_info preconditions
   (halmac_fw_88xx.c:124-125, 1052-1067) are not ported; bring-up order makes them unreachable.
 - **Cycle-1 rsvd_boundary.** `cold_bringup` takes it right after the FW download; the C sets it in

@@ -745,8 +745,8 @@ def linked_status_check(t) -> None:
 def init_misc(t) -> None:
     """[SRC] rtl8822b_init_misc (rtl8822b_halinit.c:210) — the last step of rtl8822b_init.
 
-    TODO rtl8822b_halinit.c:227-246 A/B-cut registry branch (5G only, channel 149, no RX STBC) is
-    unported. Wire ops, in order:
+    The A/B-cut branch (rtl8822b_halinit.c:227-246) writes only registrypriv (5G, channel 149, stbc_cap);
+    Rtl8822buDkmsDriver.connect applies the first two. Wire ops, in order:
     invalidate_cam_all (CAMCMD POLLING|CLR), rcr_clear(AICV|ACRC32) on RCR, clear the RX ctrl-frame
     filter (RXFLTMAP1=0), enable the MAC security engine (REG_CR|=MAC_SEC_EN), ack xmit-mgmt
     (TXQ_CTRL EN_QUEUE_RPT, CONFIG_XMIT_ACK), rcr_add(TCPOFLD_EN, CONFIG_TCP_CSUM_OFFLOAD_RX), and the

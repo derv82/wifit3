@@ -1,8 +1,8 @@
 """RTL8822BU driver: a port of the morrownr rtl88x2bu vendor driver (HALMAC + PHYDM).
 
 `connect()` runs `bringup.cold_bringup` (chip-ID, EFUSE, two power/FW/MAC cycles with the bulk-IN RX reader started
-in the second, BB/AGC/RF tables, odm_dm_init, the rtl8822b_init tail), tunes channel 1 (init_hw_mlme_ext), runs
-set_opmode_port0 and the monitor entry (`mac.enable_monitor`), then starts the 2 s watchdog. RX frames decode via
+in the second, BB/AGC/RF tables, odm_dm_init, the rtl8822b_init tail), tunes channel 1, 149 on an A/B cut
+(init_hw_mlme_ext), runs set_opmode_port0 and the monitor entry (`mac.enable_monitor`), then starts the 2 s watchdog. RX frames decode via
 `rx.iter_frames`; `inject_frame` is rtw_monitor_xmit_entry (`tx.build_inject_txdesc` + `usb_write_port`).
 """
 from __future__ import annotations
@@ -21,7 +21,8 @@ from wifit3.dot11.parser import WlanFrameParser
 from ..rx_reader import RxReaderThread
 from . import bringup, chan, dm_watchdog, efuse, led, mac, tx, txpower
 from .constants import (
-    BIT_CTRLFLT13EN, DESC_RATE1M, DESC_RATE24M, DESC_RATEVHTSS1MCS9, RATEID_IDX_B, RATEID_IDX_BGN_40M_1SS,
+    A_CUT_VERSION, B_CUT_VERSION, BIT_CTRLFLT13EN, DESC_RATE1M, DESC_RATE24M, DESC_RATEVHTSS1MCS9, RATEID_IDX_B,
+    RATEID_IDX_BGN_40M_1SS,
     RATEID_IDX_VHT_1SS, RATEID_IDX_VHT_2SS, RATEID_IDX_VHT_3SS, REG_RXFLTMAP1, RF_1T1R, RF_2T2R, RF_2T4R, RF_3T3R,
     RTW_IEEE80211_FCTL_FTYPE, RTW_IEEE80211_FTYPE_DATA, Ant_x2,
 )
@@ -145,22 +146,28 @@ class Rtl8822buDkmsDriver(Driver):
             # rtw_hal_init after hal_init (hal_intf.c:607-616)
             await loop.run_in_executor(None, mac.set_mac_addr, self.transport, self.mac_address)
             await loop.run_in_executor(None, mac.rtw_restore_hw_port_cfg, self.transport)
+            # rtl8822b_init_misc A/B cut (rtl8822b_halinit.c:227-246): wireless_mode 5G, channel 149. The C sets them
+            # after probe consumed them (rtw_mlme_ext.c:1353, os_intfs.c:3044); the port applies them.
+            cur_channel = _DEFAULT_CHANNEL
+            if self.transport.version_id.CUTVersion in (A_CUT_VERSION, B_CUT_VERSION):
+                self.SUPPORTED_CHANNELS = Driver.CHANNELS_5G + Driver.CHANNELS_DFS
+                cur_channel = 149
 
             if progress_cb:
-                progress_cb(0.8, f"Tuning to channel {_DEFAULT_CHANNEL} @ 20 MHz")
+                progress_cb(0.8, f"Tuning to channel {cur_channel} @ 20 MHz")
 
             def init_hw_mlme_ext(t):
                 """rtw_mlme_ext.c:1299-1300: HW_VAR_ENABLE_RX_BAR (hal_com.c:13618-13624), set_channel_bwmode."""
                 val16 = t.read16(REG_RXFLTMAP1)
                 val16 |= 1 << 8
                 t.write16(REG_RXFLTMAP1, val16)
-                chan.set_channel_bw(t, _DEFAULT_CHANNEL, txpwr_pg=t.txpwr_pg,
+                chan.set_channel_bw(t, cur_channel, txpwr_pg=t.txpwr_pg,
                                     rfe_type=self._rfe_type, cut=self._cut)
 
             await loop.run_in_executor(None, init_hw_mlme_ext, self.transport)
             await loop.run_in_executor(None, mac.set_opmode_port0, self.transport)   # rtw_hal_init_opmode
             self.transport.dynamic_rrsr_en = True    # rtw_phydm_dyn_rrsr_en(en_dyn_rrsr=1) (hal_intf.c:641, os_intfs.c:1017)
-            self._channel = _DEFAULT_CHANNEL
+            self._channel = cur_channel
 
             # The monitor entry: MSR no-link, RCR=AAP|APP_PHYSTS|APP_FCS, DRVINFO sniffer-mode, RXFLTMAP0/1/2=0xFFFF but the ACK bit.
             await loop.run_in_executor(None, mac.enable_monitor, self.transport)
@@ -171,7 +178,7 @@ class Rtl8822buDkmsDriver(Driver):
             self._watchdog_task = loop.create_task(self._watchdog_loop())
 
             if progress_cb:
-                progress_cb(1.0, f"Tuned to channel {_DEFAULT_CHANNEL} @ 20 MHz (monitor)")
+                progress_cb(1.0, f"Tuned to channel {cur_channel} @ 20 MHz (monitor)")
             return True
         except (IOError, usb.core.USBError, RuntimeError, ValueError) as e:
             raise BringUpError("bring-up", str(e)) from e
