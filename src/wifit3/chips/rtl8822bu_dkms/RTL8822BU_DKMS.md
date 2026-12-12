@@ -105,9 +105,9 @@ and loaded with `rtw_led_ctrl=0`; the verify_pcap captures are from that build.
 - **EFUSE read / parse failure fails bring-up.** The port raises on the read_hw_efuse poll cap
   (halmac_efuse_88xx.c:1114-1121) and the eeprom_parser bound checks (:1262-1275); the C logs and
   continues with a 0xFF map (rtw_efuse.c:3243-3246).
-- **Unknown chip IDs.** get_chip_info accepts the 8821C/8814B/8197F/8822C/8812F IDs as the C does
-  (halmac_api.c:517-543) and the port continues as an 8822B; the C, with only the 8822B HALMAC API
-  built, reaches no defined failure (halmac_init_88xx.c:386-405, hal_halmac.c:1258-1261).
+- **Non-8822B chip IDs fail bring-up.** get_chip_info accepts the 8821C/8814B/8197F/8822C/8812F IDs as the
+  C does (halmac_api.c:517-543); with only the 8822B HALMAC API built, the C then calls through a NULL api
+  (halmac_init_88xx.c:386-405, halmac_api.c:179-239, hal_halmac.c:1260). `connect()` raises there instead.
 - **A/B cut: 5 GHz only, starts on channel 149.** rtl8822b_init_misc (rtl8822b_halinit.c:227-246) writes
   wireless_mode 5G and channel 149 to registrypriv at ifup, after probe already read them (cur_channel
   rtw_mlme_ext.c:1353, channel set os_intfs.c:3044 -> rtw_chplan.c:416-419, wiphy bands

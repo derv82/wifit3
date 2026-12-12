@@ -37,6 +37,10 @@ def rtl8822b_power_off(t, chip_ver: int, bMacPwrCtrlOn: bool) -> bool:
 def cold_bringup(t):
     """Run the full two-cycle cold init; return (chip_info, efuse_data)."""
     info = chipid.get_chip_info(t)         # HALMAC chip-id / cut (R 0xFC, R 0xF1)
+    if info.chip_id != chipid.CHIP_ID_HW_DEF_8822B:
+        # only the 8822B HALMAC API is built: the C calls through a NULL api (halmac_init_88xx.c:386-405,
+        # halmac_api.c:179-239, hal_halmac.c:1260)
+        raise RuntimeError(f"RTL8822BU: chip id 0x{info.chip_id:02x} has no HALMAC API in this driver")
     usbphy.phy_cfg_usb(t, info.chip_ver)   # USB2 then USB3 intf-phy params
     t.version_id = chipid.read_chip_version(t)   # rtw chip-version (R 0xF0/0xF4/0x68)
     e = efuse.read_efuse(t)                # HALMAC physical EFUSE dump + PG parse
