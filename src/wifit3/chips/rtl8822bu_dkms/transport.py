@@ -118,6 +118,11 @@ class Rtl8822buTransport:
         self.txpath_nss = [0, 0, 0, 0]  # pHalData, zeroed
         self.rfe_hwsetting_band = 0     # pHalData->odmpriv, zeroed
         self.dm_dig_table = DigState()  # pHalData->odmpriv
+        self.rrsr_val_init = 0          # pHalData->odmpriv.dm_ra_table, zeroed
+        self.rrsr_val_curr = 0          # pHalData->odmpriv.dm_ra_table, zeroed
+        self.dynamic_rrsr_en = False    # pHalData->odmpriv.dm_ra_table, zeroed
+        self.rxagg_usb_size = 0         # pHalData, zeroed (rtl8822bu_halinit.c:424-434 sets none outside NOVATEK/HISILICON)
+        self.rxagg_usb_timeout = 0      # pHalData, zeroed
         self.continual_io_error = 0
         self.surprise_removed = False
 

@@ -121,6 +121,8 @@ from .constants import (
     REG_RX_DRVINFO_SZ,
     REG_RX_PKT_LIMIT,
     REG_RXDMA_AGG_PG_TH,
+    REG_RXDMA_STATUS,
+    REG_RXFF_PTR_V1,
     REG_TRXFF_BNDY,
     REG_RXFF_BNDY,
     REG_RXFLTMAP0,
@@ -143,6 +145,7 @@ from .constants import (
     REG_TX_PTCL_CTRL,
     REG_TXDMA_OFFSET_CHK,
     REG_TXDMA_PQ_MAP,
+    REG_TXDMA_STATUS,
     REG_TXPAUSE,
     REG_WLRF1,
     REG_WMAC_FWPKT_CR,
@@ -677,15 +680,18 @@ def init_mac_register(t) -> None:
         t.write8(addr, val)
 
 
-def _cfg_usb_rx_agg(t) -> None:
-    """cfg_usb_rx_agg_88xx [SRC] halmac_usb_88xx.c:88 — USB RX aggregation (the morrownr default
-    rxagg_mode is USB). Enables agg in REG_TXDMA_PQ_MAP, selects USB (not DMA) agg, and sets the
-    size/timeout threshold from the link-speed check."""
+def rtw_halmac_rx_agg_switch(t) -> None:
+    """rtw_halmac_rx_agg_switch(enable=_TRUE) (hal_halmac.c:4648-4718) merged with cfg_usb_rx_agg_88xx
+    (halmac_usb_88xx.c:88) — USB RX aggregation (rxagg_mode RX_AGG_USB). Enables agg in REG_TXDMA_PQ_MAP,
+    selects USB (not DMA) agg, and sets the size/timeout threshold: t.rxagg_usb_size/timeout when either is
+    set (drv_define), else from the link-speed check."""
     dma_usb_agg = t.read8(REG_RXDMA_AGG_PG_TH + 3)
     agg_enable = t.read8(REG_TXDMA_PQ_MAP)
     agg_enable |= BIT_RXDMA_AGG_EN          # RX_AGG_MODE_USB
     dma_usb_agg &= ~(1 << 7)
-    if t.read8(REG_SYS_CFG2 + 3) == _SYS_CFG2_USB3:
+    if t.rxagg_usb_size or t.rxagg_usb_timeout:
+        size, timeout = t.rxagg_usb_size, t.rxagg_usb_timeout
+    elif t.read8(REG_SYS_CFG2 + 3) == _SYS_CFG2_USB3:
         size, timeout = RXAGG_USB_SIZE, RXAGG_USB_TIMEOUT_USB3
     else:
         size, timeout = RXAGG_USB_SIZE, RXAGG_USB_TIMEOUT_OTHER
@@ -703,7 +709,28 @@ def init_mac_flow_tail(t) -> None:
     add no IO here."""
     t.read32(REG_RCR)                       # HW_VAR_RCR sync read [SRC] rtl8822b_ops.c:2076
     t.write8(REG_INIRTS_RATE_SEL, t.read8(REG_INIRTS_RATE_SEL) | (1 << 5))   # rts_full_bw(on)
-    _cfg_usb_rx_agg(t)
+    rtw_halmac_rx_agg_switch(t)
+
+
+def dm_DynamicUsbTxAgg(t) -> None:
+    """dm_DynamicUsbTxAgg (hal_com.c:15035-15052) -> HW_VAR_RXDMA_AGG_PG_TH (rtl8822bu_ops.c:46-69). Monitor never
+    counts traffic (RX skips count_rx_stats, rtw_recv.c:4263-4269; injected frames are MGNT_FRAMETAG, rtw_xmit.c:3595),
+    so cur_tx_tp and cur_rx_tp stay 0 and the low-traffic arm runs."""
+    t.rxagg_usb_timeout = 0x01
+    t.rxagg_usb_size = 0x01
+    rtw_halmac_rx_agg_switch(t)
+
+
+def xmit_status_check(t) -> None:
+    """rtl8822b_ops.c:844-893. rtw_hal_sreset_reset is empty without DBG_CONFIG_ERROR_RESET (rtw_sreset.c:275-319),
+    so only the read remains."""
+    t.read32(REG_TXDMA_STATUS)
+
+
+def linked_status_check(t) -> None:
+    """rtl8822b_ops.c:927-962 with check_rx_count (:894-925); only the reads remain, as in xmit_status_check."""
+    t.read32(REG_RXDMA_STATUS)
+    t.read16(REG_RXFF_PTR_V1)
 
 
 def init_misc(t) -> None:

@@ -431,6 +431,10 @@ RXAGG_USB_SIZE = 0x5
 RXAGG_USB_TIMEOUT_USB3 = 0xA
 RXAGG_USB_TIMEOUT_OTHER = 0x20
 
+# xmit_status_check / linked_status_check (rtl8822b_ops.c:844-962) [SRC] halmac_reg_8822b.h:166,213
+REG_RXDMA_STATUS = 0x0288
+REG_RXFF_PTR_V1 = 0x1118
+
 # --- power-state detection markers (mac_pwr_switch_usb_8822b) --------------
 # [SRC] hal/halmac/halmac_88xx/halmac_8822b/halmac_usb_8822b.c:44-92
 REG_RPWM = 0xFE58                      # :44  (RPWM — leave-32K toggle)

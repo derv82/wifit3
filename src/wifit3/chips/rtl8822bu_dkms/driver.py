@@ -50,6 +50,16 @@ _REF_CUT = 3
 _HARDWARE_VERIFIED_RFE_CUTS = frozenset({(2, 3), (_REF_RFE_TYPE, _REF_CUT)})
 
 
+def rtw_dynamic_chk_wk_hdl(t: Rtl8822buTransport) -> dm_watchdog.FaCnt:
+    """rtw_dynamic_chk_wk_hdl (rtw_cmd.c:2992-3040). rtw_mi_dynamic_chk_wk_hdl does no IO unlinked.
+    TODO rtw_cmd.c:3012-3039 rtw_hal_dm_watchdog wrapper (turbo EDCCA, rtl8822b_phy_haldm_watchdog) and
+    rtw_hal_periodic_tsf_update_chk are unported; the tick runs phydm_watchdog in their place."""
+    mac.xmit_status_check(t)
+    mac.linked_status_check(t)
+    mac.dm_DynamicUsbTxAgg(t)
+    return dm_watchdog.phydm_watchdog(t, t.dm_dig_table)
+
+
 class Rtl8822buDkmsDriver(Driver):
     SUPPORTED_CHANNELS: ClassVar[List[int]] = Driver.CHANNELS_2G + Driver.CHANNELS_5G + Driver.CHANNELS_DFS
     FAKE_MAC = FakeMacSupport.SPOOFABLE
@@ -134,6 +144,7 @@ class Rtl8822buDkmsDriver(Driver):
 
             await loop.run_in_executor(None, init_hw_mlme_ext, self.transport)
             await loop.run_in_executor(None, mac.set_opmode_port0, self.transport)   # rtw_hal_init_opmode
+            self.transport.dynamic_rrsr_en = True    # rtw_phydm_dyn_rrsr_en(en_dyn_rrsr=1) (hal_intf.c:641, os_intfs.c:1017)
             self._channel = _DEFAULT_CHANNEL
 
             # Start the bulk-IN reader before opening the RX gate (an undrained pipe wedges RX FIFO).
@@ -173,18 +184,15 @@ class Rtl8822buDkmsDriver(Driver):
             "  [untested variant]" if untested else "")
 
     async def _watchdog_loop(self) -> None:
-        """Run `phydm_watchdog` every ~2 s (the vendor cadence) — read the FA counters, adapt the RX
-        IGI, reset the counters. Serialized with `set_channel` via `_io_lock`; control I/O only, never
-        802.11 TX. A transient USB hiccup skips the tick rather than killing the loop."""
+        """rtw_dynamic_check_timer_handlder (rtw_mlme.c:4101-4130): `rtw_dynamic_chk_wk_hdl` every 2 s, waiting
+        for `_io_lock` as the C's cmd thread serialises it. A transient USB hiccup skips the tick rather than
+        killing the loop."""
         loop = asyncio.get_running_loop()
         while True:
             await asyncio.sleep(2.0)
-            if self._io_lock.locked():
-                continue
             try:
                 async with self._io_lock:
-                    fa = await loop.run_in_executor(
-                        None, dm_watchdog.phydm_watchdog, self.transport, self.transport.dm_dig_table)
+                    fa = await loop.run_in_executor(None, rtw_dynamic_chk_wk_hdl, self.transport)
                 if logger.isEnabledFor(logging.DEBUG):
                     dig_t = self.transport.dm_dig_table
                     logger.debug(

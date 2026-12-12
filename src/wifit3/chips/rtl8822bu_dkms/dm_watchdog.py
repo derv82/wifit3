@@ -209,6 +209,17 @@ def adaptivity(t, st: DigState) -> None:
     sipi.set_bb_reg(t, 0x08A4, 0x0000FF00, th_h2l)   # MASKBYTE1 = H2L
 
 
+def phydm_rrsr_mask(t) -> None:
+    """phydm_rrsr_mask (phydm_rainfo.c:1935-1952), !is_linked: phydm_masked_rrsr_set_register (:1923-1933) with
+    rrsr_val_init. phydm_ra_common_info_update and phydm_ra_mask_watchdog do no IO unlinked (:1875-1889, 1453-1456)."""
+    if not t.dynamic_rrsr_en:
+        return
+    if t.rrsr_val_curr == t.rrsr_val_init:
+        return
+    t.rrsr_val_curr = t.rrsr_val_init
+    sipi.set_bb_reg(t, 0x0440, 0xFFFFF, t.rrsr_val_init)
+
+
 def phydm_watchdog(t, st: DigState) -> FaCnt:
     """The runtime PHYDM loop wifit3 runs every ~2 s + after each hop: read the FA/CCA counters, adapt
     the RX IGI from them, then reset the counters for the next window. This is the functional core of
@@ -220,4 +231,5 @@ def phydm_watchdog(t, st: DigState) -> FaCnt:
     phydm_dig(t, st, fa)                             # RX IGI (0xC50/0xE50) from total FA
     cck_pd_th(t, st, fa)                             # CCK PD threshold (0xA0A) from CCK FA
     adaptivity(t, st)                                # EDCCA thresholds (0x8A4) from the new IGI
+    phydm_rrsr_mask(t)                               # phydm_ra_info_watchdog (phydm.c:2435)
     return fa

@@ -196,7 +196,8 @@ def ra_info_init(t) -> None:
     Caches rrsr_val_init (R 0x440); 8822b sets 0x4cc[31:24] = 0x4c8[23:16] - 1; phydm_arfr_table_init
     (RATEID_IDX_TYPE2) writes the 2.4G AC 2ss/1ss auto-rate-fallback tables to 0x494/0x498/0x4a4/
     0x4a8. phydm_rate_adaptive_mask_init is software."""
-    sipi.get_bb_reg(t, 0x0440, 0xFFFFFFFF)            # rrsr_val_init
+    t.rrsr_val_init = sipi.get_bb_reg(t, 0x0440, 0xFFFFFFFF)
+    t.dynamic_rrsr_en = False
     rv = sipi.get_bb_reg(t, 0x04C8, 0xFF0000)         # 0x4c8[23:16]
     sipi.set_bb_reg(t, 0x04CC, 0xFF000000, (rv - 1) & 0xFF)
     t.write32(0x0494, 0xFE01F015)                     # phydm_arfr_table_init

@@ -31,13 +31,13 @@ sys.path.insert(0, str(REPO / "scripts" / "porting"))
 import rtw88_pcap_replay as rp
 from pcap_slicer import parse_log
 
-from wifit3.chips.rtl8822bu_dkms import dm_watchdog, rx
+from wifit3.chips.rtl8822bu_dkms import rx
 from wifit3.chips.rtl8822bu_dkms.chan import RF_0x18
 from wifit3.chips.rtl8822bu_dkms.constants import (
     BIT_CTRLFLT13EN, BIT_DIS_TSF_UDT, REG_BCN_CTRL, REG_LED_CFG, REG_MSR, REG_PAGE_SWITCH_CONFIRM, REG_RXFLTMAP1,
     REG_TXDMA_STATUS, TX_DESC_SIZE_88XX,
 )
-from wifit3.chips.rtl8822bu_dkms.driver import Rtl8822buDkmsDriver
+from wifit3.chips.rtl8822bu_dkms.driver import Rtl8822buDkmsDriver, rtw_dynamic_chk_wk_hdl
 from wifit3.dot11.parser import WlanFrameParser
 
 DEFAULT_CAP = REPO / "driver_captures" / "no-airmon" / "rtl8822bu_dkms-t4u-bt-off" / "capture-1.pcap"
@@ -240,7 +240,7 @@ class ReplayDriver(Rtl8822buDkmsDriver):
         """set_configuration / claim_interface are host-side; no vendor op."""
 
     async def _watchdog_loop(self) -> None:
-        """Off its timer: drive() runs phydm_watchdog where the capture shows the tick's first read."""
+        """Off its timer: drive() runs rtw_dynamic_chk_wk_hdl where the capture shows the tick's first read."""
 
 
 def step_op_indices(pcap: Path, ops: list[dict]) -> list[tuple[int, str]]:
@@ -288,7 +288,7 @@ async def drive(cursor: ReplayCursor, steps: list[tuple[int, str]], counts: Coun
                 LED_NO_LINK_BLINK.frames.extend(o["frame"] for o in ops[cursor.i:cursor.i + span])
                 cursor.i += span
             elif _is_read(op, TICK_FIRST_READ):
-                dm_watchdog.phydm_watchdog(driver.transport, driver.transport.dm_dig_table)
+                rtw_dynamic_chk_wk_hdl(driver.transport)
                 counts["tick"] += 1
             elif _is_read(op, READ_RF_0x18_A) and channel is not None:
                 await driver.set_channel(channel)
