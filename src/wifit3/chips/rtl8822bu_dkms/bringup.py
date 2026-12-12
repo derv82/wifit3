@@ -90,6 +90,9 @@ def cold_bringup(t):
     firmware.download(t, firmware.load_firmware_blob(), rsvd_boundary=rsvd_boundary)
     mac.init_mac_cfg(t, len(t.RtOutPipe))       # halmac_set_bulkout_num(d->RtNumOutPipes) hal_halmac.c:3495
     mac.init_mac_flow_tail(t)
+    # _drv_enable_trx (hal_halmac.c:3543-3562,3620): bup is FALSE; rtw_start_drv_threads does no IO.
+    if t.intf_start is not None:           # rtw_intf_start (os_intfs.c:3228-3233)
+        t.intf_start()
     firmware.send_general_info(t, e.rfe_type, info.chip_ver,
                                alloc.rsvd_fw_txbuf_addr - alloc.rsvd_boundary, alloc.rsvd_h2cq_addr)
     mac.init_mac_register(t)               # PHYDM MAC-reg table

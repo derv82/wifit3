@@ -2,10 +2,10 @@
 
 `connect()` runs the deterministic cold bring-up the byte-for-byte gate verifies
 (`scripts/chips/rtl8822bu_dkms/verify_pcap.py` → `bringup.cold_bringup`): the entire vendor `rtl8822b_init`
-— chip-ID/USB-PHY → EFUSE → two-cycle power/FW/MAC → BB/AGC/crystal/RF tables → full `odm_dm_init`
-(RX seed + RF-cal tail) → `phy_bf_init`/wifi-only-coex/`init_misc`. It then tunes to the default
-channel (`chan.set_channel_bw`, byte-verified against the capture's airodump hops), starts the bulk-IN
-RX reader, and runs the airmon monitor RX-enable (`mac.enable_monitor`, gate-verified against
+— chip-ID/USB-PHY → EFUSE → two-cycle power/FW/MAC (cycle 2 starts the bulk-IN RX reader after init_mac_flow)
+→ BB/AGC/crystal/RF tables → full `odm_dm_init` (RX seed + RF-cal tail) → `phy_bf_init`/wifi-only-coex/`init_misc`.
+It then tunes to the default channel (`chan.set_channel_bw`, byte-verified against the capture's airodump hops)
+and runs the airmon monitor RX-enable (`mac.enable_monitor`, gate-verified against
 the capture's monitor switch: MSR no-link, RCR=AAP|APP_PHYSTS|APP_FCS, DRVINFO sniffer-mode,
 RXFLTMAP0/1/2=0xFFFF but the RXFLTMAP1 ACK bit). RX frames decode via `rx.iter_frames` (24-byte
 rx_pkt_desc + jaguar2 phy-status RSSI, FCS-stripped).
@@ -139,6 +139,10 @@ class Rtl8822buDkmsDriver(Driver):
             await loop.run_in_executor(None, self._claim)
             self.transport.usb_dvobj_init()
             rtl8822bu_interface_configure(self.transport)
+            self._reader = RxReaderThread(
+                loop, self._read_once, self._dispatch, name="8822bu-dkms-rx",
+                on_fatal=lambda e: self._on_lost and self._on_lost(e))
+            self.transport.intf_start = self._reader.start     # usb_intf_start (usb_intf.c:826-833,1148)
 
             if progress_cb:
                 progress_cb(0.1, "Cold bring-up: chip-ID / EFUSE / FW / MAC / BB / RF")
@@ -168,11 +172,6 @@ class Rtl8822buDkmsDriver(Driver):
             self.transport.dynamic_rrsr_en = True    # rtw_phydm_dyn_rrsr_en(en_dyn_rrsr=1) (hal_intf.c:641, os_intfs.c:1017)
             self._channel = _DEFAULT_CHANNEL
 
-            # Start the bulk-IN reader before opening the RX gate (an undrained pipe wedges RX FIFO).
-            self._reader = RxReaderThread(
-                loop, self._read_once, self._dispatch, name="8822bu-dkms-rx",
-                on_fatal=lambda e: self._on_lost and self._on_lost(e))
-            self._reader.start()
             # The airmon monitor RX-enable (gate-verified vs the capture's monitor switch):
             # MSR no-link, RCR=AAP|APP_PHYSTS|APP_FCS, DRVINFO sniffer-mode, RXFLTMAP0/1/2=0xFFFF but the ACK bit.
             await loop.run_in_executor(None, mac.enable_monitor, self.transport)

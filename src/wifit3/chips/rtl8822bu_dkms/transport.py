@@ -19,6 +19,7 @@ from __future__ import annotations
 import errno
 import logging
 from dataclasses import dataclass
+from typing import Callable, Optional
 
 import usb.core
 import usb.util
@@ -137,6 +138,7 @@ class Rtl8822buTransport:
         self.continual_io_error = 0
         self.surprise_removed = False
         self.drv_stopped = False
+        self.intf_start: Optional[Callable[[], None]] = None    # padapter->intf_start (usb_intf.c:1148)
 
     def usb_dvobj_init(self) -> None:
         """usb_dvobj_init [SRC] os_dep/linux/usb_intf.c:562-662: the in/out pipes of the bound interface's
