@@ -78,7 +78,7 @@ CTRL_TIMEOUT_MS = 500  # [SRC] include/usb_ops_linux.h:22
 MAX_USBCTRL_VENDORREQ_TIMES = 10  # [SRC] include/usb_ops_linux.h:29-31, autoconf.h:237-238
 MAX_CONTINUAL_IO_ERR = 4          # [SRC] include/rtw_io.h:265-266
 FW_START_ADDRESS = 0x1000         # [SRC] include/usb_ops_linux.h:19
-RX_BUF_SIZE = 0x8000        # >= the RX-DMA aggregation ceiling
+MAX_RECVBUF_SZ = 32768       # [SRC] include/rtl8822bu_hal.h:44
 RX_TIMEOUT_MS = 200
 _BULK_TIMEOUT_MS = 1000
 
@@ -282,9 +282,10 @@ class Rtl8822buTransport:
                 self.surprise_removed = True
                 raise
 
-    def bulk_in(self, size: int = RX_BUF_SIZE, timeout: int = RX_TIMEOUT_MS):
+    def bulk_in(self, size: int = MAX_RECVBUF_SZ, timeout: int = RX_TIMEOUT_MS):
         """One blocking bulk-IN read on RtInPipe[0] (ffaddr2pipehdl RECV_BULK_IN_ADDR, usb_ops_linux.c:290-291).
-        None on a benign timeout (quiet channel); WinUSB reports errno 10060 with no 'timeout' substring."""
+        None on a benign timeout (quiet channel; WinUSB reports errno 10060 with no 'timeout' substring) or a
+        transfer usb_read_port_complete drops (usb_ops_linux.c:940-943)."""
         if self.surprise_removed:  # RTW_CANNOT_RX. usb_ops_linux.c:1012
             raise usb.core.USBError("surprise removed", errno=errno.ENODEV)
         try:
@@ -296,8 +297,9 @@ class Rtl8822buTransport:
                     or "timed out" in str(e).lower() or "timeout" in str(e).lower()):
                 return None
             raise
-        if len(data) >= RXDESC_SIZE:  # usb_read_port_complete. usb_ops_linux.c:945
-            self.continual_io_error = 0
+        if len(data) > MAX_RECVBUF_SZ or len(data) < RXDESC_SIZE:
+            return None
+        self.continual_io_error = 0
         return data
 
     def close(self) -> None:

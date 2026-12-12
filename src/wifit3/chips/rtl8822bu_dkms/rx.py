@@ -5,8 +5,7 @@ with the HALMAC NIC rx-desc bitfields `[SRC] halmac_rx_desc_nic.h`. The bulk-IN 
 8-byte-aligned packets, each `[24B rxdesc | drvinfo (PHY status) | shift | MPDU]`. The MPDU starts
 at `RXDESC_SIZE + drvinfo_sz + shift_sz`; the next packet is at `_RND8(that + pkt_len)`.
 
-We deliver only good NORMAL_RX frames (skip C2H reports and CRC/ICV-error packets, per the vendor
-walk). The monitor RCR sets APPFCS, so pkt_len includes the trailing 4-byte FCS; we drop it so the
+We deliver NORMAL_RX frames; a CRC/ICV-error packet ends the walk, as the vendor's. The monitor RCR sets APPFCS, so pkt_len includes the trailing 4-byte FCS; we drop it so the
 delivered frame ends at the MPDU end — the FCS-stripped convention every other wifit3 driver
 follows. RSSI from the PHY-status report is a coarse pwdb for now (precise jaguar2 parsing is a
 later refinement; beacon detection does not need it).
@@ -66,26 +65,37 @@ def _decode_rssi(phy_status: bytes) -> int:
 
 
 def iter_frames(buf: bytes) -> Iterator[Tuple[bytes, int]]:
-    """Walk the aggregated bulk-IN buffer, yielding (mpdu, rssi) for each good NORMAL_RX frame."""
-    off, n = 0, len(buf)
-    while off + RXDESC_SIZE <= n:
-        w0 = int.from_bytes(buf[off:off + 4], "little")
+    """recvbuf2recvframe (rtl8822bu_recv.c:72-170): yields (mpdu, rssi) for each NORMAL_RX packet."""
+    pbuf = 0
+    transfer_len = len(buf)
+    while True:
+        # rtl8822b_rxdesc2attribute (rtl8822b_ops.c:3859-3893): a C2H packet decodes pkt_len only.
+        w0 = int.from_bytes(buf[pbuf:pbuf + 4], "little")
         pkt_len = w0 & 0x3FFF
-        crc_err = (w0 >> 14) & 1
-        icv_err = (w0 >> 15) & 1
-        drvinfo_sz = ((w0 >> 16) & 0xF) << 3
-        shift_sz = (w0 >> 24) & 0x3
-        physt = (w0 >> 26) & 1
-        c2h = (int.from_bytes(buf[off + 8:off + 12], "little") >> 28) & 1
+        c2h = (int.from_bytes(buf[pbuf + 8:pbuf + 12], "little") >> 28) & 1
+        crc_err = icv_err = drvinfo_sz = shift_sz = physt = 0
+        if not c2h:
+            crc_err = (w0 >> 14) & 1
+            icv_err = (w0 >> 15) & 1
+            drvinfo_sz = ((w0 >> 16) & 0xF) << 3
+            shift_sz = (w0 >> 24) & 0x3
+            physt = (w0 >> 26) & 1
 
-        if pkt_len <= 0:
-            break
+        if crc_err or icv_err:
+            return
         pkt_offset = RXDESC_SIZE + drvinfo_sz + shift_sz + pkt_len
-        if pkt_offset > n - off:                         # truncated tail packet
-            break
-        if not c2h and not crc_err and not icv_err and pkt_len > FCS_LEN:
-            start = off + RXDESC_SIZE + drvinfo_sz + shift_sz
+        if pkt_len <= 0 or pkt_offset > transfer_len:
+            return
+
+        # TODO rtl8822bu_recv.c:137-142: the C2H dispatch (rtl8822b_c2h_handler_no_io) is unported.
+        if not c2h:
+            start = pbuf + RXDESC_SIZE + drvinfo_sz + shift_sz
             mpdu = buf[start:start + pkt_len - FCS_LEN]      # drop the appended FCS
-            rssi = _decode_rssi(buf[off + RXDESC_SIZE:start]) if physt else RSSI_UNKNOWN
+            rssi = _decode_rssi(buf[pbuf + RXDESC_SIZE:start]) if physt else RSSI_UNKNOWN
             yield mpdu, rssi
-        off += _rnd8(pkt_offset)
+
+        pkt_offset = _rnd8(pkt_offset)
+        pbuf += pkt_offset
+        transfer_len -= pkt_offset
+        if transfer_len <= 0:
+            return

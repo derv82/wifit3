@@ -1,7 +1,7 @@
 """Hardware-free regression for the 8822bu_dkms RX buffer decode + jaguar2 RSSI.
 
 RX is environment-dependent, so it is not covered by the byte-for-byte pcap differ.
-These synthetic-buffer tests pin the rx_pkt_desc walk (FCS strip, C2H/crc/icv skip)
+These synthetic-buffer tests pin the rx_pkt_desc walk (FCS strip, C2H skip, crc/icv end)
 and, above all, the jgr2 PHY-status RSSI decode — including the fix that rejects
 saturated pwdb bytes (HW-observed pwdb 111-145 -> impossible >0 dBm) instead of
 letting them poison the per-AP mean.
@@ -41,12 +41,23 @@ def test_aggregation_with_drvinfo_and_shift():
     assert _frames(p1 + p2) == [b"AAAA", b"BBBBBB"]
 
 
-def test_c2h_and_error_frames_skipped_walk_continues():
-    c2h = _pkt(b"\x01\x02\x03\x04\x05\x06\x07\x08", c2h=1)
+def test_c2h_skipped_next_packet_at_rnd8_of_desc_plus_pkt_len():
+    # rtl8822b_rxdesc2attribute decodes only pkt_len for C2H: its drvinfo/shift fields are ignored.
+    c2h = _desc(8, drvinfo_sz=8, shift_sz=2, c2h=1) + b"\x01\x02\x03\x04\x05\x06\x07\x08"
+    good = _pkt(b"KEEP" + b"\x00\x00\x00\x00")
+    assert _frames(c2h + good) == [b"KEEP"]
+
+
+def test_crc_or_icv_error_ends_the_walk():
+    good = _pkt(b"KEEP" + b"\x00\x00\x00\x00")
     crc = _pkt(b"BAD!" + b"\x00\x00\x00\x00", crc=1)
     icv = _pkt(b"BAD!" + b"\x00\x00\x00\x00", icv=1)
-    good = _pkt(b"KEEP" + b"\x00\x00\x00\x00")
-    assert _frames(c2h + crc + icv + good) == [b"KEEP"]
+    assert _frames(good + crc + good) == [b"KEEP"]
+    assert _frames(good + icv + good) == [b"KEEP"]
+
+
+def test_fcs_only_packet_delivered_empty():
+    assert _frames(_pkt(b"\xde\xad\xbe\xef") + _pkt(b"KEEP" + b"\x00\x00\x00\x00")) == [b"", b"KEEP"]
 
 
 def test_no_physt_reports_unknown_rssi():

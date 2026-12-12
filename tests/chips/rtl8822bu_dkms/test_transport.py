@@ -180,6 +180,16 @@ def test_a_good_rx_transfer_resets_the_continual_io_error_count(mocker):
     assert t.continual_io_error == 0
 
 
+def test_a_short_rx_transfer_is_dropped_without_resetting_the_continual_io_error_count(mocker):
+    dev = mocker.Mock()
+    dev.read.return_value = array("B", bytes(23))
+    t = Rtl8822buTransport(dev)
+    t.RtInPipe = [1]
+    t.continual_io_error = 4
+    assert t.bulk_in() is None
+    assert t.continual_io_error == 4
+
+
 def test_a_tx_enodev_logs_usb_write_port_status_before_raising(mocker, caplog):
     dev = mocker.Mock()
     dev.write.side_effect = usb.core.USBError("No such device", errno=errno.ENODEV)
