@@ -5,9 +5,17 @@ verify_initial_tune; these cover the NON-reference branches the gate can't exerc
 table selection (`_ccapar_by_rfe`), the RFE pinmux dispatch (`_rfe_pinmux` -> ifem/efem/4_11), and
 the switch_band SoML RxHP arm (`_switch_band_rxhp`) — asserted against the vendor phydm_hal_api8822b.c.
 """
-from wifit3.chips.rtl8822bu_dkms import chan, txpower
+from wifit3.chips.rtl8822bu_dkms import chan, efuse, txpower
 from wifit3.chips.rtl8822bu_dkms.chipid import HalSpec
-from wifit3.chips.rtl8822bu_dkms.constants import RF_2T2R
+from wifit3.chips.rtl8822bu_dkms.constants import (
+    EFUSE_SIZE_8822B,
+    PPG_2G_TXAB_22B,
+    PPG_5GH1_TXA_22B,
+    PPG_5GH1_TXB_22B,
+    PPG_5GL1_TXA_22B,
+    PPG_THERMAL_OFFSET_22B,
+    RF_2T2R,
+)
 from wifit3.chips.rtl8822bu_dkms.dm_watchdog import DigState
 
 
@@ -20,6 +28,8 @@ class _BB:
         self.txpath = chan.BB_PATH_AB
         self.rfe_hwsetting_band = 0
         self.dm_dig_table = DigState()
+        self.power_trim_data = efuse.OdmPowerTrimData()
+        self.txpath_num_nss = [1, 2, 3, 4]          # rtw_hal_runtime_trx_path_decision, 2T2R
 
     def read32(self, addr):
         return self.regs.get(addr, 0)
@@ -252,3 +262,25 @@ def test_txpower_index_clamps_to_txgi_max():
     chan.set_channel_bw(bb, 36, prev_ch=None, txpwr_pg=pg, rfe_type=3, cut=3)
     assert bb.regs[0x1D04] == 0x3F3F3F3F  # OFDM 6-18M
     assert bb.regs[0x1D0C] == 0x3F3F3F3F  # HT MCS0-3
+
+
+# --- kfree: PG power trim read and per-tune apply -----------------------------
+
+def test_kfree_fused_pg_trim_sets_rf_0x55_gain_per_band_and_path():
+    """halrf_kfree.c:255-346 read, :3790-3880 per-band apply: 0x55[18:14] = (bb_gain & 0x1f) >> 1."""
+    phy_map = bytearray(b"\xff" * EFUSE_SIZE_8822B)
+    phy_map[PPG_THERMAL_OFFSET_22B] = 0x0A           # bit0 clear: thermal = -(0x0A >> 1)
+    phy_map[PPG_2G_TXAB_22B] = 0x53                  # path A 3, path B 5
+    phy_map[PPG_5GL1_TXA_22B] = 0x00
+    phy_map[PPG_5GH1_TXA_22B] = 0x0B
+    phy_map[PPG_5GH1_TXB_22B] = 0x0C
+    bb = _BB()
+    efuse.rtw_phydm_read_efuse(bb, bytes(phy_map))
+    assert bb.power_trim_data.flag == 0xF
+    assert bb.power_trim_data.thermal == -5
+    chan.set_channel_bw(bb, 1, prev_ch=None, txpwr_pg=None, rfe_type=3, cut=3)
+    assert bb.regs[0x0C90] == (0x55 << 20) | (1 << 14)
+    assert bb.regs[0x0E90] == (0x55 << 20) | (2 << 14)
+    chan.set_channel_bw(bb, 149, prev_ch=1, txpwr_pg=None, rfe_type=3, cut=3)
+    assert bb.regs[0x0C90] == (0x55 << 20) | (5 << 14)
+    assert bb.regs[0x0E90] == (0x55 << 20) | (6 << 14)

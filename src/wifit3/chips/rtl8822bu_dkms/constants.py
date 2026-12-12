@@ -516,3 +516,30 @@ ODM_BOARD_EXT_PA = 1 << 3              # [SRC] phydm_pre_define.h:866
 ODM_BOARD_EXT_LNA = 1 << 4             # [SRC] phydm_pre_define.h:867
 ODM_BOARD_EXT_PA_5G = 1 << 6           # [SRC] phydm_pre_define.h:869
 ODM_BOARD_EXT_LNA_5G = 1 << 7          # [SRC] phydm_pre_define.h:870
+
+MASKLWORD = 0x0000FFFF                 # [SRC] phydm_types.h:393
+# kfree (power trim) [SRC] halrf_kfree.h
+KFREE_BAND_NUM = 9                     # :31
+KFREE_FLAG_ON = 1 << 0                 # :40
+KFREE_FLAG_THERMAL_K_ON = 1 << 1       # :41
+KFREE_FLAG_ON_2G = 1 << 2              # :43
+KFREE_FLAG_ON_5G = 1 << 3              # :44
+PPG_THERMAL_OFFSET_22B = 0x3EF         # :77
+PPG_2G_TXAB_22B = 0x3EE                # :78
+PPG_5GL1_TXA_22B = 0x3EC               # :80
+PPG_5GL1_TXB_22B = 0x3EB               # :81
+PPG_5GL2_TXA_22B = 0x3E8               # :84
+PPG_5GL2_TXB_22B = 0x3E7               # :85
+PPG_5GM1_TXA_22B = 0x3E4               # :88
+PPG_5GM1_TXB_22B = 0x3E3               # :89
+PPG_5GM2_TXA_22B = 0x3E0               # :92
+PPG_5GM2_TXB_22B = 0x3DF               # :93
+PPG_5GH1_TXA_22B = 0x3DC               # :96
+PPG_5GH1_TXB_22B = 0x3DB               # :97
+# enum phydm_kfree_channeltosw :267-274
+PHYDM_2G = 0
+PHYDM_5GLB1 = 1
+PHYDM_5GLB2 = 2
+PHYDM_5GMB1 = 3
+PHYDM_5GMB2 = 4
+PHYDM_5GHB = 5

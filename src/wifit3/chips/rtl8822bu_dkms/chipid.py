@@ -261,14 +261,30 @@ def rtw_hal_get_trx_path(t) -> tuple[int, int, int]:
     return t.rf_type, tx, rx
 
 
+def tx_path_nss_set_default(txpath_nss: list[int], txpath_num_nss: list[int], txpath: int) -> None:
+    """tx_path_nss_set_default [SRC] core/rtw_rf.c:1562-1580."""
+    for i in range(4, 0, -1):
+        cnt = 0
+        txpath_nss[i - 1] = 0
+        for j in range(RF_PATH_MAX):
+            if txpath & (1 << j):
+                txpath_nss[i - 1] |= 1 << j
+                cnt += 1
+                if cnt == i:
+                    break
+        txpath_num_nss[i - 1] = i
+
+
 def rtw_hal_runtime_trx_path_decision(t) -> None:
     """rtw_hal_runtime_trx_path_decision [SRC] hal/hal_dm.c:1444-1537 (CONFIG_RTW_TX_NPATH_EN and CONFIG_RTW_PATH_DIV
-    off). tx_path_nss_set_default's txpath_nss[0] is always replaced here; its other entries have no reader."""
+    off, so txpath_1ss is never BB_PATH_AUTO)."""
     _, txpath, rxpath = rtw_hal_get_trx_path(t)
     if not txpath:
         raise RuntimeError("RTL8822BU: rtw_hal_runtime_trx_path_decision tx_path_bmp is empty")
     if not rxpath:
         raise RuntimeError("RTL8822BU: rtw_hal_runtime_trx_path_decision rx_path_bmp is empty")
+
+    tx_path_nss_set_default(t.txpath_nss, t.txpath_num_nss, (t.trx_path_bmp & 0xF0) >> 4)   # GET_HAL_TX_PATH_BMP
 
     if txpath == BB_PATH_AB:
         if t.max_tx_cnt == 2:
@@ -280,7 +296,12 @@ def rtw_hal_runtime_trx_path_decision(t) -> None:
     else:
         txpath_1ss = txpath
 
-    t.txpath_nss[0] = txpath_1ss
+    if t.txpath_nss[0] != txpath_1ss:
+        t.txpath_nss[0] = txpath_1ss
+        t.txpath_num_nss[0] = 0
+        for i in range(RF_PATH_MAX):
+            if txpath_1ss & (1 << i):
+                t.txpath_num_nss[0] += 1
 
     t.txpath = txpath
     t.rxpath = rxpath

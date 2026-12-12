@@ -27,6 +27,7 @@ from wifit3.errors import is_device_gone
 
 from .chipid import ChipVersion, HalSpec
 from .dm_watchdog import DBGPORT_RELEASE, CcxInfo, DigState, FaCnt
+from .efuse import OdmPowerTrimData
 from .rx import RXDESC_SIZE
 from .constants import (
     HALMAC_DMA_MAPPING_EXTRA,
@@ -116,11 +117,13 @@ class Rtl8822buTransport:
         self.txpath = 0                 # pHalData, zeroed
         self.rxpath = 0                 # pHalData, zeroed
         self.txpath_nss = [0, 0, 0, 0]  # pHalData, zeroed
+        self.txpath_num_nss = [0, 0, 0, 0]   # pHalData, zeroed
         self.rfe_hwsetting_band = 0     # pHalData->odmpriv, zeroed
         self.dm_dig_table = DigState()  # pHalData->odmpriv
         self.false_alm_cnt = FaCnt()    # pHalData->odmpriv, zeroed
         self.dm_ccx_info = CcxInfo()    # pHalData->odmpriv, zeroed
         self.pre_dbg_priority = DBGPORT_RELEASE   # pHalData->odmpriv, zeroed
+        self.power_trim_data = OdmPowerTrimData()  # pHalData->odmpriv, zeroed
         self.phydm_sys_up_time = 0      # pHalData->odmpriv, zeroed
         self.rrsr_val_init = 0          # pHalData->odmpriv.dm_ra_table, zeroed
         self.rrsr_val_curr = 0          # pHalData->odmpriv.dm_ra_table, zeroed

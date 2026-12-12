@@ -64,7 +64,7 @@ def cold_bringup(t):
             mac.power_off(t, info.chip_ver)
         except RuntimeError:
             pass
-    efuse.read_phydm_trim(t)               # 3 cached PG-trim reads
+    efuse.rtw_phydm_read_efuse(t, e.phy_map)
     # rtw_init_drv_sw (os_intfs.c:2937-2949)
     chipid.rtw_hal_rfpath_init(t)
     chipid.rtw_hal_runtime_trx_path_decision(t)

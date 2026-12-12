@@ -25,7 +25,7 @@ from __future__ import annotations
 
 import logging
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from wifit3.errors import BringUpError
 
@@ -65,15 +65,33 @@ from .constants import (
     EFUSE_PA_BIAS,
     EFUSE_SIZE_8822B,
     HALMAC_EFUSE_BANK_WIFI,
+    KFREE_BAND_NUM,
+    KFREE_FLAG_ON,
+    KFREE_FLAG_ON_2G,
+    KFREE_FLAG_ON_5G,
+    KFREE_FLAG_THERMAL_K_ON,
     ODM_BOARD_BT,
     ODM_BOARD_EXT_LNA,
     ODM_BOARD_EXT_LNA_5G,
     ODM_BOARD_EXT_PA,
     ODM_BOARD_EXT_PA_5G,
+    PPG_2G_TXAB_22B,
+    PPG_5GH1_TXA_22B,
+    PPG_5GH1_TXB_22B,
+    PPG_5GL1_TXA_22B,
+    PPG_5GL1_TXB_22B,
+    PPG_5GL2_TXA_22B,
+    PPG_5GL2_TXB_22B,
+    PPG_5GM1_TXA_22B,
+    PPG_5GM1_TXB_22B,
+    PPG_5GM2_TXA_22B,
+    PPG_5GM2_TXB_22B,
+    PPG_THERMAL_OFFSET_22B,
     PRTCT_EFUSE_SIZE_8822B,
     REG_EFUSE_CTRL,
     REG_LDO_EFUSE_CTRL,
     REG_SYS_EEPROM_CTRL,
+    RF_PATH_MAX,
     RSVD_CS_EFUSE_SIZE,
     RSVD_EFUSE_SIZE,
     RTL_EEPROM_ID,
@@ -352,15 +370,62 @@ def _odm_board_type(external_pa_2g: bool, external_lna_2g: bool, external_pa_5g:
     return board_type
 
 
-def read_phydm_trim(t) -> None:
-    """rtw_phydm_read_efuse [SRC] hal_dm.c -> phydm_get_thermal_trim_offset_8822b +
-    phydm_get_power_trim_offset_8822b [SRC] halrf_kfree.c — read the thermal + 2G/5G power-trim
-    PG bytes (PPG_THERMAL, PPG_2G_TXAB, PPG_5GL1_TXA). On this card those PG bytes are blank (0xFF),
-    so each is one odm_efuse_one_byte_read served from the cached physical map — only the WIFI
-    bank-switch (R 0x35) reaches the wire, three times. Runs at the tail of read_chip_info, after
-    hal_read_mac_hidden_rpt's power-off."""
-    for _ in range(3):
-        _switch_efuse_bank_wifi(t)
+@dataclass
+class OdmPowerTrimData:
+    """struct odm_power_trim_data [SRC] halrf_kfree.h:255-265, the fields the 8822B reads."""
+    flag: int = 0
+    bb_gain: list = field(default_factory=lambda: [[0] * RF_PATH_MAX for _ in range(KFREE_BAND_NUM)])
+    thermal: int = 0
+
+
+def phydm_get_thermal_trim_offset_8822b(t, phy_map: bytes) -> None:
+    """halrf_kfree.c:255-280."""
+    power_trim_info = t.power_trim_data
+    pg_therm = efuse_one_byte_read(t, phy_map, PPG_THERMAL_OFFSET_22B)
+    if pg_therm != 0xFF:
+        pg_therm = pg_therm & 0x1F
+        if (pg_therm & 1) == 0:
+            power_trim_info.thermal = -1 * (pg_therm >> 1)
+        else:
+            power_trim_info.thermal = pg_therm >> 1
+        power_trim_info.flag |= KFREE_FLAG_THERMAL_K_ON
+
+
+def phydm_get_power_trim_offset_8822b(t, phy_map: bytes) -> None:
+    """halrf_kfree.c:282-347. bb_gain keeps the u8 PG byte; the C's s8 store converts back to u8 at
+    phydm_set_kfree_to_rf (halrf_kfree.c:3661)."""
+    power_trim_info = t.power_trim_data
+    pg_power = efuse_one_byte_read(t, phy_map, PPG_2G_TXAB_22B)
+    if pg_power != 0xFF:
+        pg_power = efuse_one_byte_read(t, phy_map, PPG_2G_TXAB_22B)          # Path A
+        power_trim_info.bb_gain[0][0] = pg_power & 0xF
+        pg_power = efuse_one_byte_read(t, phy_map, PPG_2G_TXAB_22B)          # Path B
+        power_trim_info.bb_gain[0][1] = (pg_power & 0xF0) >> 4
+        power_trim_info.flag |= KFREE_FLAG_ON_2G
+        power_trim_info.flag |= KFREE_FLAG_ON
+
+    pg_power = efuse_one_byte_read(t, phy_map, PPG_5GL1_TXA_22B)
+    if pg_power != 0xFF:
+        # Path A
+        power_trim_info.bb_gain[1][0] = efuse_one_byte_read(t, phy_map, PPG_5GL1_TXA_22B)
+        power_trim_info.bb_gain[2][0] = efuse_one_byte_read(t, phy_map, PPG_5GL2_TXA_22B)
+        power_trim_info.bb_gain[3][0] = efuse_one_byte_read(t, phy_map, PPG_5GM1_TXA_22B)
+        power_trim_info.bb_gain[4][0] = efuse_one_byte_read(t, phy_map, PPG_5GM2_TXA_22B)
+        power_trim_info.bb_gain[5][0] = efuse_one_byte_read(t, phy_map, PPG_5GH1_TXA_22B)
+        # Path B
+        power_trim_info.bb_gain[1][1] = efuse_one_byte_read(t, phy_map, PPG_5GL1_TXB_22B)
+        power_trim_info.bb_gain[2][1] = efuse_one_byte_read(t, phy_map, PPG_5GL2_TXB_22B)
+        power_trim_info.bb_gain[3][1] = efuse_one_byte_read(t, phy_map, PPG_5GM1_TXB_22B)
+        power_trim_info.bb_gain[4][1] = efuse_one_byte_read(t, phy_map, PPG_5GM2_TXB_22B)
+        power_trim_info.bb_gain[5][1] = efuse_one_byte_read(t, phy_map, PPG_5GH1_TXB_22B)
+        power_trim_info.flag |= KFREE_FLAG_ON_5G
+        power_trim_info.flag |= KFREE_FLAG_ON
+
+
+def rtw_phydm_read_efuse(t, phy_map: bytes) -> None:
+    """hal_dm.c:1832-1841, called at the tail of rtl8822b_read_efuse (rtl8822b_ops.c:692)."""
+    phydm_get_thermal_trim_offset_8822b(t, phy_map)
+    phydm_get_power_trim_offset_8822b(t, phy_map)
 
 
 def efuse_one_byte_read(t, phy_map: bytes, addr: int) -> int:

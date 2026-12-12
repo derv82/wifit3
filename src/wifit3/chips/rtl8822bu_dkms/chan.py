@@ -25,12 +25,25 @@ from __future__ import annotations
 import logging
 
 from . import dm_watchdog, sipi, txpower
-from .constants import RF_1T1R
+from .constants import (
+    KFREE_FLAG_ON,
+    KFREE_FLAG_ON_2G,
+    KFREE_FLAG_ON_5G,
+    MASKLWORD,
+    PHYDM_2G,
+    PHYDM_5GHB,
+    PHYDM_5GLB1,
+    PHYDM_5GLB2,
+    PHYDM_5GMB1,
+    PHYDM_5GMB2,
+    RF_1T1R,
+)
 
 logger = logging.getLogger(__name__)
 
 BB_PATH_A, BB_PATH_B, BB_PATH_AB = 1, 2, 3
 RF_0x18, RF_0xbe, RF_0xdf, RF_0xb8, RF_0xb3 = 0x18, 0xBE, 0xDF, 0xB8, 0xB3
+RF_0x55, RF_0x65, RF_0xde = 0x55, 0x65, 0xDE
 ODM_CUT_B = 1                      # [SRC] phydm_pre_define.h:754 (B-cut eFEM/ccapar sub-branch)
 _REF_RFE_TYPE = 3                  # the pcap-gated card's rfe_type (iFEM); other burns are runtime-gated
 
@@ -674,6 +687,69 @@ def _wifi_only_switch_antenna(t, ch: int) -> None:
     sipi.set_bb_reg(t, 0x0CBC, (1 << 9) | (1 << 8), 0x2 if ch <= 14 else 0x1)
 
 
+def phydm_set_kfree_to_rf_8822b(t, e_rf_path: int, data: int) -> None:
+    """halrf_kfree.c:453-471."""
+    gain_bmask = (1 << 18) | (1 << 17) | (1 << 16) | (1 << 15) | (1 << 14)
+    sipi.set_rf_reg(t, e_rf_path, RF_0xde, 1 << 0, 1)
+    sipi.set_rf_reg(t, e_rf_path, RF_0xde, 1 << 4, 1)
+    sipi.set_rf_reg(t, e_rf_path, RF_0x65, MASKLWORD, 0x9000)
+    sipi.set_rf_reg(t, e_rf_path, RF_0x55, 1 << 5, 1)
+    sipi.set_rf_reg(t, e_rf_path, RF_0x55, 1 << 19, data & 1)
+    sipi.set_rf_reg(t, e_rf_path, RF_0x55, gain_bmask, (data & 0x1F) >> 1)
+
+
+def phydm_clear_kfree_to_rf_8822b(t, e_rf_path: int, data: int) -> None:
+    """halrf_kfree.c:473-498."""
+    gain_bmask = (1 << 18) | (1 << 17) | (1 << 16) | (1 << 15) | (1 << 14)
+    sipi.set_rf_reg(t, e_rf_path, RF_0xde, 1 << 0, 1)
+    sipi.set_rf_reg(t, e_rf_path, RF_0xde, 1 << 4, 1)
+    sipi.set_rf_reg(t, e_rf_path, RF_0x65, MASKLWORD, 0x9000)
+    sipi.set_rf_reg(t, e_rf_path, RF_0x55, 1 << 5, 1)
+    sipi.set_rf_reg(t, e_rf_path, RF_0x55, 1 << 19, data & 1)
+    sipi.set_rf_reg(t, e_rf_path, RF_0x55, gain_bmask, (data & 0x1F) >> 1)
+    sipi.set_rf_reg(t, e_rf_path, RF_0xde, 1 << 0, 0)
+    sipi.set_rf_reg(t, e_rf_path, RF_0xde, 1 << 4, 1)
+    sipi.set_rf_reg(t, e_rf_path, RF_0x65, MASKLWORD, 0x9000)
+    sipi.set_rf_reg(t, e_rf_path, RF_0x55, 1 << 5, 0)
+    sipi.set_rf_reg(t, e_rf_path, RF_0x55, 1 << 7, 0)
+
+
+def phydm_do_kfree(t, channel_to_sw: int) -> None:
+    """halrf_kfree.c:3790-3898, the ODM_RTL8822B arms (max_path 2; phydm_set/clear_kfree_to_rf dispatch,
+    :3661-3696). *dm->band_type is hal->current_band_type, set from the channel (rtl8822b_phy.c:749-759)."""
+    pwrtrim = t.power_trim_data
+    channel_idx = 0
+    max_path = 2
+    if channel_to_sw <= 14 and pwrtrim.flag & KFREE_FLAG_ON_2G:
+        if 1 <= channel_to_sw <= 14:
+            channel_idx = PHYDM_2G
+        for rfpath in range(sipi.RF_PATH_A, max_path):
+            phydm_set_kfree_to_rf_8822b(t, rfpath, pwrtrim.bb_gain[channel_idx][rfpath])
+    elif channel_to_sw > 14 and pwrtrim.flag & KFREE_FLAG_ON_5G:
+        if 36 <= channel_to_sw <= 48:
+            channel_idx = PHYDM_5GLB1
+        if 52 <= channel_to_sw <= 64:
+            channel_idx = PHYDM_5GLB2
+        if 100 <= channel_to_sw <= 120:
+            channel_idx = PHYDM_5GMB1
+        if 122 <= channel_to_sw <= 144:
+            channel_idx = PHYDM_5GMB2
+        if 149 <= channel_to_sw <= 177:
+            channel_idx = PHYDM_5GHB
+        for rfpath in range(sipi.RF_PATH_A, max_path):
+            phydm_set_kfree_to_rf_8822b(t, rfpath, pwrtrim.bb_gain[channel_idx][rfpath])
+    else:
+        for rfpath in range(sipi.RF_PATH_A, max_path):
+            phydm_clear_kfree_to_rf_8822b(t, rfpath, 1)
+
+
+def phydm_config_kfree(t, channel_to_sw: int) -> None:
+    """halrf_kfree.c:3919-3949. reg_rf_kfree_enable is rtw_pwrtrim_enable = 1 (os_intfs.c:214, hal_dm.c:426)."""
+    if not (t.power_trim_data.flag & KFREE_FLAG_ON):
+        return
+    phydm_do_kfree(t, channel_to_sw)
+
+
 def _mac_switch_bandwidth(t, ch: int, pri_idx: int = 0) -> None:
     """[SRC] mac_switch_bandwidth -> HALMAC cfg_ch_bw_88xx: pri-ch-idx + bw + mac-clk + band marker.
 
@@ -738,8 +814,11 @@ def set_channel_bw(t, ch: int, prev_ch: int | None = None,
     _switch_bandwidth_20(t, ch, rf_2t2r, rx_ant, rfe_type, cut)
     if band_changed:                                 # wifi-only coex band-notify (after the channel
         _wifi_only_switch_antenna(t, ch)             # set, matching the wire) — routes RX to the
-    if txpwr_pg is not None:                          # band's antenna (0xCBC[9:8]); without it the
-        txpower.set_tx_power_level(t, ch, txpwr_pg, rf_2t2r)   # 2.4 GHz RX path is left deaf
+                                                     # band's antenna (0xCBC[9:8]); without it the
+                                                     # 2.4 GHz RX path is left deaf
+    phydm_config_kfree(t, ch)                        # rtl8822b_phy.c:983
+    if txpwr_pg is not None:
+        txpower.set_tx_power_level(t, ch, txpwr_pg, rf_2t2r)
 
 
 def _rf_0xbe(ch: int) -> int:

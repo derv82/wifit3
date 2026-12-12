@@ -409,17 +409,27 @@ _SECTIONS = (
 )
 
 
-def phy_get_pg_txpwr_idx(pg: TxpwrPG, path: int, ch: int, section: str) -> int:
-    """[SRC] hal_com_phycfg.c:2322 at BW20, u8 sum. CCK and OFDM take the RF_1TX diffs only (ntx_idx 0)."""
+def phy_get_current_tx_num(t, ntx: int) -> int:
+    """[SRC] hal_com.c:16520-16536; IS_1T_RATE / IS_2T_RATE (ieee80211.h:952-953) is the section's ntx."""
+    tx_num = t.txpath_num_nss[ntx - 1]
+    return RF_1TX if tx_num == 0 else tx_num - 1
+
+
+def phy_get_pg_txpwr_idx(pg: TxpwrPG, path: int, ntx_idx: int, ch: int, section: str) -> int:
+    """[SRC] hal_com_phycfg.c:2322 at BW20, u8 sum."""
     g, cck_g = _ch_group(ch)
     if ch <= 14:
         if section == "cck":
             txPower = pg.Index24G_CCK_Base[path][cck_g]
             txPower += pg.CCK_24G_Diff[path][RF_1TX]
+            if ntx_idx >= RF_2TX:
+                txPower += pg.CCK_24G_Diff[path][RF_2TX]
             return txPower & 0xFF
         txPower = pg.Index24G_BW40_Base[path][g]
         if section == "ofdm":
             txPower += pg.OFDM_24G_Diff[path][RF_1TX]
+            if ntx_idx >= RF_2TX:
+                txPower += pg.OFDM_24G_Diff[path][RF_2TX]
             return txPower & 0xFF
         txPower += pg.BW20_24G_Diff[path][RF_1TX]
         if section in ("ht2", "vht2"):
@@ -428,6 +438,8 @@ def phy_get_pg_txpwr_idx(pg: TxpwrPG, path: int, ch: int, section: str) -> int:
     txPower = pg.Index5G_BW40_Base[path][g]
     if section == "ofdm":
         txPower += pg.OFDM_5G_Diff[path][RF_1TX]
+        if ntx_idx >= RF_2TX:
+            txPower += pg.OFDM_5G_Diff[path][RF_2TX]
         return txPower & 0xFF
     txPower += pg.BW20_5G_Diff[path][RF_1TX]
     if section in ("ht2", "vht2"):
@@ -443,10 +455,11 @@ def set_tx_power_level(t, ch: int, pg: TxpwrPG, rf_2t2r: bool = True) -> None:
     sections, so a boundary register (e.g. 0x1d34) legitimately mixes VHT-1SS and VHT-2SS rates."""
     for path in (0, 1) if rf_2t2r else (0,):
         buf = 0
-        for section, _ntx, hw_rates in _SECTIONS:
+        for section, ntx, hw_rates in _SECTIONS:
             if section == "cck" and ch > 14:
                 continue
-            base = _s8(phy_get_pg_txpwr_idx(pg, path, ch, section))      # s8 base, hal_com_phycfg.c:6061,6082
+            ntx_idx = phy_get_current_tx_num(t, ntx)                     # hal_com_phycfg.c:6063
+            base = _s8(phy_get_pg_txpwr_idx(pg, path, ntx_idx, ch, section))   # s8 base, hal_com_phycfg.c:6061,6082
             power_idx = base                                              # target/amends terms are 0 (module doc)
             if power_idx < 0:                                             # hal_com_phycfg.c:6130-6133
                 power_idx = 0
