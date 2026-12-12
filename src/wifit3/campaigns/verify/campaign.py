@@ -67,8 +67,7 @@ class VerifyCampaign(Campaign):
             self.outcome, self.error = VerifyOutcome.ERROR, f"AP not heard on channel {self.target.channel}"
             return
         bssid_mac = str_to_mac(bssid)
-        lease = self.array.lease(channel=self.target.channel, fake_mac=True, bssid=bssid_mac,
-                                 ack_tally=True)
+        lease = self.array.lease(channel=self.target.channel, bssid=bssid_mac, enable_rx_acks=True)
         async with lease as iface:
             our_mac = str_to_mac(lease.active_monitor_mac)
             try:

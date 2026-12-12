@@ -105,8 +105,7 @@ class WepCampaign(Campaign):
         )
         # The lease registers our STA MAC as own and holds it for the whole run. fake-auth, replay and
         # chopchop share this MAC.
-        self._lease = self.array.lease(channel=self.target.channel, fake_mac=True,
-                                       bssid=str_to_mac(self.target.bssid))
+        self._lease = self.array.lease(channel=self.target.channel, bssid=str_to_mac(self.target.bssid))
         await self._lease.acquire()
         source_mac = str_to_mac(self._lease.active_monitor_mac)
         self.fake_auth = WepFakeAuth(self._lease.iface, self.target, source_mac=source_mac,

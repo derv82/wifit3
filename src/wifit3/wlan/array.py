@@ -162,17 +162,18 @@ class WlanArray:
             return self._preferred
         return min(cands, key=fake_mac_rank)
 
-    def lease(self, channel: Optional[int] = None, fake_mac: bool = False, bssid: Optional[bytes] = None,
-              ack_tally: bool = False, iface: Optional[WlanInterface] = None) -> Lease:
+    def lease(self, channel: Optional[int] = None, iface: Optional[WlanInterface] = None,
+              fake_mac: str | bytes | None = None, active_monitor: bool = True, register_mac: bool = True,
+              bssid: Optional[bytes] = None, enable_rx_acks: bool = False) -> Lease:
         """Scoped hold on one interface (selected by ``channel`` unless ``iface`` is given).
-        Restores channel, fake MAC and ACK tally on exit; raises when no interface can serve."""
+        Restores channel, active monitor and RX ACKs on exit; raises when no interface can serve."""
         target = iface
         if target is None and channel is not None:
             target = self.select_iface(channel)
         if target is None:
             raise RuntimeError(f"no device can tune to channel {channel}")
-        return Lease(self, target, channel=channel, fake_mac=fake_mac,
-                     bssid=bssid, ack_tally=ack_tally)
+        return Lease(self, target, channel=channel, fake_mac=fake_mac, active_monitor=active_monitor,
+                     register_mac=register_mac, bssid=bssid, enable_rx_acks=enable_rx_acks)
 
     def register_disconnect_callback(self, cb: Callable[[Exception, int], None]) -> None:
         """Subscribe to member loss: cb(exc, remaining_card_count)."""

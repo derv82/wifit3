@@ -115,7 +115,7 @@ class DeauthClientOnce:
     async def run(self) -> None:
         self.log(f"De-authenticating [bold]Client {escape(self.client_mac)}[/bold]")
         try:
-            async with self.array.lease(channel=self.ap.channel) as iface:
+            async with self.array.lease(channel=self.ap.channel, active_monitor=False) as iface:
                 res = await deauth_client(iface, self.ap.bssid, self.client_mac, rounds=BURST_ROUNDS)
         except Exception as exc:
             logger.exception("Deauth %s crashed", self.client_mac)
@@ -147,7 +147,7 @@ class DeauthBroadcastOnce:
     async def run(self) -> None:
         self.log("De-authenticating [bold]all clients[/bold] [dim](Broadcast)[/dim]")
         try:
-            async with self.array.lease(channel=self.ap.channel) as iface:
+            async with self.array.lease(channel=self.ap.channel, active_monitor=False) as iface:
                 sent = await deauth_broadcast(iface, self.ap.bssid, count=BCAST_COUNT)
         except Exception as exc:
             logger.exception("Broadcast deauth crashed")
@@ -243,7 +243,7 @@ class DeauthCampaign(Campaign):
             self.log(treelog.leaf("PMF required or invalid: CSA only"))
         else:
             self.log(treelog.leaf(f"targeting {len(self._target_clients())} client(s) + broadcast"))
-        async with self.array.lease(channel=self.target.channel) as iface:
+        async with self.array.lease(channel=self.target.channel, active_monitor=False) as iface:
             while not self.stopped and not self._new_capture():
                 if deauth_allowed:
                     for mac in self._target_clients():

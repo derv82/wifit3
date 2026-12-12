@@ -68,8 +68,8 @@ class WpsPbcCampaign(Campaign):
         # The lease enters active monitor + own-MAC registration + ACK tally on enter, and
         # clears all three (and restores the channel) on exit.
         try:
-            lease = self.array.lease(channel=self.target.channel, fake_mac=True,
-                                     bssid=str_to_mac(self.bssid), ack_tally=True)
+            lease = self.array.lease(channel=self.target.channel,
+                                     bssid=str_to_mac(self.bssid), enable_rx_acks=True)
         except RuntimeError as exc:
             return AttemptOutcome(PinResult.ABORTED, "<PBC>", detail=str(exc))
         wsc_2_0 = self.target.wps_version == "2.0"

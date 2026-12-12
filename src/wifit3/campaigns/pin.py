@@ -467,8 +467,8 @@ class WpsCampaign(Campaign):
 
     async def _loop(self) -> None:
         self.status = "running"
-        self._lease = self.array.lease(channel=self.target.channel, fake_mac=True,
-                                       bssid=str_to_mac(self.bssid), ack_tally=self._tx_ack)
+        self._lease = self.array.lease(channel=self.target.channel,
+                                       bssid=str_to_mac(self.bssid), enable_rx_acks=self._tx_ack)
         await self._lease.acquire()
         warning = self._lease.iface.active_monitor_warning()
         if warning is not None:
@@ -739,7 +739,7 @@ class WpsCampaign(Campaign):
         one-shot-per-MAC (proven on hardware), so this is not part of the normal loop."""
         self._reset_session()
         old = self.our_mac
-        self.our_mac = await self._lease.rotate_mac()
+        self.our_mac = await self._lease.set_random_mac()
         logger.debug("WPS rotated MAC %s -> %s", old.hex(), self.our_mac.hex())
 
     def _attempt_prefix(self, pin: str) -> str:

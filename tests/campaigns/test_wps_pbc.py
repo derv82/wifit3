@@ -66,9 +66,10 @@ class _FakeArray:
     def unregister_own_mac(self, mac):
         self.unregistered.append(mac)
 
-    def lease(self, channel=None, fake_mac=False, bssid=None, ack_tally=False, iface=None):
-        return Lease(self, iface or self._iface, channel=channel, fake_mac=fake_mac,
-                     bssid=bssid, ack_tally=ack_tally)
+    def lease(self, channel=None, iface=None, fake_mac=None, active_monitor=True, register_mac=True,
+              bssid=None, enable_rx_acks=False):
+        return Lease(self, iface or self._iface, channel=channel, fake_mac=fake_mac, active_monitor=active_monitor,
+                     register_mac=register_mac, bssid=bssid, enable_rx_acks=enable_rx_acks)
 
 
 class _FakeAssoc:

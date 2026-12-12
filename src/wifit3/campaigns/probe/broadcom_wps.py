@@ -137,7 +137,7 @@ async def send_fragment(transport: WlanTransport, send: Callable[[bytes], Awaita
 async def probe_wps_implementation(array: WlanArray, ap: AccessPoint) -> WpsImplementation:
     """Associate as a WPS Enrollee and classify the AP's reply to a zero-length first fragment."""
     bssid = str_to_mac(ap.bssid.lower())
-    lease = array.lease(channel=ap.channel, fake_mac=True, bssid=bssid)
+    lease = array.lease(channel=ap.channel, bssid=bssid)
     await lease.acquire()
     iface = lease.iface
     our_mac = str_to_mac(lease.active_monitor_mac)
