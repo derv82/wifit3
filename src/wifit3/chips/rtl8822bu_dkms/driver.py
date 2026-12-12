@@ -17,8 +17,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import time
-from dataclasses import dataclass
 from typing import Callable, ClassVar, List, Optional
 
 import usb.core
@@ -31,7 +29,7 @@ from wifit3.dot11.parser import WlanFrameParser
 from ..rx_reader import RxReaderThread
 from . import bringup, chan, dm_watchdog, efuse, mac, sipi, tx, txpower
 from .constants import DESC_RATE1M, DESC_RATE6M, RATEID_IDX_B, RATEID_IDX_G, REG_RXFLTMAP1, Ant_x2
-from .rx import FCS_LEN, RXDESC_SIZE, _rnd8, iter_frames
+from .rx import iter_frames
 from .transport import Rtl8822buTransport, rtl8822bu_interface_configure, rtw_halmac_usb_get_bulkout_id
 
 logger = logging.getLogger(__name__)
@@ -39,7 +37,6 @@ logger = logging.getLogger(__name__)
 USB_VID_REALTEK = 0x2357
 USB_PID_T3U_PLUS = 0x0138
 _DEFAULT_CHANNEL = 1
-_HEAL_5G_CHANNEL = 36                           # 5 GHz channel used to re-cycle a stuck cold synth
 CHANNELS_2G = list(range(1, 15))
 CHANNELS_5G = [36, 40, 44, 48, 52, 56, 60, 64, 100, 104, 108, 112, 116, 120, 124,
                128, 132, 136, 140, 144, 149, 153, 157, 161, 165]
@@ -52,83 +49,6 @@ _HARDWARE_VERIFIED_RFE_CUTS = frozenset({(2, 3), (_REF_RFE_TYPE, _REF_CUT)})
 # rfe types whose per-channel RFE PINMUX is NOT ported (OEM-only phydm_8822b_type15/18_rfe); the
 # dispatch runs the iFEM pinmux as a give-it-a-shot fallback, and connect() escalates the warning.
 _RFE_PINMUX_UNPORTED = frozenset({15, 18})
-
-
-@dataclass
-class _RxDebugStats:
-    bufs: int = 0
-    bytes: int = 0
-    desc: int = 0
-    good: int = 0
-    crc_err: int = 0
-    icv_err: int = 0
-    c2h: int = 0
-    runt: int = 0
-    zero_len: int = 0
-    truncated: int = 0
-
-
-def _rx_desc_stats(buf: bytes) -> _RxDebugStats:
-    st = _RxDebugStats(bufs=1, bytes=len(buf))
-    off, n = 0, len(buf)
-    while off + RXDESC_SIZE <= n:
-        w0 = int.from_bytes(buf[off:off + 4], "little")
-        pkt_len = w0 & 0x3FFF
-        crc_err = (w0 >> 14) & 1
-        icv_err = (w0 >> 15) & 1
-        drvinfo_sz = ((w0 >> 16) & 0xF) << 3
-        shift_sz = (w0 >> 24) & 0x3
-        c2h = (int.from_bytes(buf[off + 8:off + 12], "little") >> 28) & 1
-        if pkt_len <= 0:
-            st.zero_len += 1
-            break
-        pkt_offset = RXDESC_SIZE + drvinfo_sz + shift_sz + pkt_len
-        if pkt_offset > n - off:
-            st.truncated += 1
-            break
-        st.desc += 1
-        if c2h:
-            st.c2h += 1
-        elif crc_err:
-            st.crc_err += 1
-        elif icv_err:
-            st.icv_err += 1
-        elif pkt_len <= FCS_LEN:
-            st.runt += 1
-        else:
-            st.good += 1
-        off += _rnd8(pkt_offset)
-    return st
-
-
-def _rx_state_line(t) -> str:
-    """Read back the band-dependent RX-path registers for the cold-wedge diagnostic.
-
-    Each is decoded with its expected 2.4 GHz value, so a single silent-boot capture is
-    interpretable on its own — but the money comparison is the ch1 snapshot from the cold
-    (deaf) initial tune vs the ch1 snapshot after a 5->2.4 round-trip (working): whichever
-    field differs is the register `switch_band` failed to wire from the cold-init state.
-    Reads only; DEBUG-gated by the callers so it adds no USB traffic in a normal run.
-    """
-    rf18a = sipi.read_rf_reg(t, sipi.RF_PATH_A, 0x18)
-    rf18b = sipi.read_rf_reg(t, sipi.RF_PATH_B, 0x18)
-    cbc = t.read32(0x0CBC)
-    ca0 = t.read32(0x0CA0)
-    r808 = t.read32(0x0808)
-    r8cc = t.read32(0x08CC)
-    a9c = t.read32(0x0A9C)
-    r454 = t.read8(0x0454)
-    ra80 = t.read32(0x0A80)
-    igi_a = sipi.get_bb_reg(t, 0x0C50, 0x7F)
-    igi_b = sipi.get_bb_reg(t, 0x0E50, 0x7F)
-    return (
-        f"RF18 A=0x{rf18a:05x} B=0x{rf18b:05x} (ch=low byte; 2.4G: bit8/bit16 clear) | "
-        f"ant 0xCBC[9:8]={(cbc >> 8) & 3} (2.4G->2 5G->1) 0xCA0=0x{ca0 & 0xFFFF:04x} (2.4G->0xa501) | "
-        f"0x808 cck_en[28]={(r808 >> 28) & 1} (2.4G->1) rx_ant[7:0]=0x{r808 & 0xFF:02x} | "
-        f"0x8CC=0x{r8cc:08x} (2.4G->0x08108492) | "
-        f"IGI A=0x{igi_a:02x} B=0x{igi_b:02x} | cck_new_agc 0xA9C[17]={(a9c >> 17) & 1} | "
-        f"0x454[7]={(r454 >> 7) & 1}(2.4G->0) 0xA80[18]={(ra80 >> 18) & 1}(2.4G->0)"
-    )
 
 
 class Rtl8822buDkmsDriver(Driver):
@@ -153,11 +73,8 @@ class Rtl8822buDkmsDriver(Driver):
         self._io_lock = asyncio.Lock()
         self._dig_st: Optional[dm_watchdog.DigState] = None
         self._watchdog_task: Optional[asyncio.Task] = None
-        # Per-dwell RX tally (DEBUG only) — proves which channels are deaf when the
-        # intermittent cold-boot "2.4 GHz silent until the first 5 GHz hop" wedge hits.
         self._dbg_frames = 0
         self._dbg_beacons = 0
-        self._dbg_rx = _RxDebugStats()
 
     @classmethod
     def from_usb_device(cls, dev: usb.core.Device, id_entry: DeviceID) -> "Rtl8822buDkmsDriver":
@@ -218,7 +135,6 @@ class Rtl8822buDkmsDriver(Driver):
 
             await loop.run_in_executor(None, init_hw_mlme_ext, self.transport)
             self._channel = _DEFAULT_CHANNEL
-            await self._dbg_rx_state(f"post-initial-tune ch{_DEFAULT_CHANNEL}")
 
             # Start the bulk-IN reader before opening the RX gate (an undrained pipe wedges RX FIFO).
             self._reader = RxReaderThread(
@@ -228,8 +144,6 @@ class Rtl8822buDkmsDriver(Driver):
             # The airmon monitor RX-enable (gate-verified vs the capture's monitor switch):
             # MSR no-link, RCR=AAP|APP_PHYSTS|APP_FCS, DRVINFO sniffer-mode, RXFLTMAP0/1/2=0xFFFF.
             await loop.run_in_executor(None, mac.enable_monitor, self.transport)
-            await loop.run_in_executor(None, self._heal_cold_synth, self.transport)
-            await self._dbg_rx_state(f"post-enable-monitor ch{_DEFAULT_CHANNEL}")
 
             # Seed the DIG state from the chip and start the runtime PHYDM watchdog (~2 s cadence): the
             # dig_init IGI is only a seed, so without this loop the RX gain never tracks the channel's
@@ -300,8 +214,6 @@ class Rtl8822buDkmsDriver(Driver):
         return self.transport.bulk_in()
 
     def _dispatch(self, buf: bytes) -> None:
-        if logger.isEnabledFor(logging.DEBUG):
-            self._add_rx_debug_stats(_rx_desc_stats(buf))
         cb = self._rx_cb
         if cb is None and not self._ack_detect_on:
             return
@@ -320,30 +232,9 @@ class Rtl8822buDkmsDriver(Driver):
                     self._dbg_beacons += 1
                 cb(parsed)
 
-    def _add_rx_debug_stats(self, st: _RxDebugStats) -> None:
-        self._dbg_rx.bufs += st.bufs
-        self._dbg_rx.bytes += st.bytes
-        self._dbg_rx.desc += st.desc
-        self._dbg_rx.good += st.good
-        self._dbg_rx.crc_err += st.crc_err
-        self._dbg_rx.icv_err += st.icv_err
-        self._dbg_rx.c2h += st.c2h
-        self._dbg_rx.runt += st.runt
-        self._dbg_rx.zero_len += st.zero_len
-        self._dbg_rx.truncated += st.truncated
-
-    def _rx_debug_line(self) -> str:
-        st = self._dbg_rx
-        return (
-            f"rxbuf={st.bufs}/{st.bytes}B desc={st.desc} good={st.good} "
-            f"crc={st.crc_err} icv={st.icv_err} c2h={st.c2h} runt={st.runt} "
-            f"zero={st.zero_len} trunc={st.truncated}"
-        )
-
     def _reset_rx_debug_stats(self) -> None:
         self._dbg_frames = 0
         self._dbg_beacons = 0
-        self._dbg_rx = _RxDebugStats()
 
     async def _enable_rx_acks(self) -> None:
         """No-op: enable_monitor already accept-alls RXFLTMAP1 (all ctrl subtypes incl. ACK are
@@ -355,53 +246,14 @@ class Rtl8822buDkmsDriver(Driver):
         """No-op, matching ``_enable_rx_acks``: the monitor RX filter is left untouched."""
         return
 
-    def _heal_cold_synth(self, t) -> None:
-        """Recover the intermittent cold-boot 2.4 GHz synth wedge (~20% of cold boots).
-
-        Symptom: the cold->2.4 GHz tune leaves the synth unlocked (RF18 bit15 set) and 2.4 GHz RX
-        is deaf until a band re-cycle. The bring-up wire is byte-for-byte (verify_pcap /
-        verify_channels green), so this is a HW synth-lock fault the kernel's tight transfer pacing
-        avoids and userland USB intermittently hits — not a missing op. The chip's own recovery is a
-        5->2.4 GHz re-cycle, but HW-measured it only re-locks once the synth has SETTLED: an immediate
-        bounce right after the stuck tune does nothing, a short settle first makes it take. So settle,
-        bounce through 5 GHz and back, re-check; repeat a few times. No-op on the 80% of boots that
-        lock cleanly (bit15 clear -> returns immediately)."""
-        for attempt in range(4):
-            if not (sipi.read_rf_reg(t, sipi.RF_PATH_A, 0x18) & (1 << 15)):
-                return
-            logger.warning("8822bu cold 2.4 GHz synth unlocked (RF18 bit15) — settle + re-cycle "
-                           "5->2.4 GHz (try %d)", attempt + 1)
-            time.sleep(0.3)
-            chan.set_channel_bw(t, _HEAL_5G_CHANNEL, prev_ch=_DEFAULT_CHANNEL,
-                                txpwr_pg=self._txpwr_pg, rfe_type=self._rfe_type, cut=self._cut)
-            chan.set_channel_bw(t, _DEFAULT_CHANNEL, prev_ch=_HEAL_5G_CHANNEL,
-                                txpwr_pg=self._txpwr_pg, rfe_type=self._rfe_type, cut=self._cut)
-        if sipi.read_rf_reg(t, sipi.RF_PATH_A, 0x18) & (1 << 15):
-            logger.error("8822bu 2.4 GHz synth still unlocked after re-cycles — RX may be deaf on 2.4 GHz")
-
-    async def _dbg_rx_state(self, ctx: str) -> None:
-        """Log the decoded RX-path register read-back (DEBUG only) — the cold-wedge probe."""
-        if not logger.isEnabledFor(logging.DEBUG):
-            return
-        loop = asyncio.get_running_loop()
-        async with self._io_lock:
-            line = await loop.run_in_executor(None, _rx_state_line, self.transport)
-        logger.debug("[RXSTATE %s] %s", ctx, line)
-
     async def set_channel(self, channel: int, scan: bool = False) -> None:
         if channel not in self.SUPPORTED_CHANNELS:
             raise SetChannelError(f"RTL8822BU: channel {channel} not supported")
         loop = asyncio.get_running_loop()
         prev = self._channel
-        # Report the dwell we're leaving — exposes the "ch1..13 caught 0, ch36 caught N"
-        # signature of the intermittent cold-boot 2.4 GHz silence — then reset for the next.
-        prev_5g = prev is not None and prev > 14
-        band_change = prev is None or prev_5g != (channel > 14)
         if logger.isEnabledFor(logging.DEBUG):
-            logger.debug(
-                "[HOP] ch%s->%d band_change=%s | ch%s dwell: frames=%d beacons=%d | %s",
-                prev, channel, band_change, prev, self._dbg_frames, self._dbg_beacons,
-                self._rx_debug_line())
+            logger.debug("[HOP] ch%s->%d | ch%s dwell: frames=%d beacons=%d",
+                         prev, channel, prev, self._dbg_frames, self._dbg_beacons)
         self._reset_rx_debug_stats()
 
         def _tune(t):
@@ -411,8 +263,6 @@ class Rtl8822buDkmsDriver(Driver):
         async with self._io_lock:
             await loop.run_in_executor(None, _tune, self.transport)
         self._channel = channel
-        if band_change:
-            await self._dbg_rx_state(f"post-tune ch{channel} (band change)")
 
     async def _inject_frame(self, frame_bytes: bytes) -> None:
         """Build the fill_fake_txdesc descriptor (`tx.build_inject_txdesc`, HW ACK-retry limit

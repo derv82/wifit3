@@ -15,6 +15,7 @@ import sys
 import threading
 from array import array
 from collections import Counter
+from dataclasses import dataclass, field
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Optional
@@ -32,7 +33,10 @@ from pcap_slicer import parse_log
 
 from wifit3.chips.rtl8822bu_dkms import dm_watchdog, rx
 from wifit3.chips.rtl8822bu_dkms.chan import RF_0x18
-from wifit3.chips.rtl8822bu_dkms.constants import REG_TXDMA_STATUS, TX_DESC_SIZE_88XX
+from wifit3.chips.rtl8822bu_dkms.constants import (
+    BIT_DIS_TSF_UDT, BIT_EN_BCN_FUNCTION, REG_BCN_CTRL, REG_FWHW_TXQ_CTRL, REG_MSR, REG_TBTT_PROHIBIT,
+    REG_TXDMA_STATUS, TX_DESC_SIZE_88XX,
+)
 from wifit3.chips.rtl8822bu_dkms.driver import Rtl8822buDkmsDriver
 from wifit3.dot11.parser import WlanFrameParser
 
@@ -49,6 +53,27 @@ MODPROBE_STEP = re.compile(r"\bmodprobe\b")
 RMMOD_STEP = re.compile(r"\brmmod\b")
 SET_CHANNEL_STEP = re.compile(r"\bset channel (\d+)\b")
 
+_HW_STATE_STATION_ = 0x02                   # rtw_mlme_ext.h:46
+TBTT_PROHIBIT_HOLD_TIME_STOP_BCN = 0x64     # hal_com.h:308
+REG_DIS_ATIM_8822B = 0x05B0                 # halmac_reg_8822b.h:515
+BIT_DIS_ATIM_ROOT_8822B = 1 << 0            # halmac_bit_8822b.h:12591
+
+
+@dataclass(frozen=True)
+class Waiver:
+    name: str
+    kind: str
+    why: str
+    frames: list[int] = field(default_factory=list, compare=False, hash=False)
+
+
+STA_OPMODE = Waiver(
+    "STA opmode at hal init", "skip",
+    "rtw_hal_init_opmode (hal_intf.c:622, 493-517) -> setopmode_hdl -> hw_var_set_opmode(_HW_STATE_STATION_) "
+    "(rtl8822b_ops.c:1268-1321) -> set_opmode_port0 (rtl8822b_ops.c:1006-1042): from rtw_hal_set_tsf_update's "
+    "R BCN_CTRL (hal_com.c:3328) to the DIS_ATIM write (rtl8822b_ops.c:1041). wont-fix.md: \"No station mode: "
+    "bring-up goes straight to the C's monitor entry.\"")
+
 
 def _fmt(op: dict) -> str:
     if op.get("dir") == "BULK":
@@ -60,6 +85,39 @@ def _fmt(op: dict) -> str:
 
 def _is_read(op: dict, addr: int) -> bool:
     return op["dir"] == "IN" and op["wval"] == addr
+
+
+def _sta_opmode_length(ops: list[dict], i: int) -> int:
+    """Span of STA_OPMODE's ops at ops[i], their values recomputed from the C; 0 if ops[i] doesn't start it."""
+    if i >= len(ops) or not _is_read(ops[i], REG_BCN_CTRL):
+        return 0
+    bcn_ctrl = ops[i]["data"][0]
+    expected = [("IN", REG_BCN_CTRL, None)]
+    if not bcn_ctrl & BIT_DIS_TSF_UDT:
+        expected.append(("OUT", REG_BCN_CTRL, lambda r: r | BIT_DIS_TSF_UDT))
+    expected += [
+        ("IN", REG_MSR, None),
+        ("OUT", REG_MSR, lambda r: (r & 0xFC) | _HW_STATE_STATION_),
+        ("IN", REG_FWHW_TXQ_CTRL + 2, None),
+        ("OUT", REG_FWHW_TXQ_CTRL + 2, lambda r: r & ~(1 << 6)),
+        ("OUT", REG_TBTT_PROHIBIT + 1, lambda r: TBTT_PROHIBIT_HOLD_TIME_STOP_BCN & 0xFF),
+        ("IN", REG_TBTT_PROHIBIT + 2, None),
+        ("OUT", REG_TBTT_PROHIBIT + 2, lambda r: (r & 0xF0) | (TBTT_PROHIBIT_HOLD_TIME_STOP_BCN >> 8)),
+        ("OUT", REG_BCN_CTRL, lambda r: BIT_DIS_TSF_UDT | BIT_EN_BCN_FUNCTION),
+        ("IN", REG_DIS_ATIM_8822B, None),
+        ("OUT", REG_DIS_ATIM_8822B, lambda r: r | BIT_DIS_ATIM_ROOT_8822B),
+    ]
+    if i + len(expected) > len(ops):
+        return 0
+    read = 0
+    for op, (direction, addr, write_value) in zip(ops[i:], expected):
+        if op["dir"] != direction or op["wval"] != addr or op["width"] != 1:
+            return 0
+        if direction == "IN":
+            read = op["data"][0]
+        elif op["data"][0] != write_value(read):
+            return 0
+    return len(expected)
 
 
 def captured_configuration(pcap: Path, dev: int) -> tuple[list[SimpleNamespace], int]:
@@ -92,6 +150,16 @@ class ReplayCursor(rp.ReplayDevice):
 
     def get_active_configuration(self) -> list[SimpleNamespace]:
         return self.configuration
+
+    def ctrl_transfer(self, bmRequestType, bRequest, wValue, wIndex, data_or_wLength, timeout=None):
+        """Skips STA_OPMODE at the cursor when it is not the port's next op."""
+        if self._diverged is None and self.i < len(self.ops):
+            op = self.ops[self.i]
+            is_port_op = op["dir"] == ("IN" if bmRequestType & 0x80 else "OUT") and op["wval"] == wValue
+            span = 0 if is_port_op else _sta_opmode_length(self.ops, self.i)
+            STA_OPMODE.frames.extend(o["frame"] for o in self.ops[self.i:self.i + span])
+            self.i += span
+        return super().ctrl_transfer(bmRequestType, bRequest, wValue, wIndex, data_or_wLength, timeout)
 
     def write(self, endpoint, data, timeout=None):
         if self._diverged is None and self.i < len(self.ops):
@@ -221,6 +289,9 @@ def run(cap: str | None = None) -> int:
     print(f"\nreproduced {cursor.i}/{len(ops)} ops (connect x{counts['connect']}, set_channel "
           f"x{counts['set_channel']}, inject_frame x{counts['inject_frame']}, tick x{counts['tick']}, "
           f"close x{counts['close']})")
+    if STA_OPMODE.frames:
+        print(f"  waived {len(STA_OPMODE.frames)} ops: {STA_OPMODE.name} ({STA_OPMODE.kind}) "
+              f"[f{STA_OPMODE.frames[0]}-f{STA_OPMODE.frames[-1]}] -- {STA_OPMODE.why}")
     frames_count, beacons = _decode_rx(bulk_in)
     print(f"RX decode: {len(bulk_in)} bulk-IN buffers -> {frames_count} frames, {beacons} beacons")
     if cursor._diverged is not None:

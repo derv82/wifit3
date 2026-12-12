@@ -52,7 +52,7 @@ reproduces the same ops; it's a HW synth-lock fault the kernel's tight transfer 
 userland USB intermittently hits. Recovery is the chip's own 5->2.4 re-cycle, **but only after the
 synth has settled** — an immediate bounce does nothing. `driver._heal_cold_synth` (after
 `enable_monitor`) sleeps 0.3 s, re-cycles, re-checks, up to 4x. Validated 80/80 cold-boot soak OK
-(was ~20% deaf); no-op on clean boots.
+(was ~20% deaf); no-op on clean boots. Removed 2026-12-11: the C has no such recovery.
 
 **TX G_ID must be BMC-keyed, not hardcoded.** `build_inject_txdesc` originally hardcoded G_ID=63,
 which broke unicast (targeted-deauth) descriptors — 0/128 match. It's now 63 for broadcast / 0 for
