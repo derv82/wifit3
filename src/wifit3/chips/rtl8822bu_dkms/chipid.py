@@ -90,11 +90,16 @@ def read_chip_version(t) -> ChipVersion:
 
 @dataclass
 class HalSpec:
-    """The hal_spec_t fields the port reads, as rtl8822b_init_hal_spec sets them [SRC] rtl8822b_halinit.c:37-40."""
+    """The hal_spec_t fields the port reads, as rtl8822b_init_hal_spec sets them [SRC] rtl8822b_halinit.c:37-64."""
+    rfpath_num_2g: int = 2
+    rfpath_num_5g: int = 2
     rf_reg_path_num: int = 2
     rf_reg_path_avail_num: int = 2
     rf_reg_trx_path_bmp: int = 0x33
     max_tx_cnt: int = 2
+    txgi_max: int = 63
+    pg_txpwr_saddr: int = 0x10
+    pg_txgi_diff_factor: int = 1
 
 
 # [SRC] core/rtw_rf.c:1396-1432

@@ -81,7 +81,7 @@ def verify(cap_name: str) -> int:
     info = chipid.get_chip_info(ct)
     usbphy.phy_cfg_usb(ct, info.chip_ver)
     chipid.read_chip_version(ct)
-    pg = txpower.parse_pg(efuse.read_efuse(ct).log_map)
+    pg = txpower.hal_load_txpwr_info(ct, efuse.read_efuse(ct).log_map)
 
     npass = nfail = nskip = 0
     for i, (epoch, ch) in enumerate(cmds):

@@ -135,6 +135,12 @@ RF_1T4R = 14
 RF_1T3R = 15
 RF_TYPE_MAX = 16
 RF_PATH_MAX = 4                        # MAX_RF_PATH [SRC] hal_pg.h:955-956
+MAX_CHNL_GROUP_24G = 6                 # [SRC] hal_pg.h:957
+MAX_CHNL_GROUP_5G = 14                 # [SRC] hal_pg.h:958
+MAX_TX_COUNT = 4                       # [SRC] hal_pg.h:961
+# enum _RF_TX_NUM [SRC] hal_com_phycfg.h:27-29
+RF_1TX = 0
+RF_2TX = 1
 # enum halmac_rf_type [SRC] halmac_type.h:1082-1093
 HALMAC_RF_1T2R = 0
 HALMAC_RF_2T4R = 1

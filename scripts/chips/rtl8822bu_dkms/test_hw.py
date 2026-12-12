@@ -114,6 +114,7 @@ def _rx_descriptor_stats(buf, acc):
 
 class _TxagcCapture:
     def __init__(self):
+        self.hal_spec = chipid.HalSpec()
         self.writes = {}
 
     def write32(self, addr: int, value: int) -> None:
@@ -360,7 +361,7 @@ def main() -> int:
         if args.phase == "init":
             return 0
 
-        txpwr_pg = txpower.parse_pg(e.log_map)
+        txpwr_pg = txpower.hal_load_txpwr_info(t, e.log_map)
         if args.rxstats is not None:
             _rxstats(t, args.rxstats, args.dwell, args.rcr, txpwr_pg=txpwr_pg, rfe_type=e.rfe_type)
             return 0

@@ -45,7 +45,7 @@ def verify(cap_name: str) -> int:
     info = chipid.get_chip_info(ct)
     usbphy.phy_cfg_usb(ct, info.chip_ver)
     chipid.read_chip_version(ct)
-    pg = txpower.parse_pg(efuse.read_efuse(ct).log_map)
+    pg = txpower.hal_load_txpwr_info(ct, efuse.read_efuse(ct).log_map)
 
     # Window: from just past cold init to the monitor-enable region; the replay stops where it
     # diverges (the band-set's end), so an over-long window is fine.

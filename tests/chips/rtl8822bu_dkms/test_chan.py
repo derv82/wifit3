@@ -5,7 +5,8 @@ verify_initial_tune; these cover the NON-reference branches the gate can't exerc
 table selection (`_ccapar_by_rfe`), the RFE pinmux dispatch (`_rfe_pinmux` -> ifem/efem/4_11), and
 the switch_band SoML RxHP arm (`_switch_band_rxhp`) — asserted against the vendor phydm_hal_api8822b.c.
 """
-from wifit3.chips.rtl8822bu_dkms import chan
+from wifit3.chips.rtl8822bu_dkms import chan, txpower
+from wifit3.chips.rtl8822bu_dkms.chipid import HalSpec
 from wifit3.chips.rtl8822bu_dkms.constants import RF_2T2R
 from wifit3.chips.rtl8822bu_dkms.dm_watchdog import DigState
 
@@ -215,3 +216,39 @@ def test_switch_band_rxhp_rfe12_writes_rf_b3():
     bb5g = _BB()
     chan._switch_band_rxhp(bb5g, 36, soml_on=True, rfe_type=12)
     assert bb5g.regs[0x0C90] == ((0xB3 << 20) | 0xFC760)    # 5 GHz value
+
+
+# --- TX power PG validity and index clamp ------------------------------------
+
+def _txpwr_bb(pg_data: bytes):
+    bb = _BB()
+    bb.hal_spec = HalSpec()
+    bb.max_tx_cnt = 2
+    return bb, txpower.hal_load_txpwr_info(bb, pg_data)
+
+
+def test_txpower_invalid_pg_base_takes_ic_default_and_index_clamps_to_zero():
+    """CCK base 0x40 > txgi_max takes rtl8822b_pg_txpwr_def_info 0x2D (hal_com_phycfg.c:388-398,1003-1060);
+    BW40 base 1 + OFDM diff -8 and + BW20 diffs -1/-2 clamp to 0 (hal_com_phycfg.c:6130-6133)."""
+    pg_data = bytearray(b"\xff" * 0x300)
+    pg_data[0x10] = 0x40                 # path A 2G CCK base G00
+    pg_data[0x16] = 0x01                 # path A 2G BW40 base G00
+    pg_data[0x1B] = 0xF8                 # BW20-1S -1 | OFDM-1T -8
+    pg_data[0x1C] = 0xEE                 # BW40-2S -2 | BW20-2S -2
+    bb, pg = _txpwr_bb(bytes(pg_data))
+    chan.set_channel_bw(bb, 1, prev_ch=None, txpwr_pg=pg, rfe_type=3, cut=3)
+    assert bb.regs[0x1D00] == 0x2D2D2D2D  # CCK
+    assert bb.regs[0x1D04] == 0           # OFDM 6-18M
+    assert bb.regs[0x1D0C] == 0           # HT MCS0-3
+    assert bb.regs[0x1D14] == 0           # HT MCS8-11
+
+
+def test_txpower_index_clamps_to_txgi_max():
+    """5G BW40 base 63 + OFDM/BW20 diff +7 = 70 clamps to txgi_max 63 (hal_com_phycfg.c:6132-6133)."""
+    pg_data = bytearray(b"\xff" * 0x300)
+    pg_data[0x22] = 0x3F                 # path A 5G BW40 base G00
+    pg_data[0x30] = 0x77                 # BW20-1S +7 | OFDM-1T +7
+    bb, pg = _txpwr_bb(bytes(pg_data))
+    chan.set_channel_bw(bb, 36, prev_ch=None, txpwr_pg=pg, rfe_type=3, cut=3)
+    assert bb.regs[0x1D04] == 0x3F3F3F3F  # OFDM 6-18M
+    assert bb.regs[0x1D0C] == 0x3F3F3F3F  # HT MCS0-3

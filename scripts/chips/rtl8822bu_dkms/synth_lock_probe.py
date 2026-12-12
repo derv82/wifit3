@@ -45,7 +45,7 @@ def listen(t, secs: float) -> int:
 
 def cold_boot(t):
     info, e = bringup.cold_bringup(t)
-    pg = txpower.parse_pg(e.log_map)
+    pg = txpower.hal_load_txpwr_info(t, e.log_map)
     chan.set_channel_bw(t, 1, txpwr_pg=pg)            # initial 2.4 GHz tune (no heal)
     mac.enable_monitor(t)
     return pg

@@ -135,7 +135,7 @@ def main() -> int:
     info = chipid.get_chip_info(ct)
     usbphy.phy_cfg_usb(ct, info.chip_ver)
     chipid.read_chip_version(ct)
-    pg = txpower.parse_pg(efuse.read_efuse(ct).log_map)
+    pg = txpower.hal_load_txpwr_info(ct, efuse.read_efuse(ct).log_map)
 
     a = AuditDevice(ops)
     t = Rtl8822buTransport(a)

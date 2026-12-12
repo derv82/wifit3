@@ -124,7 +124,7 @@ class Rtl8822buDkmsDriver(Driver):
             info, e = await loop.run_in_executor(None, bringup.cold_bringup, self.transport)
             self._chip = (info, e)
             self._rfe_type, self._cut = e.rfe_type, info.chip_ver
-            self._txpwr_pg = txpower.parse_pg(e.log_map)
+            self._txpwr_pg = txpower.hal_load_txpwr_info(self.transport, e.log_map)   # rtw_hal_dm_init, hal_intf.c:181-183
             self.mac_address = efuse.rtw_macaddr_cfg(e.mac_address).hex(":")    # usb_intf.c:1192
             self._log_detected_config(info, e)
             # rtw_hal_init after hal_init (hal_intf.c:607-616)
