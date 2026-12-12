@@ -45,7 +45,6 @@ def set_rf_reg(t, path: int, addr: int, mask: int, val: int) -> None:
     mask &= RFREGOFFSETMASK
     if mask != RFREGOFFSETMASK:
         cur = read_rf_reg(t, path, addr, RFREGOFFSETMASK)
-        sh = _shift(mask)
-        val = (cur & ~mask) | ((val << sh) & mask)
+        val = (cur & ~mask) | (val << _shift(mask))   # phydm_check_bit_mask: data not masked
     data_and_addr = ((addr << 20) | (val & RFREGOFFSETMASK)) & 0x0FFFFFFF
     t.write32(_RF_WRITE_REG[path], data_and_addr)
