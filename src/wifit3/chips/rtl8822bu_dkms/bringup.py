@@ -1,13 +1,6 @@
-"""RTL8822BU cold bring-up — the deterministic init the byte-for-byte gate verifies.
-
-`cold_bringup(t)` runs the exact vendor op sequence that
-`scripts/chips/rtl8822bu_dkms/verify_pcap.py` reproduces against capture-1/2/3: chip-ID/USB-PHY,
-EFUSE probe, the `hal_read_mac_hidden_rpt` cycle (power-on + FW + MAC + FW-info + C2H read +
-power-off), then the real `rtl8822b_hal_init` cycle (cold power-on + FW + MAC + init_mac_register
-+ config_rx_info + enable_bb_rf + BB phy-reg/AGC + crystal cap + RF-A/RF-B). Both the driver
-(`driver.connect`) and the gate call this, so the hardware path and the verified path are the
-same code. Returns the chip info + EFUSE data the channel tune needs (rfe_type, chip_ver).
-See RTL8822BU_DKMS.md for the per-step citations.
+"""RTL8822BU cold bring-up: chip-ID/USB-PHY, EFUSE, the hal_read_mac_hidden_rpt cycle (power-on, FW, MAC, general
+info, hidden-report read, power-off), then rtl8822b_hal_init (power-on, FW, MAC, RX reader start, BB/AGC/crystal/RF
+tables, odm_dm_init) and the rtl8822b_init tail. Returns the chip info and EFUSE data.
 """
 from __future__ import annotations
 
@@ -44,7 +37,7 @@ def rtl8822b_power_off(t, chip_ver: int, bMacPwrCtrlOn: bool) -> bool:
 def cold_bringup(t):
     """Run the full two-cycle cold init; return (chip_info, efuse_data)."""
     info = chipid.get_chip_info(t)         # HALMAC chip-id / cut (R 0xFC, R 0xF1)
-    usbphy.phy_cfg_usb(t, info.chip_ver)   # USB3 intf-phy params
+    usbphy.phy_cfg_usb(t, info.chip_ver)   # USB2 then USB3 intf-phy params
     t.version_id = chipid.read_chip_version(t)   # rtw chip-version (R 0xF0/0xF4/0x68)
     e = efuse.read_efuse(t)                # HALMAC physical EFUSE dump + PG parse
 

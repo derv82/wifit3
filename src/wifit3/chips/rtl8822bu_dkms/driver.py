@@ -1,17 +1,9 @@
-"""RTL8822BU / 2T2R driver — vendor (HALMAC/PHYDM) cleanroom port.
+"""RTL8822BU driver: a port of the morrownr rtl88x2bu vendor driver (HALMAC + PHYDM).
 
-`connect()` runs the deterministic cold bring-up the byte-for-byte gate verifies
-(`scripts/chips/rtl8822bu_dkms/verify_pcap.py` → `bringup.cold_bringup`): the entire vendor `rtl8822b_init`
-— chip-ID/USB-PHY → EFUSE → two-cycle power/FW/MAC (cycle 2 starts the bulk-IN RX reader after init_mac_flow)
-→ BB/AGC/crystal/RF tables → full `odm_dm_init` (RX seed + RF-cal tail) → `phy_bf_init`/wifi-only-coex/`init_misc`.
-It then tunes to the default channel (`chan.set_channel_bw`, byte-verified against the capture's airodump hops)
-and runs the airmon monitor RX-enable (`mac.enable_monitor`, gate-verified against
-the capture's monitor switch: MSR no-link, RCR=AAP|APP_PHYSTS|APP_FCS, DRVINFO sniffer-mode,
-RXFLTMAP0/1/2=0xFFFF but the RXFLTMAP1 ACK bit). RX frames decode via `rx.iter_frames` (24-byte
-rx_pkt_desc + jaguar2 phy-status RSSI, FCS-stripped).
-
-`scripts/chips/rtl8822bu_dkms/test_hw.py` exercises it standalone. `inject_frame` sends one frame
-(rtw_monitor_xmit_entry: `tx.build_inject_txdesc` + `usb_write_port`); the agent never fires live TX.
+`connect()` runs `bringup.cold_bringup` (chip-ID, EFUSE, two power/FW/MAC cycles with the bulk-IN RX reader started
+in the second, BB/AGC/RF tables, odm_dm_init, the rtl8822b_init tail), tunes channel 1 (init_hw_mlme_ext), runs
+set_opmode_port0 and the monitor entry (`mac.enable_monitor`), then starts the 2 s watchdog. RX frames decode via
+`rx.iter_frames`; `inject_frame` is rtw_monitor_xmit_entry (`tx.build_inject_txdesc` + `usb_write_port`).
 """
 from __future__ import annotations
 
@@ -45,8 +37,8 @@ CHANNELS_2G = list(range(1, 15))
 CHANNELS_5G = [36, 40, 44, 48, 52, 56, 60, 64, 100, 104, 108, 112, 116, 120, 124,
                128, 132, 136, 140, 144, 149, 153, 157, 161, 165]
 
-# The pcap-gated reference card is rfe_type 3 / cut 3; rfe_type 2 / cut 3 is live-hardware
-# verified on a TP-Link Archer T4U v3. Other burns run vendor-ported but hardware-untested RFE arms.
+# Captured cards: Archer T3U Plus (rfe_type 3 / cut 3) and Archer T4U v3 (rfe_type 2 / cut 3). Other burns run
+# ported but hardware-untested RFE arms.
 _REF_RFE_TYPE = 3
 _REF_CUT = 3
 _HARDWARE_VERIFIED_RFE_CUTS = frozenset({(2, 3), (_REF_RFE_TYPE, _REF_CUT)})
@@ -90,9 +82,8 @@ class Rtl8822buDkmsDriver(Driver):
         self.transport = transport
         self.mac_address: Optional[str] = None
         self._chip = None                       # (info, efuse) from cold_bringup
-        # Runtime EFUSE/chip-cut discriminators (set after cold_bringup). Default = the pcap-gated
-        # reference card (rfe_type 3 iFEM, D-cut); a non-reference burn re-selects the FEM CCA
-        # table + RFE pinmux + SoML RxHP arm in chan.set_channel_bw.
+        # EFUSE rfe_type and chip cut, set by connect() from cold_bringup; chan.set_channel_bw selects the
+        # CCA table, RFE pinmux and SoML RxHP arm by them.
         self._rfe_type: int = _REF_RFE_TYPE
         self._cut: int = _REF_CUT
         self._channel: Optional[int] = None
@@ -119,8 +110,7 @@ class Rtl8822buDkmsDriver(Driver):
         self._on_lost = cb
 
     def _claim(self) -> None:
-        """Detach kernel driver / configure / claim interface 0 (OS-level USB plumbing —
-        outside the vendor op stream the gate reproduces)."""
+        """Detach kernel driver / configure / claim interface 0 (OS-level USB plumbing, no vendor register IO)."""
         dev = self.transport.dev
         try:
             if dev.is_kernel_driver_active(0):
@@ -172,8 +162,7 @@ class Rtl8822buDkmsDriver(Driver):
             self.transport.dynamic_rrsr_en = True    # rtw_phydm_dyn_rrsr_en(en_dyn_rrsr=1) (hal_intf.c:641, os_intfs.c:1017)
             self._channel = _DEFAULT_CHANNEL
 
-            # The airmon monitor RX-enable (gate-verified vs the capture's monitor switch):
-            # MSR no-link, RCR=AAP|APP_PHYSTS|APP_FCS, DRVINFO sniffer-mode, RXFLTMAP0/1/2=0xFFFF but the ACK bit.
+            # The monitor entry: MSR no-link, RCR=AAP|APP_PHYSTS|APP_FCS, DRVINFO sniffer-mode, RXFLTMAP0/1/2=0xFFFF but the ACK bit.
             await loop.run_in_executor(None, mac.enable_monitor, self.transport)
 
             # The runtime PHYDM watchdog (~2 s cadence) carries t.dm_dig_table from the AGC load, dig_init
@@ -192,11 +181,11 @@ class Rtl8822buDkmsDriver(Driver):
         hardware-verified set are tagged."""
         untested = (e.rfe_type, info.chip_ver) not in _HARDWARE_VERIFIED_RFE_CUTS
         logger.info(
-            "RTL8822BU board: rfe_type=%d cut=%d rf=2T2R crystal_cap=0x%02x thermal=0x%02x "
+            "RTL8822BU board: rfe_type=%d cut=%d rf_type=%d crystal_cap=0x%02x thermal=0x%02x "
             "id_valid=%d usb_switch=%d eeprom_vidpid=%04x:%04x regulatory=%d interface=%d "
             "bt_raw=%d bt_coexist=%d bt_ant=%d bt_path=%s board_type=0x%02x "
             "pa_lna=2g:%d/%d 5g:%d/%d type=gpa%d/apa%d/glna%d/alna%d mac=%s%s",
-            e.rfe_type, info.chip_ver, e.crystal_cap, e.thermal_meter, int(e.eeprom_id_valid),
+            e.rfe_type, info.chip_ver, self.transport.rf_type, e.crystal_cap, e.thermal_meter, int(e.eeprom_id_valid),
             int(e.usb_mode_switch), e.eeprom_vid, e.eeprom_pid, e.regulatory,
             e.interface_sel, int(e.bt_coexist_raw), int(e.bt_coexist), 2 if e.bt_ant_num == Ant_x2 else 1,
             "B" if e.bt_ant_path else "A", e.board_type, int(e.external_pa_2g),

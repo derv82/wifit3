@@ -2,14 +2,11 @@
 
 Cleanroom: every value here is pasted verbatim from the vendor source, cited
 ``[SRC] <file>:<line>``. Do NOT type a constant from memory — grep it out.
-
-Scope so far: M0 (enumerate + chip-version probe + transport) and M1 (HALMAC
-power sequence + the warm-reboot reset workaround). Later milestones append here.
 """
 from __future__ import annotations
 
 # --- USB identity ---------------------------------------------------------
-# TP-Link Archer T3U Plus v1 (the dev card); in the DKMS supported-device-IDs.
+# TP-Link Archer T3U Plus v1; in the DKMS supported-device-IDs.
 # [SRC] usb-topology.log: "2357:0138 TP-Link 802.11ac NIC"
 USB_VID_TPLINK = 0x2357
 USB_PID_ARCHER_T3U_PLUS = 0x0138
@@ -28,12 +25,11 @@ FW_START_ADDRESS = 0x1000              # [SRC] include/usb_ops_linux.h:19
 # register, an extra 1-byte bRequest=0x05 write to 0x4E0 carrying the low byte
 # of the IO buffer (read-back value for reads, written value for writes). The
 # ON-section is reg addr <= 0xFF or 0x1000..0x10FF; everything else (OFF/LOCAL)
-# gets no mirror. This is the chip's banked-register confirm; it must be
-# reproduced for a byte-for-byte replay. [SRC] os_dep/linux/usb_ops_linux.c:171-201
+# gets no mirror. [SRC] os_dep/linux/usb_ops_linux.c:171-199
 REG_PAGE_SWITCH_CONFIRM = 0x04E0       # REG_NULL_PKT_STATUS_V1 [SRC] halmac_reg_8822b.h:379
 ON_SEC_RANGES = ((0x0000, 0x00FF), (0x1000, 0x10FF))
 
-# --- M0/M1 registers (8822b) ----------------------------------------------
+# --- System registers (8822b) ----------------------------------------------
 # [SRC] hal/halmac/halmac_reg_8822b.h, halmac_reg2.h
 REG_SYS_FUNC_EN = 0x0002               # :20  (+1 SYS_FUNC_EN in init_system_cfg)
 REG_RSV_CTRL = 0x001C                  # reg2.h:149  (pre_init clears this first)
@@ -439,7 +435,7 @@ BIT_RXDMA_AGG_EN = 1 << 2              # in REG_TXDMA_PQ_MAP
 BIT_EN_PRE_CALC = 1 << 29             # size-limit pre-calc in REG_RXDMA_AGG_PG_TH
 BIT_SHIFT_DMA_AGG_TO = 8
 # USB RX-agg mode (morrownr default rxagg_mode = RX_AGG_USB). size/timeout from the link check:
-# REG_SYS_CFG2+3 == 0x20 -> USB3 (5/0xA) else (5/0x20). [WIRE] reads 0x80 here -> the else branch.
+# REG_SYS_CFG2+3 == 0x20 -> USB3 (5/0xA) else (5/0x20).
 RXAGG_USB_SIZE = 0x5
 RXAGG_USB_TIMEOUT_USB3 = 0xA
 RXAGG_USB_TIMEOUT_OTHER = 0x20

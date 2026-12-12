@@ -1,5 +1,5 @@
 """RTL8822BU TX descriptor build for monitor injection: update_txdesc's MGNT_FRAMETAG branch
-(rtl8822bu_xmit.c:35-176) and the buffer rtw_dump_xframe writes (rtl8822bu_xmit.c:406-414)."""
+(rtl8822bu_xmit.c:35-305) and the buffer rtw_dump_xframe writes (rtl8822bu_xmit.c:413-424)."""
 from __future__ import annotations
 
 import struct
@@ -21,7 +21,7 @@ def build_inject_txdesc(t, frame: bytes, *, qsel: int = TXDESC_QSEL_MGNT, macid:
                         hw_rate: int = DESC_RATE1M, rate_id: int = RATEID_IDX_B,
                         retry_limit: int = 12) -> bytes:
     """The bulk-OUT payload: the 48-byte descriptor, the 8-byte zero pad when PKT_OFFSET stays 1, then `frame`.
-    `retry_limit` 12 is rtw_monitor_xmit_entry's retry_ctrl = _FALSE (rtw_xmit.c:4940, rtl8822bu_xmit.c:128-131)."""
+    `retry_limit` 12 is rtw_monitor_xmit_entry's retry_ctrl = _FALSE (rtw_xmit.c:4939, rtl8822bu_xmit.c:256-260)."""
     sz = len(frame)
     pkt_offset = 1                                      # rtw_init_xmitframe, rtw_xmit.c:3897
     pull = 0

@@ -2,23 +2,20 @@
 
 Ports config_phydm_switch_channel_8822b `[SRC] phydm_hal_api8822b.c:1808` (2.4 + 5 GHz, 20 MHz),
 its inline helpers (phydm_igi_toggle_8822b, phydm_ccapar_by_rfe_8822b), and the channel-change
-spur reset (phydm_spur_calibration_8822b -> phydm_dsde_init). This is the work a single
-`iw set channel N` triggers in the vendor driver — verified hop-by-hop against the cold-boot
-capture's airodump `--band abg` sweep (see scripts/chips/rtl8822bu_dkms/verify_channels.py).
+spur reset (phydm_spur_calibration_8822b -> phydm_dynamic_spur_det_eliminate). This is the work a
+single `iw set channel N` triggers in the vendor driver.
 
 The band switch (config_phydm_switch_band_8822b, first tune and 2.4<->5 crossings) and the bandwidth
-re-apply (mac_switch_bandwidth=HALMAC cfg_bw + config_phydm_switch_bandwidth_8822b) complete
+re-apply (mac_switch_bandwidth = HALMAC cfg_ch_bw + config_phydm_switch_bandwidth_8822b) complete
 switch_chnl_and_set_bw and are ported below (`switch_band`, `_mac_switch_bandwidth`,
-`_switch_bandwidth_20`). The per-channel DPK the vendor runs after TXAGC is the lone deferred tail
-(TX pre-distortion, not RX). wifit3 stays 20 MHz primary by design.
+`_switch_bandwidth_20`). The IQK after the TX power level (rtl8822b_phy.c:989-995) is not ported:
+bNeedIQK is set only by HW_VAR_DO_IQK from the AP/IBSS/join/TDLS/DFS paths. wifit3 stays 20 MHz.
 
-This card is 2T2R (rf_type 2 -> rx/tx_ant_status = BB_PATH_AB); the pcap-gated reference is
-rfe_type 3 (iFEM), D-cut. The FEM-dependent steps (`_ccapar_by_rfe`, `_rfe_pinmux`, the switch_band
-RxHP arm) branch on the RUNTIME rfe_type/cut, so a non-reference burn (eFEM 1/2/6/7/9, rfe 4/11,
-other iFEM) runs its own path while the reference stays byte-identical. The PSD-based spur eliminator
-(phydm_dynamic_spur_det_eliminate) runs the full read-dependent PSD sweep + NBI/CSI notch on the
-spur-prone channels (2.4 GHz 5-8/13, 5 GHz 153/161 at 20 MHz); on the replay the 0xF44 PSD reads
-are fed back, so the threshold branch reproduces the capture's notch byte-for-byte.
+The reference card is 2T2R (rf_type 2 -> rx/tx_ant_status = BB_PATH_AB), rfe_type 3 (iFEM),
+D-cut. The FEM-dependent steps (`_ccapar_by_rfe`, `_rfe_pinmux`, the switch_band RxHP arm) branch
+on the runtime rfe_type/cut, so other boards (eFEM 1/2/6/7/9, rfe 4/11, other iFEM) run their own
+path. The PSD-based spur eliminator (phydm_dynamic_spur_det_eliminate) runs the PSD sweep +
+NBI/CSI notch on the spur-prone channels (2.4 GHz 5-8/13, 5 GHz 153/161 at 20 MHz).
 """
 from __future__ import annotations
 
@@ -45,7 +42,7 @@ BB_PATH_A, BB_PATH_B, BB_PATH_AB = 1, 2, 3
 RF_0x18, RF_0xbe, RF_0xdf, RF_0xb8, RF_0xb3 = 0x18, 0xBE, 0xDF, 0xB8, 0xB3
 RF_0x55, RF_0x65, RF_0xde = 0x55, 0x65, 0xDE
 ODM_CUT_B = 1                      # [SRC] phydm_pre_define.h:754 (B-cut eFEM/ccapar sub-branch)
-_REF_RFE_TYPE = 3                  # the pcap-gated card's rfe_type (iFEM); other burns are runtime-gated
+_REF_RFE_TYPE = 3                  # the reference card's rfe_type (iFEM)
 
 # HALMAC mac_switch_bandwidth (cfg_ch_bw_88xx) registers
 REG_DATA_SC = 0x0483               # cfg_pri_ch_idx: TXSC_40M<<4 | TXSC_20M
@@ -53,7 +50,7 @@ REG_WMAC_TRXPTCL_CTL = 0x0668      # cfg_bw: clear BIT7/8 for BW20
 REG_AFE_CTRL1 = 0x0024             # cfg_mac_clk: MAC_CLK_SEL[21:20]
 REG_USTIME_TSF, REG_USTIME_EDCA = 0x055C, 0x0638
 REG_CCK_CHECK = 0x0454             # cfg_ch: BIT7 = 5 GHz band marker
-MAC_CLK_SPEED = 0x50               # MAC clock 80 MHz scaler ([WIRE] 0x55c/0x638)
+MAC_CLK_SPEED = 0x50               # halmac_cfg_wmac_88xx.c:22 MAC_CLK_SPEED 80 (MHz)
 
 # [SRC] cca_ifem_ccut_rfe[3][4] (rfe_type 3/5/12/15/16/17/19) — Reg82C/830/838 by column (1R/2R x 2G/5G).
 _CCA_IFEM_RFE = (
@@ -114,7 +111,7 @@ def _ccapar_by_rfe(t, ch: int, bw20: bool, rfe_type: int = _REF_RFE_TYPE,
     table — iFEM-RFE (rfe 3/5/12/15/16/17/19, the reference), plain-iFEM, eFEM, or the 2G-iFEM/
     5G-eFEM hybrid (rfe 2/9). `ant_2r` picks the 2R column (BB_PATH_AB); a B-cut/rfe-5/col-3 board
     substitutes the 0x830 bw40 value, and an eFEM board also seeds 0x83c. Reference rfe 3 -> the
-    iFEM-RFE columns only (byte-identical)."""
+    iFEM-RFE columns only."""
     is_rfe_type = rfe_type in _RFE_IFEM_RFE
     cca_ifem = _CCA_IFEM_RFE if is_rfe_type else _CCA_IFEM
     is2g = ch <= 14
@@ -167,10 +164,7 @@ def _dsde_init(t) -> None:
 def _dynamic_spur_det_eliminate(t, ch: int, bw20: bool, rf_2t2r: bool, rfe_type: int) -> None:
     """[SRC] phydm_dynamic_spur_det_eliminate: reset the notch, then on a spur channel (idx <= 13)
     sweep the PSD at the spur freq point (+/-1 neighbours, both paths, PSD_SMP_NUM x PSD_VAL_NUM)
-    and, if the peak crosses the threshold on either path, apply the NBI + CSI notch.
-
-    The PSD is read from 0xF44; on the replay every read is fed back, so the threshold branch (and
-    thus whether the notch fires) reproduces the capture exactly. On hardware it measures live spur."""
+    and, if the peak crosses the threshold on either path, apply the NBI + CSI notch."""
     _dsde_init(t)
     idx = _dsde_ch_idx(ch, bw20)
     if idx > 13:
@@ -614,7 +608,7 @@ def _rfe_ifem(t, ch: int) -> None:
 def _switch_band_rxhp(t, ch: int, soml_on: bool, rfe_type: int) -> None:
     """[SRC] config_phydm_switch_band_8822b RxHP block — the SoML-dependent 0x8cc/0x8d8 seed +
     the rfe 12/19 RF-0xb3 write, split by band. Reference rfe 3: 2.4 GHz SoML-on -> 0x08108492/
-    0x8d8[27]=1, 5 GHz SoML-on -> 0x08108000/0x8d8[27]=0 (byte-identical)."""
+    0x8d8[27]=1, 5 GHz SoML-on -> 0x08108000/0x8d8[27]=0."""
     if ch <= 14:                                   # 2.4 GHz
         if soml_on:
             hi = rfe_type in (3, 5, 8, 17)         # keep RxHP high-to-low (0x08108492)
@@ -646,7 +640,7 @@ def _switch_band_rxhp(t, ch: int, soml_on: bool, rfe_type: int) -> None:
 def switch_band(t, ch: int, rf_2t2r: bool, rfe_type: int = _REF_RFE_TYPE, cut: int = 3) -> None:
     """[SRC] config_phydm_switch_band_8822b — 2.4<->5 band swap (first tune and every crossing).
 
-    The SoML branch reads 0x19a8[31] (the replay feeds it), then the RxHP seed + RFE pinmux both
+    The SoML branch reads 0x19a8[31], then the RxHP seed + RFE pinmux both
     resolve by rfe_type. Reference rfe 3, SoML-on: 2.4 GHz -> 0x08108492, 5 GHz -> 0x08108000.
     """
     rf18 = sipi.read_rf_reg(t, sipi.RF_PATH_A, RF_0x18)
@@ -796,13 +790,13 @@ def set_channel_bw(t, ch: int, prev_ch: int | None = None,
                    cut: int = 3) -> None:
     """Runtime hop (20 MHz): band switch (when the band changes) + channel + bandwidth + TX power.
 
-    [SRC] switch_chnl_and_set_bw_by_drv steps 1-3, then rtl8822b_set_tx_power_level.
+    [SRC] rtl8822b_switch_chnl_and_set_bw (rtl8822b_phy.c:892-996): switch_chnl_and_set_bw_by_drv
+    steps 1-3, the wifi-only band notify, kfree, tracking-state clear, then the TX power level.
     The first tune (`prev_ch` None) always switches band: init_hw_mlme_ext starts current_band_type
     at BAND_MAX (rtw_mlme_ext.c:1293), so need_switch_band is true (rtl8822b_phy.c:742-765).
-    `txpwr_pg` drives the per-channel TXAGC write; pass None to stop before it. The per-channel DPK
-    the vendor runs after TXAGC is deferred (TX pre-distortion).
-    `rfe_type`/`cut` are the runtime EFUSE/chip-cut discriminators (default = the pcap card's iFEM,
-    D-cut); they select the FEM CCA table + RFE pinmux + SoML RxHP arm for a non-reference board.
+    `txpwr_pg` drives the per-channel TXAGC write; pass None to stop before it.
+    `rfe_type`/`cut` are the runtime EFUSE/chip-cut discriminators (default = rfe 3 iFEM, D-cut);
+    they select the FEM CCA table + RFE pinmux + SoML RxHP arm.
     """
     t.current_channel = ch                         # rtl8822b_handle_sw_chnl_and_set_bw (rtl8822b_phy.c:1060-1063)
     rf_2t2r = t.rf_type > RF_1T1R                  # dm->rf_type
@@ -813,10 +807,8 @@ def set_channel_bw(t, ch: int, prev_ch: int | None = None,
     switch_channel(t, ch, rf_2t2r=rf_2t2r, rfe_type=rfe_type, cut=cut)
     _mac_switch_bandwidth(t, ch)
     _switch_bandwidth_20(t, ch, rf_2t2r, rx_ant, rfe_type, cut)
-    if band_changed:                                 # wifi-only coex band-notify (after the channel
-        _wifi_only_switch_antenna(t, ch)             # set, matching the wire) — routes RX to the
-                                                     # band's antenna (0xCBC[9:8]); without it the
-                                                     # 2.4 GHz RX path is left deaf
+    if band_changed:                                 # wifi-only band notify after the channel set
+        _wifi_only_switch_antenna(t, ch)             # (rtl8822b_phy.c:952-968): 0xCBC[9:8] antenna
     phydm_config_kfree(t, ch)                        # rtl8822b_phy.c:983
     dm_watchdog.odm_clear_txpowertracking_state(t)   # rtl8822b_phy.c:986
     if txpwr_pg is not None:

@@ -29,6 +29,7 @@ def _chip(rfe_type=3, chip_ver=3):
 
 def _log(info, e, caplog):
     drv = object.__new__(Rtl8822buDkmsDriver)     # skip __init__ (no USB device needed)
+    drv.transport = SimpleNamespace(rf_type=2)
     with caplog.at_level(logging.INFO, logger="wifit3.chips.rtl8822bu_dkms.driver"):
         drv._log_detected_config(info, e)
     return caplog.text

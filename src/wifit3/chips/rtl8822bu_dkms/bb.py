@@ -1,10 +1,10 @@
 """RTL8822BU BB (baseband) init — PHYDM phy_reg + AGC tables.
 
-rtl8822b_phy_init `[SRC] rtl8822b_phy.c:278` brackets the BB/RF tables with two PHYDM parameter
+rtl8822b_phy_init `[SRC] rtl8822b_phy.c:280` brackets the BB/RF tables with two PHYDM parameter
 passes: PRE clears REG 0x808 bits 28/29 (disable OFDM/CCK) before the tables, POST sets them
 (enable OFDM/CCK) after. Between them init_bb_reg applies the phy-reg table then the AGC table via
-odm_config_bb_phy_8822b / odm_config_bb_agc_8822b (a 32-bit write per row; the 0xFA-0xFE delay
-rows are absent from these tables on this card), then sets the crystal cap. The AGC table carries
+odm_config_bb_phy_8822b / odm_config_bb_agc_8822b (a 32-bit write per row; neither table has
+0xF9-0xFE delay rows), then sets the crystal cap. The AGC table carries
 cut/rfe conditionals, so it runs through phy_cond.walk rather than a flat loop. The 2T2R RX/TX
 path (0x808 byte0 = 0x33) is baked into the phy-reg table value, not a separate write.
 """
@@ -31,7 +31,7 @@ def phy_parameter_init(t, post: bool) -> None:
 
 
 def phy_bb_config(t) -> None:
-    """Apply the BB phy-reg table (flat 32-bit writes; no cut/rfe conditionals on this card)."""
+    """Apply the BB phy-reg table (flat 32-bit writes; the table has no cut/rfe conditionals)."""
     for addr, val in BB_PHY_REG_TBL:
         t.write32(addr, val)
 

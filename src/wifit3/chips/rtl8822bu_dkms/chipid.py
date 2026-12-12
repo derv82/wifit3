@@ -1,4 +1,4 @@
-"""RTL8822BU M0 — chip identification (the bring-up's opening reads).
+"""RTL8822BU chip identification (the bring-up's opening reads).
 
 Two reads in two layers, both at probe time:
 - ``get_chip_info`` — HALMAC's chip-id/cut detection, the very first register IO
@@ -237,7 +237,7 @@ def c2h_mac_hidden_rpt_hdl(t, data: bytes) -> None:
 
 
 def rtw_hal_rfpath_init(t) -> None:
-    """rtw_hal_rfpath_init [SRC] hal/hal_intf.c:297-372. registrypriv trx_path_bmp / tx_path_lmt / rx_path_lmt
+    """rtw_hal_rfpath_init [SRC] hal/hal_intf.c:297-369. registrypriv trx_path_bmp / tx_path_lmt / rx_path_lmt
     (os_intfs.c:354,368-369) and the never-set eeprom_trx_path_bmp / eeprom_max_tx_cnt are 0."""
     trx_path_bmp, tx_path_num, rx_path_num = rtw_restrict_trx_path_bmp_by_trx_num_lmt(
         t.hal_spec.rf_reg_trx_path_bmp, 0, 0)

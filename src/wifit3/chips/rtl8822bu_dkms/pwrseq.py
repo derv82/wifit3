@@ -177,7 +177,7 @@ def _run_table(t, table, cut, intf) -> None:
             v = (v & ~msk) | (value & msk)
             t.write8(offset, v & 0xFF)
         elif cmd == _CMD_POLLING:
-            # pwr_cmd_polling_88xx [SRC] halmac_common_88xx.c:3099-3159; the 50 us retry delay is sub-ms
+            # pwr_cmd_polling_88xx [SRC] halmac_common_88xx.c:3099-3165; the 50 us retry delay is sub-ms
             for _ in range(HALMAC_PWR_POLLING_CNT):
                 if (t.read8(offset) & msk) == (value & msk):
                     break

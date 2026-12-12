@@ -4,14 +4,14 @@ the 8822b/8821c/8822c register-page-switch mirror.
 Every register access is a bRequest 0x05 vendor control transfer, tried up to
 MAX_USBCTRL_VENDORREQ_TIMES times (usbctrl_vendorreq): read uses
 bmRequestType 0xC0, write 0x40, the 16-bit register address in wValue, wIndex 0.
-[SRC] include/usb_ops.h:19-31, os_dep/linux/usb_ops_linux.c:26-201.
+[SRC] include/usb_ops.h:19-31, os_dep/linux/usb_ops_linux.c:26-215.
 
 8822b quirk reproduced here: usbctrl_vendorreq() follows every access to an
 "ON-section" register (addr <= 0xFF or 0x1000..0x10FF) with an extra 1-byte
 write to 0x4E0 carrying the low byte of the IO buffer — the read-back value for
 a read, the written value for a write. [SRC] os_dep/linux/usb_ops_linux.c:171-201.
 This lives at the transport layer (below the HAL), so it is dev-centric: it calls
-``dev.ctrl_transfer`` directly, which lets ``scripts/rtw88_pcap_replay.ReplayDevice``
+``dev.ctrl_transfer`` directly, which lets ``scripts/porting/rtw88_pcap_replay.ReplayDevice``
 drive the real transport unchanged and byte-check the mirror against the capture.
 """
 from __future__ import annotations
@@ -173,7 +173,7 @@ class Rtl8822buTransport:
 
     # --- vendor control transfers (with the ON-section page-switch mirror) ---
     def usbctrl_vendorreq(self, reqtype: int, addr: int, pdata: bytearray) -> None:
-        """[SRC] os_dep/linux/usb_ops_linux.c:26-205: up to 10 tries (one from 0x1000 up), each failure
+        """[SRC] os_dep/linux/usb_ops_linux.c:26-215: up to 10 tries (one from 0x1000 up), each failure
         logged, then the 0x4E0 mirror. ESHUTDOWN/ENODEV or 5 failures in a row mark the device removed and raise;
         a request over MAX_VENDOR_REQ_CMD_SIZE is logged and not sent."""
         if self.surprise_removed:  # RTW_CANNOT_IO, :58-61
@@ -268,14 +268,14 @@ class Rtl8822buTransport:
     # --- bulk OUT (FW/TX) / bulk IN (RX) -------------------------------------
     def bulk_out(self, addr: int, data: bytes) -> None:
         """usb_write_port_not_xmitframe (FW download, H2C) on RtOutPipe[addr]. [SRC]
-        hal/rtl8822b/usb/rtl8822bu_halmac.c:57-128, ffaddr2pipehdl usb_ops_linux.c:285-311."""
+        hal/rtl8822b/usb/rtl8822bu_halmac.c:57-125, ffaddr2pipehdl usb_ops_linux.c:285-311."""
         if self.surprise_removed:  # not in the C, which has no RTW_CANNOT check here
             raise usb.core.USBError("surprise removed", errno=errno.ENODEV)
         self.dev.write(self.RtOutPipe[addr], data, _BULK_TIMEOUT_MS)
 
     def usb_write_port(self, bulkout_id: int, data: bytes) -> None:
         """TX on RtOutPipe[bulkout_id] and usb_write_port_complete's status handling; a failed write drops the
-        frame. [SRC] os_dep/linux/usb_ops_linux.c:432-565,567-700, ffaddr2pipehdl :285-311."""
+        frame. [SRC] os_dep/linux/usb_ops_linux.c:432-565,567-702, ffaddr2pipehdl :285-311."""
         if self.surprise_removed or self.drv_stopped:  # RTW_CANNOT_TX, :581-589
             raise usb.core.USBError("surprise removed or driver stopped", errno=errno.ENODEV)
         try:
@@ -352,7 +352,7 @@ def rtw_usb_bulk_size_boundary(t, buf_len: int) -> bool:
 
 def rtw_halmac_usb_get_bulkout_id(t, buf: bytes) -> int:
     """rtw_halmac_usb_get_bulkout_id [SRC] hal/hal_halmac.c:5677-5693 -> get_usb_bulkout_id_88xx
-    halmac_usb_88xx.c:273-343: TX-desc QSEL -> DMA mapping -> bulk-OUT id, 0 when halmac fails."""
+    halmac_usb_88xx.c:273-344: TX-desc QSEL -> DMA mapping -> bulk-OUT id, 0 when halmac fails."""
     queue_sel = (int.from_bytes(buf[4:8], "little") >> 8) & 0x1F    # GET_TX_DESC_QSEL
     if queue_sel in (HALMAC_QSEL_VO, HALMAC_QSEL_VO_V2):
         dma_mapping = t.pq_map[HALMAC_PQ_MAP_VO]

@@ -1,15 +1,11 @@
-"""RTL8822BU firmware — blob loader + WLAN_FW header parse.
+"""RTL8822BU firmware — blob loader, WLAN_FW header parse, HALMAC iDDMA download, general-info H2Cs.
 
 The morrownr DKMS driver compiles its firmware in as ``array_mp_8822b_fw_nic``
-(v30.20, 161240 B). That blob — NOT the linux-firmware rtw88 one (161176 B, a
-different version) — is what the cold captures download, so it is the wire ground
-truth and is shipped verbatim in ``assets/rtl8822bu_fw.bin``. The HALMAC iDDMA
-download (the register + bulk-OUT sequence that streams it into MCU IMEM/DMEM) is
-wired at the firmware-download milestone; the gate then byte-verifies this blob
-against the recorded bulk-OUT packets.
+(v30.20, 161240 B), not the linux-firmware rtw88 blob; it is shipped verbatim in
+``assets/rtl8822bu_fw.bin``.
 
 [SRC] hal/rtl8822b/hal8822b_fw.c:13389 (array), halmac_fw_88xx.c:115/234 (download),
-      halmac_fw_info.h:22-40 (header layout).
+      halmac_fw_info.h:22-39 (header layout).
 """
 from __future__ import annotations
 
@@ -144,8 +140,8 @@ _FW_PATH = Path(__file__).with_name("assets") / "rtl8822bu_fw.bin"
 
 @dataclass
 class FwHeader:
-    """Parsed WLAN_FW header. Sizes here already include the 8-byte per-segment
-    checksum the downloader appends, matching start_dlfw_88xx's arithmetic."""
+    """Parsed WLAN_FW header. Sizes include the 8-byte checksum that follows each segment
+    in the blob, as start_dlfw_88xx adds it."""
     dmem_addr: int
     dmem_size: int          # raw dmem + checksum
     imem_addr: int
@@ -155,7 +151,7 @@ class FwHeader:
 
 
 def load_firmware_blob() -> bytes:
-    """The 161240-byte morrownr 8822b NIC firmware (wire ground truth)."""
+    """The 161240-byte morrownr 8822b NIC firmware (array_mp_8822b_fw_nic)."""
     blob = _FW_PATH.read_bytes()
     if len(blob) != FW_BLOB_SIZE:
         raise ValueError(f"RTL8822BU FW blob is {len(blob)} B, expected {FW_BLOB_SIZE}")
@@ -675,7 +671,7 @@ def get_h2c_buf_free_space(t) -> None:
 def _dump_h2cq_fifo(t, rsvd_h2cq_addr: int) -> bytes:
     """dump_fifo_88xx(HAL_FIFO_SEL_TX, h2cq_addr, 4) [SRC] halmac_common_88xx.c:1994 — read 4
     bytes from the H2C ring via the packet-buffer debug window (gate RX clock first, restore
-    after). Used to confirm the FW consumed the H2C packet."""
+    after). send_general_info polls it for the H2C packet header."""
     h2cq_addr = rsvd_h2cq_addr << TX_PAGE_SIZE_SHIFT
     rcr2 = t.read8(REG_RCR + 2)
     t.write8(REG_RCR + 2, t.read8(REG_RCR + 2) | (1 << 3))     # rx_clk_gate(off)
@@ -771,7 +767,7 @@ def _send_general_info_by_reg(t, rfe_type: int, rf_type: int, tx_ant_status: int
     h2c[4] = (h2c[4] & 0xF0) | (rx_ant_status & 0xF)
     h2c[4] = (h2c[4] & 0x0F) | ((tx_ant_status & 0xF) << 4)
 
-    # rtw_halmac_send_h2c [SRC] hal_halmac.c:4103-4157
+    # rtw_halmac_send_h2c [SRC] hal_halmac.c:4103-4161
     if t.surprise_removed:
         raise RuntimeError("RTL8822BU: surprise removed")
     h2c_box_num = t.LastHMEBoxNum
@@ -785,7 +781,7 @@ def _send_general_info_by_reg(t, rfe_type: int, rf_type: int, tx_ant_status: int
 
 
 def read_mac_hidden_rpt(t) -> bytes:
-    """The poll and read of hal_read_mac_hidden_rpt [SRC] hal_com.c:1558-1574: returns mac_hidden_rpt, zeros
+    """The poll and read of hal_read_mac_hidden_rpt [SRC] hal_com.c:1560-1577: returns mac_hidden_rpt, zeros
     unless the FW posted C2H_MAC_HIDDEN_RPT."""
     mac_hidden_rpt = bytearray(MAC_HIDDEN_RPT_LEN + MAC_HIDDEN_RPT_2_LEN)
     cnt = 0

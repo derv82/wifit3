@@ -2,11 +2,11 @@
 
 The chip-info probe reads the EFUSE *up front*, before MAC power-on:
 ``rtl8822b_read_efuse`` -> ``EFUSE_ShadowMapUpdate`` -> the HALMAC driver-side dump
-(no FW yet, so the AUTO path falls to ``dump_efuse_drv_88xx``). The physical read is
-the only part that touches the wire; the PG-header parse and field decode are pure
-computation on the bytes read back.
+(``rtw_halmac_read_logical_efuse_map`` passes HALMAC_EFUSE_R_DRV, hal_halmac.c:4410, so
+``proc_dump_efuse_88xx`` runs ``dump_efuse_drv_88xx``). The PG-header parse and field decode
+are pure computation on the bytes read back.
 
-Wire sequence (de-mirrored):
+Register sequence:
   R 0x0A            REG_SYS_EEPROM_CTRL — autoload / eeprom-sel flags
   R 0x35            switch_efuse_bank(WIFI): REG_LDO_EFUSE_CTRL+1; bank already 0 -> no write
   R 0x37; W 0x37    cfg_ldo25(0): clear BIT(7) of REG_LDO_EFUSE_CTRL+3 (read needs no 2.5V LDO)
@@ -107,8 +107,8 @@ class Efuse8822b:
     autoload_fail: bool     # final vendor bautoload_fail_flag after Hal_EfuseParseIDCode
     eeprom_or_efuse: bool   # BIT_EERPOMSEL — true => external EEPROM, false => on-chip eFuse
     eeprom_id_valid: bool   # Hal_EfuseParseIDCode: logical 0x00..0x01 == RTL_EEPROM_ID
-    # Decoded scalar fields (BB/RF/calibration inputs). The PG tx-power block is decoded
-    # at the tx-power milestone, where each value can be checked against the writes it drives.
+    # Decoded scalar fields (BB/RF/calibration inputs). The PG tx-power block is decoded by
+    # txpower.hal_load_txpwr_info.
     crystal_cap: int        # [SRC] rtl8822b_ops.c:322 Hal_EfuseParseXtal
     rfe_type: int           # [SRC] rtl8822b_ops.c:515 Hal_ReadRFEType (RF front-end variant)
     thermal_meter: int      # [SRC] rtl8822b_ops.c:335 Hal_EfuseParseThermalMeter
@@ -143,7 +143,7 @@ def _switch_efuse_bank_wifi(t) -> None:
 
     Reads REG_LDO_EFUSE_CTRL+1; the bank lives in bits[1:0]. WIFI is bank 0, and the
     chip powers up on bank 0, so the read matches and the function returns without the
-    bank write (which is why the wire shows only one R 0x35 here, no W)."""
+    bank write."""
     reg = t.read8(REG_LDO_EFUSE_CTRL + 1)
     if (reg & 0x3) == HALMAC_EFUSE_BANK_WIFI:
         return
@@ -462,8 +462,8 @@ def read_efuse(t) -> Efuse8822b:
     bt_coexist_raw, bt_coexist, bt_ant_num, bt_ant_path = _bt_info(log_map, valid, board_option)
     amp = _amplifier(log_map, valid)
     external_pa_2g, external_lna_2g, external_pa_5g, external_lna_5g, type_gpa, type_apa, type_glna, type_alna = amp
-    # Hal_ReadRFEType rtl8822b_ops.c:515-543 (rtw_RFE_type = CONFIG_RTW_RFE_TYPE): an invalid map or an
-    # unfused 0xCA fails rtl8822b_read_efuse (:666-667) and the probe (usb_intf.c:1163-1164).
+    # Hal_ReadRFEType rtl8822b_ops.c:515-543 (rtw_RFE_type = CONFIG_RTW_RFE_TYPE): an invalid map or a
+    # 0xFF EEPROM_RFE_OPTION fails rtl8822b_read_efuse (:666-667) and the probe (usb_intf.c:1163-1164).
     rfe = log_map[EEPROM_RFE_OPTION]
     if not (valid and rfe != 0xFF):
         raise BringUpError("efuse", "Empty EFUSE with unknown REF type!!")

@@ -13,7 +13,7 @@ Ported from:
 """
 from __future__ import annotations
 
-# intf-phy enums [SRC] halmac_type.h:22-46, 1246-1247
+# intf-phy enums [SRC] halmac_intf_phy_cmd.h:21-46, halmac_type.h:1246-1247
 HAL_INTF_PHY_USB2 = 0
 HAL_INTF_PHY_USB3 = 1
 _PLATFORM_ALL = 0x0001          # HALMAC_INTF_PHY_PLATFORM_ALL = BIT(0) — what halmac_phy_cfg passes
@@ -39,7 +39,7 @@ USB3_PHY_PARAM = [
 
 def _cur_cut(chip_ver: int) -> int:
     """HALMAC_CHIP_VER_x_CUT (A=0..F=5) -> HALMAC_INTF_PHY_CUT_x (A=BIT(1)..F=BIT(6)).
-    [SRC] halmac_common_88xx.c:3181-3205, halmac_type.h:22-29/563-572."""
+    [SRC] halmac_common_88xx.c:3181-3205, halmac_intf_phy_cmd.h:21-29, halmac_type.h:563-568."""
     if 0 <= chip_ver <= 5:
         return 1 << (chip_ver + 1)
     raise ValueError(f"RTL8822BU: unsupported chip_ver 0x{chip_ver:02x}")
@@ -100,8 +100,8 @@ def init_usb_cfg(t) -> None:
     """[SRC] init_usb_cfg_88xx: RX-DMA burst mode by USB link speed + TXDMA drop-data enable.
 
     Runs after the PHY tables. The burst-size field is read-derived: SYS_CFG2+3 == 0x20 picks the
-    USB3 size, else REG_USB_USBSTAT[1:0] selects HS/FS — keyed to the live link, so the byte
-    differs by negotiated speed (0x1e on the HS-reported captures, 0x0e on a true-USB3 read)."""
+    USB3 size, else REG_USB_USBSTAT[1:0] selects HS/FS, so the byte differs by negotiated speed
+    (0x1E on USB2 HS, 0x0E on USB3)."""
     value8 = _BIT_DMA_MODE | (0x3 << _SHIFT_BURST_CNT)
     if t.read8(REG_SYS_CFG2 + 3) == 0x20:                       # USB3
         value8 |= _BURST_SIZE_3_0 << _SHIFT_BURST_SIZE

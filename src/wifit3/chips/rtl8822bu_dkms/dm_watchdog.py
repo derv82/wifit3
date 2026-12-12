@@ -65,7 +65,7 @@ def BYTE_2_DWORD(B3: int, B2: int, B1: int, B0: int) -> int:
     return (B3 << 24) | (B2 << 16) | (B1 << 8) | B0
 
 
-# DIG boundary constants (CE driver, DIG_HW==0) [SRC] phydm_dig.h:39-54
+# DIG boundary constants (CE driver, DIG_HW==0) [SRC] phydm_dig.h:39-49
 DIG_MAX_COVERAGE = 0x26                  # DIG_MAX_COVERAGR — unlinked upper
 DIG_MIN_COVERAGE = 0x1C                  # DIG_MIN_COVERAGE — unlinked lower
 DIG_MAX_BALANCE_MODE = 0x3E
@@ -101,7 +101,7 @@ class FaCnt:
 
 def fa_cnt_statistics_ac(t) -> None:
     """[SRC] phydm_fa_cnt_statistics_ac (phydm_dig.c:1801) — read the jaguar2 FA/CCA/CRC32 counters into
-    t.false_alm_cnt. Only the counters DIG and CCK-PD consume are kept."""
+    t.false_alm_cnt. Only the FA/CCA counts (cnt_all, cnt_cca_all and their parts) are kept."""
     fa = t.false_alm_cnt
     t.read32(0xF50)                                # {cck,ofdm}_txen — unused by DIG
     t.read32(0xFCC)                                # cck_txon (LWORD)
@@ -134,7 +134,7 @@ def fa_cnt_statistics_ac(t) -> None:
 
 
 def phydm_bb_dbg_port_clock_en(t, enable: bool) -> None:
-    """phydm_bb_dbg_port_clock_en (phydm_debug.c:104-115), ODM_IC_11AC_2_SERIES."""
+    """phydm_bb_dbg_port_clock_en (phydm_debug.c:104-114), ODM_IC_11AC_2_SERIES."""
     sipi.set_bb_reg(t, 0x198C, 0x7, 0x7 if enable else 0)
 
 
@@ -161,7 +161,7 @@ def phydm_release_bb_dbg_port(t) -> None:
 
 
 def phydm_get_bb_dbg_port_val(t) -> int:
-    """phydm_get_bb_dbg_port_val (phydm_debug.c:168-180), 11AC."""
+    """phydm_get_bb_dbg_port_val (phydm_debug.c:168-182), 11AC."""
     return sipi.get_bb_reg(t, 0x0FA0, MASKDWORD)
 
 
@@ -279,7 +279,7 @@ def phydm_dig(t, st: DigState, fa: FaCnt) -> None:
     DIG_MIN_COVERAGE (0x1c). FA thresholds (unlinked, non-DFS) = {2000, 4000, 5000}, step = {+2,+1,-2}.
     New IGI: step by cnt_all vs fa_th, then clamp to [range_min, range_max]. Written only when it changed
     (`odm_write_dig`). first_connect / first_disconnect need is_linked or pre_is_linked, both false from
-    phydm_common_info_self_init (phydm.c:323,491-492); they and the linked-STA branches are not ported."""
+    phydm_common_info_self_init (phydm.c:323-324, 491-492); they and the linked-STA branches are not ported."""
     igi = st.cur_ig_value
     # abs + dym boundary (!is_linked): park at the lower bound, range_max = dig_max_of_min
     st.rx_gain_range_max = st.dig_max_of_min
@@ -351,8 +351,9 @@ def cck_pd_th(t, st: DigState, fa: FaCnt) -> None:
 def adaptivity(t, st: DigState) -> None:
     """[SRC] phydm_edcca_thre_calc (NORMAL mode, 11AC `< JGR2 & N` branch) + phydm_set_edcca_threshold
     (phydm_adaptivity.c) — derive the EDCCA L2H/H2L thresholds from the current IGI and write them to
-    0x8A4 byte0/byte1 each tick. `th_l2h = max(igi+8, 48)`, `th_h2l = th_l2h - 8`. The ADAPT-mode path
-    (l2h_dyn_min, the 0x209 dbg port, 0xCE8/0x8DC) stays dormant — the CE build defaults to NORMAL."""
+    0x8A4 byte0/byte1 each tick. `th_l2h = max(igi+8, 48)`, `th_h2l = th_l2h - 8`. The ADAPT-mode
+    l2h_dyn_min arm is not ported: edcca_mode is registrypriv.adaptivity_en = CONFIG_RTW_ADAPTIVITY_EN = 0
+    (hal_dm.c:440, os_intfs.c:693, Makefile:134)."""
     th_l2h = max(st.cur_ig_value + TH_L2H_DIFF_IGI, EDCCA_TH_L2H_LB)
     th_h2l = (th_l2h - EDCCA_HL_DIFF_NORMAL) & 0xFF
     sipi.set_bb_reg(t, 0x08A4, 0x000000FF, th_l2h)   # MASKBYTE0 = L2H
@@ -859,7 +860,7 @@ class HalRf:
 
 @dataclass
 class DmRfCalibrationStruct:
-    """struct dm_rf_calibration_struct (halrf_powertracking_ce.h:97-260), dm->rf_calibrate_info: the fields the 8822B
+    """struct dm_rf_calibration_struct (halrf_powertracking_ce.h:92-294), dm->rf_calibrate_info: the fields the 8822B
     TX power tracking init, clear, table load and callback touch."""
     tx_powercount: int = 0
     is_txpowertracking_init: bool = False

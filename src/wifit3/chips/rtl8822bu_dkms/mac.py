@@ -1,12 +1,12 @@
 """RTL8822BU MAC power-on — pre-init system cfg, the HALMAC power switch, init system cfg.
 
-``rtw_halmac_poweron`` [SRC] hal/hal_halmac.c:2705 drives three steps:
+``rtw_halmac_poweron`` [SRC] hal/hal_halmac.c:2701 drives three steps:
   1. ``pre_init_system_cfg_8822b`` — RSV_CTRL clear, PIN-mux, BB/RF disabled for power-on.
   2. ``mac_pwr_switch_usb_8822b(POWER_ON)`` — probe the power state, then run the 8822b
      ``card_en_flow`` power sequence. On a *warm* chip (already on) it returns PWR_UNCHANGE
      and the caller forces a power-OFF (``card_dis_flow``) then power-ON again — the
      "warm reboot but device not power off" workaround. A cold chip reads REG_CR == 0xEA
-     and runs card-enable directly (no reset), which is what the cold captures show.
+     and runs card-enable directly (no reset).
   3. ``init_system_cfg_8822b`` — WL platform reset, SYS_FUNC_EN, disable boot-from-flash.
 
 Ported from:
@@ -201,8 +201,7 @@ def _enable_bb_rf(t, enable: bool, pcb_info: int = 0) -> None:
 
     Power-on uses the disable path (enable=0): clear the BB enable bits of REG_SYS_FUNC_EN,
     REG_RF_CTRL, REG_WLRF1. The enable path first runs board_rf_fine_tune (a 2L-PCB XTAL tweak
-    that only writes REG_AFE_CTRL1 when the EFUSE PCB-info byte == 0x0C; this card's is 0x03, so
-    it is a no-op), then sets those same bits."""
+    that only writes REG_AFE_CTRL1 when the EFUSE PCB-info byte == 0x0C), then sets those same bits."""
     if enable:
         if pcb_info == 0x0C:                                      # board_rf_fine_tune_88xx
             t.write8(REG_AFE_CTRL1 + 1, t.read8(REG_AFE_CTRL1 + 1) | (1 << 1))
@@ -219,7 +218,8 @@ def _enable_bb_rf(t, enable: bool, pcb_info: int = 0) -> None:
 
 
 def enable_bb_rf(t, pcb_info: int) -> None:
-    """The set_hw_value(HALMAC_HW_EN_BB_RF) at the start of BB/RF init [SRC] hal_halmac.c:3643."""
+    """rtw_halmac_phy_power_switch(_TRUE) at the start of rtl8822b_phy_init [SRC] rtl8822b_phy.c:294,
+    hal_halmac.c:4047-4068."""
     _enable_bb_rf(t, enable=True, pcb_info=pcb_info)
 
 
@@ -275,9 +275,8 @@ def rtw_hal_rcr_clear(t, clear: int) -> None:
 
 def enable_monitor(t) -> None:
     """[SRC] hw_var_set_opmode(_HW_STATE_MONITOR_) (rtl8822b_ops.c:1299) → Set_MSR(NOLINK) +
-    set_opmode_monitor — the airmon monitor RX-enable. In the capture this is the op the first RX
-    frame lands right after; the vendor's monitor RCR is **0x90000001** (AAP|APP_PHYSTS|APP_FCS), not
-    an ad-hoc value. Set MSR to no-link, set that RCR, put the DRVINFO in sniffer mode
+    set_opmode_monitor (:963-1003). Set MSR to no-link, set RCR to AAP|APP_PHYSTS|APP_FCS (APP_FCS is the
+    radiotap-netdev arm), put the DRVINFO in sniffer mode
     (config_rx_info(PHY_SNIFFER)), flag the DRVINFO-present bit (REG_RX_DRVINFO_SZ|=0x80), then open the
     three RX filter maps after backing up their values. RXFLTMAP1 leaves BIT_CTRLFLT13EN (ACK) clear:
     wifit3 keeps ACKs out of RX until _enable_rx_acks; the C writes 0xFFFF (rtl8822b_ops.c:1000)."""
@@ -334,9 +333,7 @@ def pre_init_system_cfg(t) -> None:
     """pre_init_system_cfg_8822b [SRC] halmac_init_8822b.c:945."""
     t.write8(REG_RSV_CTRL, 0)
 
-    # USB: the 0xFE5B |= BIT(4) tweak is USB3-only (REG_SYS_CFG2+3 == 0x20). The cold
-    # captures read 0x80 here, so it is skipped — its USB3 side stays source-ported-but-
-    # uncaptured until a USB2 capture exists. (Counter-intuitively, 0x20 == USB3.)
+    # USB: the 0xFE5B |= BIT(4) tweak is USB3-only (REG_SYS_CFG2+3 == 0x20).
     if t.read8(REG_SYS_CFG2 + 3) == _SYS_CFG2_USB3:
         t.write8(REG_PRE_INIT_FE5B, t.read8(REG_PRE_INIT_FE5B) | (1 << 4))
 
@@ -415,8 +412,7 @@ def power_on(t, chip_ver: int) -> None:
 
 def power_off(t, chip_ver: int) -> None:
     """rtw_halmac_poweroff [SRC] hal/hal_halmac.c:2799 -> mac_pwr_switch(POWER_OFF): probe the
-    power state then run card_dis_flow, leaving the chip cold (REG_CR reads 0xEA afterward).
-    Used by the read-chip-info cleanup before the real hal_init powers the chip back on."""
+    power state then run card_dis_flow."""
     _mac_pwr_switch(t, chip_ver, power_on=False)
 
 
@@ -458,7 +454,7 @@ def rtw_hal_get_rsvd_page_num() -> int:
 
 def _cfg_drv_rsvd_pg_num() -> int:
     """_cfg_drv_rsvd_pg_num [SRC] hal_halmac.c:3126-3160 with _rsvd_page_num_drv2halmac
-    (hal_halmac.c:2861-2880) and cfg_drv_rsvd_pg_num_88xx (halmac_common_88xx.c:2928-2961) merged."""
+    (hal_halmac.c:2861-2880) and cfg_drv_rsvd_pg_num_88xx (halmac_common_88xx.c:2928-2964) merged."""
     num = rtw_hal_get_rsvd_page_num()
     if num <= 8:
         return 8
@@ -508,7 +504,7 @@ def _set_trx_fifo_info() -> TxffAlloc:
 
 
 def _txdma_queue_mapping(t, bulkout_num: int) -> None:
-    """txdma_queue_mapping_8822b [SRC] halmac_init_8822b.c:477-516; rqpn_parser_88xx (halmac_init_88xx.c:867-894)
+    """txdma_queue_mapping_8822b [SRC] halmac_init_8822b.c:477-518; rqpn_parser_88xx (halmac_init_88xx.c:867-894)
     sets adapter->pq_map from the NORMAL row."""
     if bulkout_num == 2:
         cur_rqpn_sel = HALMAC_RQPN_2BULKOUT_8822B
@@ -604,7 +600,7 @@ def _fwff_is_empty(t) -> bool:
 
 
 def init_trx_cfg(t, bulkout_num: int) -> None:
-    """init_trx_cfg_8822b [SRC] halmac_init_8822b.c:417-472 — queue mapping, CR TRX enable, the FWFF
+    """init_trx_cfg_8822b [SRC] halmac_init_8822b.c:417-474 — queue mapping, CR TRX enable, the FWFF
     drain, page/priority config, and the H2C ring."""
     _txdma_queue_mapping(t, bulkout_num)
     en_fwff = t.read8(REG_WMAC_FWPKT_CR) & BIT_FWEN
@@ -714,7 +710,7 @@ def init_mac_flow_tail(t) -> None:
     sync the RCR cache, enable RTS full-BW (the morrownr build defines CONFIG_RTS_FULL_BW),
     and turn on USB RX aggregation. _init_trx_cfg_drv (PCI-only) and cfg_operation_mode (empty)
     add no IO here."""
-    t.read32(REG_RCR)                       # HW_VAR_RCR sync read [SRC] rtl8822b_ops.c:2076
+    t.read32(REG_RCR)                       # HW_VAR_RCR sync read [SRC] hw_var_rcr_get, hal_com.c:3527-3535
     t.write8(REG_INIRTS_RATE_SEL, t.read8(REG_INIRTS_RATE_SEL) | (1 << 5))   # rts_full_bw(on)
     rtw_halmac_rx_agg_switch(t)
 
@@ -747,7 +743,7 @@ def linked_status_check(t) -> None:
 
 
 def init_misc(t) -> None:
-    """[SRC] rtl8822b_init_misc (rtl8822b_halinit.c:215) — the last step of rtl8822b_init.
+    """[SRC] rtl8822b_init_misc (rtl8822b_halinit.c:210) — the last step of rtl8822b_init.
 
     TODO rtl8822b_halinit.c:227-246 A/B-cut registry branch (5G only, channel 149, no RX STBC) is
     unported. Wire ops, in order:

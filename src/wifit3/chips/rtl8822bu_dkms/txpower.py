@@ -4,18 +4,17 @@
 per-rate power index, and writes it into the TXAGC table at `0x1d00`(path A)/`0x1d80`(path B) +
 `(hw_rate & 0xfc)`, 4 rates packed per dword `[SRC] phydm_hal_api8822b.c:1047`.
 
-The full index is `base + min((by_rate + btc + extra), rlimit, limit, ulimit) + tpc + tpt + dpd`
-`[SRC] hal_com_phycfg.c:6054`. The captured morrownr build compiles with **both** power-by-rate and
-the regulatory limit DISABLED at runtime — `CONFIG_TXPWR_BY_RATE_EN=n` + `CONFIG_TXPWR_LIMIT_EN=n`
-`[SRC] driver-source/Makefile:130,132`. So `RegEnableTxPowerByRate=0` makes `by_rate` fold to 0
-(`phy_get_txpwr_target`: `if (by_rate == txgi_max) by_rate = 0` `[SRC] hal_com_phycfg.c:5940`) and
-`RegEnableTxPowerLimit=0` makes `phy_get_txpwr_lmt` early-return "no limit". Every other term is 0 at
-init, so the index reduces to **`base = phy_get_pg_txpwr_idx`** (the EFUSE PG base) `[SRC]
-hal_com_phycfg.c:2322`, clamped to [0, txgi_max] `[SRC] hal_com_phycfg.c:6130-6133` — domain-independent,
-verified `base == wire` on every captured channel.
+The full index is `base + (target - rs_target) + amends` `[SRC] hal_com_phycfg.c:6054-6134`, where
+target = `min(by_rate + btc + extra, rlimit, limit, ulimit) + tpc` (phy_get_txpwr_target :5913) and
+amends = `tpt + dpd` (:6002). The build sets `CONFIG_TXPWR_BY_RATE_EN=n` + `CONFIG_TXPWR_LIMIT_EN=n`
+`[SRC] driver-source/Makefile:130,132`. So `RegEnableTxPowerByRate=0` makes phy_get_txpwr_by_rate
+return phy_get_target_txpwr (:2636-2643), the same value as rs_target, and `RegEnableTxPowerLimit=0`
+makes `phy_get_txpwr_lmt` early-return "no limit" (:2874-2876). Every other term is 0 at init, so the
+index reduces to **`base = phy_get_pg_txpwr_idx`** (the EFUSE PG base) `[SRC] hal_com_phycfg.c:2322`,
+clamped to [0, txgi_max] `[SRC] hal_com_phycfg.c:6130-6133`.
 
-Consequence (documented, not silent): wifit3 applies **no regulatory TX-power cap** here, matching the
-captured driver's default build. The user owns regional compliance for any manual TX.
+wifit3 applies **no regulatory TX-power cap** here, as the vendor driver's default build. The user
+owns regional compliance for any manual TX.
 
 The PG base block lives at logical EFUSE `pg_txpwr_saddr = 0x10` `[SRC] rtl8822b_halinit.c:64`; the
 per-path byte layout is `hal_load_pg_txpwr_info_path_2g/5g` `[SRC] hal_com_phycfg.c:714,843`. A base over

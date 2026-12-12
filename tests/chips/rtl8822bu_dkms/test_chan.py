@@ -1,9 +1,9 @@
 """Unit tests for the RTL8822BU per-card FEM branches (rfe_type/cut generalization).
 
-The reference card (rfe_type 3 iFEM, D-cut) is byte-gated by verify_pcap / verify_channels /
-verify_initial_tune; these cover the NON-reference branches the gate can't exercise — the FEM CCA
-table selection (`_ccapar_by_rfe`), the RFE pinmux dispatch (`_rfe_pinmux` -> ifem/efem/4_11), and
-the switch_band SoML RxHP arm (`_switch_band_rxhp`) — asserted against the vendor phydm_hal_api8822b.c.
+The captured cards (rfe_type 3 iFEM and rfe_type 2, D-cut) are replayed by verify_pcap; these cover the
+branches no capture exercises — the FEM CCA table selection (`_ccapar_by_rfe`), the RFE pinmux dispatch
+(`_rfe_pinmux` -> ifem/efem/4_11), and the switch_band SoML RxHP arm (`_switch_band_rxhp`) — asserted
+against the vendor phydm_hal_api8822b.c.
 """
 from wifit3.chips.rtl8822bu_dkms import chan, efuse, txpower
 from wifit3.chips.rtl8822bu_dkms.chipid import HalSpec

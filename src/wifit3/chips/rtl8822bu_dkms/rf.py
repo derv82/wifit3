@@ -3,7 +3,7 @@
 rtl8822b_phy_init -> init_rf_reg -> _init_rf_reg `[SRC] rtl8822b_phy.c:185` configures RF path A
 then path B from the PHYDM radio tables (odm_config_rf_with_header_file(CONFIG_RF_RADIO, path)).
 Both tables carry cut/rfe conditionals, so they run through phy_cond.walk; each in-branch row is a
-single masked RF write.
+single RF write.
 
 [SRC] config_phydm_write_rf_reg_8822b (phydm_hal_api8822b.c:993): an RF write with the full
 RFREGOFFSETMASK skips the read-back and is a plain W32 to 0xC90 (path A) / 0xE90 (path B) of
