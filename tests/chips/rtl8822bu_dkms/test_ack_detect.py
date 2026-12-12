@@ -1,12 +1,13 @@
 """rtl8822bu_dkms TX-ACK detection: the RX tap that counts the AP's link-layer ACKs to a MAC
 we inject as, plus the inject descriptor's HW ACK-retry wiring. No hardware (synthetic frames).
 
-enable_monitor already accept-alls RXFLTMAP1 (all ctrl subtypes incl. ACK), so ``_enable_rx_acks``
-is a documented no-op; the tap lives in ``_dispatch`` (the parser drops the ACK before the callback).
+enable_monitor leaves RXFLTMAP1's ACK bit off; ``_enable_rx_acks`` sets it. The tap lives in
+``_dispatch`` (the parser drops the ACK before the callback).
 The tally and arming live on the ``Driver`` base (``record_ack`` / ``enable_rx_acks`` / ``acks_seen``)."""
 import struct
 from unittest.mock import MagicMock
 
+from wifit3.chips.rtl8822bu_dkms.constants import BIT_CTRLFLT13EN, REG_RXFLTMAP1
 from wifit3.chips.rtl8822bu_dkms.driver import Rtl8822buDkmsDriver
 
 
@@ -31,6 +32,9 @@ def _driver() -> Rtl8822buDkmsDriver:
     d = Rtl8822buDkmsDriver(MagicMock())
     d._parsed = []
     d.register_rx_callback(d._parsed.append)
+    d._regs = {REG_RXFLTMAP1: 0xFFFF & ~BIT_CTRLFLT13EN}   # as enable_monitor leaves it
+    d.transport.read16 = d._regs.__getitem__
+    d.transport.write16 = d._regs.__setitem__
     return d
 
 
@@ -68,6 +72,14 @@ async def test_disable_rx_acks_stops_the_tally():
     await d.disable_rx_acks()
     d._dispatch(_ack_buf(ra))
     assert d.acks_seen(ra) == 0
+
+
+async def test_enable_rx_acks_sets_and_disable_clears_the_ack_filter_bit():
+    d = _driver()
+    await d.enable_rx_acks()
+    assert d._regs[REG_RXFLTMAP1] == 0xFFFF
+    await d.disable_rx_acks()
+    assert d._regs[REG_RXFLTMAP1] == 0xFFFF & ~BIT_CTRLFLT13EN
 
 
 def test_stamp_tx_seq_is_identity():

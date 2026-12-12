@@ -34,8 +34,7 @@ from pcap_slicer import parse_log
 from wifit3.chips.rtl8822bu_dkms import dm_watchdog, rx
 from wifit3.chips.rtl8822bu_dkms.chan import RF_0x18
 from wifit3.chips.rtl8822bu_dkms.constants import (
-    BIT_DIS_TSF_UDT, BIT_EN_BCN_FUNCTION, REG_BCN_CTRL, REG_FWHW_TXQ_CTRL, REG_MSR, REG_TBTT_PROHIBIT,
-    REG_TXDMA_STATUS, TX_DESC_SIZE_88XX,
+    BIT_CTRLFLT13EN, BIT_DIS_TSF_UDT, REG_BCN_CTRL, REG_MSR, REG_RXFLTMAP1, REG_TXDMA_STATUS, TX_DESC_SIZE_88XX,
 )
 from wifit3.chips.rtl8822bu_dkms.driver import Rtl8822buDkmsDriver
 from wifit3.dot11.parser import WlanFrameParser
@@ -54,9 +53,6 @@ RMMOD_STEP = re.compile(r"\brmmod\b")
 SET_CHANNEL_STEP = re.compile(r"\bset channel (\d+)\b")
 
 _HW_STATE_STATION_ = 0x02                   # rtw_mlme_ext.h:46
-TBTT_PROHIBIT_HOLD_TIME_STOP_BCN = 0x64     # hal_com.h:308
-REG_DIS_ATIM_8822B = 0x05B0                 # halmac_reg_8822b.h:515
-BIT_DIS_ATIM_ROOT_8822B = 1 << 0            # halmac_bit_8822b.h:12591
 
 
 @dataclass(frozen=True)
@@ -70,9 +66,15 @@ class Waiver:
 STA_OPMODE = Waiver(
     "STA opmode at hal init", "skip",
     "rtw_hal_init_opmode (hal_intf.c:622, 493-517) -> setopmode_hdl -> hw_var_set_opmode(_HW_STATE_STATION_) "
-    "(rtl8822b_ops.c:1268-1321) -> set_opmode_port0 (rtl8822b_ops.c:1006-1042): from rtw_hal_set_tsf_update's "
-    "R BCN_CTRL (hal_com.c:3328) to the DIS_ATIM write (rtl8822b_ops.c:1041). wont-fix.md: \"No station mode: "
-    "bring-up goes straight to the C's monitor entry.\"")
+    "(rtl8822b_ops.c:1268-1321) -> set_opmode_port0's rtw_iface_disable_tsf_update and Set_MSR(STATION) "
+    "(rtl8822b_ops.c:1021-1023, hal_com.c:3383-3393 -> 3320-3347); the port runs the rest "
+    "(mac.set_opmode_port0). wont-fix.md: \"No station mode\"; the BCN_CTRL write and the monitor entry's "
+    "Set_MSR(NOLINK) overwrite both.")
+ACK_FILTER = Waiver(
+    "ACK filter at monitor entry", "substitute",
+    "set_opmode_monitor writes RXFLTMAP1=0xFFFF (rtl8822b_ops.c:1000); wont-fix.md: \"ACK frames stay out of RX "
+    "until _enable_rx_acks\" (mac.enable_monitor). Accepted only when the capture's RXFLTMAP1 write is the port's "
+    "with BIT_CTRLFLT13EN set")
 
 
 def _fmt(op: dict) -> str:
@@ -98,14 +100,6 @@ def _sta_opmode_length(ops: list[dict], i: int) -> int:
     expected += [
         ("IN", REG_MSR, None),
         ("OUT", REG_MSR, lambda r: (r & 0xFC) | _HW_STATE_STATION_),
-        ("IN", REG_FWHW_TXQ_CTRL + 2, None),
-        ("OUT", REG_FWHW_TXQ_CTRL + 2, lambda r: r & ~(1 << 6)),
-        ("OUT", REG_TBTT_PROHIBIT + 1, lambda r: TBTT_PROHIBIT_HOLD_TIME_STOP_BCN & 0xFF),
-        ("IN", REG_TBTT_PROHIBIT + 2, None),
-        ("OUT", REG_TBTT_PROHIBIT + 2, lambda r: (r & 0xF0) | (TBTT_PROHIBIT_HOLD_TIME_STOP_BCN >> 8)),
-        ("OUT", REG_BCN_CTRL, lambda r: BIT_DIS_TSF_UDT | BIT_EN_BCN_FUNCTION),
-        ("IN", REG_DIS_ATIM_8822B, None),
-        ("OUT", REG_DIS_ATIM_8822B, lambda r: r | BIT_DIS_ATIM_ROOT_8822B),
     ]
     if i + len(expected) > len(ops):
         return 0
@@ -152,13 +146,22 @@ class ReplayCursor(rp.ReplayDevice):
         return self.configuration
 
     def ctrl_transfer(self, bmRequestType, bRequest, wValue, wIndex, data_or_wLength, timeout=None):
-        """Skips STA_OPMODE at the cursor when it is not the port's next op."""
+        """Skips STA_OPMODE at the cursor when it is not the port's next op; accepts ACK_FILTER's write."""
+        is_in = bool(bmRequestType & 0x80)
         if self._diverged is None and self.i < len(self.ops):
             op = self.ops[self.i]
-            is_port_op = op["dir"] == ("IN" if bmRequestType & 0x80 else "OUT") and op["wval"] == wValue
+            is_port_op = op["dir"] == ("IN" if is_in else "OUT") and op["wval"] == wValue
             span = 0 if is_port_op else _sta_opmode_length(self.ops, self.i)
             STA_OPMODE.frames.extend(o["frame"] for o in self.ops[self.i:self.i + span])
             self.i += span
+        if self._diverged is None and self.i < len(self.ops) and not is_in and wValue == REG_RXFLTMAP1:
+            op = self.ops[self.i]
+            port = bytes(data_or_wLength)
+            if (op["dir"] == "OUT" and op["wval"] == wValue and op["data"] != port and len(op["data"]) == len(port)
+                    and int.from_bytes(op["data"], "little") == int.from_bytes(port, "little") | BIT_CTRLFLT13EN):
+                ACK_FILTER.frames.append(op["frame"])
+                self.i += 1
+                return len(port)
         return super().ctrl_transfer(bmRequestType, bRequest, wValue, wIndex, data_or_wLength, timeout)
 
     def write(self, endpoint, data, timeout=None):
@@ -289,9 +292,10 @@ def run(cap: str | None = None) -> int:
     print(f"\nreproduced {cursor.i}/{len(ops)} ops (connect x{counts['connect']}, set_channel "
           f"x{counts['set_channel']}, inject_frame x{counts['inject_frame']}, tick x{counts['tick']}, "
           f"close x{counts['close']})")
-    if STA_OPMODE.frames:
-        print(f"  waived {len(STA_OPMODE.frames)} ops: {STA_OPMODE.name} ({STA_OPMODE.kind}) "
-              f"[f{STA_OPMODE.frames[0]}-f{STA_OPMODE.frames[-1]}] -- {STA_OPMODE.why}")
+    for waiver in (STA_OPMODE, ACK_FILTER):
+        if waiver.frames:
+            print(f"  waived {len(waiver.frames)} ops: {waiver.name} ({waiver.kind}) "
+                  f"[f{waiver.frames[0]}-f{waiver.frames[-1]}] -- {waiver.why}")
     frames_count, beacons = _decode_rx(bulk_in)
     print(f"RX decode: {len(bulk_in)} bulk-IN buffers -> {frames_count} frames, {beacons} beacons")
     if cursor._diverged is not None:

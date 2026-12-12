@@ -7,8 +7,8 @@
 channel (`chan.set_channel_bw`, byte-verified against the capture's airodump hops), starts the bulk-IN
 RX reader, and runs the airmon monitor RX-enable (`mac.enable_monitor`, gate-verified against
 the capture's monitor switch: MSR no-link, RCR=AAP|APP_PHYSTS|APP_FCS, DRVINFO sniffer-mode,
-RXFLTMAP0/1/2=0xFFFF). RX frames decode via `rx.iter_frames` (24-byte rx_pkt_desc + jaguar2 phy-status
-RSSI, FCS-stripped).
+RXFLTMAP0/1/2=0xFFFF but the RXFLTMAP1 ACK bit). RX frames decode via `rx.iter_frames` (24-byte
+rx_pkt_desc + jaguar2 phy-status RSSI, FCS-stripped).
 
 `scripts/chips/rtl8822bu_dkms/test_hw.py` exercises it standalone. `inject_frame` sends one frame
 (`tx.build_inject_txdesc` + `usb_write_port`); the agent never fires live TX.
@@ -28,7 +28,9 @@ from wifit3.dot11.parser import WlanFrameParser
 
 from ..rx_reader import RxReaderThread
 from . import bringup, chan, dm_watchdog, efuse, mac, sipi, tx, txpower
-from .constants import DESC_RATE1M, DESC_RATE6M, RATEID_IDX_B, RATEID_IDX_G, REG_RXFLTMAP1, Ant_x2
+from .constants import (
+    BIT_CTRLFLT13EN, DESC_RATE1M, DESC_RATE6M, RATEID_IDX_B, RATEID_IDX_G, REG_RXFLTMAP1, Ant_x2,
+)
 from .rx import iter_frames
 from .transport import Rtl8822buTransport, rtl8822bu_interface_configure, rtw_halmac_usb_get_bulkout_id
 
@@ -134,6 +136,7 @@ class Rtl8822buDkmsDriver(Driver):
                                     rfe_type=self._rfe_type, cut=self._cut, is_scan=True)
 
             await loop.run_in_executor(None, init_hw_mlme_ext, self.transport)
+            await loop.run_in_executor(None, mac.set_opmode_port0, self.transport)   # rtw_hal_init_opmode
             self._channel = _DEFAULT_CHANNEL
 
             # Start the bulk-IN reader before opening the RX gate (an undrained pipe wedges RX FIFO).
@@ -142,7 +145,7 @@ class Rtl8822buDkmsDriver(Driver):
                 on_fatal=lambda e: self._on_lost and self._on_lost(e))
             self._reader.start()
             # The airmon monitor RX-enable (gate-verified vs the capture's monitor switch):
-            # MSR no-link, RCR=AAP|APP_PHYSTS|APP_FCS, DRVINFO sniffer-mode, RXFLTMAP0/1/2=0xFFFF.
+            # MSR no-link, RCR=AAP|APP_PHYSTS|APP_FCS, DRVINFO sniffer-mode, RXFLTMAP0/1/2=0xFFFF but the ACK bit.
             await loop.run_in_executor(None, mac.enable_monitor, self.transport)
 
             # Seed the DIG state from the chip and start the runtime PHYDM watchdog (~2 s cadence): the
@@ -236,15 +239,24 @@ class Rtl8822buDkmsDriver(Driver):
         self._dbg_frames = 0
         self._dbg_beacons = 0
 
+    async def _set_rx_acks(self, enabled: bool) -> None:
+        """RXFLTMAP1 BIT_CTRLFLT13EN (ACK subtype) on or off; enable_monitor leaves it off."""
+        def _update() -> None:
+            value = self.transport.read16(REG_RXFLTMAP1)
+            if enabled:
+                value |= BIT_CTRLFLT13EN
+            else:
+                value &= ~BIT_CTRLFLT13EN
+            self.transport.write16(REG_RXFLTMAP1, value)
+        loop = asyncio.get_running_loop()
+        async with self._io_lock:
+            await loop.run_in_executor(None, _update)
+
     async def _enable_rx_acks(self) -> None:
-        """No-op: enable_monitor already accept-alls RXFLTMAP1 (all ctrl subtypes incl. ACK are
-        admitted), so the recipient's ACK control frames already reach RX. Nothing to enable on
-        the chip (the base arms the tally). Not enter_active_monitor, which makes the chip emit ACKs."""
-        return
+        await self._set_rx_acks(True)
 
     async def _disable_rx_acks(self) -> None:
-        """No-op, matching ``_enable_rx_acks``: the monitor RX filter is left untouched."""
-        return
+        await self._set_rx_acks(False)
 
     async def set_channel(self, channel: int, scan: bool = False) -> None:
         if channel not in self.SUPPORTED_CHANNELS:

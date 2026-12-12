@@ -5,6 +5,7 @@ import pytest
 
 from wifit3.chips.rtl8822bu_dkms import mac
 from wifit3.chips.rtl8822bu_dkms.constants import (
+    BIT_TCPOFLD_EN,
     REG_AUTO_LLT_V1,
     REG_CR,
     REG_FIFOPAGE_INFO_1,
@@ -13,6 +14,8 @@ from wifit3.chips.rtl8822bu_dkms.constants import (
     REG_FIFOPAGE_INFO_4,
     REG_FIFOPAGE_INFO_5,
     REG_H2C_PKT_WRITEADDR,
+    REG_RCR,
+    REG_RX_DRVINFO_SZ,
     REG_TXDMA_PQ_MAP,
     REG_WMAC_FWPKT_CR,
 )
@@ -71,3 +74,16 @@ def test_an_unsupported_bulkout_count_fails_before_any_io():
     with pytest.raises(RuntimeError, match="invalid intf"):
         mac.init_mac_cfg(t, 1)
     assert t.method_calls == []
+
+
+def test_init_misc_leaves_rcr_unwritten_when_rcr_clear_and_rcr_add_change_nothing():
+    t = _transport({REG_RCR: BIT_TCPOFLD_EN})
+    mac.init_misc(t)
+    assert [c.args for c in t.write32.call_args_list if c.args[0] == REG_RCR] == []
+
+
+def test_monitor_rcr_without_app_physts_in_the_cache_configures_phy_status_first():
+    t = _transport({})
+    mac.enable_monitor(t)
+    writes = [c.args for c in t.write8.call_args_list]
+    assert writes[1] == (REG_RX_DRVINFO_SZ, 4)               # rtl8822b_rcr_config -> config_rx_info(PHY_STATUS)

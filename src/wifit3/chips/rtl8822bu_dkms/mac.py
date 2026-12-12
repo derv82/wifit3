@@ -25,10 +25,14 @@ from .firmware import get_h2c_buf_free_space
 from .mac_reg_tbl import MAC_REG_TBL
 from .constants import (
     BIT_AAP,
+    BIT_ACRC32,
+    BIT_AICV,
     BIT_APP_FCS,
     BIT_APP_PHYSTS,
     BIT_AUTO_INIT_LLT_V1,
     BIT_BOOT_FSPI_EN,
+    BIT_CTRLFLT13EN,
+    BIT_DIS_ATIM_ROOT,
     BIT_DIS_TSF_UDT,
     BIT_EN_BCN_FUNCTION,
     BIT_EN_EOF_V1,
@@ -47,6 +51,7 @@ from .constants import (
     BIT_SHIFT_TXDMA_MGQ_MAP,
     BIT_SHIFT_TXDMA_VIQ_MAP,
     BIT_SHIFT_TXDMA_VOQ_MAP,
+    BIT_TCPOFLD_EN,
     BIT_WL_PLATFORM_RST,
     BLK_DESC_NUM,
     C2H_PKT_BUF,
@@ -77,6 +82,7 @@ from .constants import (
     REG_CPU_DMEM_CON,
     REG_CR,
     REG_CR_DISABLED,
+    REG_DIS_ATIM,
     REG_DRVERLYINT,
     REG_EDCA_VI_PARAM,
     REG_EDCA_VO_PARAM,
@@ -153,6 +159,7 @@ from .constants import (
     RXAGG_USB_TIMEOUT_OTHER,
     RXAGG_USB_TIMEOUT_USB3,
     SYS_FUNC_EN,
+    TBTT_PROHIBIT_HOLD_TIME_STOP_BCN,
     TX_FIFO_SIZE_8822B,
     TX_PAGE_SIZE_88XX,
     TX_PAGE_SIZE_SHIFT,
@@ -236,23 +243,51 @@ def config_rx_info(t, drv_info: str = "PHY_STATUS") -> None:
     t.read32(REG_RCR)                                            # HW_VAR_RCR cache sync
 
 
+def rtl8822b_rcr_config(t, receive_config: int, rcr: int) -> None:
+    """HW_VAR_RCR set [SRC] rtl8822b_mac.c:23-57. ``receive_config`` is the HAL ReceiveConfig cache: every
+    caller passes the RCR its HW_VAR_RCR get (hw_var_rcr_get, hal_com.c:3527-3535) just read."""
+    if (receive_config ^ rcr) & BIT_APP_PHYSTS:
+        if rcr & BIT_APP_PHYSTS:
+            config_rx_info(t, "PHY_STATUS")
+        else:
+            config_rx_info(t, "NONE")
+    t.write32(REG_RCR, rcr)
+
+
+def rtw_hal_rcr_add(t, add: int) -> None:
+    """[SRC] hal_com.c:3553-3566."""
+    receive_config = t.read32(REG_RCR)
+    rcr = receive_config | add
+    if rcr != receive_config:
+        rtl8822b_rcr_config(t, receive_config, rcr)
+
+
+def rtw_hal_rcr_clear(t, clear: int) -> None:
+    """[SRC] hal_com.c:3569-3582."""
+    receive_config = t.read32(REG_RCR)
+    rcr = receive_config & ~clear
+    if rcr != receive_config:
+        rtl8822b_rcr_config(t, receive_config, rcr)
+
+
 def enable_monitor(t) -> None:
     """[SRC] hw_var_set_opmode(_HW_STATE_MONITOR_) (rtl8822b_ops.c:1299) → Set_MSR(NOLINK) +
     set_opmode_monitor — the airmon monitor RX-enable. In the capture this is the op the first RX
     frame lands right after; the vendor's monitor RCR is **0x90000001** (AAP|APP_PHYSTS|APP_FCS), not
     an ad-hoc value. Set MSR to no-link, set that RCR, put the DRVINFO in sniffer mode
-    (config_rx_info(PHY_SNIFFER)), flag the DRVINFO-present bit (REG_RX_DRVINFO_SZ|=0x80), then open all
-    three RX filter maps (RXFLTMAP0/1/2 = 0xFFFF) after backing up their values."""
+    (config_rx_info(PHY_SNIFFER)), flag the DRVINFO-present bit (REG_RX_DRVINFO_SZ|=0x80), then open the
+    three RX filter maps after backing up their values. RXFLTMAP1 leaves BIT_CTRLFLT13EN (ACK) clear:
+    wifit3 keeps ACKs out of RX until _enable_rx_acks; the C writes 0xFFFF (rtl8822b_ops.c:1000)."""
     t.write8(REG_MSR, t.read8(REG_MSR) & ~0x3)                  # Set_MSR(NOLINK), port 0 [1:0]=0
-    t.read32(REG_RCR)                                           # get_hwreg(HW_VAR_RCR) — backup
-    t.write32(REG_RCR, BIT_AAP | BIT_APP_PHYSTS | BIT_APP_FCS)  # radiotap monitor RCR (0x90000001)
+    rcr = t.read32(REG_RCR)                                     # get_hwreg(HW_VAR_RCR) — backup
+    rtl8822b_rcr_config(t, rcr, BIT_AAP | BIT_APP_PHYSTS | BIT_APP_FCS)
     config_rx_info(t, "PHY_SNIFFER")
     t.write8(REG_RX_DRVINFO_SZ, t.read8(REG_RX_DRVINFO_SZ) | 0x80)
     t.read16(REG_RXFLTMAP0)                                     # backup the three RX filter maps
     t.read16(REG_RXFLTMAP1)
     t.read16(REG_RXFLTMAP2)
     t.write16(REG_RXFLTMAP0, 0xFFFF)
-    t.write16(REG_RXFLTMAP1, 0xFFFF)
+    t.write16(REG_RXFLTMAP1, 0xFFFF & ~BIT_CTRLFLT13EN)
     t.write16(REG_RXFLTMAP2, 0xFFFF)
 
 
@@ -270,6 +305,26 @@ def rtw_restore_hw_port_cfg(t) -> None:
     (rtl8822b_ops.c:1334-1340) -> hw_bcn_ctrl_add (:140-154) on REG_BCN_CTRL_8822B."""
     val8 = t.read8(REG_BCN_CTRL) | (BIT_P0_EN_RXBCN_RPT | BIT_DIS_TSF_UDT | BIT_EN_BCN_FUNCTION)
     t.write8(REG_BCN_CTRL, val8)
+
+
+def StopTxBeacon(t) -> None:
+    """[SRC] hal_com.c:16104-16119, the REG_FWHW_TXQ_CTRL arm (no CONFIG_STOP_RESUME_BCN_BY_TXPAUSE for 8822B)."""
+    t.write8(REG_FWHW_TXQ_CTRL + 2, t.read8(REG_FWHW_TXQ_CTRL + 2) & ~(1 << 6))
+    t.write8(REG_TBTT_PROHIBIT + 1, TBTT_PROHIBIT_HOLD_TIME_STOP_BCN & 0xFF)
+    t.write8(REG_TBTT_PROHIBIT + 2,
+             (t.read8(REG_TBTT_PROHIBIT + 2) & 0xF0) | (TBTT_PROHIBIT_HOLD_TIME_STOP_BCN >> 8))
+
+
+def set_opmode_port0(t) -> None:
+    """set_opmode_port0(_HW_STATE_STATION_) [SRC] rtl8822b_ops.c:1029-1045, from rtw_hal_init_opmode
+    (hal_intf.c:622): the writes the monitor path keeps. rtw_iface_disable_tsf_update and Set_MSR (:1021-1023)
+    are not ported: the BCN_CTRL write below and the monitor entry's Set_MSR(NOLINK) overwrite them."""
+    StopTxBeacon(t)
+    val8 = BIT_DIS_TSF_UDT | BIT_EN_BCN_FUNCTION
+    t.write8(REG_BCN_CTRL, val8)
+    val8 = t.read8(REG_DIS_ATIM)
+    val8 |= BIT_DIS_ATIM_ROOT
+    t.write8(REG_DIS_ATIM, val8)
 
 
 def pre_init_system_cfg(t) -> None:
@@ -661,11 +716,11 @@ def init_misc(t) -> None:
     (TXQ_CTRL EN_QUEUE_RPT, CONFIG_XMIT_ACK), rcr_add(TCPOFLD_EN, CONFIG_TCP_CSUM_OFFLOAD_RX), and the
     AMPDU agg-retry tweak (TXQ_CTRL clear EN_RTY_BK / set EN_RTY_BK_COD, written only when changed)."""
     t.write32(0x0670, 0xC0000000)                       # invalidate_cam_all: CAMCMD POLLING|CLR
-    t.write32(0x0608, t.read32(0x0608) & ~0x300)        # rcr_clear(AICV BIT9 | ACRC32 BIT8)
+    rtw_hal_rcr_clear(t, BIT_ACRC32 | BIT_AICV)
     t.write16(0x06A2, 0x0000)                           # REG_RXFLTMAP1 = 0 (clear rx ctrl frame)
     t.write16(0x0100, t.read16(0x0100) | (1 << 9))      # REG_CR |= BIT_MAC_SEC_EN
     t.write32(0x0420, t.read32(0x0420) | 0x1000)        # XMIT_ACK: TXQ_CTRL EN_QUEUE_RPT(BIT4)
-    t.write32(0x0608, t.read32(0x0608) | (1 << 25))     # rcr_add(TCPOFLD_EN)
+    rtw_hal_rcr_add(t, BIT_TCPOFLD_EN)                  # CONFIG_TCP_CSUM_OFFLOAD_RX
     v = t.read32(0x0420)                                # AMPDU: clear EN_RTY_BK (BIT7), set EN_RTY_BK_COD
     nv = (v & ~(1 << 7)) | (1 << 26)                    # EN_RTY_BK_COD = BIT(2) << 24
     if nv != v:
