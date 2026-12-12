@@ -7,6 +7,7 @@ the switch_band SoML RxHP arm (`_switch_band_rxhp`) — asserted against the ven
 """
 from wifit3.chips.rtl8822bu_dkms import chan
 from wifit3.chips.rtl8822bu_dkms.constants import RF_2T2R
+from wifit3.chips.rtl8822bu_dkms.dm_watchdog import DigState
 
 
 class _BB:
@@ -17,6 +18,7 @@ class _BB:
         self.rxpath = chan.BB_PATH_AB
         self.txpath = chan.BB_PATH_AB
         self.rfe_hwsetting_band = 0
+        self.dm_dig_table = DigState()
 
     def read32(self, addr):
         return self.regs.get(addr, 0)

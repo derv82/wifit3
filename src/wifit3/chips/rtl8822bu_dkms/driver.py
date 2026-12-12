@@ -27,7 +27,7 @@ from wifit3.errors import BringUpError, SetChannelError
 from wifit3.dot11.parser import WlanFrameParser
 
 from ..rx_reader import RxReaderThread
-from . import bringup, chan, dm_watchdog, efuse, mac, sipi, tx, txpower
+from . import bringup, chan, dm_watchdog, efuse, mac, tx, txpower
 from .constants import (
     BIT_CTRLFLT13EN, DESC_RATE1M, DESC_RATE6M, RATEID_IDX_B, RATEID_IDX_G, REG_RXFLTMAP1, Ant_x2,
 )
@@ -70,7 +70,6 @@ class Rtl8822buDkmsDriver(Driver):
         self._on_lost: Optional[Callable[[Exception], None]] = None
         self._reader: Optional[RxReaderThread] = None
         self._io_lock = asyncio.Lock()
-        self._dig_st: Optional[dm_watchdog.DigState] = None
         self._watchdog_task: Optional[asyncio.Task] = None
         self._dbg_frames = 0
         self._dbg_beacons = 0
@@ -145,16 +144,8 @@ class Rtl8822buDkmsDriver(Driver):
             # MSR no-link, RCR=AAP|APP_PHYSTS|APP_FCS, DRVINFO sniffer-mode, RXFLTMAP0/1/2=0xFFFF but the ACK bit.
             await loop.run_in_executor(None, mac.enable_monitor, self.transport)
 
-            # Seed the DIG state from the chip and start the runtime PHYDM watchdog (~2 s cadence): the
-            # dig_init IGI is only a seed, so without this loop the RX gain never tracks the channel's
-            # false-alarm rate. Reads FA counters, adapts IGI (0xC50/0xE50), resets the counters.
-            def _seed_dig(tr):
-                return dm_watchdog.DigState(
-                    cur_ig_value=sipi.get_bb_reg(tr, 0x0C50, 0x7F),
-                    big_jump_step1=sipi.get_bb_reg(tr, 0x08C8, 0xE),
-                    cck_new_agc=bool(sipi.get_bb_reg(tr, 0x0A9C, 1 << 17)))
-
-            self._dig_st = await loop.run_in_executor(None, _seed_dig, self.transport)
+            # The runtime PHYDM watchdog (~2 s cadence) carries t.dm_dig_table from the AGC load, dig_init
+            # and the tune. Reads FA counters, adapts IGI (0xC50/0xE50), resets the counters.
             self._watchdog_task = loop.create_task(self._watchdog_loop())
 
             if progress_cb:
@@ -192,14 +183,15 @@ class Rtl8822buDkmsDriver(Driver):
             try:
                 async with self._io_lock:
                     fa = await loop.run_in_executor(
-                        None, dm_watchdog.phydm_watchdog, self.transport, self._dig_st)
-                if logger.isEnabledFor(logging.DEBUG) and self._dig_st is not None:
+                        None, dm_watchdog.phydm_watchdog, self.transport, self.transport.dm_dig_table)
+                if logger.isEnabledFor(logging.DEBUG):
+                    dig_t = self.transport.dm_dig_table
                     logger.debug(
                         "[WATCHDOG] fa=%d cca=%d cck=%d ofdm=%d igi=0x%02x cckpd=%d cck_ma=%s",
                         fa.cnt_all, fa.cnt_cca_all, fa.cck_fail, fa.ofdm_fail,
-                        self._dig_st.cur_ig_value, self._dig_st.cck_pd_lv,
-                        "reset" if self._dig_st.cck_fa_ma == dm_watchdog.CCK_FA_MA_RESET
-                        else self._dig_st.cck_fa_ma)
+                        dig_t.cur_ig_value, dig_t.cck_pd_lv,
+                        "reset" if dig_t.cck_fa_ma == dm_watchdog.CCK_FA_MA_RESET
+                        else dig_t.cck_fa_ma)
             except asyncio.CancelledError:
                 raise
             except Exception as e:

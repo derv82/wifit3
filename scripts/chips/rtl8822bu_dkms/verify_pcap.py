@@ -228,7 +228,7 @@ async def drive(cursor: ReplayCursor, steps: list[tuple[int, str]], counts: Coun
                 return
             op = ops[cursor.i]
             if _is_read(op, TICK_FIRST_READ):
-                dm_watchdog.phydm_watchdog(driver.transport, driver._dig_st)
+                dm_watchdog.phydm_watchdog(driver.transport, driver.transport.dm_dig_table)
                 counts["tick"] += 1
             elif _is_read(op, READ_RF_0x18_A) and channel is not None:
                 await driver.set_channel(channel)

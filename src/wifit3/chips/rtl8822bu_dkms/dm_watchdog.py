@@ -10,14 +10,15 @@ is applied in software. So the read SEQUENCE is what the byte-for-byte gate chec
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from . import sipi
 
 # DIG boundary constants (CE driver, DIG_HW==0) [SRC] phydm_dig.h:39-54
 DIG_MAX_COVERAGE = 0x26                  # DIG_MAX_COVERAGR — unlinked upper
 DIG_MIN_COVERAGE = 0x1C                  # DIG_MIN_COVERAGE — unlinked lower
-DIG_MAX_OF_MIN_COVERAGE = 0x22           # the unlinked dig_max_of_min default
+DIG_MAX_BALANCE_MODE = 0x3E
+DIG_MAX_OF_MIN_BALANCE_MODE = 0x2A
 
 # CCK packet-detection (8822b == CCK_PD_IC_TYPE1, single-byte 0xA0A writer) [SRC] phydm_cck_pd.c
 CCK_FA_MA_RESET = 0xFFFFFFFF
@@ -94,16 +95,17 @@ def false_alarm_counter_reg_reset(t) -> None:
 
 @dataclass
 class DigState:
-    """[SRC] phydm_dig_struct — the carried DIG state. Only `cur_ig_value` (the IGI accumulator),
-    `dig_max_of_min`, and the 8822B big-jump seed survive across ticks. wifit3 never associates."""
-    cur_ig_value: int = 0x20                        # seeded from 0xC50 at dig_init
-    dig_max_of_min: int = DIG_MAX_OF_MIN_COVERAGE   # unlinked abs-boundary leaves this at its default
-    rx_gain_range_max: int = DIG_MAX_OF_MIN_COVERAGE
+    """[SRC] phydm_dig_struct (dm->dm_dig_table), set by the AGC table load, dig_init and the tune,
+    carried into the runtime DIG. wifit3 never associates."""
+    cur_ig_value: int = 0x20
+    dig_max_of_min: int = DIG_MAX_OF_MIN_BALANCE_MODE   # unlinked abs-boundary leaves dig_init's value
+    rx_gain_range_max: int = DIG_MAX_BALANCE_MODE
     rx_gain_range_min: int = DIG_MIN_COVERAGE
     big_jump_step1: int = 0                         # 0x8C8[3:1], latched before runtime DIG mutates it
-    cck_new_agc: bool = False                       # read once at dig_init (0xA9C[17])
-    first_connect: bool = False
-    first_disconnect: bool = True                   # the first post-init tick sees a disconnect
+    rf_gain_idx: int = 0
+    agc_table_idx: int = 0
+    big_jump_lmt: list[int] = field(default_factory=lambda: [0] * 16)
+    cck_new_agc: bool = False                       # dm->cck_new_agc, phydm_cck_new_agc_chk (0xA9C[17])
     fa_th: tuple = (2000, 4000, 5000)
     cck_fa_ma: int = CCK_FA_MA_RESET                # CCK-FA moving average (EWMA across ticks)
     cck_pd_lv: int = CCK_PD_LV_1                    # cck_pd_init writes LV_1 (0xA0A=0x83) at cold init
@@ -125,9 +127,9 @@ def phydm_dig(t, st: DigState, fa: FaCnt) -> None:
 
     Boundaries (abs + dym, !is_linked): rx_gain_range_max = dig_max_of_min, rx_gain_range_min =
     DIG_MIN_COVERAGE (0x1c). FA thresholds (unlinked, non-DFS) = {2000, 4000, 5000}, step = {+2,+1,-2}.
-    New IGI: first_connect -> range_min; first_disconnect -> 0x1c; else step by cnt_all vs fa_th; then
-    clamp to [range_min, range_max]. Written only when it changed (`odm_write_dig`). The linked-STA
-    branches (rssi/throughput boundaries, DIG damping) never run in monitor and are not ported."""
+    New IGI: step by cnt_all vs fa_th, then clamp to [range_min, range_max]. Written only when it changed
+    (`odm_write_dig`). first_connect / first_disconnect need is_linked or pre_is_linked, both false from
+    phydm_common_info_self_init (phydm.c:323,491-492); they and the linked-STA branches are not ported."""
     igi = st.cur_ig_value
     # abs + dym boundary (!is_linked): park at the lower bound, range_max = dig_max_of_min
     st.rx_gain_range_max = st.dig_max_of_min
@@ -137,23 +139,18 @@ def phydm_dig(t, st: DigState, fa: FaCnt) -> None:
     st.fa_th = (2000, 4000, 5000)                      # phydm_fa_threshold_check (unlinked, non-DFS)
 
     step = (2, 1, 2)                                   # phydm_get_new_igi: unlinked step set
-    if st.first_connect:
-        igi = st.rx_gain_range_min
-    elif st.first_disconnect:
-        igi = DIG_MIN_COVERAGE
-    else:
-        igi = _new_igi_by_fa(igi, fa.cnt_all, st.fa_th, step)
+    igi = _new_igi_by_fa(igi, fa.cnt_all, st.fa_th, step)
     if igi < st.rx_gain_range_min:                     # dyn lower/upper clamp
         igi = st.rx_gain_range_min
     if igi >= st.rx_gain_range_max:
         igi = st.rx_gain_range_max
-    _odm_write_dig(t, st, igi)
+    odm_write_dig(t, st, igi)
 
 
 def _set_big_jump_step(t, st: DigState, curr_igi: int) -> None:
-    """[SRC] phydm_set_big_jump_step (8822b) — runtime DIG mirror of the cold-init helper."""
+    """[SRC] phydm_set_big_jump_step (8822b), enable_adjust_big_jump=1 from dig_init."""
     step1 = (24, 30, 40, 50, 60, 70, 80, 90)
-    big_jump_lmt = 0x64
+    big_jump_lmt = st.big_jump_lmt[st.agc_table_idx]
     i = 0
     while i <= st.big_jump_step1:
         if (curr_igi + step1[i]) > big_jump_lmt:
@@ -166,7 +163,7 @@ def _set_big_jump_step(t, st: DigState, curr_igi: int) -> None:
     sipi.set_bb_reg(t, 0x08C8, 0xE, i)
 
 
-def _odm_write_dig(t, st: DigState, new_igi: int) -> None:
+def odm_write_dig(t, st: DigState, new_igi: int) -> None:
     """[SRC] odm_write_dig + phydm_write_dig_reg_c50 — write new IGI and 8822B big-jump step."""
     if st.cur_ig_value == new_igi:
         return
@@ -217,13 +214,10 @@ def phydm_watchdog(t, st: DigState) -> FaCnt:
     the RX IGI from them, then reset the counters for the next window. This is the functional core of
     `phydm_watchdog` (phydm.c:2384) — the part that keeps RX gain tracking the channel. Other watchdog
     members the vendor also runs (TX-power tracking, cfo/ra) are TX/association-specific and never run in
-    monitor; see RTL8822BU_DKMS.md. After init `first_disconnect` is True for one tick (forces IGI to
-    0x1c), then the steady FA-driven hunt takes over."""
+    monitor; see RTL8822BU_DKMS.md."""
     fa = fa_cnt_statistics_ac(t)
     false_alarm_counter_reg_reset(t)                 # latch counters after reading (per the vendor order)
     phydm_dig(t, st, fa)                             # RX IGI (0xC50/0xE50) from total FA
     cck_pd_th(t, st, fa)                             # CCK PD threshold (0xA0A) from CCK FA
     adaptivity(t, st)                                # EDCCA thresholds (0x8A4) from the new IGI
-    st.first_disconnect = False
-    st.first_connect = False
     return fa

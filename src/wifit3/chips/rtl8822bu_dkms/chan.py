@@ -327,6 +327,7 @@ def switch_channel(t, ch: int, rf_2t2r: bool = True, bw20: bool = True,
     if ch <= 14:                                   # 2.4 GHz
         rf18 |= ch
         sipi.set_bb_reg(t, 0x0958, 0x1F, 0x0)      # AGC table 0
+        t.dm_dig_table.agc_table_idx = 0x0
         sipi.set_bb_reg(t, 0x0860, 0x1FFE0000, 0x96A)
         if ch == 14:
             sipi.set_bb_reg(t, 0x0A24, 0xFFFFFFFF, 0x00006577)
@@ -339,10 +340,13 @@ def switch_channel(t, ch: int, rf_2t2r: bool = True, bw20: bool = True,
         if rfe_type not in (15, 16):
             if 36 <= ch <= 64:
                 sipi.set_bb_reg(t, 0x0958, 0x1F, 0x1)
+                t.dm_dig_table.agc_table_idx = 0x1
             elif 100 <= ch <= 144:
                 sipi.set_bb_reg(t, 0x0958, 0x1F, 0x2)
+                t.dm_dig_table.agc_table_idx = 0x2
             elif ch >= 149:
                 sipi.set_bb_reg(t, 0x0958, 0x1F, 0x3)
+                t.dm_dig_table.agc_table_idx = 0x3
         else:
             _rxagc_switch(t, ch)
         if 36 <= ch <= 48:

@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import time
 
-from . import chan, sipi
+from . import chan, dm_watchdog, sipi
 from .constants import RF_1T1R
 
 BB_PATH_A, BB_PATH_B, BB_PATH_AB = 1, 2, 3
@@ -30,21 +30,13 @@ DBGPORT_RELEASE, DBGPORT_PRI_1, DBGPORT_PRI_3 = 0, 1, 3
 class DmState:
     """The parts of PHYDM's `struct dm_struct` whose register *writes* are computed from cached
     values, so a correct replay must carry them between the functions that set and use them.
-    Seeded during the DM init (dig_init / init_cck_setting) and consumed by `dc_cancellation`:
+    The DIG table and cck_new_agc are `t.dm_dig_table` (dm_watchdog.DigState).
 
-    - cur_ig_value      `dig_t->cur_ig_value` — live IGI; the !=-guard in odm_write_dig.
-    - big_jump_step1    `dig_t->big_jump_step1` = (0x8C8[3:1] read once at dig_init); drives the
-                        0x8C8 big-jump write, which CANNOT be re-derived later (the write mutates
-                        those very bits), so it must be latched at dig_init.
-    - cck_new_agc       `dm->cck_new_agc` = 0xA9C[17]; gates the 0xA0C IGI-for-CCK write.
     - pre_dbg_priority  `dm->pre_dbg_priority`; set_bb_dbg_port only fires when priority rises.
     - tx_queue_bitmap / ccktx_path  `api->...`; saved on stop_ic_trx SET, restored on REVERT.
     """
 
     def __init__(self) -> None:
-        self.cur_ig_value = 0
-        self.big_jump_step1 = 0
-        self.cck_new_agc = False
         self.pre_dbg_priority = DBGPORT_RELEASE
         self.tx_queue_bitmap = 0
         self.ccktx_path = 0
@@ -71,13 +63,13 @@ def rfe_init(t) -> None:
     sipi.set_bb_reg(t, 0x0974, (1 << 11) | (1 << 10), 0x3)
 
 
-def init_cck_setting(t, st: DmState) -> None:
+def init_cck_setting(t) -> None:
     """[SRC] phydm_init_cck_setting + phydm_config_cck_rx_antenna_init (2SS) — CCK RX setup.
 
-    cck_new_agc_chk reads 0xA9C[17] (8822b new-agc flag, latched in `st`); is_cck_high_power reads
+    cck_new_agc_chk reads 0xA9C[17] (8822b new-agc flag, latched in t.dm_dig_table); is_cck_high_power reads
     CCK_RPT_FORMAT (0x804); both cache software flags (the replay feeds them). cck_lna_bit_num_chk
     is a no-op on 8822b."""
-    st.cck_new_agc = bool(sipi.get_bb_reg(t, 0x0A9C, 1 << 17))   # phydm_cck_new_agc_chk
+    t.dm_dig_table.cck_new_agc = bool(sipi.get_bb_reg(t, 0x0A9C, 1 << 17))   # phydm_cck_new_agc_chk
     t.read32(0x0804)                                  # is_cck_high_power (CCK_RPT_FORMAT) — cached
     sipi.set_bb_reg(t, 0x0A00, 1 << 15, 0x0)          # disable ant diversity
     sipi.set_bb_reg(t, 0x0A70, 1 << 7, 0x0)           # concurrent CCA at LSB & USB
@@ -117,7 +109,7 @@ def init_soft_ml_setting(t, channel: int, rfe_type: int) -> None:
     _somlrxhp_setting(t, True, channel, rfe_type)     # dm->bsomlenabled = True (software)
 
 
-def common_info_self_init(t, st: DmState, rfe_type: int, channel: int = 1) -> None:
+def common_info_self_init(t, rfe_type: int, channel: int = 1) -> None:
     """[SRC] phydm_common_info_self_init (phydm.c:238) — DM self-init after phydm_rfe_init.
 
     Only three steps touch the wire: phydm_init_cck_setting (CCK RX setup), the BB_RX_PATH read
@@ -125,21 +117,25 @@ def common_info_self_init(t, st: DmState, rfe_type: int, channel: int = 1) -> No
     phydm_init_soft_ml_setting (SoML RxHP seed). The CE-gated debug-setting block and
     phydm_trx_antenna_setting_init (a no-op on 8822b — only 8192F/E/97F + 8812/8814A read regs
     there) emit nothing. `channel` is the cold default (2.4 GHz, ≤14)."""
-    init_cck_setting(t, st)                            # phydm_init_cck_setting
+    init_cck_setting(t)                                # phydm_init_cck_setting
     sipi.get_bb_reg(t, 0x0808, 0xF)                    # rf_path_rx_enable (BB_RX_PATH, cached)
     init_soft_ml_setting(t, channel, rfe_type)         # phydm_init_soft_ml_setting
 
 
-def dig_init(t, st: DmState) -> None:
-    """[SRC] phydm_dig_init (phydm_dig.c:1000) — DIG (RX IGI) seed.
-
-    Mostly software field-setup; the only wire reads are the current IGI (phydm_get_igi path-A,
-    0xC50[6:0]) into cur_ig_value, and the 8822b big-jump steps from 0x8C8[15:0]. Both are latched
-    in `st`: enable_adjust_big_jump=1 and big_jump_step1=0x8C8[3:1] feed phydm_set_big_jump_step
-    in odm_write_dig later (big_jump_lmt defaults to 0x64 / agc_table_idx 0)."""
-    st.cur_ig_value = sipi.get_bb_reg(t, 0x0C50, 0x7F)   # phydm_get_igi(path A) -> cur_ig_value
-    ret = sipi.get_bb_reg(t, 0x08C8, 0xFFFF)             # big_jump_step1/2/3 (RTL8822B)
-    st.big_jump_step1 = (ret & 0xE) >> 1
+def dig_init(t) -> None:
+    """[SRC] phydm_dig_init (phydm_dig.c:1000) — DIG (RX IGI) seed into t.dm_dig_table. The wire reads
+    are the IGI (0xC50[6:0]) and the big-jump steps (0x8C8[15:0]); only phydm_debug.c reads big_jump_step2/3."""
+    dig_t = t.dm_dig_table
+    dig_t.dig_max_of_min = dm_watchdog.DIG_MAX_OF_MIN_BALANCE_MODE
+    dig_t.cur_ig_value = sipi.get_bb_reg(t, 0x0C50, 0x7F)   # phydm_get_igi(dm, BB_PATH_A)
+    dig_t.fa_th = (250, 500, 750)
+    dig_t.rx_gain_range_max = dm_watchdog.DIG_MAX_BALANCE_MODE
+    dig_t.rx_gain_range_min = dig_t.cur_ig_value
+    ret_value = sipi.get_bb_reg(t, 0x08C8, 0xFFFF)          # MASKLWORD
+    dig_t.big_jump_step1 = (ret_value & 0xE) >> 1
+    for i in range(len(dig_t.big_jump_lmt)):
+        if dig_t.big_jump_lmt[i] == 0:
+            dig_t.big_jump_lmt[i] = 0x64                      # -10 dBm default
 
 
 def cck_pd_init(t) -> None:
@@ -313,38 +309,6 @@ def _stop_ic_trx(t, st: DmState, revert: bool) -> bool:
     return True
 
 
-def _set_big_jump_step(t, st: DmState, curr_igi: int) -> None:
-    """[SRC] phydm_set_big_jump_step (8822b) — pick the big-jump index for curr_igi and write
-    0x8C8[3:1]. step table + big_jump_lmt (0x64 default) are fixed; big_jump_step1 from dig_init."""
-    step1 = (24, 30, 40, 50, 60, 70, 80, 90)
-    big_jump_lmt = 0x64                                     # big_jump_lmt[agc_table_idx=0]
-    i = 0
-    while i <= st.big_jump_step1:                           # enable_adjust_big_jump=1 on 8822b
-        if (curr_igi + step1[i]) > big_jump_lmt:
-            if i != 0:
-                i -= 1
-            break
-        if i == st.big_jump_step1:
-            break
-        i += 1
-    sipi.set_bb_reg(t, 0x08C8, 0xE, i)
-
-
-def _odm_write_dig(t, st: DmState, new_igi: int) -> None:
-    """[SRC] odm_write_dig / phydm_write_dig_reg_c50 (8822b, no-link) — set IGI to new_igi.
-
-    No-link + edcca!=ADAPT, so the only paths are: big-jump step (0x8C8), the new-CCK-AGC IGI
-    0xA0C[13:8]=igi>>1 (when cck_new_agc), and the path-A/B IGI 0xC50/0xE50[6:0]."""
-    if st.cur_ig_value == new_igi:
-        return
-    _set_big_jump_step(t, st, new_igi)
-    if st.cck_new_agc:
-        sipi.set_bb_reg(t, 0x0A0C, 0x3F00, new_igi >> 1)
-    sipi.set_bb_reg(t, 0x0C50, 0x7F, new_igi)              # IGI path A
-    sipi.set_bb_reg(t, 0x0E50, 0x7F, new_igi)              # IGI path B
-    st.cur_ig_value = new_igi
-
-
 def _apply_dc_offset(t, reg_i: int, reg_q: int, reg_value32: int) -> None:
     """[SRC] phydm_dc_cancellation tail (8822b) — turn one path's measured debug-port word into
     the RX DC compensation: I = 0xFA0[19:10], Q = 0xFA0[9:0], negate, split across [29:26]/[15:10]."""
@@ -368,7 +332,7 @@ def dc_cancellation(t, st: DmState) -> None:
     for path in range(2):                                  # break after RF_PATH_B on 8822b
         if not _stop_ic_trx(t, st, revert=False):
             return
-        _odm_write_dig(t, st, 0x7E)
+        dm_watchdog.odm_write_dig(t, t.dm_dig_table, 0x7E)
         _stop_3_wire(t, revert=False)
         if not _set_bb_dbg_port(t, st, DBGPORT_PRI_1, 0x200 if path == 0 else 0x202):
             return
@@ -379,7 +343,7 @@ def dc_cancellation(t, st: DmState) -> None:
         _stop_ck320(t, False)
         _release_bb_dbg_port(t, st)
         _stop_3_wire(t, revert=True)
-        _odm_write_dig(t, st, 0x20)
+        dm_watchdog.odm_write_dig(t, t.dm_dig_table, 0x20)
         _stop_ic_trx(t, st, revert=True)
     sipi.set_bb_reg(t, 0x0A9C, 1 << 20, 0x1)              # DC comp to CCK data path
     _apply_dc_offset(t, 0x0C10, 0x0C14, reg_value32[0])    # path A

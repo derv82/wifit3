@@ -26,6 +26,7 @@ import usb.util
 from wifit3.errors import is_device_gone
 
 from .chipid import ChipVersion, HalSpec
+from .dm_watchdog import DigState
 from .rx import RXDESC_SIZE
 from .constants import (
     HALMAC_DMA_MAPPING_EXTRA,
@@ -116,6 +117,7 @@ class Rtl8822buTransport:
         self.rxpath = 0                 # pHalData, zeroed
         self.txpath_nss = [0, 0, 0, 0]  # pHalData, zeroed
         self.rfe_hwsetting_band = 0     # pHalData->odmpriv, zeroed
+        self.dm_dig_table = DigState()  # pHalData->odmpriv
         self.continual_io_error = 0
         self.surprise_removed = False
 
