@@ -327,8 +327,7 @@ def main() -> int:
 
         wd = None
         if args.watchdog:
-            wd = dm_watchdog.DigState(cur_ig_value=t.read32(0x0C50) & 0x7F,
-                                      cck_new_agc=bool((t.read32(0x0A9C) >> 17) & 1))
+            wd = t.dm_dig_table
         tally = Tally()
         start = last_wd = time.monotonic()
         while True:
