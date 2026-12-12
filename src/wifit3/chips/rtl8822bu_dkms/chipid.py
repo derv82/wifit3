@@ -13,9 +13,13 @@ from dataclasses import dataclass
 
 from .constants import REG_SYS_CFG1, REG_SYS_STATUS1, REG_WL_BT_PWR_CTRL, REG_SYS_CFG2
 
-# [SRC] halmac_api.c:525-536 / halmac_type.h:64-65
+# [SRC] halmac_api.c:55-76 enum chip_id_hw_def
 CHIP_ID_HW_DEF_8821C = 0x09
 CHIP_ID_HW_DEF_8822B = 0x0A
+CHIP_ID_HW_DEF_8197F = 0x0E
+CHIP_ID_HW_DEF_8814B = 0x11
+CHIP_ID_HW_DEF_8822C = 0x13
+CHIP_ID_HW_DEF_8812F = 0x14
 # [SRC] halmac_type.h:563-572 — HALMAC_CHIP_VER_*_CUT (A=0..). This card is D-cut.
 CHIP_VER_D_CUT = 0x03
 
@@ -28,9 +32,12 @@ class ChipInfo:
 
 def get_chip_info(t) -> ChipInfo:
     """HALMAC get_chip_info (USB branch) — the first register IO of the bring-up.
-    [SRC] hal/halmac/halmac_api.c:517-521."""
+    [SRC] hal/halmac/halmac_api.c:517-543."""
     chip_id = t.read8(REG_SYS_CFG2)               # 0xFC
     chip_ver = t.read8(REG_SYS_CFG1 + 1) >> 4     # 0xF1
+    if chip_id not in (CHIP_ID_HW_DEF_8822B, CHIP_ID_HW_DEF_8821C, CHIP_ID_HW_DEF_8814B,
+                       CHIP_ID_HW_DEF_8197F, CHIP_ID_HW_DEF_8822C, CHIP_ID_HW_DEF_8812F):
+        raise RuntimeError(f"RTL8822BU: chip id 0x{chip_id:02x} is undefined (HALMAC_RET_CHIP_NOT_SUPPORT)")
     return ChipInfo(chip_id=chip_id, chip_ver=chip_ver)
 
 
