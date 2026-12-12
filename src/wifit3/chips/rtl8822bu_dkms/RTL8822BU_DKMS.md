@@ -165,12 +165,6 @@ Names match the vendor C — grep `driver-source/` to cross-reference.
 
 - `verify_pcap.py [<cap>]` — replays `connect()`, `set_channel()`, `inject_frame()`, the watchdog tick
   and `close()` against a BT-off capture (default t4u capture-1) and decodes its bulk-IN.
-- `test_hw.py --phase open|init|beacon` — live HW smoke; `--rxstats CH` tallies rx_pkt_desc
-  categories + RSSI + RF18 without the good-frame filter.
-- `cck_diag.py --channel N --dwell S` — live rate-split per-AP capture% vs beacon-interval
-  (`--watchdog`, `--igisweep`, `--bssid`, `--set`, `--cckpd`, `--scan`).
-- `cck_capref.py` — the vendor's own bulk-IN from the BT-on `captures_rtl88x2bu/capture-1.pcap`
-  15 s FIXED-CH1 window, tallied as `cck_diag` does (the A/B reference).
 - `poll_probe.py` — live convergence of dc_cancellation's BB-idle poll and config_trx_mode's RF 0x33 poll.
 
 ## Debug log
