@@ -21,6 +21,7 @@ import logging
 from dataclasses import dataclass
 
 from . import pwrseq
+from .firmware import get_h2c_buf_free_space
 from .mac_reg_tbl import MAC_REG_TBL
 from .constants import (
     BIT_AAP,
@@ -91,8 +92,6 @@ from .constants import (
     REG_GPIO_MUXCFG,
     REG_H2C_HEAD,
     REG_H2C_INFO,
-    REG_H2C_PKT_READADDR,
-    REG_H2C_PKT_WRITEADDR,
     REG_H2C_READ_ADDR,
     REG_H2C_TAIL,
     REG_H2CQ_CSR,
@@ -308,6 +307,8 @@ def _mac_pwr_switch(t, chip_ver: int, power_on: bool) -> bool:
 
     if not power_on:
         pwrseq.run_pwr_seq(t, pwrseq.CARD_DIS_FLOW, chip_ver)
+        t.h2c_info.seq_num = 0                               # init_adapter_dynamic_param_88xx
+        t.h2c_info.buf_fs = 0                                # (halmac_init_88xx.c:178-183)
     else:
         pwrseq.run_pwr_seq(t, pwrseq.CARD_EN_FLOW, chip_ver)
         v = t.read8(REG_SYS_STATUS1 + 1)                     # W8_CLR BIT(0)
@@ -515,14 +516,9 @@ def _init_h2c(t, alloc: TxffAlloc) -> None:
     t.write8(REG_H2C_INFO, (t.read8(REG_H2C_INFO) & 0xFC) | 0x01)
     t.write8(REG_H2C_INFO, (t.read8(REG_H2C_INFO) & 0xFB) | 0x04)
     t.write8(REG_TXDMA_OFFSET_CHK + 1, (t.read8(REG_TXDMA_OFFSET_CHK + 1) & 0x7F) | 0x80)
-    buf_size = h2cq_size
-    hw_wptr = t.read32(REG_H2C_PKT_WRITEADDR) & 0x3FFFF     # get_h2c_buf_free_space_88xx
-    fw_rptr = t.read32(REG_H2C_PKT_READADDR) & 0x3FFFF      # (halmac_common_88xx.c:674-690)
-    if hw_wptr >= fw_rptr:
-        buf_fs = buf_size - (hw_wptr - fw_rptr)
-    else:
-        buf_fs = fw_rptr - hw_wptr
-    if buf_size != buf_fs:
+    t.h2c_info.buf_size = h2cq_size
+    get_h2c_buf_free_space(t)
+    if t.h2c_info.buf_size != t.h2c_info.buf_fs:
         raise RuntimeError("RTL8822BU: get h2c free space error! (HALMAC_RET_GET_H2C_SPACE_ERR)")
 
 

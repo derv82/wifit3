@@ -7,9 +7,7 @@ power-off), then the real `rtl8822b_hal_init` cycle (cold power-on + FW + MAC + 
 + config_rx_info + enable_bb_rf + BB phy-reg/AGC + crystal cap + RF-A/RF-B). Both the driver
 (`driver.connect`) and the gate call this, so the hardware path and the verified path are the
 same code. Returns the chip info + EFUSE data the channel tune needs (rfe_type, chip_ver).
-
-The 2nd cycle's `send_general_info` carries the real 2T2R get_trx_path config (rf_type 2, ant 3/3,
-package 7). See RTL8822BU_DKMS.md for the per-step citations.
+See RTL8822BU_DKMS.md for the per-step citations.
 """
 from __future__ import annotations
 
@@ -32,7 +30,7 @@ def cold_bringup(t):
     """Run the full two-cycle cold init; return (chip_info, efuse_data)."""
     info = chipid.get_chip_info(t)         # HALMAC chip-id / cut (R 0xFC, R 0xF1)
     usbphy.phy_cfg_usb(t, info.chip_ver)   # USB3 intf-phy params
-    chipid.read_chip_version(t)            # rtw chip-version (R 0xF0/0xF4/0x68)
+    t.version_id = chipid.read_chip_version(t)   # rtw chip-version (R 0xF0/0xF4/0x68)
     e = efuse.read_efuse(t)                # HALMAC physical EFUSE dump + PG parse
 
     # --- cycle 1: hal_read_mac_hidden_rpt (hal_com.c:1529-1594); rtl8822b_read_efuse ignores its result ---
@@ -56,14 +54,20 @@ def cold_bringup(t):
         except RuntimeError:
             pass
     t.not_xmitframe_fw_dl = 0
+    mac_hidden_rpt = bytes(const.MAC_HIDDEN_RPT_LEN + const.MAC_HIDDEN_RPT_2_LEN)
     if ret_fwdl:
-        firmware.read_mac_hidden_rpt(t)
+        mac_hidden_rpt = firmware.read_mac_hidden_rpt(t)
+    chipid.c2h_mac_hidden_rpt_hdl(t, mac_hidden_rpt[:const.MAC_HIDDEN_RPT_LEN])
+    # c2h_mac_hidden_rpt_2_hdl decodes only for 8188F/8188GTV (hal_com.c:1510-1521)
     if bMacPwrCtrlOn:                               # rtl8822b_power_off (rtl8822b_halinit.c:112-131)
         try:
             mac.power_off(t, info.chip_ver)
         except RuntimeError:
             pass
     efuse.read_phydm_trim(t)               # 3 cached PG-trim reads
+    # rtw_init_drv_sw (os_intfs.c:2937-2949)
+    chipid.rtw_hal_rfpath_init(t)
+    chipid.rtw_hal_runtime_trx_path_decision(t)
     # rtw_init_pwrctrl_priv (rtw_pwrctrl.c:2242,2259): HW_VAR_SET_RPWM (rtl8822bu_ops.c:82-94)
     rpwm = 0
     t.write8(const.REG_USB_HRPWM_8822B, rpwm & 0xC1)
@@ -74,21 +78,21 @@ def cold_bringup(t):
     mac.init_mac_cfg(t, len(t.RtOutPipe))       # halmac_set_bulkout_num(d->RtNumOutPipes) hal_halmac.c:3495
     mac.init_mac_flow_tail(t)
     firmware.send_general_info(t, e.rfe_type, info.chip_ver,
-                               alloc.rsvd_fw_txbuf_addr - alloc.rsvd_boundary, alloc.rsvd_h2cq_addr,
-                               rf_type=2, rf_type_drv=2, tx_ant=3, rx_ant=3, package_type=7)
+                               alloc.rsvd_fw_txbuf_addr - alloc.rsvd_boundary, alloc.rsvd_h2cq_addr)
     mac.init_mac_register(t)               # PHYDM MAC-reg table
     mac.config_rx_info(t)                  # DRVINFO size + RCR app-physts
     mac.enable_bb_rf(t, e.log_map[0xCA])   # turn on BB/RF clocks
     bb.phy_parameter_init(t, post=False)   # PHYDM PRE_SETTING (OFDM/CCK off)
     bb.phy_bb_config(t)                    # BB phy-reg table
-    cfg = phy_cond.PhyCondConfig(cut=info.chip_ver, rfe=e.rfe_type, package=7)
+    cfg = phy_cond.PhyCondConfig(cut=info.chip_ver, rfe=e.rfe_type, package=t.PackageType)
     bb.phy_agc_config(t, cfg)              # BB AGC table (cut/rfe walker)
     bb.set_crystal_cap(t, e.crystal_cap)   # xtal-cap into 0x24/0x28
     rf.phy_rf_config(t, cfg)               # RF-A then RF-B radio tables
     bb.phy_parameter_init(t, post=True)    # PHYDM POST_SETTING (OFDM/CCK on)
     usbphy.init_usb_cfg(t)                 # init_interface_cfg: RX-DMA burst mode + drop-data
     t.read32(const.REG_RCR)                # hal_init tail: HW_VAR_RCR sync read-back
-    cal.config_trx_mode(t, rfe_type=e.rfe_type, cut=info.chip_ver)   # config_phydm_trx_mode: TX/RX path
+    cal.config_trx_mode(t, tx_path=t.txpath, rx_path=t.rxpath, sel_1ss=t.txpath_nss[0],  # rtw_phydm_config_trx_path
+                        rfe_type=e.rfe_type, cut=info.chip_ver)
     cal.aac_check(t)                       # one-off AAC check (RF_A 0xC9) before the DM init
     cal.rfe_init(t)                        # phydm_rfe_8822b_init: RFE pin mux (DM init start)
     st = cal.DmState()                     # PHYDM software state seeded here, used by dc_cancellation

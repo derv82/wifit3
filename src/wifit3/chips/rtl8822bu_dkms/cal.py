@@ -13,6 +13,7 @@ is still 0 here, so ccapar takes col 1 (2.4G/2R) and phydm_rfe is a no-op (chann
 from __future__ import annotations
 
 from . import chan, sipi
+from .constants import RF_1T1R
 
 BB_PATH_A, BB_PATH_B, BB_PATH_AB = 1, 2, 3
 RF_0xEF, RF_0x33, RF_0x3E, RF_0x3F = 0xEF, 0x33, 0x3E, 0x3F
@@ -350,7 +351,7 @@ def _apply_dc_offset(t, reg_i: int, reg_q: int, reg_value32: int) -> None:
     sipi.set_bb_reg(t, reg_q, 0xFC00, 0x3F & offset_q)
 
 
-def dc_cancellation(t, st: DmState, rf_type: int = 2) -> None:
+def dc_cancellation(t, st: DmState) -> None:
     """[SRC] phydm_dc_cancellation (phydm.c:3496, 8822b 20 MHz) — measure + cancel RX DC offset.
 
     For each path (A, then B — 8822b breaks after B): stop TRX, force IGI 0x7E, stop 3-wire,
@@ -377,7 +378,7 @@ def dc_cancellation(t, st: DmState, rf_type: int = 2) -> None:
         _stop_ic_trx(t, st, revert=True)
     sipi.set_bb_reg(t, 0x0A9C, 1 << 20, 0x1)              # DC comp to CCK data path
     _apply_dc_offset(t, 0x0C10, 0x0C14, reg_value32[0])    # path A
-    if rf_type > 0:                                        # > RF_1T1R
+    if t.rf_type > RF_1T1R:                                # dm->rf_type
         _apply_dc_offset(t, 0x0E10, 0x0E14, reg_value32[1])  # path B
 
 
@@ -415,7 +416,7 @@ def _txa_bias_cali_path(t, path: int, efuse_value: int) -> None:
     sipi.set_rf_reg(t, path, 0xEF, _FULL, 0x0)
 
 
-def tx_current_calibration(t, efuse0x3d7: int, efuse0x3d8: int, rf_type: int = 2) -> None:
+def tx_current_calibration(t, efuse0x3d7: int, efuse0x3d8: int) -> None:
     """[SRC] phydm_txcurrentcalibration (phydm_rtl8822b.c:240, 8822b) — 5G TxA-bias current cal.
 
     Save RF 0x18 (both paths), and unless PG efuse 0x3D7 is blank (0xFF) run the per-path TxA-bias

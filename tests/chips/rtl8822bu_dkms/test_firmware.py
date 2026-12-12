@@ -9,17 +9,32 @@ from unittest.mock import MagicMock, call
 from wifit3.chips.rtl8822bu_dkms import firmware
 import pytest
 
+from wifit3.chips.rtl8822bu_dkms.chipid import ChipVersion
+from wifit3.chips.rtl8822bu_dkms.transport import HalmacH2cInfo
+
 from wifit3.chips.rtl8822bu_dkms.constants import (
     C2H_DBG,
     REG_C2HEVT_MSG_NORMAL,
     REG_FW_DBG7,
+    REG_H2C_PKT_READADDR,
+    REG_H2C_PKT_WRITEADDR,
     REG_HMEBOX0,
     REG_HMEBOX_E0,
     REG_HMETFR,
     REG_MCUFW_CTRL,
     REG_SYS_FUNC_EN,
     REG_TXPKT_EMPTY,
+    RF_1T1R,
+    RF_TYPE_1T1R,
 )
+
+
+def _hal_state(t: MagicMock) -> None:
+    t.h2c_info = HalmacH2cInfo(buf_fs=1024, buf_size=1024)
+    t.version_id = ChipVersion(CUTVersion=3, RFType=RF_TYPE_1T1R)
+    t.rf_type = RF_1T1R
+    t.trx_path_bmp = 0
+    t.PackageType = 0
 
 
 def test_blob_loads_with_expected_size():
@@ -100,6 +115,7 @@ def test_hmebox_busy_reads_101_times_1_ms_apart_then_raises(monkeypatch):
     t = MagicMock()
     t.surprise_removed = False
     t.LastHMEBoxNum = 0
+    _hal_state(t)
     t.read8.return_value = 0x01
     t.read16.return_value = 0
     t.read32.return_value = 0x0000FF01
@@ -116,6 +132,7 @@ def test_reg_h2c_rotates_the_hmebox_mod_4():
     t = MagicMock()
     t.surprise_removed = False
     t.LastHMEBoxNum = 3
+    _hal_state(t)
     t.read8.return_value = 0x00
     t.read16.return_value = 0
     t.read32.return_value = 0x0000FF01
@@ -126,3 +143,19 @@ def test_reg_h2c_rotates_the_hmebox_mod_4():
     assert [c.args[0] for c in t.write32.call_args_list] == [
         REG_HMEBOX_E0 + 12, REG_HMEBOX0 + 12, REG_HMEBOX_E0, REG_HMEBOX0]
     assert t.LastHMEBoxNum == 1
+
+
+def test_full_h2c_ring_rereads_free_space_100_times_then_fails():
+    t = MagicMock()
+    t.surprise_removed = False
+    _hal_state(t)
+    t.h2c_info.buf_fs = 32
+    t.read32.return_value = 0                                 # hw_wptr == fw_rptr: buf_fs stays buf_size
+    t.h2c_info.buf_size = 32
+
+    with pytest.raises(RuntimeError, match="H2C_SPACE_FULL"):
+        firmware.send_general_info(t, 0, 0, 0, 0)
+
+    assert t.read32.call_args_list == [call(REG_H2C_PKT_WRITEADDR), call(REG_H2C_PKT_READADDR)] * 100
+    assert t.bulk_out.call_args_list == [] and t.usb_write_port.call_args_list == []
+

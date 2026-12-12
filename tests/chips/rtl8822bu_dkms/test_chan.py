@@ -6,12 +6,15 @@ table selection (`_ccapar_by_rfe`), the RFE pinmux dispatch (`_rfe_pinmux` -> if
 the switch_band SoML RxHP arm (`_switch_band_rxhp`) — asserted against the vendor phydm_hal_api8822b.c.
 """
 from wifit3.chips.rtl8822bu_dkms import chan
+from wifit3.chips.rtl8822bu_dkms.constants import RF_2T2R
 
 
 class _BB:
     """Minimal BB transport: masked-RMW regs dict + RF-write capture (sipi write32 target)."""
     def __init__(self):
         self.regs: dict[int, int] = {}
+        self.rf_type = RF_2T2R
+        self.rxpath = chan.BB_PATH_AB
 
     def read32(self, addr):
         return self.regs.get(addr, 0)

@@ -46,23 +46,29 @@ from .constants import (
     FW_BLOB_SIZE,
     GENINFO_EXT_PA,
     GENINFO_MP_MODE,
-    GENINFO_PACKAGE_TYPE,
     GENINFO_REG_CLASS,
     GENINFO_REG_CMD_ID,
-    GENINFO_RF_TYPE,
-    GENINFO_RF_TYPE_DRV,
-    GENINFO_RX_ANT_STATUS,
-    GENINFO_TX_ANT_STATUS,
     H2C_CATEGORY,
     H2C_CMD_ID,
     H2C_PKT_HDR_SIZE,
     H2C_PKT_SIZE,
     HALMAC_DMA_MAPPING_HIGH,
+    HALMAC_RF_1T1R,
+    HALMAC_RF_1T2R,
+    HALMAC_RF_2T2R,
+    HALMAC_RF_2T2R_GREEN,
+    HALMAC_RF_2T3R,
+    HALMAC_RF_2T4R,
+    HALMAC_RF_3T3R,
+    HALMAC_RF_3T4R,
+    HALMAC_RF_4T4R,
+    HALMAC_RF_MAX_TYPE,
     HALMC_DDMA_POLLING_COUNT,
     ILLEGAL_KEY_GROUP,
     LTECOEX_ACCESS_CTRL,
     LTECOEX_REG_OFFSET_DL,
-    MAC_HIDDEN_RPT_TOTAL,
+    MAC_HIDDEN_RPT_2_LEN,
+    MAC_HIDDEN_RPT_LEN,
     MAX_H2C_BOX_NUMS,
     MCUFW_CTRL_FW_EXIST,
     MCUFW_CTRL_IDMEM_CHKSUM,
@@ -83,6 +89,8 @@ from .constants import (
     REG_FIFOPAGE_INFO_1,
     REG_FW_DBG7,
     REG_FWHW_TXQ_CTRL,
+    REG_H2C_PKT_READADDR,
+    REG_H2C_PKT_WRITEADDR,
     REG_H2CQ_CSR,
     REG_HMEBOX0,
     REG_HMEBOX_E0,
@@ -99,6 +107,15 @@ from .constants import (
     REG_TXDMA_PQ_MAP,
     REG_TXDMA_STATUS,
     REG_TXPKT_EMPTY,
+    RF_1T1R,
+    RF_1T2R,
+    RF_2T2R,
+    RF_2T3R,
+    RF_2T4R,
+    RF_3T3R,
+    RF_3T4R,
+    RF_4T4R,
+    RF_TYPE_MAX,
     RSVD_PG_BOUNDARY_FWDL,
     RTW_DEFAULT_MGMT_MACID,
     SUB_CMD_ID_GENERAL_INFO,
@@ -119,6 +136,7 @@ from .constants import (
     WLAN_FW_HDR_MEM_USAGE,
     WLAN_FW_HDR_SIZE,
 )
+from .chipid import rtw_hal_get_trx_path
 from .transport import rtw_halmac_usb_get_bulkout_id, rtw_usb_bulk_size_boundary
 
 _FW_PATH = Path(__file__).with_name("assets") / "rtl8822bu_fw.bin"
@@ -613,18 +631,26 @@ def _download_firmware(t, blob: bytes, rsvd_boundary: int) -> None:
 
 
 # --- _send_general_info: two FW-offload H2C packets (general + PHYDM info) ----
-def _h2c_header(pkt: bytearray, sub_cmd_id: int, content_size: int, seq: int) -> None:
-    """set_h2c_pkt_hdr_88xx [SRC] halmac_common_88xx.c:614 — the 8-byte FW-offload H2C header."""
+def _h2c_header(t, pkt: bytearray, sub_cmd_id: int, content_size: int) -> None:
+    """set_h2c_pkt_hdr_88xx [SRC] halmac_common_88xx.c:613-638 — the 8-byte FW-offload H2C header; ack is 0."""
+    _set_le32_bits(pkt, 0x04, 0, 16, H2C_PKT_HDR_SIZE + content_size)   # total_len
+    _set_le32_bits(pkt, 0x00, 16, 16, sub_cmd_id)
     _set_le32_bits(pkt, 0x00, 0, 7, H2C_CATEGORY)
     _set_le32_bits(pkt, 0x00, 8, 8, H2C_CMD_ID)
-    _set_le32_bits(pkt, 0x00, 16, 16, sub_cmd_id)
-    _set_le32_bits(pkt, 0x04, 0, 16, H2C_PKT_HDR_SIZE + content_size)   # total_len
-    _set_le32_bits(pkt, 0x04, 16, 16, seq)
+    _set_le32_bits(pkt, 0x04, 16, 16, t.h2c_info.seq_num)
+    t.h2c_info.seq_num = (t.h2c_info.seq_num + 1) & 0xFF          # u8 seq_num
 
 
 def _send_h2c(t, pkt: bytes) -> None:
-    """send_h2c_pkt_88xx [SRC] halmac_common_88xx.c:641-671 — up to 100 PLTFM_SEND_H2C_PKT tries; the 5 us
-    retry delay is sub-ms. The H2C ring has free space (set in init_h2c) so no register poll precedes it."""
+    """send_h2c_pkt_88xx [SRC] halmac_common_88xx.c:640-671 — re-read the ring's free space while it is
+    <= one packet, then up to 100 PLTFM_SEND_H2C_PKT tries; the 5 us retry delay is sub-ms."""
+    cnt = 100
+    while t.h2c_info.buf_fs <= H2C_PKT_SIZE:
+        get_h2c_buf_free_space(t)
+        cnt -= 1
+        if cnt == 0:
+            raise RuntimeError("RTL8822BU: h2c free space!! (HALMAC_RET_H2C_SPACE_FULL)")
+
     cnt = 100
     while True:
         if _usb_write_data_h2c(t, pkt):
@@ -632,6 +658,18 @@ def _send_h2c(t, pkt: bytes) -> None:
         cnt -= 1
         if cnt == 0:
             raise RuntimeError("RTL8822BU: pltfm - sned h2c pkt (HALMAC_RET_SEND_H2C_FAIL)")
+
+    t.h2c_info.buf_fs -= H2C_PKT_SIZE
+
+
+def get_h2c_buf_free_space(t) -> None:
+    """get_h2c_buf_free_space_88xx [SRC] halmac_common_88xx.c:673-690"""
+    hw_wptr = t.read32(REG_H2C_PKT_WRITEADDR) & 0x3FFFF
+    fw_rptr = t.read32(REG_H2C_PKT_READADDR) & 0x3FFFF
+    if hw_wptr >= fw_rptr:
+        t.h2c_info.buf_fs = t.h2c_info.buf_size - (hw_wptr - fw_rptr)
+    else:
+        t.h2c_info.buf_fs = fw_rptr - hw_wptr
 
 
 def _dump_h2cq_fifo(t, rsvd_h2cq_addr: int) -> bytes:
@@ -651,37 +689,46 @@ def _dump_h2cq_fifo(t, rsvd_h2cq_addr: int) -> bytes:
     return ele
 
 
-def send_general_info(t, rfe_type: int, chip_ver: int, fw_tx_boundary: int,
-                      rsvd_h2cq_addr: int, *,
-                      rf_type: int = GENINFO_RF_TYPE, rf_type_drv: int = GENINFO_RF_TYPE_DRV,
-                      tx_ant: int = GENINFO_TX_ANT_STATUS, rx_ant: int = GENINFO_RX_ANT_STATUS,
-                      package_type: int = GENINFO_PACKAGE_TYPE) -> None:
-    """_send_general_info [SRC] hal_halmac.c — after FW download, hand the FW its general info
-    and PHYDM info via two H2C packets, then read the H2C ring back to confirm it landed.
-    ``fw_tx_boundary`` = rsvd_fw_txbuf_addr - rsvd_boundary (48 on this card). rfe_type/chip_ver
-    are decoded; the rf-type/antenna/package fields come from the driver's get_trx_path/PackageType
-    — the read-chip-info cycle's defaults are incomplete (rf 4 / ant 1 / pkg 0), the real
-    rtl8822b_hal_init cycle has the full 2T2R config (rf 2 / ant 3 / pkg 7) [WIRE]."""
-    # packet 0: general info — only FW_TX_BOUNDARY (+0x08[16:24]). [SRC] proc_send_general_info_88xx
-    gen = bytearray(H2C_PKT_SIZE)
-    _h2c_header(gen, SUB_CMD_ID_GENERAL_INFO, content_size=4, seq=0)
+# [SRC] hal_halmac.c:2940-2977
+_rf_type_drv2halmac = {
+    RF_1T1R: HALMAC_RF_1T1R, RF_1T2R: HALMAC_RF_1T2R, RF_2T2R: HALMAC_RF_2T2R, RF_2T3R: HALMAC_RF_2T3R,
+    RF_2T4R: HALMAC_RF_2T4R, RF_3T3R: HALMAC_RF_3T3R, RF_3T4R: HALMAC_RF_3T4R, RF_4T4R: HALMAC_RF_4T4R,
+}
+# [SRC] hal_halmac.c:2979-3017
+_rf_type_halmac2drv = {
+    HALMAC_RF_1T2R: RF_1T2R, HALMAC_RF_2T4R: RF_2T4R, HALMAC_RF_2T2R: RF_2T2R, HALMAC_RF_2T2R_GREEN: RF_2T2R,
+    HALMAC_RF_2T3R: RF_2T3R, HALMAC_RF_1T1R: RF_1T1R, HALMAC_RF_3T3R: RF_3T3R, HALMAC_RF_3T4R: RF_3T4R,
+    HALMAC_RF_4T4R: RF_4T4R,
+}
+
+
+def send_general_info(t, rfe_type: int, chip_ver: int, fw_tx_boundary: int, rsvd_h2cq_addr: int) -> None:
+    """_send_general_info [SRC] hal_halmac.c:3073-3124 -> send_general_info_88xx (halmac_fw_88xx.c:1047-1173):
+    the general and PHYDM info H2C packets, the H2CQ readback, then _send_general_info_by_reg.
+    ``fw_tx_boundary`` = rsvd_fw_txbuf_addr - rsvd_boundary."""
+    rf, txpath, rxpath = rtw_hal_get_trx_path(t)
+    rf_type = _rf_type_drv2halmac.get(rf, HALMAC_RF_MAX_TYPE)
+    tx_ant_status = txpath
+    rx_ant_status = rxpath
+    package_type = t.PackageType
+
+    gen = bytearray(H2C_PKT_SIZE)                          # proc_send_general_info_88xx
     _set_le32_bits(gen, 0x08, 16, 8, fw_tx_boundary)
+    _h2c_header(t, gen, SUB_CMD_ID_GENERAL_INFO, content_size=4)
     _send_h2c(t, bytes(gen))
 
-    # packet 1: PHYDM info — RF/antenna/package fields. [SRC] proc_send_phydm_info_88xx
-    phy = bytearray(H2C_PKT_SIZE)
-    _h2c_header(phy, SUB_CMD_ID_PHYDM_INFO, content_size=8, seq=1)
+    phy = bytearray(H2C_PKT_SIZE)                          # proc_send_phydm_info_88xx
     _set_le32_bits(phy, 0x08, 0, 8, rfe_type)              # REF_TYPE
     _set_le32_bits(phy, 0x08, 8, 8, rf_type)               # RF_TYPE
-    _set_le32_bits(phy, 0x08, 16, 8, chip_ver)            # CUT_VER
-    _set_le32_bits(phy, 0x08, 24, 4, rx_ant)
-    _set_le32_bits(phy, 0x08, 28, 4, tx_ant)
+    _set_le32_bits(phy, 0x08, 16, 8, chip_ver)             # CUT_VER
+    _set_le32_bits(phy, 0x08, 24, 4, rx_ant_status)
+    _set_le32_bits(phy, 0x08, 28, 4, tx_ant_status)
     _set_le32_bits(phy, 0x0C, 0, 8, GENINFO_EXT_PA)
     _set_le32_bits(phy, 0x0C, 8, 8, package_type)
     _set_le32_bits(phy, 0x0C, 16, 1, GENINFO_MP_MODE)
+    _h2c_header(t, phy, SUB_CMD_ID_PHYDM_INFO, content_size=8)
     _send_h2c(t, bytes(phy))
 
-    # confirm the H2C landed: read the ring back until the general-info header reappears.
     for _ in range(100):
         ele = _dump_h2cq_fifo(t, rsvd_h2cq_addr)
         if (ele[0] & 0x7F) == H2C_CATEGORY and ele[1] == H2C_CMD_ID:
@@ -689,7 +736,7 @@ def send_general_info(t, rfe_type: int, chip_ver: int, fw_tx_boundary: int,
     else:
         raise RuntimeError("RTL8822BU: H2CQ readback never matched the general-info header")
 
-    _send_general_info_by_reg(t, rfe_type, chip_ver, rf_type_drv, tx_ant, rx_ant)
+    _send_general_info_by_reg(t, rfe_type, rf_type, tx_ant_status, rx_ant_status)
 
 
 def _is_fw_read_cmd_down(t, msgbox_num: int) -> bool:
@@ -711,17 +758,18 @@ def _is_fw_read_cmd_down(t, msgbox_num: int) -> bool:
     return read_down
 
 
-def _send_general_info_by_reg(t, rfe_type: int, chip_ver: int, rf_type_drv: int,
-                              tx_ant: int, rx_ant: int) -> None:
-    """_send_general_info_by_reg [SRC] hal_halmac.c — a companion 8-byte reg-H2C (class/cmd +
-    rfe/rf/cut/ant) pushed through the HMEBOX, alongside the FW-offload H2C above."""
+def _send_general_info_by_reg(t, rfe_type: int, rf_type: int, tx_ant_status: int, rx_ant_status: int) -> None:
+    """_send_general_info_by_reg [SRC] hal_halmac.c:3035-3071 — the same info as an 8-byte H2C through the HMEBOX."""
+    rftype = _rf_type_halmac2drv.get(rf_type, RF_TYPE_MAX)
+    cut_phydm = t.version_id.CUTVersion        # _cut_version_drv2phydm: ODM_CUT_A + (cut - A_CUT_VERSION), both 0
     h2c = bytearray(8)
     _set_le32_bits(h2c, 0, 0, 5, GENINFO_REG_CMD_ID)
     _set_le32_bits(h2c, 0, 5, 3, GENINFO_REG_CLASS)
     _set_le32_bits(h2c, 0, 8, 8, rfe_type)
-    _set_le32_bits(h2c, 0, 16, 8, rf_type_drv)
-    _set_le32_bits(h2c, 0, 24, 8, chip_ver)            # PHYDM cut (ODM_CUT_x == chip_ver)
-    h2c[4] = (rx_ant & 0xF) | ((tx_ant & 0xF) << 4)
+    _set_le32_bits(h2c, 0, 16, 8, rftype)
+    _set_le32_bits(h2c, 0, 24, 8, cut_phydm)
+    h2c[4] = (h2c[4] & 0xF0) | (rx_ant_status & 0xF)
+    h2c[4] = (h2c[4] & 0x0F) | ((tx_ant_status & 0xF) << 4)
 
     # rtw_halmac_send_h2c [SRC] hal_halmac.c:4103-4157
     if t.surprise_removed:
@@ -736,13 +784,10 @@ def _send_general_info_by_reg(t, rfe_type: int, chip_ver: int, rf_type_drv: int,
     t.LastHMEBoxNum = (h2c_box_num + 1) % MAX_H2C_BOX_NUMS
 
 
-def read_mac_hidden_rpt(t) -> None:
-    """The tail of hal_read_mac_hidden_rpt [SRC] hal_com.c:1558-1574 — after FW download + the
-    general info, poll REG_C2HEVT_MSG_NORMAL until the FW posts C2H_MAC_HIDDEN_RPT, read the
-    13-byte report, then acknowledge with C2H_DBG. The report decodes the MAC's wl-func/bw/proto
-    caps into hal_spec, which wifit3 (monitor-focused) does not consume, so the bytes are read to
-    match the wire and discarded. The request marker (C2H_DEFEATURE_RSVD) is written earlier,
-    before FW download."""
+def read_mac_hidden_rpt(t) -> bytes:
+    """The poll and read of hal_read_mac_hidden_rpt [SRC] hal_com.c:1558-1574: returns mac_hidden_rpt, zeros
+    unless the FW posted C2H_MAC_HIDDEN_RPT."""
+    mac_hidden_rpt = bytearray(MAC_HIDDEN_RPT_LEN + MAC_HIDDEN_RPT_2_LEN)
     cnt = 0
     timeout_ms = 800
     min_cnt = 10
@@ -757,7 +802,8 @@ def read_mac_hidden_rpt(t) -> None:
             break
 
     if id == C2H_MAC_HIDDEN_RPT:
-        for i in range(MAC_HIDDEN_RPT_TOTAL):
-            t.read8(REG_C2HEVT_MSG_NORMAL + 2 + i)
+        for i in range(MAC_HIDDEN_RPT_LEN + MAC_HIDDEN_RPT_2_LEN):
+            mac_hidden_rpt[i] = t.read8(REG_C2HEVT_MSG_NORMAL + 2 + i)
 
     t.write8(REG_C2HEVT_MSG_NORMAL, C2H_DBG)
+    return bytes(mac_hidden_rpt)

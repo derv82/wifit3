@@ -25,6 +25,7 @@ from __future__ import annotations
 import logging
 
 from . import sipi, txpower
+from .constants import RF_1T1R
 
 logger = logging.getLogger(__name__)
 
@@ -576,7 +577,7 @@ def _switch_bandwidth_20(t, ch: int, rf_2t2r: bool, rx_ant: int, rfe_type: int =
     _igi_toggle(t)
 
 
-def set_channel_bw(t, ch: int, rf_2t2r: bool = True, prev_ch: int | None = None,
+def set_channel_bw(t, ch: int, prev_ch: int | None = None,
                    txpwr_pg: "txpower.TxpwrPG | None" = None, rfe_type: int = _REF_RFE_TYPE,
                    cut: int = 3, is_scan: bool = False) -> None:
     """Runtime hop (20 MHz): band switch (when the band changes) + channel + bandwidth + TX power.
@@ -593,7 +594,8 @@ def set_channel_bw(t, ch: int, rf_2t2r: bool = True, prev_ch: int | None = None,
     `rfe_type`/`cut` are the runtime EFUSE/chip-cut discriminators (default = the pcap card's iFEM,
     D-cut); they select the FEM CCA table + RFE pinmux + SoML RxHP arm for a non-reference board.
     """
-    rx_ant = BB_PATH_AB if rf_2t2r else BB_PATH_A
+    rf_2t2r = t.rf_type > RF_1T1R                  # dm->rf_type
+    rx_ant = t.rxpath                              # dm->rx_ant_status, set by config_phydm_trx_mode_8822b
     prev_band_5g = True if prev_ch is None else prev_ch > 14   # cold-init default band = 5 GHz
     band_changed = prev_band_5g != (ch > 14)
     if band_changed:

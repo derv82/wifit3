@@ -18,12 +18,14 @@ from __future__ import annotations
 
 import errno
 import logging
+from dataclasses import dataclass
 
 import usb.core
 import usb.util
 
 from wifit3.errors import is_device_gone
 
+from .chipid import ChipVersion, HalSpec
 from .rx import RXDESC_SIZE
 from .constants import (
     HALMAC_DMA_MAPPING_EXTRA,
@@ -56,6 +58,8 @@ from .constants import (
     RTW_USB_SPEED_2,
     RTW_USB_SPEED_3,
     RTW_USB_SPEED_UNKNOWN,
+    RF_1T1R,
+    RF_TYPE_1T1R,
     TXDESC_QSEL_BEACON,
     TXDESC_QSEL_H2C_CMD,
     TXDESC_QSEL_MGNT,
@@ -83,6 +87,14 @@ def _is_on_sec(addr: int) -> bool:
     return any(lo <= addr <= hi for lo, hi in ON_SEC_RANGES)
 
 
+@dataclass
+class HalmacH2cInfo:
+    """struct halmac_h2c_info [SRC] halmac_type.h:2135-2139"""
+    buf_fs: int = 0
+    buf_size: int = 0
+    seq_num: int = 0
+
+
 class Rtl8822buTransport:
     def __init__(self, dev: usb.core.Device):
         self.dev = dev
@@ -91,8 +103,18 @@ class Rtl8822buTransport:
         self.usb_speed = RTW_USB_SPEED_UNKNOWN
         self.UsbBulkOutSize = 0
         self.pq_map = [HALMAC_DMA_MAPPING_EXTRA] * HALMAC_PQ_MAP_NUM   # halmac adapter, zeroed (halmac_api.c:147-155)
+        self.h2c_info = HalmacH2cInfo()  # halmac adapter, init_adapter_dynamic_param_88xx
+        self.hal_spec = HalSpec()        # rtl8822b_init_hal_spec
         self.not_xmitframe_fw_dl = 0    # pHalData, zeroed
         self.LastHMEBoxNum = 0          # pHalData, zeroed
+        self.version_id = ChipVersion(CUTVersion=0, RFType=RF_TYPE_1T1R)   # pHalData, zeroed
+        self.PackageType = 0            # pHalData, zeroed; Hal_EfuseParsePackageType is empty (rtl8822b_ops.c:549-551)
+        self.rf_type = RF_1T1R          # pHalData, zeroed
+        self.trx_path_bmp = 0           # pHalData, zeroed
+        self.max_tx_cnt = 0             # pHalData, zeroed
+        self.txpath = 0                 # pHalData, zeroed
+        self.rxpath = 0                 # pHalData, zeroed
+        self.txpath_nss = [0, 0, 0, 0]  # pHalData, zeroed
         self.continual_io_error = 0
         self.surprise_removed = False
 

@@ -107,15 +107,45 @@ H2C_CATEGORY = 0x01                    # FW_OFFLOAD_H2C_SET_CATEGORY [SRC] set_h
 H2C_CMD_ID = 0xFF                      # FW_OFFLOAD_H2C_SET_CMD_ID :626
 SUB_CMD_ID_GENERAL_INFO = 0x0D
 SUB_CMD_ID_PHYDM_INFO = 0x11
-# general_info struct fields. rfe_type / cut_ver are computed (efuse / chip_ver); the rest come
-# from the driver's get_trx_path + PackageType for this card (rf_type 2T2R->4, single-path ant
-# status, no ext-PA, package 0, non-MP) — [WIRE]-confirmed by the two H2C packets.
-GENINFO_RF_TYPE = 0x04                 # _rf_type_drv2halmac(RF_2T2R)
-GENINFO_TX_ANT_STATUS = 0x1
-GENINFO_RX_ANT_STATUS = 0x1
-GENINFO_EXT_PA = 0x0
-GENINFO_PACKAGE_TYPE = 0x0
-GENINFO_MP_MODE = 0x0
+GENINFO_EXT_PA = 0x0                   # info.ext_pa = 0 [SRC] hal_halmac.c:3100
+GENINFO_MP_MODE = 0x0                  # registrypriv.mp_mode = rtw_mp_mode [SRC] os_intfs.c:187
+
+# --- RF path: read_chip_version, hal_spec, rtw_hal_rfpath_init -------------------
+BIT_RF_TYPE_ID = 1 << 27               # [SRC] halmac_bit_8822b.h:2441
+BIT_SHIFT_CHIP_VER = 12                # :2461
+BIT_MASK_CHIP_VER = 0xF                # :2462
+RF_TYPE_1T1R = 0                       # HAL_RF_TYPE_E [SRC] HalVerDef.h:76-85
+RF_TYPE_2T2R = 2
+# enum rf_type [SRC] include/cmn_info/rtw_sta_info.h:79-97
+RF_1T1R = 0
+RF_1T2R = 1
+RF_2T2R = 2
+RF_2T3R = 3
+RF_2T4R = 4
+RF_3T3R = 5
+RF_3T4R = 6
+RF_4T4R = 7
+RF_4T3R = 8
+RF_4T2R = 9
+RF_4T1R = 10
+RF_3T2R = 11
+RF_3T1R = 12
+RF_2T1R = 13
+RF_1T4R = 14
+RF_1T3R = 15
+RF_TYPE_MAX = 16
+RF_PATH_MAX = 4                        # MAX_RF_PATH [SRC] hal_pg.h:955-956
+# enum halmac_rf_type [SRC] halmac_type.h:1082-1093
+HALMAC_RF_1T2R = 0
+HALMAC_RF_2T4R = 1
+HALMAC_RF_2T2R = 2
+HALMAC_RF_2T3R = 3
+HALMAC_RF_1T1R = 4
+HALMAC_RF_2T2R_GREEN = 5
+HALMAC_RF_3T3R = 6
+HALMAC_RF_3T4R = 7
+HALMAC_RF_4T4R = 8
+HALMAC_RF_MAX_TYPE = 0xF
 
 # dump_fifo H2CQ readback (confirms the H2C packet landed) [SRC] halmac_common_88xx.c:1994
 # dump_fifo_88xx -> rx_clk_gate(0) + read_buf_88xx (packet-buffer debug window).
@@ -146,8 +176,6 @@ MESSAGE_BOX_SIZE = 4
 EX_MESSAGE_BOX_SIZE = 4
 GENINFO_REG_CMD_ID = 0x0C            # [byte0 0:5]
 GENINFO_REG_CLASS = 0x02            # [byte0 5:3]
-GENINFO_RF_TYPE_DRV = 0x00          # _rf_type_halmac2drv(rf_type) [WIRE]
-# cut byte = the PHYDM cut (ODM_CUT_x == chip_ver for A..F), passed in as chip_ver.
 
 # --- hal_read_mac_hidden_rpt C2H read ----------------------------------------
 # [SRC] hal_com.c:1529 — the FW posts its MAC-hidden capability report; the driver writes the
@@ -156,7 +184,8 @@ REG_C2HEVT_MSG_NORMAL = 0x01A0        # [SRC] hal_com.h:149
 C2H_DEFEATURE_RSVD = 0xFD            # [SRC] hal_com_c2h.h:79 (request marker, written pre-DL)
 C2H_MAC_HIDDEN_RPT = 0x19           # [SRC] :67 (report-ready id)
 C2H_DBG = 0x00                      # [SRC] :51 (written after the report is read)
-MAC_HIDDEN_RPT_TOTAL = 8 + 5         # MAC_HIDDEN_RPT_LEN + MAC_HIDDEN_RPT_2_LEN [SRC] hal_com.h:97,101
+MAC_HIDDEN_RPT_LEN = 8              # [SRC] hal_com_c2h.h:97
+MAC_HIDDEN_RPT_2_LEN = 5            # [SRC] hal_com_c2h.h:101
 
 # Pre-download TX-FIFO-empty gate [SRC] halmac_common_88xx.c:3271 txfifo_is_empty_88xx (chk=10)
 REG_TXPKT_EMPTY = 0x041A
