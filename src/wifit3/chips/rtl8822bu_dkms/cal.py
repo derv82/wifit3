@@ -18,6 +18,7 @@ from . import chan, sipi
 from .constants import RF_1T1R
 
 BB_PATH_A, BB_PATH_B, BB_PATH_AB = 1, 2, 3
+BB_PATH_AUTO = 0xFF
 RF_0xEF, RF_0x33, RF_0x3E, RF_0x3F = 0xEF, 0x33, 0x3E, 0x3F
 _FULL = sipi.RFREGOFFSETMASK          # 20-bit RF-register mask
 MASKDWORD = 0xFFFFFFFF                 # full 32-bit BB write (plain write32, no RMW)
@@ -542,6 +543,8 @@ def config_trx_mode(t, central_ch: int = 0, tx_path: int = BB_PATH_AB,
     rfe 3 / D-cut -> iFEM-RFE, no 0x83c). False when the RF mode table write fails 100 times."""
     sipi.set_bb_reg(t, 0x0C08, 0xFFFF, 0x3231 if (tx_path | rx_path) & BB_PATH_A else 0x1111)
     sipi.set_bb_reg(t, 0x0E08, 0xFFFF, 0x3231 if (tx_path | rx_path) & BB_PATH_B else 0x1111)
+    if tx_path in (BB_PATH_A, BB_PATH_B):                    # CONFIG_PATH_DIVERSITY
+        sel_1ss = tx_path
     _config_tx_path(t, tx_path, sel_1ss, sel_1ss)
     _config_rx_path(t, rx_path)
     # RF mode-table write + poll until RF_A 0x33 reads back 0x00001 (replay feeds the read).
@@ -552,15 +555,22 @@ def config_trx_mode(t, central_ch: int = 0, tx_path: int = BB_PATH_AB,
             break
     else:
         return False
-    # Normal mode (not MP/antenna-test): the path-A 3-wire mode-table tail.
-    sipi.set_rf_reg(t, sipi.RF_PATH_A, RF_0xEF, _FULL, 0x80000)
-    sipi.set_rf_reg(t, sipi.RF_PATH_A, RF_0x33, _FULL, 0x00001)
-    sipi.set_rf_reg(t, sipi.RF_PATH_A, RF_0x3E, _FULL, 0x00034)
-    sipi.set_rf_reg(t, sipi.RF_PATH_A, RF_0x3F, _FULL, 0x4080C)
-    sipi.set_rf_reg(t, sipi.RF_PATH_A, RF_0xEF, _FULL, 0x00000)
+    # mp_mode, antenna_test (MP only) and normal_rx_path (no ODM_CMNINFO_NORMAL_RX_PATH_CHANGE caller) are 0.
+    if sel_1ss == BB_PATH_B or sel_1ss == BB_PATH_AUTO:
+        sipi.set_rf_reg(t, sipi.RF_PATH_A, RF_0xEF, _FULL, 0x80000)
+        sipi.set_rf_reg(t, sipi.RF_PATH_A, RF_0x33, _FULL, 0x00001)
+        sipi.set_rf_reg(t, sipi.RF_PATH_A, RF_0x3E, _FULL, 0x00034)
+        sipi.set_rf_reg(t, sipi.RF_PATH_A, RF_0x3F, _FULL, 0x4080E)
+        sipi.set_rf_reg(t, sipi.RF_PATH_A, RF_0xEF, _FULL, 0x00000)
+    else:
+        sipi.set_rf_reg(t, sipi.RF_PATH_A, RF_0xEF, _FULL, 0x80000)
+        sipi.set_rf_reg(t, sipi.RF_PATH_A, RF_0x33, _FULL, 0x00001)
+        sipi.set_rf_reg(t, sipi.RF_PATH_A, RF_0x3E, _FULL, 0x00034)
+        sipi.set_rf_reg(t, sipi.RF_PATH_A, RF_0x3F, _FULL, 0x4080C)
+        sipi.set_rf_reg(t, sipi.RF_PATH_A, RF_0xEF, _FULL, 0x00000)
     sipi.set_rf_reg(t, sipi.RF_PATH_A, RF_0xEF, _FULL, 0x00000)
     chan._igi_toggle(t)                                       # let RF enter RX mode
     chan._ccapar_by_rfe(t, central_ch, True, rfe_type, cut,   # central_ch 0 -> col 1 (2.4G/2R)
                         ant_2r=(rx_path == BB_PATH_AB))
-    # phydm_rfe_8822b(central_ch): channel 0 -> returns without writing.
+    chan._rfe_pinmux(t, central_ch, rfe_type, cut)
     return True

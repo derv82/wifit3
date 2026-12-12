@@ -115,6 +115,7 @@ class Rtl8822buTransport:
         self.txpath = 0                 # pHalData, zeroed
         self.rxpath = 0                 # pHalData, zeroed
         self.txpath_nss = [0, 0, 0, 0]  # pHalData, zeroed
+        self.rfe_hwsetting_band = 0     # pHalData->odmpriv, zeroed
         self.continual_io_error = 0
         self.surprise_removed = False
 

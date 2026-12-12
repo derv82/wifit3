@@ -67,6 +67,7 @@ _RFE_HYBRID_CCA = (2, 9)                  # 2G iFEM / 5G eFEM (rfe 2); 5G eFEM (
 # [SRC] phydm_rfe_8822b — RFE-pinmux dispatch groups (the arms compiled in this build).
 _RFE_EFEM_PINMUX = (1, 2, 6, 7, 9)
 _RFE_4_11 = (4, 11)
+_RFE_IFEM_PINMUX = (0, 3, 5, 8, 10, 12, 13, 14, 16, 17, 19)
 # [SRC] config_phydm_switch_channel_8822b RF_0xBE phase-noise table (5 GHz, ch>=36 by (ch-base)>>1)
 _LOW_BAND = (0x7, 0x6, 0x6, 0x5, 0x0, 0x0, 0x7, 0xFF, 0x6, 0x5, 0x0, 0x0, 0x7, 0x6, 0x6)
 _MID_BAND = (0x6, 0x5, 0x0, 0x0, 0x7, 0x6, 0x6, 0xFF, 0x0, 0x0, 0x7, 0x6, 0x6, 0x5, 0x0, 0xFF,
@@ -293,9 +294,31 @@ def _dsde_ch_idx(ch: int, bw20: bool) -> int:
     return {153: 0, 161: 1, 54: 2, 118: 3, 151: 4, 159: 5, 58: 6, 122: 7, 155: 8}.get(ch, 16)
 
 
+def _rxagc_switch(t, ch: int) -> None:
+    """[SRC] phydm_rxagc_switch_8822b(dm, false): dm->brxagcswitch is only set true under
+    CONFIG_DYNAMIC_BYPASS (phydm_rtl8822b.c:471-537), off in this build."""
+    if 36 <= ch <= 64:
+        sipi.set_bb_reg(t, 0x0958, 1 << 4, 0x1)
+        sipi.set_bb_reg(t, 0x0C1C, 0xF00, 0x1)
+        sipi.set_bb_reg(t, 0x0E1C, 0xF00, 0x1)
+    elif 100 <= ch <= 144:
+        sipi.set_bb_reg(t, 0x0958, 1 << 4, 0x1)
+        sipi.set_bb_reg(t, 0x0C1C, 0xF00, 0x2)
+        sipi.set_bb_reg(t, 0x0E1C, 0xF00, 0x2)
+    elif ch >= 149:
+        sipi.set_bb_reg(t, 0x0958, 1 << 4, 0x1)
+        sipi.set_bb_reg(t, 0x0C1C, 0xF00, 0x3)
+        sipi.set_bb_reg(t, 0x0E1C, 0xF00, 0x3)
+
+
 def switch_channel(t, ch: int, rf_2t2r: bool = True, bw20: bool = True,
                    rfe_type: int = _REF_RFE_TYPE, cut: int = 3) -> None:
     """[SRC] config_phydm_switch_channel_8822b — set RF channel + per-channel BB, both paths."""
+    band_index = 1 if ch <= 14 else 2
+    if t.rfe_hwsetting_band != band_index:
+        _rfe_pinmux(t, ch, rfe_type, cut)
+    if rfe_type in (15, 18):
+        _rfe_pinmux(t, ch, rfe_type, cut)
     rf18 = sipi.read_rf_reg(t, sipi.RF_PATH_A, RF_0x18)
     if logger.isEnabledFor(logging.DEBUG):
         logger.debug("[CHAN] switch_channel ch%d: RF18 read=0x%05x", ch, rf18)
@@ -313,12 +336,15 @@ def switch_channel(t, ch: int, rf_2t2r: bool = True, bw20: bool = True,
             sipi.set_bb_reg(t, 0x0A28, 0x0000FFFF, 0x1525)
     else:                                          # 5 GHz
         rf18 |= ch
-        if 36 <= ch <= 64:
-            sipi.set_bb_reg(t, 0x0958, 0x1F, 0x1)
-        elif 100 <= ch <= 144:
-            sipi.set_bb_reg(t, 0x0958, 0x1F, 0x2)
-        elif ch >= 149:
-            sipi.set_bb_reg(t, 0x0958, 0x1F, 0x3)
+        if rfe_type not in (15, 16):
+            if 36 <= ch <= 64:
+                sipi.set_bb_reg(t, 0x0958, 0x1F, 0x1)
+            elif 100 <= ch <= 144:
+                sipi.set_bb_reg(t, 0x0958, 0x1F, 0x2)
+            elif ch >= 149:
+                sipi.set_bb_reg(t, 0x0958, 0x1F, 0x3)
+        else:
+            _rxagc_switch(t, ch)
         if 36 <= ch <= 48:
             sipi.set_bb_reg(t, 0x0860, 0x1FFE0000, 0x494)
         elif 52 <= ch <= 64:
@@ -353,21 +379,115 @@ def switch_channel(t, ch: int, rf_2t2r: bool = True, bw20: bool = True,
     _spur_reset(t, ch, bw20, rf_2t2r, rfe_type)
 
 
-def _rfe_pinmux(t, ch: int, rfe_type: int, ant_2r: bool, cut: int) -> None:
-    """[SRC] phydm_rfe_8822b — dispatch the per-channel RFE pin/antenna mux by rfe_type. The
-    reference (rfe 3, iFEM) uses `_rfe_ifem`; eFEM boards (rfe 1/2/6/7/9) and rfe 4/11 have their
-    own pinmux. Every other iFEM rfe (0/5/8/10/12/13/14/16/17/19) also uses `_rfe_ifem`, and an
-    unported OEM variant (15/18) or any unknown rfe falls to the iFEM default — a give-it-a-shot,
-    since iFEM is the internal-antenna pinmux; `driver.connect` flags the variant."""
-    if rfe_type in _RFE_EFEM_PINMUX:
-        _rfe_efem(t, ch, ant_2r, cut, rfe_type)
-    elif rfe_type in _RFE_4_11:
-        _rfe_4_11(t, ch, ant_2r)
+def _rfe_pinmux(t, ch: int, rfe_type: int, cut: int) -> None:
+    """[SRC] phydm_rfe_8822b — the per-channel RFE pin/antenna mux by rfe_type; ch 0 / 15-35 and an rfe
+    outside the C's lists write nothing. switch_band's abort on that false is unreachable here."""
+    if (14 < ch < 36) or ch == 0:
+        return
+    t.rfe_hwsetting_band = 1 if ch <= 14 else 2
+    if rfe_type in _RFE_4_11:
+        _rfe_4_11(t, ch)
+    elif rfe_type in _RFE_EFEM_PINMUX:
+        _rfe_efem(t, ch, cut, rfe_type)
+    elif rfe_type in _RFE_IFEM_PINMUX:
+        _rfe_ifem(t, ch)
+    elif rfe_type == 15:
+        _type15_rfe(t, ch)
+    elif rfe_type == 18:
+        _type18_rfe(t, ch)
+
+
+def _type18_rfe(t, ch: int) -> None:
+    """[SRC] phydm_8822b_type18_rfe: rfe 18 (eFEM for Roku, 5G low/high band at S0/S1)."""
+    if ch <= 14:
+        sipi.set_bb_reg(t, 0x0CB0, 0xFFFFFF, 0x745774)
+        sipi.set_bb_reg(t, 0x0EB0, 0xFFFFFF, 0x745774)
+        sipi.set_bb_reg(t, 0x0CB4, 0xFF00, 0x57)
+        sipi.set_bb_reg(t, 0x0EB4, 0xFF00, 0x57)
+    elif 35 < ch <= 64:
+        sipi.set_bb_reg(t, 0x0CB0, 0xFFFFFF, 0x177517)
+        sipi.set_bb_reg(t, 0x0EB0, 0xFFFFFF, 0x177517)
+        sipi.set_bb_reg(t, 0x0CB4, 0xFFFF, 0x7577)
+        sipi.set_bb_reg(t, 0x0EB4, 0xFFFF, 0x7577)
+        sipi.set_bb_reg(t, 0x0CB8, 1 << 5, 0)
+        sipi.set_bb_reg(t, 0x0EB8, 1 << 5, 0)
+    elif ch > 64:
+        sipi.set_bb_reg(t, 0x0CB0, 0xFFFFFF, 0x177517)
+        sipi.set_bb_reg(t, 0x0EB0, 0xFFFFFF, 0x177517)
+        sipi.set_bb_reg(t, 0x0CB4, 0xFFFF, 0x7577)
+        sipi.set_bb_reg(t, 0x0EB4, 0xFFFF, 0x7577)
+        sipi.set_bb_reg(t, 0x0CB8, 1 << 5, 0)
+        sipi.set_bb_reg(t, 0x0EB8, 1 << 5, 0)
+    if ch <= 14:
+        sipi.set_bb_reg(t, 0x0CBC, 0x3F, 0x8)
+        sipi.set_bb_reg(t, 0x0CBC, (1 << 11) | (1 << 10), 0x2)
+        sipi.set_bb_reg(t, 0x0EBC, 0x3F, 0x8)
+        sipi.set_bb_reg(t, 0x0EBC, (1 << 11) | (1 << 10), 0x2)
+        if t.rxpath == BB_PATH_AB or t.txpath == BB_PATH_AB:      # 2TX or 2RX
+            ant = 0xF050
+        elif t.rxpath == t.txpath:                                # TXA+RXA or TXB+RXB
+            ant = 0xF055
+        else:                                                     # TXB+RXA or TXA+RXB
+            ant = 0xF550
+        sipi.set_bb_reg(t, 0x0CA0, 0xFFFF, ant)
+        sipi.set_bb_reg(t, 0x0EA0, 0xFFFF, ant)
+    elif ch > 35:
+        sipi.set_bb_reg(t, 0x0CBC, 0x3F, 0x0)
+        sipi.set_bb_reg(t, 0x0CBC, 0xF00, 0x0)
+        sipi.set_bb_reg(t, 0x0EBC, 0x3F, 0x0)
+        sipi.set_bb_reg(t, 0x0EBC, 0xF00, 0x0)
+        if ch <= 64:
+            sipi.set_bb_reg(t, 0x0CBC, 1 << 9, 0x1)
+        else:
+            sipi.set_bb_reg(t, 0x0CBC, 1 << 8, 0x1)
+        if t.rxpath == BB_PATH_AB or t.txpath == BB_PATH_AB:
+            ant = 0x0501
+        elif t.rxpath == t.txpath:
+            ant = 0xA500
+        else:
+            ant = 0xA005
+        sipi.set_bb_reg(t, 0x0CA0, 0xFFFF, ant)
+        sipi.set_bb_reg(t, 0x0EA0, 0xFFFF, ant)
+
+
+def _type15_rfe(t, ch: int) -> None:
+    """[SRC] phydm_8822b_type15_rfe: rfe 15 (iFEM for Microsoft, 5G low/high band at S0)."""
+    if ch <= 14:
+        sipi.set_bb_reg(t, 0x0CB0, 0xFFFFFF, 0x777777)
+        sipi.set_bb_reg(t, 0x0EB0, 0xFFFFFF, 0x777777)
+        sipi.set_bb_reg(t, 0x0CB4, 0xFF00, 0x77)
+        sipi.set_bb_reg(t, 0x0EB4, 0xFF00, 0x77)
+    elif 35 < ch <= 64:
+        sipi.set_bb_reg(t, 0x0CB0, 0xFFFFFF, 0x777747)
+        sipi.set_bb_reg(t, 0x0EB0, 0xFFFFFF, 0x777747)
+        sipi.set_bb_reg(t, 0x0CB4, 0xFF, 0x57)
+        sipi.set_bb_reg(t, 0x0EB4, 0xFF, 0x57)
+    elif ch > 64:
+        sipi.set_bb_reg(t, 0x0CB0, 0xFFFFFF, 0x777747)
+        sipi.set_bb_reg(t, 0x0EB0, 0xFFFFFF, 0x777747)
+        sipi.set_bb_reg(t, 0x0CB4, 0xFF, 0x75)
+        sipi.set_bb_reg(t, 0x0EB4, 0xFF, 0x75)
     else:
-        _rfe_ifem(t, ch, ant_2r)
+        return
+    sipi.set_bb_reg(t, 0x0CBC, 0x3F, 0x0)
+    sipi.set_bb_reg(t, 0x0CBC, 0xF00, 0x0)
+    sipi.set_bb_reg(t, 0x0EBC, 0x3F, 0x0)
+    sipi.set_bb_reg(t, 0x0EBC, 0xF00, 0x0)
+    if ch <= 14:
+        if t.rxpath == BB_PATH_AB or t.txpath == BB_PATH_AB:      # 2TX or 2RX
+            ant = 0xA501
+        elif t.rxpath == t.txpath:                                # TXA+RXA or TXB+RXB
+            ant = 0xA500
+        else:                                                     # TXB+RXA or TXA+RXB
+            ant = 0xA005
+        sipi.set_bb_reg(t, 0x0CA0, 0xFFFF, ant)
+        sipi.set_bb_reg(t, 0x0EA0, 0xFFFF, ant)
+    elif ch > 35:
+        sipi.set_bb_reg(t, 0x0CA0, 0xFFFF, 0xA5A5)
+        sipi.set_bb_reg(t, 0x0EA0, 0xFFFF, 0xA5A5)
 
 
-def _rfe_efem(t, ch: int, ant_2r: bool, cut: int, rfe_type: int) -> None:
+def _rfe_efem(t, ch: int, cut: int, rfe_type: int) -> None:
     """[SRC] phydm_rfe_efem: external-FEM pinmux (rfe 1/2/6/7/9). A B-cut rfe<2 board takes the
     early 0x704570 / 0x810-PAPE arm; every other cut/rfe uses the 0x705770 (2G) / 0x177517 (5G) arm."""
     if cut == ODM_CUT_B and rfe_type < 2:
@@ -400,12 +520,17 @@ def _rfe_efem(t, ch: int, ant_2r: bool, cut: int, rfe_type: int) -> None:
     for inv in (0x0CBC, 0x0EBC):
         sipi.set_bb_reg(t, inv, 0x3F, 0x0)
         sipi.set_bb_reg(t, inv, (1 << 11) | (1 << 10), 0x0)
-    ant = 0xA501 if ant_2r else 0xA500                     # 2TX/2RX vs TXA+RXA
+    if t.rxpath == BB_PATH_AB or t.txpath == BB_PATH_AB:          # 2TX or 2RX
+        ant = 0xA501
+    elif t.rxpath == t.txpath:                                    # TXA+RXA or TXB+RXB
+        ant = 0xA500
+    else:                                                         # TXB+RXA or TXA+RXB
+        ant = 0xA005
     sipi.set_bb_reg(t, 0x0CA0, 0xFFFF, ant)
     sipi.set_bb_reg(t, 0x0EA0, 0xFFFF, ant)
 
 
-def _rfe_4_11(t, ch: int, ant_2r: bool) -> None:
+def _rfe_4_11(t, ch: int) -> None:
     """[SRC] phydm_rfe_4_11: rfe 4/11 (eFEM with BT-GNT TRSW) pinmux for both paths."""
     if ch <= 14:
         sipi.set_bb_reg(t, 0x0CB0, 0xFFFFFF, 0x745774)
@@ -416,7 +541,12 @@ def _rfe_4_11(t, ch: int, ant_2r: bool) -> None:
         sipi.set_bb_reg(t, 0x0CBC, (1 << 11) | (1 << 10), 0x2)
         sipi.set_bb_reg(t, 0x0EBC, 0x3F, 0x8)
         sipi.set_bb_reg(t, 0x0EBC, (1 << 11) | (1 << 10), 0x2)
-        ant = 0xF050 if ant_2r else 0xF055                 # 2TX/2RX vs TXA+RXA
+        if t.rxpath == BB_PATH_AB or t.txpath == BB_PATH_AB:      # 2TX or 2RX
+            ant = 0xF050
+        elif t.rxpath == t.txpath:                                # TXA+RXA or TXB+RXB
+            ant = 0xF055
+        else:                                                     # TXB+RXA or TXA+RXB
+            ant = 0xF550
     else:
         sipi.set_bb_reg(t, 0x0CB0, 0xFFFFFF, 0x477547)
         sipi.set_bb_reg(t, 0x0EB0, 0xFFFFFF, 0x477547)
@@ -426,12 +556,17 @@ def _rfe_4_11(t, ch: int, ant_2r: bool) -> None:
         sipi.set_bb_reg(t, 0x0CBC, (1 << 11) | (1 << 10), 0x0)
         sipi.set_bb_reg(t, 0x0EBC, 0x3F, 0x0)
         sipi.set_bb_reg(t, 0x0EBC, (1 << 11) | (1 << 10), 0x0)
-        ant = 0xA501 if ant_2r else 0xA500
+        if t.rxpath == BB_PATH_AB or t.txpath == BB_PATH_AB:
+            ant = 0xA501
+        elif t.rxpath == t.txpath:
+            ant = 0xA500
+        else:
+            ant = 0xA005
     sipi.set_bb_reg(t, 0x0CA0, 0xFFFF, ant)
     sipi.set_bb_reg(t, 0x0EA0, 0xFFFF, ant)
 
 
-def _rfe_ifem(t, ch: int, rx2_or_tx2: bool) -> None:
+def _rfe_ifem(t, ch: int) -> None:
     """[SRC] phydm_rfe_ifem: RFE pinmux/inv/antenna-switch for both paths (iFEM; reference rfe 3)."""
     if ch <= 14:
         sipi.set_bb_reg(t, 0x0CB0, 0xFFFFFF, 0x745774)
@@ -446,7 +581,15 @@ def _rfe_ifem(t, ch: int, rx2_or_tx2: bool) -> None:
     for inv in (0x0CBC, 0x0EBC):
         sipi.set_bb_reg(t, inv, 0x3F, 0x0)
         sipi.set_bb_reg(t, inv, (1 << 11) | (1 << 10), 0x0)
-    ant = 0xA501 if (ch <= 14 and rx2_or_tx2) else (0xA5A5 if ch > 14 else 0xA500)
+    if ch <= 14:
+        if t.rxpath == BB_PATH_AB or t.txpath == BB_PATH_AB:      # 2TX or 2RX
+            ant = 0xA501
+        elif t.rxpath == t.txpath:                                # TXA+RXA or TXB+RXB
+            ant = 0xA500
+        else:                                                     # TXB+RXA or TXA+RXB
+            ant = 0xA005
+    else:
+        ant = 0xA5A5
     sipi.set_bb_reg(t, 0x0CA0, 0xFFFF, ant)
     sipi.set_bb_reg(t, 0x0EA0, 0xFFFF, ant)
 
@@ -483,8 +626,7 @@ def _switch_band_rxhp(t, ch: int, soml_on: bool, rfe_type: int) -> None:
             sipi.set_rf_reg(t, sipi.RF_PATH_B, RF_0xb3, sipi.RFREGOFFSETMASK, 0xFC760)
 
 
-def switch_band(t, ch: int, rf_2t2r: bool, rx_ant: int, rfe_type: int = _REF_RFE_TYPE,
-                cut: int = 3) -> None:
+def switch_band(t, ch: int, rf_2t2r: bool, rfe_type: int = _REF_RFE_TYPE, cut: int = 3) -> None:
     """[SRC] config_phydm_switch_band_8822b — 2.4<->5 band swap (first tune and every crossing).
 
     The SoML branch reads 0x19a8[31] (the replay feeds it), then the RxHP seed + RFE pinmux both
@@ -515,7 +657,7 @@ def switch_band(t, ch: int, rf_2t2r: bool, rx_ant: int, rfe_type: int = _REF_RFE
     sipi.set_rf_reg(t, sipi.RF_PATH_A, RF_0x18, sipi.RFREGOFFSETMASK, rf18)
     if rf_2t2r:
         sipi.set_rf_reg(t, sipi.RF_PATH_B, RF_0x18, sipi.RFREGOFFSETMASK, rf18)
-    _rfe_pinmux(t, ch, rfe_type, rx_ant == BB_PATH_AB, cut)   # phydm_rfe_8822b dispatch
+    _rfe_pinmux(t, ch, rfe_type, cut)
     _spur_reset(t, ch, True, rf_2t2r, rfe_type)
 
 
@@ -588,7 +730,7 @@ def set_channel_bw(t, ch: int, prev_ch: int | None = None,
     rx_ant = t.rxpath                              # dm->rx_ant_status, set by config_phydm_trx_mode_8822b
     band_changed = prev_ch is None or (prev_ch > 14) != (ch > 14)
     if band_changed:
-        switch_band(t, ch, rf_2t2r, rx_ant, rfe_type, cut)
+        switch_band(t, ch, rf_2t2r, rfe_type, cut)
     switch_channel(t, ch, rf_2t2r=rf_2t2r, rfe_type=rfe_type, cut=cut)
     _mac_switch_bandwidth(t, ch)
     _switch_bandwidth_20(t, ch, rf_2t2r, rx_ant, rfe_type, cut)

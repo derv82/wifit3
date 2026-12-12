@@ -92,8 +92,8 @@ genuinely FEM-branched runtime functions are gated on the runtime `rfe_type`/`cu
   3/5/12/15/16/17/19, the reference) / plain-iFEM / eFEM / 2G-iFEM+5G-eFEM hybrid (rfe 2/9), + the
   eFEM 0x83c seed, the rfe-5/col-3 and cut-B 0x830 substitutions, and the rfe-16 big-jump.
 - `chan._rfe_pinmux` — the per-channel RFE pin/antenna mux (`phydm_rfe_8822b`): dispatches to
-  `_rfe_ifem` (all iFEM rfe), `_rfe_efem` (rfe 1/2/6/7/9, incl. the B-cut/rfe<2 PAPE arm), or
-  `_rfe_4_11` (rfe 4/11).
+  `_rfe_ifem` (rfe 0/3/5/8/10/12/13/14/16/17/19), `_rfe_efem` (rfe 1/2/6/7/9, incl. the B-cut/rfe<2
+  PAPE arm), `_rfe_4_11` (rfe 4/11), `_type15_rfe` or `_type18_rfe`; any other rfe writes nothing.
 - `chan._switch_band_rxhp` — the switch_band SoML RxHP arm (`config_phydm_switch_band_8822b`): the
   rfe∈{3,5,8,17} vs eFEM∈{1,6,7,9} 0x8cc/0x8d8 seed + the rfe∈{12,19} RF-0xb3 write.
 
@@ -115,9 +115,8 @@ build), `Hal_EfuseParseCustomerID`, `Hal_DetectWoWMode` (WoWLAN-only policy, fal
 
 **Untested-variant residuals** (ported-but-hardware-untested unless noted; rfe-3/D-cut is pcap-gated
 and rfe-2/D-cut is live-verified): rfe 1/4/6/7/9/11 CCA + pinmux, the eFEM B-cut PAPE arm, and the
-rfe-12/19 RF-0xb3. **Not ported** (give-it-a-shot iFEM fallback, warned at connect): the OEM
-`phydm_8822b_type15_rfe` / `type18_rfe` pinmux (Microsoft/Roku SKUs) and the compile-guarded
-2T3R/2T4R/smart-antenna rfe types (absent from this build). rf_type is chip-fixed 2T2R, so there is
+rfe-12/19 RF-0xb3, the rfe 15/18 pinmux and the rfe 15/16 RX AGC switch. **Not ported**: the
+compile-guarded 2T3R/2T4R/smart-antenna rfe types (absent from this build). rf_type is chip-fixed 2T2R, so there is
 no 1T/antenna-count fuse to branch on.
 
 ## Orientation

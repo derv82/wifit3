@@ -48,9 +48,6 @@ CHANNELS_5G = [36, 40, 44, 48, 52, 56, 60, 64, 100, 104, 108, 112, 116, 120, 124
 _REF_RFE_TYPE = 3
 _REF_CUT = 3
 _HARDWARE_VERIFIED_RFE_CUTS = frozenset({(2, 3), (_REF_RFE_TYPE, _REF_CUT)})
-# rfe types whose per-channel RFE PINMUX is NOT ported (OEM-only phydm_8822b_type15/18_rfe); the
-# dispatch runs the iFEM pinmux as a give-it-a-shot fallback, and connect() escalates the warning.
-_RFE_PINMUX_UNPORTED = frozenset({15, 18})
 
 
 class Rtl8822buDkmsDriver(Driver):
@@ -168,7 +165,7 @@ class Rtl8822buDkmsDriver(Driver):
 
     def _log_detected_config(self, info, e) -> None:
         """One-line log of the EFUSE/chip-cut burn at connect. rfe/cut burns not in the
-        hardware-verified set are tagged; rfe 15/18 also warns because their OEM pinmux is not ported."""
+        hardware-verified set are tagged."""
         untested = (e.rfe_type, info.chip_ver) not in _HARDWARE_VERIFIED_RFE_CUTS
         logger.info(
             "RTL8822BU board: rfe_type=%d cut=%d rf=2T2R crystal_cap=0x%02x thermal=0x%02x "
@@ -182,10 +179,6 @@ class Rtl8822buDkmsDriver(Driver):
             int(e.external_lna_2g), int(e.external_pa_5g), int(e.external_lna_5g), e.type_gpa,
             e.type_apa, e.type_glna, e.type_alna, e.mac_address.hex(":"),
             "  [untested variant]" if untested else "")
-        if e.rfe_type in _RFE_PINMUX_UNPORTED:
-            logger.warning("RTL8822BU: untested variant: rfe_type=%d RFE pinmux "
-                           "(phydm_8822b_type%d_rfe) is not ported — running the iFEM fallback; "
-                           "antenna routing may be wrong.", e.rfe_type, e.rfe_type)
 
     async def _watchdog_loop(self) -> None:
         """Run `phydm_watchdog` every ~2 s (the vendor cadence) — read the FA counters, adapt the RX

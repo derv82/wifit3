@@ -15,6 +15,8 @@ class _BB:
         self.regs: dict[int, int] = {}
         self.rf_type = RF_2T2R
         self.rxpath = chan.BB_PATH_AB
+        self.txpath = chan.BB_PATH_AB
+        self.rfe_hwsetting_band = 0
 
     def read32(self, addr):
         return self.regs.get(addr, 0)
@@ -85,18 +87,18 @@ def test_ccapar_rfe16_bigjump():
 def test_rfe_efem_pinmux_bands():
     """phydm_rfe_efem (rfe 1, non-B-cut): 0xcb0 signal source differs 2.4 / 5 GHz; 2R antenna 0xa501."""
     bb2g = _BB()
-    chan._rfe_efem(bb2g, 1, ant_2r=True, cut=3, rfe_type=1)
+    chan._rfe_efem(bb2g, 1, cut=3, rfe_type=1)
     assert bb2g.regs[0x0CB0] & 0xFFFFFF == 0x705770
     assert bb2g.regs[0x0CA0] & 0xFFFF == 0xA501
     bb5g = _BB()
-    chan._rfe_efem(bb5g, 36, ant_2r=True, cut=3, rfe_type=1)
+    chan._rfe_efem(bb5g, 36, cut=3, rfe_type=1)
     assert bb5g.regs[0x0CB0] & 0xFFFFFF == 0x177517
 
 
 def test_rfe_efem_bcut_early_arm():
     """phydm_rfe_efem B-cut + rfe<2 takes the 0x704570 / 0x810-PAPE / 0xa555 arm."""
     bb = _BB()
-    chan._rfe_efem(bb, 1, ant_2r=True, cut=chan.ODM_CUT_B, rfe_type=0)
+    chan._rfe_efem(bb, 1, cut=chan.ODM_CUT_B, rfe_type=0)
     assert bb.regs[0x0CB0] & 0xFFFFFF == 0x704570
     assert bb.regs[0x0CA0] & 0xFFFF == 0xA555
     assert _field(bb, 0x0810, 0xFFF00000) == 0x211
@@ -105,26 +107,70 @@ def test_rfe_efem_bcut_early_arm():
 def test_rfe_4_11_pinmux():
     """phydm_rfe_4_11 (rfe 4/11): 2.4 GHz antenna 0xf050 (2R), 5 GHz 0xa501."""
     bb2g = _BB()
-    chan._rfe_4_11(bb2g, 1, ant_2r=True)
+    chan._rfe_4_11(bb2g, 1)
     assert bb2g.regs[0x0CB0] & 0xFFFFFF == 0x745774
     assert bb2g.regs[0x0CA0] & 0xFFFF == 0xF050
     bb5g = _BB()
-    chan._rfe_4_11(bb5g, 36, ant_2r=True)
+    chan._rfe_4_11(bb5g, 36)
     assert bb5g.regs[0x0CB0] & 0xFFFFFF == 0x477547
     assert bb5g.regs[0x0CA0] & 0xFFFF == 0xA501
 
 
 def test_rfe_pinmux_dispatch():
-    """_rfe_pinmux routes by rfe_type; 15/18 (unported) fall to the iFEM give-it-a-shot default."""
+    """phydm_rfe_8822b routes by rfe_type (phydm_hal_api8822b.c:632-651); an rfe outside its lists writes nothing."""
     def cb0(rfe):
         bb = _BB()
-        chan._rfe_pinmux(bb, 1, rfe, ant_2r=True, cut=3)
-        return bb.regs[0x0CB0] & 0xFFFFFF, bb.regs[0x0CA0] & 0xFFFF
+        chan._rfe_pinmux(bb, 1, rfe, cut=3)
+        return bb.regs.get(0x0CB0, 0) & 0xFFFFFF, bb.regs.get(0x0CA0, 0) & 0xFFFF
     assert cb0(3) == (0x745774, 0xA501)             # iFEM (reference)
     assert cb0(1) == (0x705770, 0xA501)             # eFEM
     assert cb0(4) == (0x745774, 0xF050)             # 4_11 (same 0xcb0 as iFEM, different antenna)
-    assert cb0(15) == (0x745774, 0xA501)            # unported -> iFEM fallback
-    assert cb0(18) == (0x745774, 0xA501)            # unported -> iFEM fallback
+    assert cb0(15) == (0x777777, 0xA501)            # phydm_8822b_type15_rfe
+    assert cb0(18) == (0x745774, 0xF050)            # phydm_8822b_type18_rfe
+    assert cb0(20) == (0, 0)
+
+
+def test_rfe_antenna_switch_tx_differs_from_rx():
+    """TXA+RXB takes the 0xa005 arm (phydm_hal_api8822b.c:462-473); TXA+RXA takes 0xa500."""
+    bb = _BB()
+    bb.txpath, bb.rxpath = chan.BB_PATH_A, chan.BB_PATH_B
+    chan.set_channel_bw(bb, 1, prev_ch=None, txpwr_pg=None, rfe_type=3, cut=3)
+    assert bb.regs[0x0CA0] & 0xFFFF == 0xA005
+    bb = _BB()
+    bb.txpath = bb.rxpath = chan.BB_PATH_A
+    chan.set_channel_bw(bb, 1, prev_ch=None, txpwr_pg=None, rfe_type=3, cut=3)
+    assert bb.regs[0x0CA0] & 0xFFFF == 0xA500
+
+
+def test_switch_channel_reruns_rfe_when_rfe_hwsetting_band_differs():
+    """phydm_hal_api8822b.c:1845-1846: a same-band tune re-pinmuxes when rfe_hwsetting_band is stale."""
+    bb = _BB()
+    bb.rfe_hwsetting_band = 2
+    chan.set_channel_bw(bb, 6, prev_ch=1, txpwr_pg=None, rfe_type=3, cut=3)
+    assert bb.regs[0x0CB0] & 0xFFFFFF == 0x745774
+    assert bb.rfe_hwsetting_band == 1
+
+
+def test_rfe15_5g_tune_runs_type15_pinmux_and_rxagc_switch():
+    """rfe 15 at ch36: type15 pinmux, 0x958[3:0] untouched, phydm_rxagc_switch_8822b(false)."""
+    bb = _BB()
+    chan.set_channel_bw(bb, 36, prev_ch=None, txpwr_pg=None, rfe_type=15, cut=3)
+    assert bb.regs[0x0CB0] & 0xFFFFFF == 0x777747
+    assert bb.regs[0x0CB4] & 0xFF == 0x57
+    assert bb.regs[0x0CA0] & 0xFFFF == 0xA5A5
+    assert _field(bb, 0x0958, 0x1F) == 0x10
+    assert _field(bb, 0x0C1C, 0xF00) == 0x1
+    assert _field(bb, 0x0E1C, 0xF00) == 0x1
+
+
+def test_rfe18_5g_high_band_pinmux():
+    """phydm_8822b_type18_rfe ch100: 0x7577 low word, 0xcbc[8]=1, 2R antenna 0x0501."""
+    bb = _BB()
+    chan.set_channel_bw(bb, 100, prev_ch=None, txpwr_pg=None, rfe_type=18, cut=3)
+    assert bb.regs[0x0CB0] & 0xFFFFFF == 0x177517
+    assert bb.regs[0x0CB4] & 0xFFFF == 0x7577
+    assert _field(bb, 0x0CBC, 0x300) == 0x1
+    assert bb.regs[0x0CA0] & 0xFFFF == 0x0501
 
 
 def test_first_direct_5g_tune_applies_rfe2_pinmux():

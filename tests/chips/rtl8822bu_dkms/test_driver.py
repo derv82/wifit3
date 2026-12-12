@@ -60,13 +60,6 @@ def test_non_reference_cut_is_tagged(caplog):
     assert "[untested variant]" in txt
 
 
-def test_unported_rfe_pinmux_warns(caplog):
-    info, e = _chip(rfe_type=15)                   # phydm_8822b_type15_rfe not ported
-    with caplog.at_level(logging.WARNING, logger="wifit3.chips.rtl8822bu_dkms.driver"):
-        _log(info, e, caplog)
-    assert "not ported" in caplog.text and "iFEM fallback" in caplog.text
-
-
 
 async def test_set_channel_rejects_an_unsupported_channel_before_any_write():
     drv = object.__new__(Rtl8822buDkmsDriver)     # skip __init__ (no USB device needed)
