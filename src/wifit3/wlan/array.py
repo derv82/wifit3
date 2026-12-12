@@ -18,7 +18,7 @@ from wifit3.models import AccessPoint, Client
 from wifit3.wlan.dedupe import StreamMerger
 from wifit3.wlan.interface import WlanInterface
 from wifit3.wlan.packet_stats import PacketStats
-from wifit3.wlan.sink import WlanSink
+from wifit3.wlan.sink import OWN_MAC_RELEASE_DELAY_S, WlanSink
 from wifit3.wlan.lease import Lease
 from wifit3.wlan.wep_store import WepCaptureStore
 
@@ -48,6 +48,7 @@ class WlanArray:
         self._sink = sink or WlanSink()
         self._dedupe = StreamMerger(window=window)
         self._stray_beacon_channels: Dict[str, int] = {}  # bssid -> decoy channel; its beacons are ours
+        self._stray_beacon_releases: Dict[str, asyncio.TimerHandle] = {}
         self._evil_twin_bssids: Set[str] = set()          # our own twin APs; hidden from the scanner
         self._disconnect_callbacks: List[Callable[[Exception, int], None]] = []
         self._name_counter = 0
@@ -203,10 +204,18 @@ class WlanArray:
 
     def ignore_stray_beacons(self, bssid: str, channel: int) -> None:
         """Drop this BSSID's beacons/probe-resps on ``channel``."""
+        release = self._stray_beacon_releases.pop(bssid, None)
+        if release is not None:
+            release.cancel()
         self._stray_beacon_channels[bssid] = channel
 
     def stop_ignoring_stray_beacons(self, bssid: str) -> None:
-        self._stray_beacon_channels.pop(bssid, None)
+        """Inverse of ``ignore_stray_beacons``, OWN_MAC_RELEASE_DELAY_S later."""
+        release = self._stray_beacon_releases.pop(bssid, None)
+        if release is not None:
+            release.cancel()
+        self._stray_beacon_releases[bssid] = asyncio.get_running_loop().call_later(
+            OWN_MAC_RELEASE_DELAY_S, self._stray_beacon_channels.pop, bssid, None)
 
     def _is_stray_beacon(self, pkt: Packet) -> bool:
         return (isinstance(pkt, (BeaconPacket, ProbeResponsePacket))
