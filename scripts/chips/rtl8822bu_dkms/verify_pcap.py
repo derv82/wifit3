@@ -34,7 +34,8 @@ from pcap_slicer import parse_log
 from wifit3.chips.rtl8822bu_dkms import dm_watchdog, rx
 from wifit3.chips.rtl8822bu_dkms.chan import RF_0x18
 from wifit3.chips.rtl8822bu_dkms.constants import (
-    BIT_CTRLFLT13EN, BIT_DIS_TSF_UDT, REG_BCN_CTRL, REG_MSR, REG_RXFLTMAP1, REG_TXDMA_STATUS, TX_DESC_SIZE_88XX,
+    BIT_CTRLFLT13EN, BIT_DIS_TSF_UDT, REG_BCN_CTRL, REG_LED_CFG, REG_MSR, REG_PAGE_SWITCH_CONFIRM, REG_RXFLTMAP1,
+    REG_TXDMA_STATUS, TX_DESC_SIZE_88XX,
 )
 from wifit3.chips.rtl8822bu_dkms.driver import Rtl8822buDkmsDriver
 from wifit3.dot11.parser import WlanFrameParser
@@ -53,6 +54,7 @@ RMMOD_STEP = re.compile(r"\brmmod\b")
 SET_CHANNEL_STEP = re.compile(r"\bset channel (\d+)\b")
 
 _HW_STATE_STATION_ = 0x02                   # rtw_mlme_ext.h:46
+LED_OFF_BIT = 1 << 3                        # pinmux_wl_led_sw_ctrl_88xx: off sets BIT(3) (halmac_gpio_88xx.c:80-81)
 
 
 @dataclass(frozen=True)
@@ -75,6 +77,17 @@ ACK_FILTER = Waiver(
     "set_opmode_monitor writes RXFLTMAP1=0xFFFF (rtl8822b_ops.c:1000); wont-fix.md: \"ACK frames stay out of RX "
     "until _enable_rx_acks\" (mac.enable_monitor). Accepted only when the capture's RXFLTMAP1 write is the port's "
     "with BIT_CTRLFLT13EN set")
+LED_NO_LINK_BLINK = Waiver(
+    "SW LED no-link blink", "skip",
+    "_netdev_open's rtw_led_control(LED_CTL_NO_LINK) (os_intfs.c:4063) arms SwLed0's BlinkTimer for "
+    "LED_BLINK_NO_LINK_INTERVAL_ALPHA (hal_usb_led.c:3208); with rtw_led_ctrl=0 BlinkHandler forces RTW_LED_OFF and "
+    "LED_UNKNOWN (hal_usb_led.c:1750-1760), so SwLedBlink9's SwLedOff (hal_usb_led.c:917-921) runs once and the "
+    "timer is not re-armed. wont-fix.md: \"No timer-driven blink\". Signature: R 0x4E, mirror, W 0x4E read|BIT3, mirror")
+TX_LED = Waiver(
+    "TX LED", "pass",
+    "wont-fix.md: \"LED lights on TX only\": the port's swledon/swledoff after inject_frame (driver._blink_tx_led); "
+    "rtw_monitor_xmit_entry lights no LED (rtw_xmit.c:4871-4952). A port 0x4E op that is not the cursor op passes "
+    "with its mirror, without consuming one; a read returns the capture's last 0x4E value, a write may change only BIT3")
 
 
 def _fmt(op: dict) -> str:
@@ -114,6 +127,20 @@ def _sta_opmode_length(ops: list[dict], i: int) -> int:
     return len(expected)
 
 
+def _led_no_link_blink_length(ops: list[dict], i: int) -> int:
+    """Span of LED_NO_LINK_BLINK's ops at ops[i], the write recomputed from the C; 0 if ops[i] doesn't start it."""
+    if i + 4 > len(ops) or not _is_read(ops[i], REG_LED_CFG + 2) or ops[i]["width"] != 1:
+        return 0
+    read = ops[i]["data"]
+    off = bytes([read[0] | LED_OFF_BIT])
+    expected = (("OUT", REG_PAGE_SWITCH_CONFIRM, read), ("OUT", REG_LED_CFG + 2, off),
+                ("OUT", REG_PAGE_SWITCH_CONFIRM, off))
+    for op, (direction, addr, data) in zip(ops[i + 1:], expected):
+        if op["dir"] != direction or op["wval"] != addr or op["data"] != data:
+            return 0
+    return 4
+
+
 def captured_configuration(pcap: Path, dev: int) -> tuple[list[SimpleNamespace], int]:
     """The card's GET_DESCRIPTOR(CONFIGURATION) response as PyUSB-shaped interfaces, and the link speed its bulk
     wMaxPacketSize implies (64 full, 512 high, 1024 super: USB 2.0 5.8.3, USB 3.2 9.6.6)."""
@@ -141,19 +168,26 @@ class ReplayCursor(rp.ReplayDevice):
         self.configuration = configuration
         self.speed = speed
         self.rx_idle = threading.Event()
+        self.tx_led_mirror_pending = False
 
     def get_active_configuration(self) -> list[SimpleNamespace]:
         return self.configuration
 
     def ctrl_transfer(self, bmRequestType, bRequest, wValue, wIndex, data_or_wLength, timeout=None):
-        """Skips STA_OPMODE at the cursor when it is not the port's next op; accepts ACK_FILTER's write."""
+        """Skips STA_OPMODE or LED_NO_LINK_BLINK at the cursor when it is not the port's next op; accepts
+        ACK_FILTER's write; passes TX_LED's ops."""
         is_in = bool(bmRequestType & 0x80)
         if self._diverged is None and self.i < len(self.ops):
             op = self.ops[self.i]
             is_port_op = op["dir"] == ("IN" if is_in else "OUT") and op["wval"] == wValue
-            span = 0 if is_port_op else _sta_opmode_length(self.ops, self.i)
-            STA_OPMODE.frames.extend(o["frame"] for o in self.ops[self.i:self.i + span])
-            self.i += span
+            for waiver, length in ((STA_OPMODE, _sta_opmode_length), (LED_NO_LINK_BLINK, _led_no_link_blink_length)):
+                span = 0 if is_port_op else length(self.ops, self.i)
+                waiver.frames.extend(o["frame"] for o in self.ops[self.i:self.i + span])
+                self.i += span
+        if self._diverged is None and (self.tx_led_mirror_pending or wValue == REG_LED_CFG + 2):
+            passed = self.tx_led_op(is_in, wValue, data_or_wLength)
+            if passed is not None:
+                return passed
         if self._diverged is None and self.i < len(self.ops) and not is_in and wValue == REG_RXFLTMAP1:
             op = self.ops[self.i]
             port = bytes(data_or_wLength)
@@ -163,6 +197,28 @@ class ReplayCursor(rp.ReplayDevice):
                 self.i += 1
                 return len(port)
         return super().ctrl_transfer(bmRequestType, bRequest, wValue, wIndex, data_or_wLength, timeout)
+
+    def tx_led_op(self, is_in: bool, wValue: int, data_or_wLength) -> Optional[bytes | int]:
+        """TX_LED: the port's 0x4E op and its mirror when the cursor op is not it; None to replay it."""
+        op = self.ops[self.i] if self.i < len(self.ops) else None
+        frame = op["frame"] if op is not None else self.ops[-1]["frame"]
+        if self.tx_led_mirror_pending:
+            if is_in or wValue != REG_PAGE_SWITCH_CONFIRM:
+                self._diverge(f"op#{self.i}: port's TX LED op not followed by its 0x{REG_PAGE_SWITCH_CONFIRM:04x} "
+                              f"mirror @f{frame}")
+            self.tx_led_mirror_pending = False
+            TX_LED.frames.append(frame)
+            return len(bytes(data_or_wLength))
+        if op is not None and op["dir"] == ("IN" if is_in else "OUT") and op["wval"] == wValue:
+            return None
+        last = next((o["data"] for o in reversed(self.ops[:self.i])
+                     if o["dir"] != "BULK" and o["wval"] == wValue and o["width"] == 1), bytes(1))
+        if not is_in and bytes(data_or_wLength)[0] & ~LED_OFF_BIT != last[0] & ~LED_OFF_BIT:
+            self._diverge(f"op#{self.i}: port's TX LED write 0x{bytes(data_or_wLength)[0]:02x} changes more than "
+                          f"BIT3 of 0x{last[0]:02x} @f{frame}")
+        self.tx_led_mirror_pending = True
+        TX_LED.frames.append(frame)
+        return last if is_in else len(bytes(data_or_wLength))
 
     def write(self, endpoint, data, timeout=None):
         if self._diverged is None and self.i < len(self.ops):
@@ -227,7 +283,11 @@ async def drive(cursor: ReplayCursor, steps: list[tuple[int, str]], counts: Coun
             if cursor.i >= len(ops) or driver is None:
                 return
             op = ops[cursor.i]
-            if _is_read(op, TICK_FIRST_READ):
+            span = _led_no_link_blink_length(ops, cursor.i)
+            if span:
+                LED_NO_LINK_BLINK.frames.extend(o["frame"] for o in ops[cursor.i:cursor.i + span])
+                cursor.i += span
+            elif _is_read(op, TICK_FIRST_READ):
                 dm_watchdog.phydm_watchdog(driver.transport, driver.transport.dm_dig_table)
                 counts["tick"] += 1
             elif _is_read(op, READ_RF_0x18_A) and channel is not None:
@@ -292,7 +352,7 @@ def run(cap: str | None = None) -> int:
     print(f"\nreproduced {cursor.i}/{len(ops)} ops (connect x{counts['connect']}, set_channel "
           f"x{counts['set_channel']}, inject_frame x{counts['inject_frame']}, tick x{counts['tick']}, "
           f"close x{counts['close']})")
-    for waiver in (STA_OPMODE, ACK_FILTER):
+    for waiver in (STA_OPMODE, ACK_FILTER, LED_NO_LINK_BLINK, TX_LED):
         if waiver.frames:
             print(f"  waived {len(waiver.frames)} ops: {waiver.name} ({waiver.kind}) "
                   f"[f{waiver.frames[0]}-f{waiver.frames[-1]}] -- {waiver.why}")

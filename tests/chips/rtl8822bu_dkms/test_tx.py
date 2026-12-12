@@ -11,6 +11,7 @@ from wifit3.chips.rtl8822bu_dkms.constants import (
     HALMAC_RQPN_4BULKOUT_8822B,
     RATEID_IDX_B,
     RATEID_IDX_G,
+    REG_LED_CFG,
 )
 from wifit3.chips.rtl8822bu_dkms.driver import Rtl8822buDkmsDriver
 from wifit3.chips.rtl8822bu_dkms.tx import build_inject_txdesc
@@ -113,3 +114,15 @@ async def test_driver_inject_rides_the_extra_queue_pipe_with_four_bulkouts():
     driver.transport.pq_map = list(HALMAC_RQPN_4BULKOUT_8822B)
     await driver.inject_frame(_DEAUTH_UNICAST)
     assert driver.transport.usb_write_port.call_args.args[0] == 3     # MGNT -> pq_map[MG] = EXQ -> id 3
+
+
+async def test_driver_inject_lights_the_led_then_turns_it_off():
+    # swledon / swledoff -> pinmux_wl_led_sw_ctrl_88xx (halmac_gpio_88xx.c:74-83): on clears BIT(3), off sets it.
+    driver = Rtl8822buDkmsDriver(MagicMock())
+    driver._channel = 1
+    writes = []
+    driver.transport.read8 = lambda addr: writes[-1][1] if writes else (1 << 5) | (1 << 3)
+    driver.transport.write8 = lambda addr, value: writes.append((addr, value))
+    await driver.inject_frame(_DEAUTH_UNICAST)
+    await driver._tx_led_task
+    assert writes == [(REG_LED_CFG + 2, 1 << 5), (REG_LED_CFG + 2, (1 << 5) | (1 << 3))]

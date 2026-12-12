@@ -27,7 +27,7 @@ from wifit3.errors import BringUpError, SetChannelError
 from wifit3.dot11.parser import WlanFrameParser
 
 from ..rx_reader import RxReaderThread
-from . import bringup, chan, dm_watchdog, efuse, mac, tx, txpower
+from . import bringup, chan, dm_watchdog, efuse, led, mac, tx, txpower
 from .constants import (
     BIT_CTRLFLT13EN, DESC_RATE1M, DESC_RATE6M, RATEID_IDX_B, RATEID_IDX_G, REG_RXFLTMAP1, Ant_x2,
 )
@@ -71,6 +71,7 @@ class Rtl8822buDkmsDriver(Driver):
         self._reader: Optional[RxReaderThread] = None
         self._io_lock = asyncio.Lock()
         self._watchdog_task: Optional[asyncio.Task] = None
+        self._tx_led_task: Optional[asyncio.Task] = None
         self._dbg_frames = 0
         self._dbg_beacons = 0
 
@@ -275,6 +276,21 @@ class Rtl8822buDkmsDriver(Driver):
         loop = asyncio.get_running_loop()
         async with self._io_lock:
             await loop.run_in_executor(None, self.transport.usb_write_port, bulkout_id, payload)
+        if self._tx_led_task is None or self._tx_led_task.done():
+            self._tx_led_task = loop.create_task(self._blink_tx_led())
+
+    async def _blink_tx_led(self) -> None:
+        """LED on for LED_BLINK_FASTER_INTERVAL_ALPHA, then off: SwLedControlMode9's LED_CTL_TX blink
+        (hal_usb_led.c:3240-3257). wont-fix.md: LED lights on TX only."""
+        loop = asyncio.get_running_loop()
+        try:
+            async with self._io_lock:
+                await loop.run_in_executor(None, led.swledon, self.transport)
+            await asyncio.sleep(led.LED_BLINK_FASTER_INTERVAL_ALPHA / 1000)
+            async with self._io_lock:
+                await loop.run_in_executor(None, led.swledoff, self.transport)
+        except usb.core.USBError as e:
+            logger.debug("8822bu TX LED: %s", e)
 
     def _stamp_tx_seq(self, frame_bytes: bytes) -> bytes:
         """Realtek HW assigns the 802.11 sequence number (the txdesc sets EN_HWSEQ), so the
@@ -301,6 +317,9 @@ class Rtl8822buDkmsDriver(Driver):
         if self._watchdog_task is not None:
             self._watchdog_task.cancel()
             self._watchdog_task = None
+        if self._tx_led_task is not None:
+            await self._tx_led_task
+            self._tx_led_task = None
         if self._reader is not None:
             await self._reader.stop()
             self._reader = None
