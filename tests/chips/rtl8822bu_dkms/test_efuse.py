@@ -1,5 +1,7 @@
 """RTL8822BU DKMS EFUSE decode: synthetic maps, no hardware."""
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, call
+
+import pytest
 
 from wifit3.chips.rtl8822bu_dkms import efuse as efuse_mod
 from wifit3.chips.rtl8822bu_dkms.constants import (
@@ -10,10 +12,6 @@ from wifit3.chips.rtl8822bu_dkms.constants import (
     EEPROM_CHANNEL_PLAN,
     EEPROM_COUNTRY_CODE,
     EEPROM_CUSTOM_ID,
-    EEPROM_DEFAULT_CRYSTAL_CAP,
-    EEPROM_DEFAULT_PID,
-    EEPROM_DEFAULT_THERMAL_METER,
-    EEPROM_DEFAULT_VID,
     EEPROM_MAC_ADDR,
     EEPROM_PID,
     EEPROM_RF_BOARD_OPTION,
@@ -28,16 +26,17 @@ from wifit3.chips.rtl8822bu_dkms.constants import (
     EFUSE_PA_BIAS,
     EFUSE_SIZE_8822B,
     ODM_BOARD_BT,
-    ODM_BOARD_EXT_LNA,
-    ODM_BOARD_EXT_LNA_5G,
-    ODM_BOARD_EXT_PA,
-    ODM_BOARD_EXT_PA_5G,
+    REG_LDO_EFUSE_CTRL,
+    REG_SYS_EEPROM_CTRL,
+    Ant_x2,
 )
+from wifit3.errors import BringUpError
 
 
 def _logical(fields: dict[int, int] | None = None, *, valid_id: bool = True) -> bytes:
     data = bytearray(b"\xff" * EEPROM_SIZE_8822B)
     data[0:2] = b"\x29\x81" if valid_id else b"\x00\x00"
+    data[EEPROM_RFE_OPTION] = 0x03
     if fields:
         for off, val in fields.items():
             data[off] = val
@@ -108,37 +107,22 @@ def test_usb_keeps_raw_bt_fuse_but_disables_effective_coex_policy(monkeypatch):
     assert e.board_type & ODM_BOARD_BT == 0
 
 
-def test_blank_or_invalid_board_option_disables_bt(monkeypatch):
+def test_blank_board_option_disables_bt(monkeypatch):
     blank = _read(_logical({EEPROM_RF_BOARD_OPTION: 0xFF}), monkeypatch)
-    invalid = _read(_logical({EEPROM_RF_BOARD_OPTION: 0x20}, valid_id=False), monkeypatch)
 
     assert blank.bt_coexist_raw is False
     assert blank.bt_coexist is False
     assert blank.board_type & ODM_BOARD_BT == 0
-    assert invalid.bt_coexist_raw is False
-    assert invalid.bt_coexist is False
-    assert invalid.interface_sel == 0
 
 
-def test_invalid_id_code_forces_vendor_defaults(monkeypatch):
-    e = _read(_logical({
-        EEPROM_XTAL: 0x2A,
-        EEPROM_THERMAL_METER: 0x19,
-        EEPROM_RFE_OPTION: 0x03,
-        EEPROM_USB_MODE: 0x80,
-    }, valid_id=False), monkeypatch)
+def test_blank_bt_setting_falls_back_to_ant_x2(monkeypatch):
+    e = _read(_logical({EEPROM_RF_BT_SETTING: 0xFF}), monkeypatch)
 
-    assert e.eeprom_id_valid is False
-    assert e.autoload_fail is True
-    assert e.crystal_cap == EEPROM_DEFAULT_CRYSTAL_CAP
-    assert e.thermal_meter == EEPROM_DEFAULT_THERMAL_METER
-    assert e.rfe_type == 0
-    assert e.usb_mode_switch is False
-    assert e.eeprom_vid == EEPROM_DEFAULT_VID
-    assert e.eeprom_pid == EEPROM_DEFAULT_PID
+    assert e.bt_ant_num == Ant_x2
+    assert e.bt_ant_path == 0
 
 
-def test_external_pa_lna_types_feed_the_odm_board_type(monkeypatch):
+def test_usb_efuse_mask_blanks_the_amplifier_bytes(monkeypatch):
     e = _read(_logical({
         EEPROM_2G_5G_PA_TYPE: 0x33,
         EEPROM_2G_LNA_TYPE_GAIN_SEL_AB: 0xDD,
@@ -146,36 +130,57 @@ def test_external_pa_lna_types_feed_the_odm_board_type(monkeypatch):
         EEPROM_RF_BOARD_OPTION: 0x20,
     }), monkeypatch)
 
-    assert e.external_pa_2g is True
-    assert e.external_lna_2g is True
-    assert e.external_pa_5g is True
-    assert e.external_lna_5g is True
-    assert e.type_gpa == 5
-    assert e.type_apa == 5
-    assert e.type_glna == 5
-    assert e.type_alna == 5
+    assert e.log_map[EEPROM_2G_5G_PA_TYPE] == 0xFF
+    assert e.log_map[EEPROM_2G_LNA_TYPE_GAIN_SEL_AB] == 0xFF
+    assert e.log_map[EEPROM_5G_LNA_TYPE_GAIN_SEL_AB] == 0xFF
+    assert (e.external_pa_2g, e.external_lna_2g, e.external_pa_5g, e.external_lna_5g) == (
+        False, False, False, False)
+    assert (e.type_gpa, e.type_apa, e.type_glna, e.type_alna) == (0, 0, 0, 0)
     assert e.bt_coexist_raw is True
-    assert e.board_type == (ODM_BOARD_EXT_PA | ODM_BOARD_EXT_LNA | ODM_BOARD_EXT_PA_5G |
-                            ODM_BOARD_EXT_LNA_5G)
+    assert e.board_type == 0
 
 
-def test_blank_or_invalid_scalars_take_vendor_defaults(monkeypatch):
-    e = _read(_logical({
-        EEPROM_XTAL: 0xFF,
-        EEPROM_THERMAL_METER: 0xFF,
-        EEPROM_RFE_OPTION: 0xFF,
-        EEPROM_VERSION: 0x7A,
-        EEPROM_CUSTOM_ID: 0x7B,
-    }, valid_id=False), monkeypatch)
+@pytest.mark.parametrize("logical", [
+    _logical({EEPROM_RFE_OPTION: 0xFF}),
+    _logical({EEPROM_RFE_OPTION: 0x03}, valid_id=False),
+])
+def test_invalid_map_or_blank_rfe_fails_before_the_pa_bias_read(monkeypatch, logical):
+    monkeypatch.setattr(efuse_mod, "_read_hw_efuse", lambda _t, _offset, _size: b"\xff" * EFUSE_SIZE_8822B)
+    monkeypatch.setattr(efuse_mod, "_eeprom_parser", lambda _phy: logical)
+    t = MagicMock()
+    t.read8.return_value = BIT_AUTOLOAD_SUS
 
-    assert e.crystal_cap == EEPROM_DEFAULT_CRYSTAL_CAP
-    assert e.thermal_meter == EEPROM_DEFAULT_THERMAL_METER
-    assert e.rfe_type == 0
-    assert e.channel_plan == 0xFF
-    assert e.country_code == b"\xff\xff"
-    assert e.eeprom_version == 1
-    assert e.customer_id == 0
-    assert e.mac_address is None
+    with pytest.raises(BringUpError):
+        efuse_mod.read_efuse(t)
+
+    assert t.read8.call_args_list == [call(REG_SYS_EEPROM_CTRL), call(REG_LDO_EFUSE_CTRL + 1)]
+
+
+def test_autoload_fail_skips_the_dump_and_fails_the_probe(monkeypatch):
+    read_hw_efuse = MagicMock()
+    monkeypatch.setattr(efuse_mod, "_read_hw_efuse", read_hw_efuse)
+    t = MagicMock()
+    t.read8.return_value = 0
+
+    with pytest.raises(BringUpError):
+        efuse_mod.read_efuse(t)
+
+    read_hw_efuse.assert_not_called()
+    assert t.read8.call_args_list == [call(REG_SYS_EEPROM_CTRL)]
+
+
+def test_physical_map_reads_blank_the_reserved_protected_bytes():
+    phy = bytes(range(256)) * 4
+    t = MagicMock()
+    t.read8.return_value = 0
+
+    assert efuse_mod.efuse_one_byte_read(t, phy, 0x39F) == phy[0x39F]
+    assert efuse_mod.efuse_one_byte_read(t, phy, 0x3A0) == 0xFF
+    assert efuse_mod.efuse_one_byte_read(t, phy, 0x3B7) == 0xFF
+    assert efuse_mod.efuse_one_byte_read(t, phy, 0x3B8) == phy[0x3B8]
+    assert efuse_mod.efuse_one_byte_read(t, phy, 0x3EF) == phy[0x3EF]
+    assert efuse_mod.efuse_one_byte_read(t, phy, 0x3F0) == 0xFF
+    assert efuse_mod.efuse_one_byte_read(t, phy, 0x3FF) == 0xFF
 
 
 def test_physical_read_sequence_keeps_halmac_shape(monkeypatch):

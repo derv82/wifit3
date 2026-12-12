@@ -373,6 +373,8 @@ BIT_MASK_EF_DATA = 0xFF                # data byte [7:0]
 EFUSE_SIZE_8822B = 1024                # physical map (read addr 0..1023)
 EEPROM_SIZE_8822B = 768                # logical map produced by the PG-header parser
 PRTCT_EFUSE_SIZE_8822B = 96            # protected tail (bounds the parser walk)
+RSVD_EFUSE_SIZE = 16
+RSVD_CS_EFUSE_SIZE = 24
 HALMAC_EFUSE_BANK_WIFI = 0             # [SRC] halmac_type.h:1771
 
 # Logical-map field offsets (8822BU) [SRC] include/hal_pg.h:453-483
@@ -400,6 +402,17 @@ EEPROM_DEFAULT_CRYSTAL_CAP = 0x00      # [SRC] hal_pg.h:841 EEPROM_Default_Cryst
 EEPROM_DEFAULT_THERMAL_METER = 0x12    # [SRC] hal_pg.h:827 EEPROM_Default_ThermalMeter
 EEPROM_DEFAULT_PID = 0x1234            # [SRC] hal_pg.h:871 EEPROM_Default_PID
 EEPROM_DEFAULT_VID = 0x5678            # [SRC] hal_pg.h:872 EEPROM_Default_VID
+Ant_x2 = 0                             # [SRC] hal_pg.h:964 BT_Ant_NUM
+
+# [SRC] hal/efuse/rtl8822b/HalEfuseMask8822B_USB.c:23-71
+Array_MP_8822B_MUSB = (
+    0xFF, 0xF7, 0xEF, 0xDE, 0xFC, 0xFB, 0x10, 0x00,
+    0x00, 0x00, 0x00, 0x03, 0xF7, 0x00, 0x00, 0x00,
+    0xFF, 0xFF, 0xFF, 0xFF, 0xF0, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+)
 
 ODM_BOARD_BT = 1 << 2                  # [SRC] phydm_pre_define.h:865
 ODM_BOARD_EXT_PA = 1 << 3              # [SRC] phydm_pre_define.h:866

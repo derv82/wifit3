@@ -30,7 +30,7 @@ from wifit3.dot11.parser import WlanFrameParser
 
 from ..rx_reader import RxReaderThread
 from . import bringup, chan, dm_watchdog, led, mac, sipi, tx, txpower
-from .constants import DESC_RATE1M, DESC_RATE6M, RATEID_IDX_B, RATEID_IDX_G
+from .constants import DESC_RATE1M, DESC_RATE6M, RATEID_IDX_B, RATEID_IDX_G, Ant_x2
 from .rx import FCS_LEN, RXDESC_SIZE, _rnd8, iter_frames
 from .transport import Rtl8822buTransport
 
@@ -255,7 +255,7 @@ class Rtl8822buDkmsDriver(Driver):
             "pa_lna=2g:%d/%d 5g:%d/%d type=gpa%d/apa%d/glna%d/alna%d mac=%s%s",
             e.rfe_type, info.chip_ver, e.crystal_cap, e.thermal_meter, int(e.eeprom_id_valid),
             int(e.usb_mode_switch), e.eeprom_vid, e.eeprom_pid, e.regulatory,
-            e.interface_sel, int(e.bt_coexist_raw), int(e.bt_coexist), 2 if e.bt_ant_num else 1,
+            e.interface_sel, int(e.bt_coexist_raw), int(e.bt_coexist), 2 if e.bt_ant_num == Ant_x2 else 1,
             "B" if e.bt_ant_path else "A", e.board_type, int(e.external_pa_2g),
             int(e.external_lna_2g), int(e.external_pa_5g), int(e.external_lna_5g), e.type_gpa,
             e.type_apa, e.type_glna, e.type_alna, e.mac_address or "<none>",
