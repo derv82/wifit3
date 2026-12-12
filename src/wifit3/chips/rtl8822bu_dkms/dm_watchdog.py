@@ -8,8 +8,14 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from . import sipi
-from .constants import REG_RCR
+from . import sipi, txpower
+from .constants import (
+    AVG_THERMAL_NUM, AVG_THERMAL_NUM_8822B, BAND_NUM, DELTA_SWINGIDX_SIZE, IEEE80211_CCK_RATE_1MB,
+    IEEE80211_OFDM_RATE_6MB, KFREE_FLAG_THERMAL_K_ON, MAX_PATH_NUM_8822B, REG_A_TX_SCALE_JAGUAR, REG_B_TX_SCALE_JAGUAR,
+    REG_RCR, RF_PATH_MAX, RF_T_METER_8822B, RF_T_METER_NEW, TXPWR_TRACK_TABLE_SIZE,
+)
+from .rx import _s8
+from .txpowertrack_tbl import tx_scaling_table_jaguar
 
 MASKDWORD = 0xFFFFFFFF
 
@@ -844,6 +850,298 @@ def phydm_env_mntr_set_watchdog(t) -> None:
         phydm_fahm_trigger(t)
 
 
+@dataclass
+class HalRf:
+    """struct _hal_rf_ (halrf.h), dm->rf_table: the fields the TX power tracking reads."""
+    eeprom_thermal: int = 0         # HALRF_CMNINFO_EEPROM_THERMAL_VALUE (hal_dm.c:446)
+    p_rate_index: int = 0           # HALRF_CMNINFO_RATE_INDEX (hal_dm.c:1910-1913)
+
+
+@dataclass
+class DmRfCalibrationStruct:
+    """struct dm_rf_calibration_struct (halrf_powertracking_ce.h:97-260), dm->rf_calibrate_info: the fields the 8822B
+    TX power tracking init, clear, table load and callback touch."""
+    tx_powercount: int = 0
+    is_txpowertracking_init: bool = False
+    is_txpowertracking: bool = False
+    txpowertrack_control: int = 0
+    tm_trigger: int = 0
+    thermal_value: int = 0
+    thermal_value_lck: int = 0
+    thermal_value_iqk: int = 0
+    thermal_value_delta: int = 0
+    thermal_value_avg: list[int] = field(default_factory=lambda: [0] * AVG_THERMAL_NUM)
+    thermal_value_avg_index: int = 0
+    txpowertracking_callback_cnt: int = 0
+    CCK_index: int = 0
+    OFDM_index: list[int] = field(default_factory=lambda: [0] * RF_PATH_MAX)
+    power_index_offset: list[int] = field(default_factory=lambda: [0] * RF_PATH_MAX)
+    delta_power_index: list[int] = field(default_factory=lambda: [0] * RF_PATH_MAX)
+    delta_power_index_last: list[int] = field(default_factory=lambda: [0] * RF_PATH_MAX)
+    delta_swing_table_idx_2g_cck_a_p: list[int] = field(default_factory=lambda: [0] * DELTA_SWINGIDX_SIZE)
+    delta_swing_table_idx_2g_cck_a_n: list[int] = field(default_factory=lambda: [0] * DELTA_SWINGIDX_SIZE)
+    delta_swing_table_idx_2g_cck_b_p: list[int] = field(default_factory=lambda: [0] * DELTA_SWINGIDX_SIZE)
+    delta_swing_table_idx_2g_cck_b_n: list[int] = field(default_factory=lambda: [0] * DELTA_SWINGIDX_SIZE)
+    delta_swing_table_idx_2ga_p: list[int] = field(default_factory=lambda: [0] * DELTA_SWINGIDX_SIZE)
+    delta_swing_table_idx_2ga_n: list[int] = field(default_factory=lambda: [0] * DELTA_SWINGIDX_SIZE)
+    delta_swing_table_idx_2gb_p: list[int] = field(default_factory=lambda: [0] * DELTA_SWINGIDX_SIZE)
+    delta_swing_table_idx_2gb_n: list[int] = field(default_factory=lambda: [0] * DELTA_SWINGIDX_SIZE)
+    delta_swing_table_idx_5ga_p: list[list[int]] = field(default_factory=lambda: [[0] * DELTA_SWINGIDX_SIZE for _ in range(BAND_NUM)])
+    delta_swing_table_idx_5ga_n: list[list[int]] = field(default_factory=lambda: [[0] * DELTA_SWINGIDX_SIZE for _ in range(BAND_NUM)])
+    delta_swing_table_idx_5gb_p: list[list[int]] = field(default_factory=lambda: [[0] * DELTA_SWINGIDX_SIZE for _ in range(BAND_NUM)])
+    delta_swing_table_idx_5gb_n: list[list[int]] = field(default_factory=lambda: [[0] * DELTA_SWINGIDX_SIZE for _ in range(BAND_NUM)])
+    bb_swing_idx_ofdm: list[int] = field(default_factory=lambda: [0] * RF_PATH_MAX)
+    bb_swing_idx_ofdm_base: list[int] = field(default_factory=lambda: [0] * RF_PATH_MAX)
+    default_bb_swing_index_flag: bool = False
+    bb_swing_idx_cck: int = 0
+    bb_swing_idx_cck_base: int = 0
+    default_ofdm_index: int = 0
+    default_cck_index: int = 0
+    default_txagc_index: int = 0
+    absolute_ofdm_swing_idx: list[int] = field(default_factory=lambda: [0] * RF_PATH_MAX)
+    remnant_ofdm_swing_idx: list[int] = field(default_factory=lambda: [0] * RF_PATH_MAX)
+    remnant_cck_swing_idx: int = 0
+    modify_tx_agc_value_cck: int = 0
+    modify_tx_agc_value_ofdm: int = 0
+    modify_tx_agc_flag_path_a: bool = False
+    modify_tx_agc_flag_path_b: bool = False
+    modify_tx_agc_flag_path_c: bool = False
+    modify_tx_agc_flag_path_d: bool = False
+    kfree_offset: list[int] = field(default_factory=lambda: [0] * RF_PATH_MAX)
+
+
+def odm_clear_txpowertracking_state(t) -> None:
+    """odm_clear_txpowertracking_state (halphyrf_ce.c:134-169)."""
+    rf = t.rf_table
+    cali_info = t.rf_calibrate_info
+    cali_info.bb_swing_idx_cck_base = cali_info.default_cck_index
+    cali_info.bb_swing_idx_cck = cali_info.default_cck_index
+    cali_info.CCK_index = 0
+    for p in range(sipi.RF_PATH_A, RF_PATH_MAX):
+        cali_info.bb_swing_idx_ofdm_base[p] = cali_info.default_ofdm_index
+        cali_info.bb_swing_idx_ofdm[p] = cali_info.default_ofdm_index
+        cali_info.OFDM_index[p] = cali_info.default_ofdm_index
+        cali_info.power_index_offset[p] = 0
+        cali_info.delta_power_index[p] = 0
+        cali_info.delta_power_index_last[p] = 0
+        cali_info.absolute_ofdm_swing_idx[p] = 0
+        cali_info.remnant_ofdm_swing_idx[p] = 0
+        cali_info.kfree_offset[p] = 0
+    cali_info.modify_tx_agc_flag_path_a = False
+    cali_info.modify_tx_agc_flag_path_b = False
+    cali_info.modify_tx_agc_flag_path_c = False
+    cali_info.modify_tx_agc_flag_path_d = False
+    cali_info.remnant_cck_swing_idx = 0
+    cali_info.thermal_value = rf.eeprom_thermal
+    cali_info.modify_tx_agc_value_cck = 0
+    cali_info.modify_tx_agc_value_ofdm = 0
+
+
+def phydm_get_thermal_offset(t) -> int:
+    """phydm_get_thermal_offset (halrf_kfree.c:3768-3777)."""
+    power_trim_info = t.power_trim_data
+    if power_trim_info.flag & KFREE_FLAG_THERMAL_K_ON:
+        return power_trim_info.thermal
+    return 0
+
+
+def get_delta_swing_table_8822b(t) -> tuple[list[int], list[int], list[int], list[int]]:
+    """get_delta_swing_table_8822b (halrf_8822b.c:377-423), not AP: (up_a, down_a, up_b, down_b)."""
+    cali_info = t.rf_calibrate_info
+    channel = t.current_channel
+    temperature_up_a = cali_info.delta_swing_table_idx_2ga_p
+    temperature_down_a = cali_info.delta_swing_table_idx_2ga_n
+    temperature_up_b = cali_info.delta_swing_table_idx_2gb_p
+    temperature_down_b = cali_info.delta_swing_table_idx_2gb_n
+    if 36 <= channel <= 64:
+        band = 0
+    elif 100 <= channel <= 144:
+        band = 1
+    elif 149 <= channel <= 177:
+        band = 2
+    else:
+        return temperature_up_a, temperature_down_a, temperature_up_b, temperature_down_b
+    temperature_up_a = cali_info.delta_swing_table_idx_5ga_p[band]
+    temperature_down_a = cali_info.delta_swing_table_idx_5ga_n[band]
+    temperature_up_b = cali_info.delta_swing_table_idx_5gb_p[band]
+    temperature_down_b = cali_info.delta_swing_table_idx_5gb_n[band]
+    return temperature_up_a, temperature_down_a, temperature_up_b, temperature_down_b
+
+
+def odm_get_tracking_table(t, thermal_value: int, delta: int) -> None:
+    """odm_get_tracking_table (halphyrf_ce.c:171-369) for the 8822B: two paths, no xtal table."""
+    cali_info = t.rf_calibrate_info
+    rf = t.rf_table
+    pwrtrk_tab_up_a, pwrtrk_tab_down_a, pwrtrk_tab_up_b, pwrtrk_tab_down_b = get_delta_swing_table_8822b(t)
+    if thermal_value > rf.eeprom_thermal:
+        for p in range(sipi.RF_PATH_A, MAX_PATH_NUM_8822B):
+            cali_info.delta_power_index_last[p] = cali_info.delta_power_index[p]
+            if p == sipi.RF_PATH_B:
+                cali_info.delta_power_index[p] = pwrtrk_tab_up_b[delta]
+                cali_info.absolute_ofdm_swing_idx[p] = pwrtrk_tab_up_b[delta]
+            else:
+                cali_info.delta_power_index[p] = pwrtrk_tab_up_a[delta]
+                cali_info.absolute_ofdm_swing_idx[p] = pwrtrk_tab_up_a[delta]
+    else:
+        for p in range(sipi.RF_PATH_A, MAX_PATH_NUM_8822B):
+            cali_info.delta_power_index_last[p] = cali_info.delta_power_index[p]
+            if p == sipi.RF_PATH_B:
+                cali_info.delta_power_index[p] = -1 * pwrtrk_tab_down_b[delta]
+                cali_info.absolute_ofdm_swing_idx[p] = -1 * pwrtrk_tab_down_b[delta]
+            else:
+                cali_info.delta_power_index[p] = -1 * pwrtrk_tab_down_a[delta]
+                cali_info.absolute_ofdm_swing_idx[p] = -1 * pwrtrk_tab_down_a[delta]
+
+
+def get_mix_mode_tx_agc_bb_swing_offset_8822b(t, rf_path: int, tx_power_index_offset: int) -> None:
+    """get_mix_mode_tx_agc_bb_swing_offset_8822b (halrf_8822b.c:72-135)."""
+    cali_info = t.rf_calibrate_info
+    bb_swing_upper_bound = (cali_info.default_ofdm_index + 10) & 0xFF
+    bb_swing_lower_bound = 0
+    tx_agc_index = 0
+    tx_bb_swing_index = cali_info.default_ofdm_index
+    if tx_power_index_offset > 0xF:
+        tx_power_index_offset = 0xF
+    if 0 <= cali_info.absolute_ofdm_swing_idx[rf_path] <= tx_power_index_offset:
+        tx_agc_index = cali_info.absolute_ofdm_swing_idx[rf_path]
+        tx_bb_swing_index = cali_info.default_ofdm_index
+    elif cali_info.absolute_ofdm_swing_idx[rf_path] > tx_power_index_offset:
+        tx_agc_index = tx_power_index_offset
+        cali_info.remnant_ofdm_swing_idx[rf_path] = _s8(cali_info.absolute_ofdm_swing_idx[rf_path]
+                                                       - tx_power_index_offset)
+        tx_bb_swing_index = (cali_info.default_ofdm_index + cali_info.remnant_ofdm_swing_idx[rf_path]) & 0xFF
+        if tx_bb_swing_index > bb_swing_upper_bound:
+            tx_bb_swing_index = bb_swing_upper_bound
+    else:
+        tx_agc_index = 0
+        if cali_info.default_ofdm_index > cali_info.absolute_ofdm_swing_idx[rf_path] * -1:
+            tx_bb_swing_index = (cali_info.default_ofdm_index + cali_info.absolute_ofdm_swing_idx[rf_path]) & 0xFF
+        else:
+            tx_bb_swing_index = bb_swing_lower_bound
+        if tx_bb_swing_index < bb_swing_lower_bound:
+            tx_bb_swing_index = bb_swing_lower_bound
+    cali_info.absolute_ofdm_swing_idx[rf_path] = tx_agc_index
+    cali_info.bb_swing_idx_ofdm[rf_path] = tx_bb_swing_index
+
+
+def odm_pwrtrack_method_set_pwr8822b(t, rf_path: int, tx_pwr_idx_offset: int) -> None:
+    """odm_pwrtrack_method_set_pwr8822b (halrf_8822b.c:137-197), the MIX_MODE arm odm_pwrtrk_method takes for the
+    8822B (halphyrf_ce.c:380-388). The RF_DBG register reads are off: rf_dbg_comp lacks DBG_RF_TX_PWR_TRACK
+    (halrf_debug.c:372-394, halrf_debug.h:84-91)."""
+    cali_info = t.rf_calibrate_info
+    if rf_path == sipi.RF_PATH_A:
+        tmp_reg1 = 0x0C94
+        tmp_reg2 = REG_A_TX_SCALE_JAGUAR
+    elif rf_path == sipi.RF_PATH_B:
+        tmp_reg1 = 0x0E94
+        tmp_reg2 = REG_B_TX_SCALE_JAGUAR
+    else:
+        return
+    get_mix_mode_tx_agc_bb_swing_offset_8822b(t, rf_path, tx_pwr_idx_offset)
+    bb_swing_idx_ofdm = cali_info.bb_swing_idx_ofdm[rf_path]
+    sipi.set_bb_reg(t, tmp_reg1, (1 << 29) | (1 << 28) | (1 << 27) | (1 << 26) | (1 << 25),
+                    cali_info.absolute_ofdm_swing_idx[rf_path])
+    sipi.set_bb_reg(t, tmp_reg2, 0xFFE00000, tx_scaling_table_jaguar[bb_swing_idx_ofdm])
+
+
+def odm_tx_pwr_track_set_pwr8822b(t, rf_path: int) -> None:
+    """odm_tx_pwr_track_set_pwr8822b (halrf_8822b.c:199-375), CE, mp_mode 0, forced_data_rate 0 (ForcedDataRate,
+    hal_dm.c:471) and no linked client (phydm.c:476-479): tx_rate is rf->p_rate_index. odm_get_tx_power_index
+    (phydm_interface.c:1170-1192) is phy_get_tx_power_index at *dm->channel, BW20."""
+    rf = t.rf_table
+    tx_rate = rf.p_rate_index
+    tx_pwr_idx = txpower.phy_get_tx_power_index(t, t.txpwr_pg, rf_path, tx_rate, t.current_channel)
+    if tx_pwr_idx >= 63:
+        tx_pwr_idx = 63
+    tx_pwr_idx_offset = 63 - tx_pwr_idx
+    odm_pwrtrack_method_set_pwr8822b(t, rf_path, tx_pwr_idx_offset)
+
+
+def odm_pwrtrk_method(t) -> None:
+    """odm_pwrtrk_method (halphyrf_ce.c:371-404): MIX_MODE on every path for the 8822B."""
+    for p in range(sipi.RF_PATH_A, MAX_PATH_NUM_8822B):
+        odm_tx_pwr_track_set_pwr8822b(t, p)
+
+
+def odm_txpowertracking_callback_thermal_meter(t) -> None:
+    """odm_txpowertracking_callback_thermal_meter (halphyrf_ce.c:406-853), CE, configure_txpower_track_8822b
+    (halrf_8822b.c:488-507). The LCK step (:556-576) does no IO on the 8822B and only it reads thermal_value_lck;
+    the IQK step (:792-809) needs dm->is_linked; the xtal tracking is for other ICs."""
+    rf = t.rf_table
+    cali_info = t.rf_calibrate_info
+    cali_info.txpowertracking_callback_cnt += 1
+    cali_info.is_txpowertracking_init = True
+    thermal_value = sipi.read_rf_reg(t, sipi.RF_PATH_A, RF_T_METER_8822B, 0xFC00)
+    thermal_value_temp = _s8(thermal_value + phydm_get_thermal_offset(t))
+    if thermal_value_temp > 63:
+        thermal_value = 63
+    elif thermal_value_temp < 0:
+        thermal_value = 0
+    else:
+        thermal_value = thermal_value_temp
+    if not cali_info.txpowertrack_control:
+        return
+    if rf.eeprom_thermal == 0xFF:
+        return
+    cali_info.thermal_value_avg[cali_info.thermal_value_avg_index] = thermal_value
+    cali_info.thermal_value_avg_index += 1
+    if cali_info.thermal_value_avg_index == AVG_THERMAL_NUM_8822B:
+        cali_info.thermal_value_avg_index = 0
+    thermal_value_avg = 0
+    thermal_value_avg_count = 0
+    for i in range(AVG_THERMAL_NUM_8822B):
+        if cali_info.thermal_value_avg[i]:
+            thermal_value_avg += cali_info.thermal_value_avg[i]
+            thermal_value_avg_count += 1
+    if thermal_value_avg_count:
+        thermal_value = (thermal_value_avg // thermal_value_avg_count) & 0xFF
+        cali_info.thermal_value_delta = _s8(thermal_value - rf.eeprom_thermal)
+    if thermal_value > cali_info.thermal_value:
+        delta = thermal_value - cali_info.thermal_value
+    else:
+        delta = cali_info.thermal_value - thermal_value
+    if delta > 0 and cali_info.txpowertrack_control:
+        if thermal_value > rf.eeprom_thermal:
+            delta = thermal_value - rf.eeprom_thermal
+        else:
+            delta = rf.eeprom_thermal - thermal_value
+        if delta >= TXPWR_TRACK_TABLE_SIZE:
+            delta = TXPWR_TRACK_TABLE_SIZE - 1
+        odm_get_tracking_table(t, thermal_value, delta)
+        for p in range(sipi.RF_PATH_A, MAX_PATH_NUM_8822B):
+            if cali_info.delta_power_index[p] == cali_info.delta_power_index_last[p]:
+                cali_info.power_index_offset[p] = 0
+            else:
+                cali_info.power_index_offset[p] = _s8(cali_info.delta_power_index[p]
+                                                      - cali_info.delta_power_index_last[p])
+    else:
+        for p in range(sipi.RF_PATH_A, MAX_PATH_NUM_8822B):
+            cali_info.power_index_offset[p] = 0
+    if any(power_index_offset != 0 for power_index_offset in cali_info.power_index_offset):
+        odm_pwrtrk_method(t)                       # both arms of the PG-thermal compare (:733-748)
+    cali_info.thermal_value = thermal_value
+
+
+def odm_txpowertracking_check_ce(t) -> None:
+    """odm_txpowertracking_check_ce (halrf_powertracking_ce.c:819-890) for the 8822B. rf_supportability carries
+    HAL_RF_TX_PWR_TRACK (halrf_supportability_init, halrf.c:1251-1258, rtw_halrf_ability 0xffffffff os_intfs.c:913)
+    and power_track_type stays 0 (set only by halrf_set_tssi_enable, halrf.c:3550-3562)."""
+    cali_info = t.rf_calibrate_info
+    if not cali_info.tm_trigger:
+        sipi.set_rf_reg(t, sipi.RF_PATH_A, RF_T_METER_NEW, (1 << 17) | (1 << 16), 0x03)
+        cali_info.tm_trigger = 1
+        return
+    odm_txpowertracking_callback_thermal_meter(t)
+    cali_info.tm_trigger = 0
+
+
+def halrf_watchdog(t) -> None:
+    """halrf_watchdog (halrf.c:1404-1423) -> phydm_rf_watchdog (halphyrf_ce.c:1169-1180) -> odm_txpowertracking_check
+    (halrf_powertracking_ce.c:792-817). The DPK/IQK/TSSI in-progress flags are set only while those calibrations run
+    inside connect or a tune; halrf_dpk_track returns: dpk_path_ok is 0 and HAL_RF_DPK_TRACK is off (halrf.c:2865-2875)."""
+    odm_txpowertracking_check_ce(t)
+
+
 def phydm_watchdog(t, st: DigState) -> FaCnt:
     """phydm_watchdog (phydm.c:2384-2480), unlinked, 8822B support_ability (phydm.c:1149-1163). No IO:
     phydm_rssi_monitor_check, the debug messages, phydm_receiver_blocking (not built for 8822B),
@@ -860,18 +1158,35 @@ def phydm_watchdog(t, st: DigState) -> FaCnt:
     cck_pd_th(t, st, fa)                             # phydm_cck_pd_th
     adaptivity(t, st)                                # phydm_adaptivity
     phydm_rrsr_mask(t)                               # phydm_ra_info_watchdog (phydm.c:2435)
-    # TODO halrf_watchdog (halrf.c:1404-1423): phydm_rf_watchdog thermal TX-power tracking and
-    # halrf_dpk_track are unported.
+    halrf_watchdog(t)
     phydm_bw_fixed_setting(t)                        # phydm_dyn_bw_indication (phydm.c:3802-3824), unlinked
     phydm_env_mntr_set_watchdog(t)
     return fa
+
+
+def _rtw_phydm_pwr_tracking_rate_check(t) -> int:
+    """_rtw_phydm_pwr_tracking_rate_check (hal_dm.c:1722-1763), one interface up, P2P role disabled. pmlmeext->tx_rate
+    is init_mlme_ext_priv_value's IEEE80211_CCK_RATE_1MB (rtw_mlme_ext.c:1362-1365: rtw_channel 1, WIRELESS_MODE_MAX);
+    update_mgnt_tx_rate runs only on join, AP start and P2P (rtw_wlan_util.c:3213-3215, 3517-3520)."""
+    tx_rate = 0xFF
+    if_tx_rate = IEEE80211_CCK_RATE_1MB
+    if if_tx_rate < tx_rate:
+        if t.current_channel > 14:
+            if not txpower.IS_CCK_RATE(if_tx_rate):
+                tx_rate = if_tx_rate
+        else:
+            tx_rate = if_tx_rate
+    if tx_rate == 0xFF:
+        tx_rate = IEEE80211_OFDM_RATE_6MB
+    return tx_rate
 
 
 def rtl8822b_phy_haldm_watchdog(t) -> FaCnt:
     """rtl8822b_phy_haldm_watchdog (rtl8822b_phy.c:485-579), FW not in LPS. HW_VAR_FWLPS_RF_ON
     (rtl8822b_ops.c:2730-2753) reads REG_RCR (hal_com.c:3527-3535) unless surprise-removed; bFwPSAwake gates only
     check_rxfifo_full, no IO with rtw_check_hw_status = 0 (os_intfs.c:348). rtw_phydm_watchdog (hal_dm.c:1860-1936)
-    does no IO before phydm_watchdog."""
+    does no IO before phydm_watchdog; unlinked, it sets HALRF_CMNINFO_RATE_INDEX (hal_dm.c:1910-1913)."""
     if not t.surprise_removed:
         t.read32(REG_RCR)
+    t.rf_table.p_rate_index = _rtw_phydm_pwr_tracking_rate_check(t)
     return phydm_watchdog(t, t.dm_dig_table)

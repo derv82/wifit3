@@ -19,9 +19,8 @@ modules — it does NOT reuse `rtw88_base` or `rtl88xxau_base`; expect a separat
   descriptor are ported; the continuous DIG/FA/spur adaptation the capture runs is not fully
   reproduced (the golden capture holds 24 bcn/s median while hopping; ours measures lower).
 - Not ported (by evidence-backed choice): the OS managed-vif opmode block (op 9855 — LED pinmux,
-  BCN_CTRL, managed RX-filter; the monitor driver uses `enable_monitor` instead), per-channel
-  FW-IQK (an H2C subsystem), and thermal TX-power tracking (`phydm_rf_watchdog`; sustained-flood
-  only).
+  BCN_CTRL, managed RX-filter; the monitor driver uses `enable_monitor` instead) and per-channel
+  FW-IQK (an H2C subsystem). Thermal TX-power tracking (`phydm_rf_watchdog`) runs in the watchdog tick.
 - **Never re-assert "byte-for-byte" without a fresh byte-diff** — two real bugs (RX antenna mux,
   TX G_ID) hid behind exactly that unverified claim.
 

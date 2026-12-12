@@ -543,3 +543,19 @@ PHYDM_5GLB2 = 2
 PHYDM_5GMB1 = 3
 PHYDM_5GMB2 = 4
 PHYDM_5GHB = 5
+# TX power tracking
+RF_T_METER_NEW = 0x42                  # [SRC] phydm_reg.h:46
+RF_T_METER_8822B = 0x42                # [SRC] halrf_8822b.h:30
+AVG_THERMAL_NUM_8822B = 4              # [SRC] halrf_8822b.h:29
+MAX_PATH_NUM_8822B = 2                 # [SRC] phydm_pre_define.h:70
+REG_A_TX_SCALE_JAGUAR = 0xC1C          # rA_TxScale_Jaguar [SRC] rtl8822b_hal.h:127, hal_phy_reg.h:28
+REG_B_TX_SCALE_JAGUAR = 0xE1C          # rB_TxScale_Jaguar [SRC] rtl8822b_hal.h:150, hal_phy_reg.h:29
+TXSCALE_TABLE_SIZE = 37                # [SRC] halrf_powertracking_ce.h:34
+TXPWR_TRACK_TABLE_SIZE = 30            # :40
+DELTA_SWINGIDX_SIZE = 30               # :41
+BAND_NUM = 4                           # :43
+AVG_THERMAL_NUM = 8                    # :45
+# enum MGN_RATE [SRC] ieee80211.h:849-860; IEEE80211 rate codes :793,798
+MGN_1M, MGN_2M, MGN_5_5M, MGN_11M = 0x02, 0x04, 0x0B, 0x16
+IEEE80211_CCK_RATE_1MB = 0x02
+IEEE80211_OFDM_RATE_6MB = 0x0C

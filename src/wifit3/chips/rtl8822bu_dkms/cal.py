@@ -15,7 +15,8 @@ from __future__ import annotations
 import time
 
 from . import chan, dm_watchdog, sipi
-from .constants import RF_1T1R
+from .constants import RF_1T1R, RF_PATH_MAX, TXSCALE_TABLE_SIZE
+from .txpowertrack_tbl import tx_scaling_table_jaguar
 
 BB_PATH_A, BB_PATH_B, BB_PATH_AB = 1, 2, 3
 BB_PATH_AUTO = 0xFF
@@ -188,13 +189,56 @@ def cfo_tracking_init(t) -> None:
     sipi.set_bb_reg(t, 0x0010, 0x40, 0x1)             # crystal cap control by WiFi
 
 
-def rf_init(t) -> None:
-    """[SRC] phydm_rf_init (halphyrf_ce.c:1152) — odm_txpowertracking_init + clear-state.
+def get_swing_index(t) -> int:
+    """get_swing_index (halrf_powertracking_ce.c:595-638), the jaguar arm."""
+    bb_swing = sipi.get_bb_reg(t, 0x0C1C, 0xFFE00000)
+    i = 0
+    while i < TXSCALE_TABLE_SIZE:
+        table_value = tx_scaling_table_jaguar[i]
+        if bb_swing == table_value:
+            break
+        i += 1
+    return i
 
-    odm_txpowertracking_thermal_meter_init calls get_swing_index, whose only 8822b wire op is the
-    OFDM bb-swing read 0xc1c[31:21] (compared against tx_scaling_table_jaguar in software);
-    get_cck_swing_index and odm_clear_txpowertracking_state are software-only on 8822b."""
-    sipi.get_bb_reg(t, 0x0C1C, 0xFFE00000)            # get_swing_index: default OFDM bb-swing
+
+def odm_txpowertracking_thermal_meter_init(t) -> None:
+    """odm_txpowertracking_thermal_meter_init (halrf_powertracking_ce.c:684-790), mp_mode 0. get_cck_swing_index
+    (:640-665) and get_txagc_default_index (:668-682) do no IO on the 8822B and return 0."""
+    cali_info = t.rf_calibrate_info
+    rf = t.rf_table
+    swing_idx = get_swing_index(t)
+    cali_info.is_txpowertracking = True
+    cali_info.tx_powercount = 0
+    cali_info.is_txpowertracking_init = False
+    cali_info.txpowertrack_control = True
+    cali_info.thermal_value = rf.eeprom_thermal
+    cali_info.thermal_value_iqk = rf.eeprom_thermal
+    cali_info.thermal_value_lck = rf.eeprom_thermal
+    if not cali_info.default_bb_swing_index_flag:
+        if swing_idx >= TXSCALE_TABLE_SIZE:
+            cali_info.default_ofdm_index = 24
+        else:
+            cali_info.default_ofdm_index = swing_idx
+        cali_info.default_txagc_index = 0
+        cali_info.default_cck_index = 24
+        cali_info.default_bb_swing_index_flag = True
+    cali_info.bb_swing_idx_cck_base = cali_info.default_cck_index
+    cali_info.CCK_index = cali_info.default_cck_index
+    for p in range(sipi.RF_PATH_A, RF_PATH_MAX):
+        cali_info.bb_swing_idx_ofdm_base[p] = cali_info.default_ofdm_index
+        cali_info.OFDM_index[p] = cali_info.default_ofdm_index
+        cali_info.delta_power_index[p] = 0
+        cali_info.delta_power_index_last[p] = 0
+        cali_info.power_index_offset[p] = 0
+    cali_info.modify_tx_agc_value_ofdm = 0
+    cali_info.modify_tx_agc_value_cck = 0
+    cali_info.tm_trigger = 0
+
+
+def rf_init(t) -> None:
+    """[SRC] phydm_rf_init (halphyrf_ce.c:1152-1167): odm_txpowertracking_init, then the clear-state."""
+    odm_txpowertracking_thermal_meter_init(t)          # odm_txpowertracking_init (halrf_powertracking_ce.c:588-593)
+    dm_watchdog.odm_clear_txpowertracking_state(t)
 
 
 # --- DC-cancellation BB primitives [SRC] phydm_api.c / phydm_debug.c / phydm_dig.c (11AC paths) ---

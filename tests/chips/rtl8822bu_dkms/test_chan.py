@@ -16,7 +16,7 @@ from wifit3.chips.rtl8822bu_dkms.constants import (
     PPG_THERMAL_OFFSET_22B,
     RF_2T2R,
 )
-from wifit3.chips.rtl8822bu_dkms.dm_watchdog import DigState
+from wifit3.chips.rtl8822bu_dkms.dm_watchdog import DigState, DmRfCalibrationStruct, HalRf
 
 
 class _BB:
@@ -29,6 +29,8 @@ class _BB:
         self.rfe_hwsetting_band = 0
         self.dm_dig_table = DigState()
         self.power_trim_data = efuse.OdmPowerTrimData()
+        self.rf_table = HalRf()
+        self.rf_calibrate_info = DmRfCalibrationStruct()
         self.txpath_num_nss = [1, 2, 3, 4]          # rtw_hal_runtime_trx_path_decision, 2T2R
 
     def read32(self, addr):

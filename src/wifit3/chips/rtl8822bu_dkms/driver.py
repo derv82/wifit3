@@ -74,7 +74,6 @@ class Rtl8822buDkmsDriver(Driver):
         # table + RFE pinmux + SoML RxHP arm in chan.set_channel_bw.
         self._rfe_type: int = _REF_RFE_TYPE
         self._cut: int = _REF_CUT
-        self._txpwr_pg = None                   # decoded PG TX-power block (per-channel TXAGC)
         self._channel: Optional[int] = None
         self._rx_cb: Optional[Callable[[dict], None]] = None
         self._on_lost: Optional[Callable[[Exception], None]] = None
@@ -124,7 +123,7 @@ class Rtl8822buDkmsDriver(Driver):
             info, e = await loop.run_in_executor(None, bringup.cold_bringup, self.transport)
             self._chip = (info, e)
             self._rfe_type, self._cut = e.rfe_type, info.chip_ver
-            self._txpwr_pg = txpower.hal_load_txpwr_info(self.transport, e.log_map)   # rtw_hal_dm_init, hal_intf.c:181-183
+            self.transport.txpwr_pg = txpower.hal_load_txpwr_info(self.transport, e.log_map)   # rtw_hal_dm_init, hal_intf.c:181-183
             self.mac_address = efuse.rtw_macaddr_cfg(e.mac_address).hex(":")    # usb_intf.c:1192
             self._log_detected_config(info, e)
             # rtw_hal_init after hal_init (hal_intf.c:607-616)
@@ -139,7 +138,7 @@ class Rtl8822buDkmsDriver(Driver):
                 val16 = t.read16(REG_RXFLTMAP1)
                 val16 |= 1 << 8
                 t.write16(REG_RXFLTMAP1, val16)
-                chan.set_channel_bw(t, _DEFAULT_CHANNEL, txpwr_pg=self._txpwr_pg,
+                chan.set_channel_bw(t, _DEFAULT_CHANNEL, txpwr_pg=t.txpwr_pg,
                                     rfe_type=self._rfe_type, cut=self._cut)
 
             await loop.run_in_executor(None, init_hw_mlme_ext, self.transport)
@@ -265,7 +264,7 @@ class Rtl8822buDkmsDriver(Driver):
         self._reset_rx_debug_stats()
 
         def _tune(t):
-            chan.set_channel_bw(t, channel, prev_ch=prev, txpwr_pg=self._txpwr_pg,
+            chan.set_channel_bw(t, channel, prev_ch=prev, txpwr_pg=t.txpwr_pg,
                                 rfe_type=self._rfe_type, cut=self._cut)
 
         async with self._io_lock:

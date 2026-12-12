@@ -26,7 +26,9 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass, field
 
-from .constants import MAX_CHNL_GROUP_24G, MAX_CHNL_GROUP_5G, MAX_TX_COUNT, RF_1TX, RF_2TX, RF_PATH_MAX
+from .constants import (
+    MAX_CHNL_GROUP_24G, MAX_CHNL_GROUP_5G, MAX_TX_COUNT, MGN_1M, MGN_2M, MGN_5_5M, MGN_11M, RF_1TX, RF_2TX, RF_PATH_MAX,
+)
 from .rx import _s8
 
 logger = logging.getLogger(__name__)
@@ -54,6 +56,11 @@ def IS_PG_TXPWR_BASE_INVALID(hal_spec, _base: int) -> bool:
 
 def IS_PG_TXPWR_DIFF_INVALID(_diff: int) -> bool:
     return _diff > 7 or _diff < -8
+
+
+def IS_CCK_RATE(_rate: int) -> bool:
+    """ieee80211.h:939."""
+    return _rate == MGN_1M or _rate == MGN_2M or _rate == MGN_5_5M or _rate == MGN_11M
 
 
 # MAP_ENT(0xB8, 1, 0xFF, MAPSEG_ARRAY_ENT(0x10, 168, ...)) [SRC] hal_com_phycfg.c:267-280
@@ -447,6 +454,25 @@ def phy_get_pg_txpwr_idx(pg: TxpwrPG, path: int, ntx_idx: int, ch: int, section:
     return txPower & 0xFF
 
 
+def hal_com_get_txpwr_idx(t, pg: TxpwrPG, rfpath: int, section: str, ntx: int, cch: int) -> int:
+    """[SRC] hal_com_phycfg.c:6061-6133 at BW20; the target/amends terms are 0 (module doc)."""
+    ntx_idx = phy_get_current_tx_num(t, ntx)                         # hal_com_phycfg.c:6063
+    base = _s8(phy_get_pg_txpwr_idx(pg, rfpath, ntx_idx, cch, section))   # s8 base, hal_com_phycfg.c:6061,6082
+    power_idx = base
+    if power_idx < 0:                                                 # hal_com_phycfg.c:6130-6133
+        power_idx = 0
+    elif power_idx > t.hal_spec.txgi_max:
+        power_idx = t.hal_spec.txgi_max
+    return power_idx
+
+
+def phy_get_tx_power_index(t, pg: TxpwrPG, RFPath: int, Rate: int, Channel: int) -> int:
+    """[SRC] hal_com_phycfg.c:3823-3835 for the legacy MGN rates the power tracking passes; mgn_rate_to_rs
+    (rtw_ieee80211.c:120-146) is CCK or OFDM for those."""
+    rs = "cck" if IS_CCK_RATE(Rate) else "ofdm"
+    return hal_com_get_txpwr_idx(t, pg, RFPath, rs, 1, Channel)       # IS_1T_RATE (ieee80211.h:952)
+
+
 def set_tx_power_level(t, ch: int, pg: TxpwrPG, rf_2t2r: bool = True) -> None:
     """[SRC] rtl8822b_set_tx_power_level — write the per-channel TXAGC table (0x1d00/0x1d80).
 
@@ -458,13 +484,7 @@ def set_tx_power_level(t, ch: int, pg: TxpwrPG, rf_2t2r: bool = True) -> None:
         for section, ntx, hw_rates in _SECTIONS:
             if section == "cck" and ch > 14:
                 continue
-            ntx_idx = phy_get_current_tx_num(t, ntx)                     # hal_com_phycfg.c:6063
-            base = _s8(phy_get_pg_txpwr_idx(pg, path, ntx_idx, ch, section))   # s8 base, hal_com_phycfg.c:6061,6082
-            power_idx = base                                              # target/amends terms are 0 (module doc)
-            if power_idx < 0:                                             # hal_com_phycfg.c:6130-6133
-                power_idx = 0
-            elif power_idx > t.hal_spec.txgi_max:
-                power_idx = t.hal_spec.txgi_max
+            power_idx = hal_com_get_txpwr_idx(t, pg, path, section, ntx, ch)
             for hw in hw_rates:
                 shift = hw & 0x3
                 buf |= power_idx << (shift * 8)

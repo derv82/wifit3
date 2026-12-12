@@ -71,6 +71,8 @@ def cold_bringup(t):
     # rtw_init_pwrctrl_priv (rtw_pwrctrl.c:2242,2259): HW_VAR_SET_RPWM (rtl8822bu_ops.c:82-94)
     rpwm = 0
     t.write8(const.REG_USB_HRPWM_8822B, rpwm & 0xC1)
+    # rtw_hal_dm_init (os_intfs.c:3041): rtl8822b_phy_init_dm_priv -> Init_ODM_ComInfo (hal_dm.c:446)
+    t.rf_table.eeprom_thermal = e.thermal_meter
 
     # --- cycle 2: rtl8822b_hal_init (the real init) ---
     mac.power_on(t, info.chip_ver)         # cold power-on (reuse)

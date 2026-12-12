@@ -804,6 +804,7 @@ def set_channel_bw(t, ch: int, prev_ch: int | None = None,
     `rfe_type`/`cut` are the runtime EFUSE/chip-cut discriminators (default = the pcap card's iFEM,
     D-cut); they select the FEM CCA table + RFE pinmux + SoML RxHP arm for a non-reference board.
     """
+    t.current_channel = ch                         # rtl8822b_handle_sw_chnl_and_set_bw (rtl8822b_phy.c:1060-1063)
     rf_2t2r = t.rf_type > RF_1T1R                  # dm->rf_type
     rx_ant = t.rxpath                              # dm->rx_ant_status, set by config_phydm_trx_mode_8822b
     band_changed = prev_ch is None or (prev_ch > 14) != (ch > 14)
@@ -817,6 +818,7 @@ def set_channel_bw(t, ch: int, prev_ch: int | None = None,
                                                      # band's antenna (0xCBC[9:8]); without it the
                                                      # 2.4 GHz RX path is left deaf
     phydm_config_kfree(t, ch)                        # rtl8822b_phy.c:983
+    dm_watchdog.odm_clear_txpowertracking_state(t)   # rtl8822b_phy.c:986
     if txpwr_pg is not None:
         txpower.set_tx_power_level(t, ch, txpwr_pg, rf_2t2r)
 
