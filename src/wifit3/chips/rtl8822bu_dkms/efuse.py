@@ -23,9 +23,9 @@ Ported from:
 """
 from __future__ import annotations
 
+import logging
+import os
 from dataclasses import dataclass
-
-from typing import Optional
 
 from wifit3.errors import BringUpError
 
@@ -58,6 +58,7 @@ from .constants import (
     EEPROM_USB_MODE,
     EEPROM_VID,
     EEPROM_SIZE_8822B,
+    ETH_ALEN,
     EEPROM_THERMAL_METER,
     EEPROM_VERSION,
     EEPROM_XTAL,
@@ -77,6 +78,8 @@ from .constants import (
     RSVD_EFUSE_SIZE,
     RTL_EEPROM_ID,
 )
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -113,7 +116,7 @@ class Efuse8822b:
     type_glna: int
     type_alna: int
     board_type: int         # ODM board type bitmap passed to PHYDM
-    mac_address: Optional[str]
+    mac_address: bytes      # EEPROMMACAddr, hal_config_macaddr (rtl8822b_ops.c:655); zeroed on _FAIL
     pa_bias: tuple          # efuse[0x3D7], efuse[0x3D8] (PA bias) [SRC] rtl8822b_ops.c:553
 
 
@@ -256,11 +259,44 @@ def _u16le(log_map: bytes, off: int) -> int:
     return log_map[off] | (log_map[off + 1] << 8)
 
 
-def _mac_address(log_map: bytes, valid: bool) -> Optional[str]:
-    mac = log_map[EEPROM_MAC_ADDR:EEPROM_MAC_ADDR + 6]
-    if not valid or all(b == 0xFF for b in mac) or all(b == 0 for b in mac):
-        return None
-    return ":".join(f"{b:02x}" for b in mac)
+def rtw_check_invalid_mac_address(mac_addr: bytes, check_local_bit: bool) -> bool:
+    """rtw_ieee80211.c:1714-1744: True if the address is invalid."""
+    null_mac_addr = bytes([0, 0, 0, 0, 0, 0])
+    multi_mac_addr = bytes([0xff, 0xff, 0xff, 0xff, 0xff, 0xff])
+    if mac_addr == null_mac_addr:
+        return True
+    if mac_addr == multi_mac_addr:
+        return True
+    if mac_addr[0] & (1 << 0):
+        return True
+    if check_local_bit:
+        if mac_addr[0] & (1 << 1):
+            return True
+    return False
+
+
+def hal_config_macaddr(log_map: bytes, autoload_fail: bool) -> bytes:
+    """hal_com.c:14753-14808, 8822B USB without CONFIG_EFUSE_CONFIG_FILE: EEPROMMACAddr, zeroed on _FAIL."""
+    ft_mac_addr = bytes([0x00, 0xff, 0xff, 0xff, 0xff, 0xff])
+    if not autoload_fail:
+        hw_addr = bytearray(log_map[EEPROM_MAC_ADDR:EEPROM_MAC_ADDR + ETH_ALEN])
+        if hw_addr == ft_mac_addr:
+            hw_addr[0] = 0xff
+        if not rtw_check_invalid_mac_address(bytes(hw_addr), True):
+            return bytes(hw_addr)
+    return bytes(ETH_ALEN)
+
+
+def rtw_macaddr_cfg(hw_mac_addr: bytes) -> bytes:
+    """rtw_ieee80211.c:1752-1800 with rtw_initmac NULL (os_intfs.c:519), DEFAULT_RANDOM_MACADDR 1."""
+    mac = bytearray(hw_mac_addr)
+    if rtw_check_invalid_mac_address(bytes(mac), True):
+        logger.error("invalid mac addr:%s, assign random MAC", mac.hex(":"))
+        mac[2:6] = os.urandom(4)            # *((u32 *)(&mac[2])) = rtw_random32()
+        mac[0] = 0x00
+        mac[1] = 0xe0
+        mac[2] = 0x4c
+    return bytes(mac)
 
 
 def _board_option(log_map: bytes, valid: bool) -> int:
@@ -400,6 +436,6 @@ def read_efuse(t) -> Efuse8822b:
         type_alna=type_alna,
         board_type=_odm_board_type(external_pa_2g, external_lna_2g, external_pa_5g, external_lna_5g,
                                    bt_coexist),
-        mac_address=_mac_address(log_map, valid),
+        mac_address=hal_config_macaddr(log_map, autoload_fail),
         pa_bias=pa_bias,
     )

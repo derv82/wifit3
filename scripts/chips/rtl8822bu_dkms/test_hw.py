@@ -348,7 +348,7 @@ def main() -> int:
               f"pa_lna=2g:{int(e.external_pa_2g)}/{int(e.external_lna_2g)} "
               f"5g:{int(e.external_pa_5g)}/{int(e.external_lna_5g)} "
               f"type=gpa{e.type_gpa}/apa{e.type_apa}/glna{e.type_glna}/alna{e.type_alna} "
-              f"mac={e.mac_address or '<none>'}")
+              f"mac={e.mac_address.hex(':')}")
         afe1 = t.read32(bb.REG_AFE_CTRL1)
         afe2 = t.read32(bb.REG_AFE_CTRL2)
         cap1 = (afe1 & bb.XTAL_CAP_MASK_24) >> 25

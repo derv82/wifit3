@@ -29,8 +29,8 @@ from wifit3.errors import BringUpError, SetChannelError
 from wifit3.dot11.parser import WlanFrameParser
 
 from ..rx_reader import RxReaderThread
-from . import bringup, chan, dm_watchdog, led, mac, sipi, tx, txpower
-from .constants import DESC_RATE1M, DESC_RATE6M, RATEID_IDX_B, RATEID_IDX_G, Ant_x2
+from . import bringup, chan, dm_watchdog, efuse, mac, sipi, tx, txpower
+from .constants import DESC_RATE1M, DESC_RATE6M, RATEID_IDX_B, RATEID_IDX_G, REG_RXFLTMAP1, Ant_x2
 from .rx import FCS_LEN, RXDESC_SIZE, _rnd8, iter_frames
 from .transport import Rtl8822buTransport, rtl8822bu_interface_configure, rtw_halmac_usb_get_bulkout_id
 
@@ -199,19 +199,24 @@ class Rtl8822buDkmsDriver(Driver):
             self._chip = (info, e)
             self._rfe_type, self._cut = e.rfe_type, info.chip_ver
             self._txpwr_pg = txpower.parse_pg(e.log_map)
-            if e.mac_address:                          # program the card's own MAC (TX source/ACK)
-                await loop.run_in_executor(None, mac.set_mac_addr, self.transport, e.mac_address)
-                self.mac_address = e.mac_address
+            self.mac_address = efuse.rtw_macaddr_cfg(e.mac_address).hex(":")    # usb_intf.c:1192
             self._log_detected_config(info, e)
+            # rtw_hal_init after hal_init (hal_intf.c:607-616)
+            await loop.run_in_executor(None, mac.set_mac_addr, self.transport, self.mac_address)
+            await loop.run_in_executor(None, mac.rtw_restore_hw_port_cfg, self.transport)
 
             if progress_cb:
                 progress_cb(0.8, f"Tuning to channel {_DEFAULT_CHANNEL} @ 20 MHz")
 
-            def _initial_tune(t):
+            def init_hw_mlme_ext(t):
+                """rtw_mlme_ext.c:1299-1300: HW_VAR_ENABLE_RX_BAR (hal_com.c:13618-13624), set_channel_bwmode."""
+                val16 = t.read16(REG_RXFLTMAP1)
+                val16 |= 1 << 8
+                t.write16(REG_RXFLTMAP1, val16)
                 chan.set_channel_bw(t, _DEFAULT_CHANNEL, txpwr_pg=self._txpwr_pg,
                                     rfe_type=self._rfe_type, cut=self._cut, is_scan=True)
 
-            await loop.run_in_executor(None, _initial_tune, self.transport)
+            await loop.run_in_executor(None, init_hw_mlme_ext, self.transport)
             self._channel = _DEFAULT_CHANNEL
             await self._dbg_rx_state(f"post-initial-tune ch{_DEFAULT_CHANNEL}")
 
@@ -223,7 +228,6 @@ class Rtl8822buDkmsDriver(Driver):
             # The airmon monitor RX-enable (gate-verified vs the capture's monitor switch):
             # MSR no-link, RCR=AAP|APP_PHYSTS|APP_FCS, DRVINFO sniffer-mode, RXFLTMAP0/1/2=0xFFFF.
             await loop.run_in_executor(None, mac.enable_monitor, self.transport)
-            await loop.run_in_executor(None, led.enable_tx_blink, self.transport)
             await loop.run_in_executor(None, self._heal_cold_synth, self.transport)
             await self._dbg_rx_state(f"post-enable-monitor ch{_DEFAULT_CHANNEL}")
 
@@ -259,7 +263,7 @@ class Rtl8822buDkmsDriver(Driver):
             e.interface_sel, int(e.bt_coexist_raw), int(e.bt_coexist), 2 if e.bt_ant_num == Ant_x2 else 1,
             "B" if e.bt_ant_path else "A", e.board_type, int(e.external_pa_2g),
             int(e.external_lna_2g), int(e.external_pa_5g), int(e.external_lna_5g), e.type_gpa,
-            e.type_apa, e.type_glna, e.type_alna, e.mac_address or "<none>",
+            e.type_apa, e.type_glna, e.type_alna, e.mac_address.hex(":"),
             "  [untested variant]" if untested else "")
         if e.rfe_type in _RFE_PINMUX_UNPORTED:
             logger.warning("RTL8822BU: untested variant: rfe_type=%d RFE pinmux "

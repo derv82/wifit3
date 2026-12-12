@@ -92,7 +92,7 @@ def test_scalar_board_bt_and_identity_fields(monkeypatch):
     assert e.bt_coexist is False
     assert e.bt_ant_num == 1
     assert e.bt_ant_path == 1
-    assert e.mac_address == "00:11:22:33:44:55"
+    assert e.mac_address == bytes.fromhex("001122334455")
     assert e.pa_bias == (0x12, 0x34)
 
 
@@ -212,3 +212,13 @@ def test_physical_read_sequence_keeps_halmac_shape(monkeypatch):
     efuse_mod.read_efuse(t)
 
     efuse_mod._read_hw_efuse.assert_called_once_with(t, 0, EFUSE_SIZE_8822B)
+
+
+@pytest.mark.parametrize("fused", ["00ffffffffff", "010203040506", "020203040506", "000000000000"])
+def test_hal_config_macaddr_rejects_ft_multicast_local_and_null(fused, monkeypatch):
+    logical = bytearray(_logical())
+    logical[EEPROM_MAC_ADDR:EEPROM_MAC_ADDR + 6] = bytes.fromhex(fused)
+
+    e = _read(bytes(logical), monkeypatch)
+
+    assert e.mac_address == bytes(6)

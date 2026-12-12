@@ -29,12 +29,14 @@ from .constants import (
     BIT_APP_PHYSTS,
     BIT_AUTO_INIT_LLT_V1,
     BIT_BOOT_FSPI_EN,
+    BIT_DIS_TSF_UDT,
     BIT_EN_BCN_FUNCTION,
     BIT_EN_EOF_V1,
     BIT_EN_PRE_CALC,
     BIT_FSPI_EN,
     BIT_FWEN,
     BIT_MASK_BLK_DESC_NUM,
+    BIT_P0_EN_RXBCN_RPT,
     BIT_R_DISABLE_CHECK_VHTSIGB_CRC,
     BIT_RXDMA_AGG_EN,
     BIT_SHIFT_BLK_DESC_NUM,
@@ -255,16 +257,19 @@ def enable_monitor(t) -> None:
 
 
 def set_mac_addr(t, mac: str) -> None:
-    """[SRC] SetHwReg8822B(HW_VAR_MAC_ADDR) → HALMAC cfg_mac_addr: program the per-port MAC into
-    REG_MACID — low 4 bytes at 0x610, high 2 at 0x614. `mac` is the EFUSE-read address, so the write
-    reproduces the capture without hardcoding this card's identity. The card needs its own address for
-    TX (ACK/source); monitor RX does not, which is why the opmode block around it (LED pinmux, beacon
-    ctrl, the managed RXFLTMAP1 that enable_monitor overrides) is the OS managed-vif layer, not ported."""
+    """HW_VAR_MAC_ADDR on port 0 -> cfg_mac_addr_88xx (halmac_cfg_wmac_88xx.c:44-83): REG_MACID low 4, high 2."""
     b = bytes(int(x, 16) for x in mac.split(":"))
     if len(b) != 6:
         raise ValueError(f"RTL8822BU: malformed MAC address {mac!r}")
     t.write32(REG_MACID, int.from_bytes(b[:4], "little"))
     t.write16(REG_MACID + 4, int.from_bytes(b[4:], "little"))
+
+
+def rtw_restore_hw_port_cfg(t) -> None:
+    """rtw_restore_hw_port_cfg (hal_com.c:1110-1125) -> HW_VAR_PORT_CFG(TRUE) on port 0: hw_var_hw_port_cfg
+    (rtl8822b_ops.c:1334-1340) -> hw_bcn_ctrl_add (:140-154) on REG_BCN_CTRL_8822B."""
+    val8 = t.read8(REG_BCN_CTRL) | (BIT_P0_EN_RXBCN_RPT | BIT_DIS_TSF_UDT | BIT_EN_BCN_FUNCTION)
+    t.write8(REG_BCN_CTRL, val8)
 
 
 def pre_init_system_cfg(t) -> None:

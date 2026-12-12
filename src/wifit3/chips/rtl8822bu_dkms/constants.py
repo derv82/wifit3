@@ -378,6 +378,8 @@ WLAN_NAV_CFG = 0x001B0005               # RDG_NAV | TXOP_NAV<<16
 REG_RXTSF_OFFSET_CCK = 0x055E
 WLAN_RX_TSF_CFG = 0x3030                # CCK_RX_TSF | OFDM_RX_TSF<<8
 BIT_EN_BCN_FUNCTION = 1 << 3            # REG_BCN_CTRL
+BIT_DIS_TSF_UDT = 1 << 4                # halmac_bit_8822b.h:11812 BIT_DIS_TSF_UDT_8822B
+BIT_P0_EN_RXBCN_RPT = 1 << 2            # halmac_bit_8822b.h:11814 BIT_P0_EN_RXBCN_RPT_8822B
 REG_TBTT_PROHIBIT = 0x0540
 WLAN_TBTT_TIME = 0x00006404             # TBTT_PROHIBIT | TBTT_HOLD_TIME<<8
 REG_DRVERLYINT = 0x0558
@@ -472,6 +474,7 @@ EEPROM_CUSTOM_ID = 0x00C5              # :471
 EEPROM_RFE_OPTION = 0x00CA             # :475  rfe_type (RF front-end variant)
 EEPROM_COUNTRY_CODE = 0x00CB           # :476
 EEPROM_MAC_ADDR = 0x0107               # :479  (the 8822bU MAC sits past the 256-byte page)
+ETH_ALEN = 6                           # include/linux/if_ether.h
 EFUSE_PA_BIAS = 0x03D7                  # physical efuse PA-bias pair [SRC] rtl8822b_ops.c:560
 # Field defaults when the efuse byte is blank (0xFF) or the map is invalid.
 EEPROM_DEFAULT_BOARD_OPTION = 0x00     # [SRC] hal_pg.h:824 EEPROM_DEFAULT_BOARD_OPTION
