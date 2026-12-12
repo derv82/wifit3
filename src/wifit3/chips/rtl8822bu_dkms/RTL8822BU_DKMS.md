@@ -115,8 +115,8 @@ and loaded with `rtw_led_ctrl=0`; the verify_pcap captures are from that build.
   sets `SUPPORTED_CHANNELS` to 5 GHz + DFS and ends on channel 149. The stbc_cap change has no register write.
   Both captured cards are D-cut.
 - **C2H packets in RX are dropped.** The C dispatches them (rtl8822bu_recv.c:137-142 ->
-  rtl8822b_c2h_handler_no_io, rtl8822b_cmd.c:518-689); most leaves have no consumer in wifit3 and the
-  TX reports fall under "no TX status". TODO in `rx.iter_frames`.
+  rtl8822b_c2h_handler_no_io, rtl8822b_cmd.c:518-689). Nothing the port sends asks the FW for one; unasked,
+  the FW sends only debug prints. The CCX report needs SPE_RPT in the TX descriptor (see "No TX status").
 - **No TX status.** `inject_frame` is fire-and-forget. The C reports a frame's TX result in the CCX C2H
   (C2H_EXTEND / C2H_SUB_CMD_ID_CCX_RPT, rtl8822b_cmd.c:583-588 -> c2h_ccx_rpt :381-395 -> rtw_ack_tx_done,
   rtw_xmit.c:6666), which dump_mgntframe_and_wait_ack_timeout waits on (rtw_mlme_ext.c:7858-7894). Porting that

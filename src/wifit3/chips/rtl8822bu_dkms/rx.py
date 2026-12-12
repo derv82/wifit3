@@ -79,7 +79,7 @@ def iter_frames(t, buf: bytes) -> Iterator[Tuple[bytes, int]]:
         if pkt_len <= 0 or pkt_offset > transfer_len:
             return
 
-        # TODO rtl8822bu_recv.c:137-142: the C2H dispatch (rtl8822b_c2h_handler_no_io) is unported.
+        # C2H dispatch (rtl8822bu_recv.c:137-142) not ported: see the chip doc's Deviations.
         if not c2h:
             start = pbuf + RXDESC_SIZE + drvinfo_sz + shift_sz
             mpdu = buf[start:start + pkt_len - FCS_LEN]      # drop the appended FCS
