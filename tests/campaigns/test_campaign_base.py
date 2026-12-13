@@ -119,27 +119,27 @@ async def test_crash_in_teardown_still_releases_radio(caplog):
     assert "crashed in teardown()" in caplog.text
 
 
-async def test_request_stop_frees_slot_synchronously_and_drains():
+async def test_request_stop_holds_slot_until_teardown_ends():
     c = _Looper()
     c.run()
     await asyncio.sleep(0.003)
     c.request_stop()
-    assert Campaign.active is None           # freed immediately, no await
+    assert Campaign.active is c
     assert c.stopped is True
-    await c._task                            # the task drains + tears down on its own
+    await c._task
     assert c.tore_down
+    assert Campaign.active is None
 
 
-async def test_draining_teardown_does_not_clobber_a_new_campaign():
+async def test_second_campaign_refused_while_first_drains():
     a = _Looper()
     a.run()
     await asyncio.sleep(0.003)
-    a.request_stop()                         # frees the slot; a is still draining
+    a.request_stop()
     b = _Looper()
-    assert b.run() is True                   # b claims the freed slot
-    assert Campaign.active is b
-    await a._task                            # a's teardown finally must NOT null b's slot
-    assert Campaign.active is b
+    assert b.run() is False
+    await a._task
+    assert b.run() is True
     await b.stop()
 
 

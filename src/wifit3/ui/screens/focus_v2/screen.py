@@ -515,7 +515,9 @@ class FocusViewV2(Screen):
             btn = self.query_one(f"#{cls.button_id}", Button)
             btn.display = cls.visible(ap)
             running = active is not None and active.key == cls.key and cls.stoppable
-            if running:
+            if running and active.stopped:
+                btn.label, btn.variant, btn.disabled, reason = "Stopping…", cls.run_variant, True, ""
+            elif running:
                 btn.label, btn.variant, btn.disabled, reason = cls.run_label, cls.run_variant, False, ""
             else:
                 reason = fm.campaign_blocked(cls, ap, self.app.array)
@@ -531,7 +533,7 @@ class FocusViewV2(Screen):
     def _refresh_chop_button(self, ap, active, probing: bool) -> None:
         """ChopChop: a WEP sub-action, enabled only while the WEP campaign runs."""
         btn = self.query_one("#btn-chop", Button)
-        wep_running = active is not None and active.key == "wep"
+        wep_running = active is not None and active.key == "wep" and not active.stopped
         chopping = wep_running and getattr(active, "chop_active", False)
         btn.display = WepCampaign.visible(ap)
         btn.disabled = not wep_running or Config.is_silenced(ap.bssid) or probing
@@ -1387,11 +1389,7 @@ class FocusViewV2(Screen):
     def _toggle_generate_ivs(self) -> None:
         cur = self._controls.current
         if cur is not None and cur.key == "wep":
-            if cur.recovered_key is None:
-                self._controls.request_stop()
-            else:
-                self._controls.stop()          # finished campaign lingering; clear then restart
-                self._start_generate_ivs()
+            self._controls.request_stop()
         else:
             self._start_generate_ivs()
         self.refresh_buttons()

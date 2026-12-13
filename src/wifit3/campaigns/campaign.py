@@ -92,10 +92,8 @@ class Campaign:
             await self._task
 
     def request_stop(self) -> None:
-        """Synchronous fire-and-forget stop for sync callers (the screen)."""
+        """Synchronous fire-and-forget stop for sync callers (the screen); ``active`` clears after teardown."""
         self.stopped = True
-        if Campaign.active is self:
-            Campaign.active = None
 
     @property
     def done(self) -> bool:

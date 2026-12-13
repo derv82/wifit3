@@ -56,7 +56,9 @@ def _running(key, **extra):
 
 
 class _FakeWep(WepCampaign):
-    def __init__(self, *, chop=False, cracker_samples=0, replay_state=None, recovered_key=None, target=None):
+    def __init__(self, *, chop=False, cracker_samples=0, replay_state=None, recovered_key=None, target=None,
+                 stopped=False):
+        self.stopped = stopped
         self.chop = types.SimpleNamespace(is_active=chop)
         self.cracker = types.SimpleNamespace(sample_count=cracker_samples)
         self.replay = types.SimpleNamespace(state=replay_state)
@@ -65,15 +67,18 @@ class _FakeWep(WepCampaign):
 
 class _FakeWps(WpsCampaign):
     def __init__(self, *, found_pin=None, target=None):
+        self.stopped = False
         self.state = types.SimpleNamespace(found_pin=found_pin)
         self.target = target or _wpa_ap()
 
 class _FakeDeauth(DeauthCampaign):
     def __init__(self, *, target=None):
         self.target = target or _wpa_ap()
+        self.stopped = False
 
 class _FakeEvilTwin(EvilTwinCampaign):
     def __init__(self, *, captured=False, twin_channel=1, fakeap=None, target=None):
+        self.stopped = False
         self.captured = captured
         self.twin_channel = twin_channel
         self.fakeap = fakeap
@@ -82,6 +87,7 @@ class _FakeEvilTwin(EvilTwinCampaign):
 class _FakePmkid(PmkidHarvestAttack):
     def __init__(self, *, target=None):
         self.target = target or _wpa_ap()
+        self.stopped = False
         self.source_mac = b"\x00\x11\x22\x33\x44\x55"
         self.fail_reason = None
         self.pmkid = None
@@ -89,6 +95,7 @@ class _FakePmkid(PmkidHarvestAttack):
 class _FakePbc(WpsPbcCampaign):
     def __init__(self, *, target=None):
         self.target = target or _wpa_ap()
+        self.stopped = False
 
 
 def _headline(ap):
@@ -641,6 +648,14 @@ async def test_derive_buttons_wep_labels_and_variants(buttons_screen):
     run = _buttons(buttons_screen, _wep_btn_ap())
     assert str(run["btn-gen-ivs"].label) == "Stop Replay" and run["btn-gen-ivs"].variant == "error"
     assert str(run["btn-chop"].label) == "Stop Chop" and run["btn-chop"].variant == "warning"
+
+
+@pytest.mark.asyncio(loop_scope="module")
+async def test_buttons_wep_stopping_disables_replay_and_chop(buttons_screen):
+    Campaign.active = _FakeWep(chop=True, stopped=True)
+    b = _buttons(buttons_screen, _wep_btn_ap())
+    assert _bs(b["btn-gen-ivs"]) == (True, True, "Stopping…", "error")
+    assert b["btn-chop"].disabled is True
 
 
 @pytest.mark.asyncio(loop_scope="module")
