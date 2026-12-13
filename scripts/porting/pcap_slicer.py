@@ -1,7 +1,9 @@
 import argparse
 import bisect
 import re
-import subprocess
+from pathlib import Path
+
+import usb_capture
 
 def parse_log(log_path):
     """Extract (epoch, label) phase boundaries from a capture main.log.
@@ -43,29 +45,11 @@ def parse_log(log_path):
     return commands
 
 def slice_pcap(pcap_path, commands):
-    print("Parsing PCAP with tshark... this may take a moment.")
-    try:
-        tshark_cmd = [
-            "tshark", "-r", pcap_path, 
-            "-T", "fields", 
-            "-e", "frame.number", 
-            "-e", "frame.time_epoch"
-        ]
-        result = subprocess.run(tshark_cmd, capture_output=True, text=True, check=True)
-    except Exception as e:
-        print(f"Error running tshark: {e}")
-        return
-
     frame_nums = []
     frame_epochs = []
-    for line in result.stdout.splitlines():
-        parts = line.strip().split()
-        if len(parts) == 2:
-            try:
-                frame_nums.append(int(parts[0]))
-                frame_epochs.append(float(parts[1]))
-            except ValueError:
-                pass
+    for record in usb_capture.read_usbmon_records(Path(pcap_path)):
+        frame_nums.append(record.frame_number)
+        frame_epochs.append(record.timestamp)
 
     if not frame_epochs:
         print("No frames parsed from pcap.")
