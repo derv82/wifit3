@@ -32,6 +32,7 @@ from wifit3.persist.config import Config
 from .campaign import Campaign
 from .wps import known_pins
 from .wps import pins as pinmod
+from wifit3.wlan.lease import Lease
 from wifit3.wlan.station import Association, WlanTransport
 from wifit3.dot11 import random_client_mac, str_to_mac
 from wifit3.dot11.wsc.assoc_ie import WPS_REQ_REGISTRAR, wps_assoc_ie
@@ -191,7 +192,7 @@ class WpsCampaign(Campaign):
         self.wsc_2_0 = target.wps_version == "2.0"
         self.assoc: Optional[Association] = None
         self.transport: Optional[WlanTransport] = None
-        self._lease = None
+        self._lease: Optional[Lease] = None
         self._tx_ack = True
         self._ack_resends = 1        # max resends of an un-ACKed M-frame
         self._ap_ever_acked = False  # If AP ever ACK'd any of our frames
@@ -473,7 +474,7 @@ class WpsCampaign(Campaign):
         warning = self._lease.iface.active_monitor_warning()
         if warning is not None:
             self.log(warning)
-        self.our_mac = str_to_mac(self._lease.active_monitor_mac)
+        self.our_mac = self._lease.active_monitor_mac
         name = self.target.ssid or self.bssid
         logger.info("WPS campaign start on %s (mac %s)", name, self.our_mac.hex())
 

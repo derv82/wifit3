@@ -140,7 +140,7 @@ async def probe_wps_implementation(array: WlanArray, ap: AccessPoint) -> WpsImpl
     lease = array.lease(channel=ap.channel, bssid=bssid)
     await lease.acquire()
     iface = lease.iface
-    our_mac = str_to_mac(lease.active_monitor_mac)
+    our_mac = lease.active_monitor_mac
     transport = WlanTransport(iface, bssid, our_mac)
 
     async def send(payload_1x: bytes) -> None:

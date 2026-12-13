@@ -94,7 +94,7 @@ class WpsM1Probe(BaseApProbe):
         await lease.acquire()
         await asyncio.sleep(0.1)
         iface = lease.iface
-        our_mac = str_to_mac(lease.active_monitor_mac)
+        our_mac = lease.active_monitor_mac
 
         assoc = Association(
             iface, ap.bssid.lower(), ap.ssid_bytes or b"", ap, our_mac=our_mac,

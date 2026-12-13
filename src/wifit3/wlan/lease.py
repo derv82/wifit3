@@ -104,6 +104,8 @@ class Lease:
         await self.__aexit__(None, None, None)
 
     @property
-    def active_monitor_mac(self) -> Optional[str]:
+    def active_monitor_mac(self) -> Optional[bytes]:
         """The MAC this lease transmits as in active monitor; None when ``active_monitor`` is off."""
-        return self._active_monitor_mac
+        if self._active_monitor_mac is None:
+            return None
+        return str_to_mac(self._active_monitor_mac)

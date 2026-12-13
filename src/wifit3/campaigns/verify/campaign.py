@@ -9,7 +9,7 @@ from typing import Optional
 
 from wifit3.wlan.station import build_client_leaving
 from wifit3.campaigns.campaign import Campaign
-from wifit3.dot11 import str_to_mac
+from wifit3.dot11 import mac_to_str, str_to_mac
 from wifit3.models import CREDENTIAL_NAMES, CaptureType
 
 logger = logging.getLogger(__name__)
@@ -69,9 +69,9 @@ class VerifyCampaign(Campaign):
         bssid_mac = str_to_mac(bssid)
         lease = self.array.lease(channel=self.target.channel, bssid=bssid_mac, enable_rx_acks=True)
         async with lease as iface:
-            our_mac = str_to_mac(lease.active_monitor_mac)
+            our_mac = lease.active_monitor_mac
             try:
-                self.outcome, self.error = await self._exchange(iface, our_mac, lease.active_monitor_mac)
+                self.outcome, self.error = await self._exchange(iface, our_mac, mac_to_str(our_mac))
             except Exception as exc:
                 logger.exception("verify %s crashed", CREDENTIAL_NAMES[self.credential_type])
                 self.outcome, self.error = VerifyOutcome.ERROR, str(exc) or type(exc).__name__

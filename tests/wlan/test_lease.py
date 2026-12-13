@@ -103,7 +103,7 @@ async def test_lease_registers_a_random_mac_when_the_cards_own_mac_is_unknown():
     lease = Lease(arr, iface)
     async with lease:
         assert lease.active_monitor_mac is not None
-        assert arr.own == {lease.active_monitor_mac}       # still transmit from it, un-ACKed
+        assert arr.own == {mac_to_str(lease.active_monitor_mac)}   # still transmit from it, un-ACKed
     assert arr.own == set()
 
 
@@ -112,9 +112,9 @@ async def test_set_random_mac_replaces_the_mac_on_a_spoofable_device():
     lease = Lease(arr, iface)
     async with lease:
         first = lease.active_monitor_mac
-        second = mac_to_str(await lease.set_random_mac())
+        second = await lease.set_random_mac()
         assert second != first
-        assert arr.own == {second}                           # old released, new registered
+        assert arr.own == {mac_to_str(second)}               # old released, new registered
         assert lease.active_monitor_mac == second
     assert arr.own == set()                                  # released on exit
 
@@ -139,7 +139,7 @@ async def test_lease_without_register_mac_leaves_own_empty():
     iface, arr = FakeIface(), FakeArray()
     lease = Lease(arr, iface, register_mac=False)
     async with lease:
-        assert lease.active_monitor_mac == "02:aa:bb:cc:dd:ee"
+        assert lease.active_monitor_mac == bytes.fromhex("02aabbccddee")
         assert arr.own == set()
     assert ("clear_fake_mac",) in iface.calls
 

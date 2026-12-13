@@ -32,6 +32,7 @@ from wifit3.campaigns.campaign import Campaign
 from wifit3.campaigns.wep.fake_auth import WepFakeAuth
 from wifit3.campaigns.wep.arp_replay import WepArpReplay
 from wifit3.campaigns.wep.chopchop import WepChopChop
+from wifit3.wlan.lease import Lease
 from wifit3.crack.wep import (
     PtwCracker,
     keystream_from_arp_cipher,
@@ -80,7 +81,7 @@ class WepCampaign(Campaign):
         self.target = target
         self._log = log_callback or (lambda _m: None)
         self._active = False
-        self._lease = None           # campaign-lifetime hold: STA MAC + channel
+        self._lease: Optional[Lease] = None           # campaign-lifetime hold: STA MAC + channel
 
         self.cracker = PtwCracker()
         self.recovered_key: Optional[bytes] = None
@@ -107,7 +108,7 @@ class WepCampaign(Campaign):
         # chopchop share this MAC.
         self._lease = self.array.lease(channel=self.target.channel, bssid=str_to_mac(self.target.bssid))
         await self._lease.acquire()
-        source_mac = str_to_mac(self._lease.active_monitor_mac)
+        source_mac = self._lease.active_monitor_mac
         self.fake_auth = WepFakeAuth(self._lease.iface, self.target, source_mac=source_mac,
                                      log_callback=self._log)
         self.replay = WepArpReplay(self._lease.iface, self.target, self.array.wep_store,

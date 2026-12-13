@@ -181,7 +181,7 @@ class PmkidHarvestAttack(Campaign):
 
         lease = self.array.lease(channel=self.target.channel, bssid=self.bssid_bytes)
         async with lease as iface:
-            self.source_mac = str_to_mac(lease.active_monitor_mac)
+            self.source_mac = lease.active_monitor_mac
             for attempt in range(1, self.attempts + 1):
                 if self.stopped:
                     return

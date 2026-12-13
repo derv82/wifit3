@@ -74,7 +74,7 @@ class WpsPbcCampaign(Campaign):
         wsc_2_0 = self.target.wps_version == "2.0"
         async with lease as iface:
             await asyncio.sleep(SETTLE_S)
-            self.our_mac = str_to_mac(lease.active_monitor_mac)
+            self.our_mac = lease.active_monitor_mac
             assoc = Association(iface, self.bssid, self.target.ssid_bytes or b"",
                                 self.target, our_mac=self.our_mac,
                                 assoc_trailer_ies=wps_assoc_ie(WPS_REQ_ENROLLEE, wsc_2_0),
