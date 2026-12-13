@@ -227,6 +227,7 @@ def test_build_deauth_frame():
     target = _target()
     array, _ = _array(target, deliver_m1=False)
     a = PmkidHarvestAttack(array, target)
+    a.source_mac = bytes.fromhex("02aabbccddee")
     f = a._build_deauth()
     assert f[0] == 0xC0 and f[1] == 0x00                       # mgmt, subtype DEAUTH
     assert f[4:10] == _BSSID_B                                 # addr1 = AP

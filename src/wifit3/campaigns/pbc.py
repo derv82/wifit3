@@ -16,7 +16,7 @@ from .campaign import Campaign
 from wifit3.wlan.station import (
     Association, WlanTransport, build_client_leaving,
 )
-from wifit3.dot11 import random_client_mac, str_to_mac
+from wifit3.dot11 import str_to_mac
 from wifit3.dot11.wsc.assoc_ie import WPS_REQ_ENROLLEE, wps_assoc_ie
 from .wps.enrollee import WpsEnrollee
 from .wps.registrar import AttemptOutcome, PinResult
@@ -43,12 +43,11 @@ class WpsPbcCampaign(Campaign):
     def status_headlines(self, vault) -> list[str]:
         return ["[bold green]● WPS PushButton[/bold green] window: capturing PSK"]
 
-    def __init__(self, array, target, our_mac: Optional[bytes] = None, log=None,
-                 tx_observer=None):
+    def __init__(self, array, target, log=None, tx_observer=None):
         super().__init__(ap=target, array=array)
         self.target = target
         self.bssid = target.bssid.lower()
-        self.our_mac = our_mac or random_client_mac()
+        self.our_mac: Optional[bytes] = None
         self.log = log or logger.info
         self.tx_observer = tx_observer
         self.outcome: Optional[AttemptOutcome] = None

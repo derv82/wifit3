@@ -134,7 +134,7 @@ async def test_pbc_capture_arms_and_restores_via_lease(monkeypatch):
     aborted = AttemptOutcome(PinResult.ABORTED, "<PBC>", detail="x")
     _patch_collaborators(monkeypatch, aborted)
 
-    camp = WpsPbcCampaign(array, _pbc_target(), our_mac=bytes.fromhex("02aabbccddee"))
+    camp = WpsPbcCampaign(array, _pbc_target())
     outcome = await camp.capture()
 
     assert outcome is aborted
@@ -155,7 +155,7 @@ async def test_pbc_capture_success_skips_leaving_deauth(monkeypatch):
     ok = AttemptOutcome(PinResult.SUCCESS, "<PBC>", psk="secret")
     _patch_collaborators(monkeypatch, ok)
 
-    camp = WpsPbcCampaign(array, _pbc_target(), our_mac=bytes.fromhex("02aabbccddee"))
+    camp = WpsPbcCampaign(array, _pbc_target())
     outcome = await camp.capture()
 
     assert outcome is ok

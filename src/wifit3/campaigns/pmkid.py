@@ -31,7 +31,7 @@ import time
 from typing import Optional
 
 from wifit3.models import AccessPoint
-from wifit3.dot11 import build_deauth, mac_to_str, random_client_mac, str_to_mac
+from wifit3.dot11 import build_deauth, mac_to_str, str_to_mac
 from wifit3.dot11.ie import force_psk_akm, GENERIC_RSN_IE
 from wifit3.dot11.pmf import PmfPosture
 from wifit3.dot11.rsn import AKM_PSK
@@ -98,6 +98,8 @@ class PmkidHarvestAttack(Campaign):
         if self.fail_reason:
             return ["[bold red]● PMKID harvest failed[/bold red]",
                     f"[dim]{self.fail_reason.value}[/dim]"]
+        if self.source_mac is None:
+            return ["[bold cyan]● Harvesting PMKID[/bold cyan]"]
         return ["[bold cyan]● Harvesting PMKID[/bold cyan]",
                 f"[dim]authenticating as {self.client_mac}[/dim]"]
 
@@ -105,7 +107,6 @@ class PmkidHarvestAttack(Campaign):
         self,
         array,
         target: AccessPoint,
-        source_mac: Optional[bytes] = None,
         attempts: int = 3,
         m1_timeout: float = 2.0,
         log=None,
@@ -113,7 +114,7 @@ class PmkidHarvestAttack(Campaign):
         super().__init__(ap=target, array=array)
         self.target = target
         self.bssid_bytes = str_to_mac(target.bssid)
-        self.source_mac = source_mac or random_client_mac()
+        self.source_mac: Optional[bytes] = None
         self.attempts = attempts
         self.m1_timeout = m1_timeout
         self.log = log or (lambda m: None)
