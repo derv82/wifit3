@@ -50,6 +50,7 @@ class WlanArray:
         self._stray_beacon_channels: Dict[str, int] = {}  # bssid -> decoy channel; its beacons are ours
         self._stray_beacon_releases: Dict[str, asyncio.TimerHandle] = {}
         self._evil_twin_bssids: Set[str] = set()          # our own twin APs; hidden from the scanner
+        self._leased: Set[WlanInterface] = set()
         self._disconnect_callbacks: List[Callable[[Exception, int], None]] = []
         self._name_counter = 0
         # Hop state: the channel partition is computed only in start_hopping; every membership change
@@ -175,6 +176,15 @@ class WlanArray:
             raise RuntimeError(f"no device can tune to channel {channel}")
         return Lease(self, target, channel=channel, fake_mac=fake_mac, active_monitor=active_monitor,
                      register_mac=register_mac, bssid=bssid, enable_rx_acks=enable_rx_acks)
+
+    def mark_leased(self, iface: WlanInterface) -> None:
+        """Called by ``Lease`` on enter; raises when another lease holds ``iface``."""
+        if iface in self._leased:
+            raise RuntimeError(f"{iface.name} is already leased")
+        self._leased.add(iface)
+
+    def unmark_leased(self, iface: WlanInterface) -> None:
+        self._leased.discard(iface)
 
     def register_disconnect_callback(self, cb: Callable[[Exception, int], None]) -> None:
         """Subscribe to member loss: cb(exc, remaining_card_count)."""

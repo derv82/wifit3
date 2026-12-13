@@ -1,4 +1,5 @@
 """Unit tests for the interface Lease: config on enter, restore on exit."""
+import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -41,6 +42,15 @@ class FakeIface:
 class FakeArray:
     def __init__(self):
         self.own = set()
+        self.leased = set()
+
+    def mark_leased(self, iface):
+        if iface in self.leased:
+            raise RuntimeError("already leased")
+        self.leased.add(iface)
+
+    def unmark_leased(self, iface):
+        self.leased.discard(iface)
 
     def register_own_mac(self, mac):
         mac_str = mac_to_str(mac) if isinstance(mac, bytes) else mac.lower()
@@ -187,3 +197,30 @@ async def test_lease_keeps_a_channel_someone_else_tuned_during_it():
     async with Lease(arr, iface, channel=9, active_monitor=False):
         await iface.set_channel(1)                 # Focus followed the AP's channel switch
     assert iface.current_channel == 1
+
+
+async def test_a_second_lease_on_a_leased_device_raises_and_leaves_it_alone():
+    iface, arr = FakeIface(channel=1), FakeArray()
+    async with Lease(arr, iface, channel=6):
+        calls_before = list(iface.calls)
+        with pytest.raises(RuntimeError):
+            async with Lease(arr, iface, channel=11):
+                pass
+        assert iface.calls == calls_before and iface.current_channel == 6
+    assert arr.leased == set()
+    async with Lease(arr, iface, channel=11):        # free again after the first lease exits
+        assert iface.current_channel == 11
+
+
+async def test_cancel_during_exit_retune_still_frees_the_device():
+    iface, arr = FakeIface(channel=1), FakeArray()
+    lease = Lease(arr, iface, channel=6)
+    await lease.acquire()
+
+    async def cancelled_set_channel(ch, scan=False):
+        raise asyncio.CancelledError
+
+    iface.set_channel = cancelled_set_channel
+    with pytest.raises(asyncio.CancelledError):
+        await lease.release()
+    assert arr.leased == set()

@@ -59,6 +59,7 @@ class Lease:
             self._active_monitor_mac = None
 
     async def __aenter__(self) -> WlanInterface:
+        self._array.mark_leased(self.iface)
         self._orig_channel = self.iface.current_channel
         try:
             if self._channel is not None:
@@ -73,21 +74,25 @@ class Lease:
         return self.iface
 
     async def __aexit__(self, *exc: object) -> bool:
-        if self._enable_rx_acks:
-            try:
-                await self.iface.disable_rx_acks()
-            except Exception:
-                logger.exception("Lease exit: disable_rx_acks failed on %s", self.iface.name)
         try:
-            await self._exit_active_monitor()
-        except Exception:
-            logger.exception("Lease exit: exiting active monitor failed on %s", self.iface.name)
-        if (self._channel is not None and self._orig_channel is not None
-                and self.iface.current_channel == self._channel):
+            if self._enable_rx_acks:
+                try:
+                    await self.iface.disable_rx_acks()
+                except Exception:
+                    logger.exception("Lease exit: disable_rx_acks failed on %s", self.iface.name)
             try:
-                await self.iface.set_channel(self._orig_channel)
+                await self._exit_active_monitor()
             except Exception:
-                logger.exception("Lease exit: retune to channel %d failed on %s", self._orig_channel, self.iface.name)
+                logger.exception("Lease exit: exiting active monitor failed on %s", self.iface.name)
+            if (self._channel is not None and self._orig_channel is not None
+                    and self.iface.current_channel == self._channel):
+                try:
+                    await self.iface.set_channel(self._orig_channel)
+                except Exception:
+                    logger.exception("Lease exit: retune to channel %d failed on %s",
+                                     self._orig_channel, self.iface.name)
+        finally:
+            self._array.unmark_leased(self.iface)
         return False
 
     async def acquire(self) -> WlanInterface:

@@ -103,6 +103,12 @@ class _FakeArray:
     def mark_evil_twin(self, bssid) -> None:
         self.evil_twins.add(bssid)
 
+    def mark_leased(self, iface) -> None:
+        pass
+
+    def unmark_leased(self, iface) -> None:
+        pass
+
 
 def _target(ssid: str | None = _SSID, akm_suites: tuple[int, ...] = (2,),
             beacon: bytes | None = _BEACON) -> AccessPoint:
