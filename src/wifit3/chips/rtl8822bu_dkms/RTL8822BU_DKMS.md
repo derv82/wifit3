@@ -14,6 +14,12 @@ modules — it does NOT reuse `rtw88_base` or `rtl88xxau_base`; expect a separat
 - Live on the Archer T4U v3: monitor RX on both bands, injection, hardware ACK of a spoofed MAC. 5-min A/B soaks
   against master (2026-12-12): APs 2.4/5 GHz 73/71 and 67/56 vs master's 69/66 and 65/63; ch157 beacons 9.5 and
   9.7/s vs 9.6 and 9.7/s.
+- Final labs (2026-12-12). Against the Linux 88x2bu driver on Kali, ch1-11 + 5 GHz non-DFS, 15 s each, one sweep per
+  side: matches Linux within run-to-run variance. T4U APs 2.4/5 GHz 82/78 vs 69/75, ref beacons ch1 5.9 vs 4.6/s,
+  ch157 9.1 vs 9.5/s; T3U 70/52 vs 77/49, ch1 5.5 vs 6.9/s, ch157 9.5 vs 9.6/s; RSSI median 0.0 / -0.2 dB. On the T4U:
+  30-min 39-channel soak flat (trend 1.12). tx_lab: flood 488/500 (ch1), 499/500 (ch157); FakeAP beacons
+  277/283, 279/280; responder 50/50 ACKed + answered. rx_autoack: spoofed MAC 100/100 with active monitor on,
+  0/100 off; silicon MAC 100/100.
 
 ## Gotchas
 

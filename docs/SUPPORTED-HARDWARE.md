@@ -297,17 +297,17 @@ live in each chip's `<CHIP>.md` (linked under its table).
 
 | Capability | Status | Date | Notes |
 |---|:--:|---|---|
-| **Grade** | **90% (A)** | 2026-07-25 | Dual-band kernel-parity RX + full attack suite. |
-| RX | ✅ | 2026-07-08 | 2G: 6.5 vs 6.4/s (102%), 5G: 9.5 vs 9.7/s (99%); breadth 78/36 (2G+5G); RSSI −0.5 dB. |
-| Port | ✅ | 2026-07-08 | Matches linux-DKMS (88x2bu) both bands. |
-| TX | ✅ | 2026-07-25 | Deauth & PMKID extraction. |
-| Handshake | ✅ | 2026-06-16 | Deauth → full M1–M4. |
-| PMKID | ✅ | 2026-07-25 | Passive capture + extract. |
-| WEP | ✅ | 2026-07-25 | ChopChop + ARP replay ~140 IVs/s. |
-| WPS | ✅ | 2026-07-25 | PIN → M7 (5/5). |
-| ACKs | ✅ | 2026-07-25 | Auto-ACK forged MAC via active monitor (spoofed + silicon). |
-| AP | ✅ | 2026-11-28 | beacons and completes auth/assoc/m2 (2G+5G) |
-| Stress | ✅ | 2026-07-30 | 30-min 22-ch soak, flat (trend 0.94, no death-detect). |
+| **Grade** | **95% (A)** | 2026-12-12 | Matches linux RX, full attack suite, best 5G range. |
+| RX | ✅ | 2026-12-12 | Matches linux 88x2bu (T4U + T3U, ch1–11 + 5G non-DFS): ref2g 5.5–5.9 vs 4.6–6.9/s, ref5g 9.1–9.5 vs 9.5–9.6/s; breadth 70–82/52–78 vs 69–77/49–75; RSSI 0.0/−0.2 dB. |
+| Port | ✅ | 2026-12-12 | Audited against 88x2bu C (BT-coex off); verify_pcap replays 5/6 captures end to end. |
+| TX | ✅ | 2026-12-12 | tx_lab: flood 488/500 (ch1), 499/500 (ch157); FakeAP beacons 277/283, 279/280; responder 50/50 ACKed + answered (2G+5G). |
+| Handshake | ✅ | 2026-12-12 | Deauth → full M1–M4. |
+| PMKID | ✅ | 2026-12-12 | Passive capture + extract. |
+| WEP | ✅ | 2026-12-12 | ChopChop + ARP replay ~160 IVs/s. |
+| WPS | ✅ | 2026-12-12 | PIN + PBC + WPS probe (2G+5G). |
+| ACKs | ✅ | 2026-12-12 | Auto-ACK forged MAC via active monitor (spoofed + silicon). |
+| AP | ✅ | 2026-12-12 | beacons and completes auth/assoc/m2 (2G+5G) |
+| Stress | ✅ | 2026-12-12 | 30-min 39-ch soak, flat (trend 1.12). |
 
 → [RTL8822BU_DKMS.md](../src/wifit3/chips/rtl8822bu_dkms/RTL8822BU_DKMS.md)
 

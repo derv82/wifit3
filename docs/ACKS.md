@@ -47,7 +47,7 @@ A row with only a 2G figure is a 2.4 GHz-only radio.
 | RTL8814AU  | yes, keyed on Addr2 | 2G 1, 5G 1 | 2G 1, 5G 1 | 2G ~13, 5G ~13 |
 | RTL8821AU  | yes, keyed on Addr2 | 2G 1, 5G 1 | 2G 1, 5G 1 | 2G ~42, 5G ~49 |
 | RTL8821CU  | yes, keyed on Addr2 | 2G 1, 5G 1 | 2G 1, 5G 1 | 2G ~7, 5G ~7 |
-| RTL8822BU  | yes, keyed on Addr2 | 2G 1, 5G 2 | 2G 1, 5G 1 | 2G ~11, 5G ~13 |
+| RTL8822BU  | yes, keyed on Addr2 | 2G 1, 5G 1 | 2G 1, 5G 1 | 2G ~13, 5G ~13 |
 | RTL8822CU  | yes, keyed on Addr2 | 2G 1, 5G 1 | 2G 1, 5G 1 | 2G ~7, 5G ~7 |
 | RTL8922AU  | yes, keyed on Addr2 | 2G 1, 5G 1 | 2G 1, 5G 1 | 2G ~32, 5G ~32 |
 | RTL8188EUS | yes, keyed on Addr2 | 2G 1 | 2G 1 | 2G ~13 |
@@ -70,7 +70,7 @@ its retry behaviour is unmeasured. Its auto-ACK still confirmed it SPOOFABLE (se
 
 The stop-on-ACK match splits by chip vendor.
 - Realtek and Atheros key on the frame's own Addr2, so they stop without active monitor: both columns are ~1
-on 2.4 GHz, and on 5 GHz AM-off runs at most a copy or two above AM-on (8812au 3, 8822bu 2).
+on 2.4 GHz, and on 5 GHz AM-off runs at most a copy or two above AM-on (8812au 3).
 - The MediaTek and Ralink family keys on the source MAC only once active monitor registers it: AM off ignores
 the ACK and retries to the limit, AM on collapses to 1.
 
@@ -88,7 +88,7 @@ Does the card's hardware answer a frame addressed to it with an ACK? Numbers are
 | RTL8821AU  | yes (2G 100, 5G 100)   | 0   | yes (2G 101, 5G 100) | 0 |
 | RTL8821CU  | yes (2G 101, 5G 100)   | 0   | yes (2G 101, 5G 100) | 0 |
 | RTL8922AU  | yes (2G 100, 5G 100)   | 0   | no (2G 0, 5G 0)      | 0 |
-| RTL8822BU  | yes (2G 108, 5G 100)   | 0   | yes (2G 111, 5G 100) | 0 |
+| RTL8822BU  | yes (2G 100, 5G 100)   | 0   | yes (2G 100, 5G 100) | 0 |
 | RTL8822CU  | yes (2G 101, 5G 99)    | 0   | yes (2G 102, 5G 100) | 0 |
 | RTL8188EUS | yes (2G 100)           | 0   | yes (2G 100)         | 0 |
 | RTL8192FU | yes (2G 102)        | 0   | yes (2G 102)         | 0 |

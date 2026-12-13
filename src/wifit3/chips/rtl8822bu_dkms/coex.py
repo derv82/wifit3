@@ -1,9 +1,8 @@
 """RTL8822BU wifi-only coexistence HW config (the `rtw_btcoex_wifionly_hw_config` step).
 
-rtl8822b_init takes the **wifi-only** coex path when `EEPROMBluetoothCoexist` is false
-(rtl8822b_halinit.c:314-323), as on this dongle; the hal_spec hci_type check also clears it
-(rtl8822b_ops.c:685-686). So there is no BT logic to port — just the static antenna/RFE seeding that
-hands the shared RF front-end to WiFi: `ex_hal8822b_wifi_only_hw_config`
+rtl8822b_init takes the **wifi-only** coex path on every card in a CONFIG_BT_COEXIST=n build, whatever
+`EEPROMBluetoothCoexist` says (rtl8822b_halinit.c:314-323). So there is no BT logic to port — just the
+static antenna/RFE seeding that hands the shared RF front-end to WiFi: `ex_hal8822b_wifi_only_hw_config`
 `[SRC] hal/btc/halbtc8822bwifionly.c:19`. It forces the antenna mux + gnt_wl=1 / gnt_bt=0 so the
 2.4 GHz path is WiFi's. The full BT-coex stack (`rtw_btcoex_HAL_Initialize`) is not ported.
 """
