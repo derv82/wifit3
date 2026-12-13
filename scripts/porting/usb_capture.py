@@ -16,6 +16,11 @@ PCAP_MAGIC_NANOSECONDS = 0xA1B23C4D
 LINKTYPE_USB_LINUX = 189
 LINKTYPE_USB_LINUX_MMAPPED = 220
 
+USB_REQ_GET_DESCRIPTOR = 0x06
+USB_DT_CONFIG = 0x02
+USB_DT_INTERFACE = 0x04
+USB_DT_ENDPOINT = 0x05
+
 USBMON_HEADER = struct.Struct("<QBBBBHbbqiiII8s")
 USBMON_MMAPPED_TAIL = struct.Struct("<iiII")
 ISO_DESCRIPTOR_SIZE = 16
@@ -69,6 +74,21 @@ class UsbOp:
     def length(self) -> int:
         assert self.setup is not None
         return int.from_bytes(self.setup[6:8], "little")
+
+
+@dataclass(frozen=True)
+class EndpointDescriptor:
+    bEndpointAddress: int
+    bmAttributes: int
+    wMaxPacketSize: int
+
+
+@dataclass(frozen=True)
+class InterfaceDescriptor:
+    bInterfaceNumber: int
+    bAlternateSetting: int
+    bInterfaceClass: int
+    endpoints: list[EndpointDescriptor]
 
 
 @dataclass(frozen=True)
@@ -205,3 +225,30 @@ def pair_submits_with_completions(records: list[UsbmonRecord]) -> list[UsbOp]:
                          data=b"" if submit.endpoint & 0x80 else submit.data, status=0))
     ops.sort(key=lambda op: op.frame_number)
     return ops
+
+
+def parse_configuration_descriptor(ops: list[UsbOp], device_address: int) -> list[InterfaceDescriptor]:
+    """Every interface / altsetting in the device's first complete GET_DESCRIPTOR(CONFIGURATION) reply
+    (usbcore reads the 9-byte header first, then wTotalLength)."""
+    for op in ops:
+        if (op.device_address != device_address or op.transfer_type != TransferType.CONTROL
+                or op.request_type != 0x80 or op.request != USB_REQ_GET_DESCRIPTOR
+                or op.value >> 8 != USB_DT_CONFIG or len(op.data) < 4):
+            continue
+        total_length = int.from_bytes(op.data[2:4], "little")
+        if len(op.data) < total_length:
+            continue
+        interfaces: list[InterfaceDescriptor] = []
+        offset = 0
+        while offset + 2 <= total_length and op.data[offset] != 0:
+            descriptor = op.data[offset:offset + op.data[offset]]
+            if descriptor[1] == USB_DT_INTERFACE:
+                interfaces.append(InterfaceDescriptor(bInterfaceNumber=descriptor[2], bAlternateSetting=descriptor[3],
+                                                      bInterfaceClass=descriptor[5], endpoints=[]))
+            elif descriptor[1] == USB_DT_ENDPOINT:
+                interfaces[-1].endpoints.append(EndpointDescriptor(
+                    bEndpointAddress=descriptor[2], bmAttributes=descriptor[3],
+                    wMaxPacketSize=int.from_bytes(descriptor[4:6], "little")))
+            offset += len(descriptor)
+        return interfaces
+    raise ValueError(f"no complete GET_DESCRIPTOR(CONFIGURATION) reply from device {device_address}")

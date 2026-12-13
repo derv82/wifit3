@@ -10,7 +10,6 @@ import asyncio
 import bisect
 import logging
 import re
-import subprocess
 import sys
 import threading
 from array import array
@@ -29,6 +28,7 @@ sys.path.insert(0, str(REPO / "src"))
 sys.path.insert(0, str(REPO / "scripts" / "porting"))
 
 import rtw88_pcap_replay as rp
+import usb_capture
 from pcap_slicer import parse_log
 
 from wifit3.chips.rtl8822bu_dkms import rx
@@ -144,19 +144,16 @@ def _led_no_link_blink_length(ops: list[dict], i: int) -> int:
 def captured_configuration(pcap: Path, dev: int) -> tuple[list[SimpleNamespace], int]:
     """The card's GET_DESCRIPTOR(CONFIGURATION) response as PyUSB-shaped interfaces, and the link speed its bulk
     wMaxPacketSize implies (64 full, 512 high, 1024 super: USB 2.0 5.8.3, USB 3.2 9.6.6)."""
-    fields = ("usb.bInterfaceClass", "usb.bNumEndpoints", "usb.bEndpointAddress", "usb.bmAttributes",
-              "usb.wMaxPacketSize")
-    out = subprocess.run(["tshark", "-r", str(pcap), "-Y", f"usb.device_address=={dev} && usb.bNumEndpoints",
-                          "-T", "fields", *(arg for field in fields for arg in ("-e", field))],
-                         capture_output=True, text=True, check=True).stdout.splitlines()[0]
-    classes, counts, addresses, attributes, sizes = ([int(v, 0) for v in column.split(",")]
-                                                     for column in out.split("\t"))
-    endpoints = [SimpleNamespace(bEndpointAddress=a, bmAttributes=m) for a, m in zip(addresses, attributes)]
-    starts = [sum(counts[:i]) for i in range(len(counts))]
-    interfaces = [SimpleNamespace(bInterfaceClass=c, endpoints=lambda e=tuple(endpoints[k:k + n]): e)
-                  for c, k, n in zip(classes, starts, counts)]
-    bulk_size = next(size for size, m in zip(sizes, attributes) if m & 0x03 == usb.util.ENDPOINT_TYPE_BULK)
-    return interfaces, {64: usb.util.SPEED_FULL, 512: usb.util.SPEED_HIGH, 1024: usb.util.SPEED_SUPER}[bulk_size]
+    usb_ops = usb_capture.pair_submits_with_completions(usb_capture.read_usbmon_records(pcap))
+    interfaces = []
+    bulk_sizes = []
+    for interface in usb_capture.parse_configuration_descriptor(usb_ops, dev):
+        interfaces.append(SimpleNamespace(bInterfaceClass=interface.bInterfaceClass,
+                                          endpoints=lambda e=tuple(interface.endpoints): e))
+        for endpoint in interface.endpoints:
+            if endpoint.bmAttributes & 0x03 == usb.util.ENDPOINT_TYPE_BULK:
+                bulk_sizes.append(endpoint.wMaxPacketSize)
+    return interfaces, {64: usb.util.SPEED_FULL, 512: usb.util.SPEED_HIGH, 1024: usb.util.SPEED_SUPER}[bulk_sizes[0]]
 
 
 class ReplayCursor(rp.ReplayDevice):

@@ -13,7 +13,6 @@ from __future__ import annotations
 import argparse
 import asyncio
 import logging
-import subprocess
 import sys
 from collections import Counter
 from pathlib import Path
@@ -42,22 +41,6 @@ class RecordingDevice:
     def write(self, endpoint, data, timeout=None):
         self.writes.append((endpoint, bytes(data)))
         return len(data)
-
-
-def _bulk_out_urbs(pcap: Path, dev: int) -> list[tuple[int, int, bytes]]:
-    out = subprocess.run(
-        ["tshark", "-r", str(pcap), "-Y",
-         f"usb.device_address=={dev} && usb.transfer_type==0x03 "
-         f"&& usb.endpoint_address.direction==0 && usb.capdata",
-         "-T", "fields", "-e", "frame.number", "-e", "usb.endpoint_address",
-         "-e", "usb.capdata"],
-        capture_output=True, text=True, check=True).stdout
-    urbs = []
-    for line in out.splitlines():
-        fno, ep, data = (line.split("\t") + ["", ""])[:3]
-        if data.strip():
-            urbs.append((int(fno), int(ep, 0), bytes.fromhex(data.replace(":", ""))))
-    return urbs
 
 
 def _label(frame: bytes) -> str:
@@ -114,7 +97,8 @@ def main(argv: list[str]) -> int:
         print(f"FAIL: no such capture {args.pcap}")
         return 1
     logging.disable(logging.CRITICAL)
-    urbs = _bulk_out_urbs(args.pcap, rp.find_card_device(args.pcap))
+    urbs = [(op["frame"], op["endpoint"], op["data"])
+            for op in rp.extract_bulk_out_ops(args.pcap, rp.find_card_device(args.pcap))]
     if not urbs:
         print(f"{args.pcap.name}: no bulk-OUT URBs: TX unverified by capture")
         return 2

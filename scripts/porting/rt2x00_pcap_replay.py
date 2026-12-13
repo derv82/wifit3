@@ -28,7 +28,6 @@ from __future__ import annotations
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Callable
 
 import usb_capture
@@ -54,29 +53,14 @@ def find_card_device(pcap: Path) -> int:
     return counts.most_common(1)[0][0]
 
 
-def interface_endpoints(pcap: Path, dev: int) -> list[SimpleNamespace]:
+def interface_endpoints(pcap: Path, dev: int) -> list[usb_capture.EndpointDescriptor]:
     """Interface 0 altsetting 0's endpoint descriptors, in descriptor order, from the card's
     GET_DESCRIPTOR(CONFIGURATION) completion in the capture."""
-    for usb_op in usb_capture.pair_submits_with_completions(usb_capture.read_usbmon_records(pcap)):
-        if (usb_op.device_address != dev or usb_op.transfer_type != TransferType.CONTROL
-                or usb_op.request_type != 0x80 or usb_op.request != 6      # GET_DESCRIPTOR
-                or usb_op.value >> 8 != 2):                                  # CONFIGURATION
-            continue
-        blob = usb_op.data
-        endpoints: list[SimpleNamespace] = []
-        in_interface_0 = False
-        i = 0
-        while i + 2 <= len(blob) and blob[i]:
-            if blob[i + 1] == 4 and i + 4 <= len(blob):                        # INTERFACE
-                in_interface_0 = blob[i + 2] == 0 and blob[i + 3] == 0
-            elif blob[i + 1] == 5 and in_interface_0 and i + 7 <= len(blob):  # ENDPOINT
-                endpoints.append(SimpleNamespace(
-                    bEndpointAddress=blob[i + 2], bmAttributes=blob[i + 3],
-                    wMaxPacketSize=int.from_bytes(blob[i + 4:i + 6], "little")))
-            i += blob[i]
-        if endpoints:
-            return endpoints
-    raise SystemExit(f"no GET_DESCRIPTOR(CONFIGURATION) with interface 0 endpoints for dev{dev} in {pcap.name}")
+    usb_ops = usb_capture.pair_submits_with_completions(usb_capture.read_usbmon_records(pcap))
+    for interface in usb_capture.parse_configuration_descriptor(usb_ops, dev):
+        if interface.bInterfaceNumber == 0 and interface.bAlternateSetting == 0:
+            return interface.endpoints
+    raise SystemExit(f"no interface 0 in dev{dev}'s configuration descriptor in {pcap.name}")
 
 
 def audit_coverage(pcap: Path, dev: int) -> bool:
