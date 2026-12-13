@@ -24,7 +24,7 @@ from .constants import (
     A_CUT_VERSION, B_CUT_VERSION, BIT_CTRLFLT13EN, DESC_RATE1M, DESC_RATE24M, DESC_RATEVHTSS1MCS9, RATEID_IDX_B,
     RATEID_IDX_BGN_40M_1SS,
     RATEID_IDX_VHT_1SS, RATEID_IDX_VHT_2SS, RATEID_IDX_VHT_3SS, REG_RXFLTMAP1, RF_1T1R, RF_2T2R, RF_2T4R, RF_3T3R,
-    RTW_IEEE80211_FCTL_FTYPE, RTW_IEEE80211_FTYPE_DATA, Ant_x2,
+    RTW_IEEE80211_FCTL_FTYPE, RTW_IEEE80211_FTYPE_DATA, USB_INTERFACE_CLASS_VENDOR, Ant_x2,
 )
 from .rx import iter_frames
 from .transport import Rtl8822buTransport, rtl8822bu_interface_configure, rtw_halmac_usb_get_bulkout_id
@@ -91,6 +91,7 @@ class Rtl8822buDkmsDriver(Driver):
         self._rx_cb: Optional[Callable[[dict], None]] = None
         self._on_lost: Optional[Callable[[Exception], None]] = None
         self._reader: Optional[RxReaderThread] = None
+        self._wifi_interface_number = 0
         self._io_lock = asyncio.Lock()
         self._watchdog_task: Optional[asyncio.Task] = None
         self._tx_led_task: Optional[asyncio.Task] = None
@@ -111,18 +112,22 @@ class Rtl8822buDkmsDriver(Driver):
         self._on_lost = cb
 
     def _claim(self) -> None:
-        """Detach kernel driver / configure / claim interface 0 (OS-level USB plumbing, no vendor register IO)."""
+        """Configure and claim the vendor-class WiFi interface, not a combo card's Bluetooth interfaces
+        (OS-level USB plumbing, no vendor register IO)."""
         dev = self.transport.dev
-        try:
-            if dev.is_kernel_driver_active(0):
-                dev.detach_kernel_driver(0)
-        except (NotImplementedError, usb.core.USBError) as e:
-            logger.debug("kernel-driver detach skipped: %s", e)
         try:
             dev.set_configuration()
         except usb.core.USBError as e:
-            raise IOError(f"set_configuration failed: {e}") from e
-        usb.util.claim_interface(dev, 0)
+            logger.debug("set_configuration: %s", e)
+        wifi_interface = usb.util.find_descriptor(dev.get_active_configuration(),
+                                                  bInterfaceClass=USB_INTERFACE_CLASS_VENDOR)
+        self._wifi_interface_number = wifi_interface.bInterfaceNumber
+        try:
+            if dev.is_kernel_driver_active(self._wifi_interface_number):
+                dev.detach_kernel_driver(self._wifi_interface_number)
+        except (NotImplementedError, usb.core.USBError) as e:
+            logger.debug("kernel-driver detach skipped: %s", e)
+        usb.util.claim_interface(dev, self._wifi_interface_number)
 
     async def connect(self, progress_cb: Optional[ProgressCallback] = None) -> bool:
         loop = asyncio.get_running_loop()
@@ -379,7 +384,7 @@ class Rtl8822buDkmsDriver(Driver):
                     logger.debug("rtw_dev_unload: %s", e)
                 self.bup = False
         try:
-            usb.util.release_interface(self.transport.dev, 0)
+            usb.util.release_interface(self.transport.dev, self._wifi_interface_number)
         except usb.core.USBError as e:
-            logger.debug("release_interface(0): %s", e)
+            logger.debug("release_interface(%d): %s", self._wifi_interface_number, e)
         self.transport.close()
