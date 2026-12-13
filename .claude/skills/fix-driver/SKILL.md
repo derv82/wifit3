@@ -125,6 +125,8 @@ Master vs branch, alternating, 5-min soaks, 4 runs (20 min). APs seen on
   land, with hand-run TX labs.
 - Report to the user, short: batches committed, won't-fix count, parked
   questions, paths without test coverage, A/B/A/B numbers.
+- Open a draft PR from the fix branch (pushing it needs the user's go). Body: the finding,
+  batch and won't-fix counts, then one sentence per fix commit saying what it changed.
 - The user's list: fake_ap (agents never run it), TX gauntlet, review the
   branch diff, SUPPORTED-HARDWARE.md.
 
