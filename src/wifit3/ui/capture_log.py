@@ -63,7 +63,7 @@ def saved_psk_markup(matches_saved_psk: Optional[bool]) -> str:
     return f" [{PASSWORD_MISMATCH_COLOR}]✗ saved PSK doesn't match[/]"
 
 
-def saved_psk_chip(matches_saved_psk: Optional[bool]) -> Optional[str]:
+def saved_psk_badge(matches_saved_psk: Optional[bool]) -> Optional[str]:
     if matches_saved_psk is None:
         return None
     if matches_saved_psk:

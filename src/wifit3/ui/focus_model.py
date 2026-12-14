@@ -286,7 +286,7 @@ def status_under_card() -> str:
     return ""
 
 
-def _psk_chip(psk: Optional[str], state: ApState) -> Optional[str]:
+def _psk_badge(psk: Optional[str], state: ApState) -> Optional[str]:
     key = state.status_key
     if psk is None:
         if state.status is not PasswordStatus.STALE or key is None or key.type != CaptureType.WPA_PSK:
@@ -298,7 +298,7 @@ def _psk_chip(psk: Optional[str], state: ApState) -> Optional[str]:
     return treelog.on_green(f"✓ PSK: {escape(psk)}")
 
 
-def _wep_chip(recovered: Optional[bytes], state: ApState) -> Optional[str]:
+def _wep_badge(recovered: Optional[bytes], state: ApState) -> Optional[str]:
     key = state.status_key
     if recovered is None and (key is None or key.type != CaptureType.WEP):
         return None
@@ -340,14 +340,14 @@ def status_headlines(ap: AccessPoint, array: WlanArray, vault: Vault) -> list[st
 
     # 4. Recovered credentials, when idle: WEP key / PSK (WPS- or handshake-derived).
     state = vault.ap_state(ap.bssid)
-    wep_chip = _wep_chip(ap.wep_key, state)
-    if wep_chip:
-        return [wep_chip, "[dim]● Listening for WEP IVs[/dim]"]
-    psk_chip = _psk_chip(vault.known_psk(ap), state)
-    if psk_chip:
+    wep_badge = _wep_badge(ap.wep_key, state)
+    if wep_badge:
+        return [wep_badge, "[dim]● Listening for WEP IVs[/dim]"]
+    psk_badge = _psk_badge(vault.known_psk(ap), state)
+    if psk_badge:
         tail = ("[dim]● Not yet supported: no crack path for this AKM[/dim]"
                 if unsupported else "[dim]● Listening for handshake + PMKID[/dim]")
-        return [psk_chip, tail]
+        return [psk_badge, tail]
 
     if Config.is_silenced(ap.bssid):
         return ["[dim]● Silenced[/dim]",

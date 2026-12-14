@@ -16,13 +16,13 @@ def test_success_tree_full_action_trace():
     assert "└─►" in lines[5] and "saved: captures/" in lines[5]
 
 
-def test_success_without_save_hint_closes_on_the_chip():
+def test_success_without_save_hint_closes_on_the_badge():
     lines = render_success(_ESSID, None)
     assert len(lines) == 5                                      # no save leaf
     assert "└─►" in lines[4] and "PMKID Harvested" in lines[4]
 
 
-def test_no_kde_echoes_tx_then_red_m1_and_orange_chip_leaf():
+def test_no_kde_echoes_tx_then_red_m1_and_orange_badge_leaf():
     lines = render_failure(_ESSID, PmkidFail.NO_KDE)
     assert lines[0] == _HEADER
     assert "Auth request" in lines[1] and "Assoc. request" in lines[2]

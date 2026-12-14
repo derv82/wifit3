@@ -59,7 +59,7 @@ from wifit3.persist.ap_state import Key, PasswordStatus, epoch_sort_key
 from wifit3.persist.config import Config
 from wifit3.persist.save import SaveResult
 from wifit3.ui import focus_model as fm, pmkid_log
-from wifit3.ui.capture_log import DECLOAK_METHOD_LABELS, saved_psk_chip, short_sta
+from wifit3.ui.capture_log import DECLOAK_METHOD_LABELS, saved_psk_badge, short_sta
 from wifit3.ui.eapol_aggregate import EapolAggregator
 from wifit3.ui.encryption_format import psk_capture_supported, wep_key_hex_and_ascii
 from wifit3.ui.modals.nickname import NicknameModal
@@ -140,8 +140,8 @@ def _save_line(result: SaveResult) -> str:
     return f"[dim]{verb}: {escape(str(Path(Config.captures_dir) / short))}[/dim]"
 
 
-def _wep_key_chip(key_hex) -> str:
-    """Black-bold-on-cyan WEP key chip (bare hex for non-printable keys)."""
+def _wep_key_badge(key_hex) -> str:
+    """Black-bold-on-cyan WEP key badge (bare hex for non-printable keys)."""
     if not key_hex:
         return "[dim]?[/dim]"
     return treelog.on_cyan(wep_key_hex_and_ascii(key_hex))
@@ -626,8 +626,8 @@ class FocusViewV2(Screen):
         enc = fm.format_encryption_markup(ap, detailed=False)
         guessid = self.app.guessid(ap)
         if ap.ssid_displayable:
-            chip = treelog.on_cyan(escape(ap.ssid_displayable))
-            self._log(f"[bold]Target acquired:[/bold] {chip}")
+            badge = treelog.on_cyan(escape(ap.ssid_displayable))
+            self._log(f"[bold]Target acquired:[/bold] {badge}")
         elif guessid:
             self._log("[bold]Target acquired:[/bold] "
                       f"[dim italic]cloaked network, likely {escape(guessid)}?[/dim italic]")
@@ -696,7 +696,7 @@ class FocusViewV2(Screen):
             head = f"[bold cyan]{label}[/bold cyan] [dim]({n})[/dim]{pad}"
             dt = datetime.fromtimestamp(cap.timestamp)
             if label == "WEP Key":
-                self._log(line(f"{head}  {_wep_key_chip(cap.value)} "
+                self._log(line(f"{head}  {_wep_key_badge(cap.value)} "
                                f"[dim]{dt:%Y-%m-%d %H:%M}[/dim]"))
             elif label in ("WPS PIN", "WPS PBC"):
                 creds = []
@@ -871,8 +871,8 @@ class FocusViewV2(Screen):
         elif isinstance(ev, HandshakeCaptured):
             result = ev.save_result
             hint = _save_line(result) if result is not None else None
-            chip = saved_psk_chip(result.matches_saved_psk) if result is not None else None
-            self._emit_lines(self._eapol_agg.on_handshake(ev, save_hint=hint, psk_chip=chip))
+            badge = saved_psk_badge(result.matches_saved_psk) if result is not None else None
+            self._emit_lines(self._eapol_agg.on_handshake(ev, save_hint=hint, psk_badge=badge))
         elif isinstance(ev, ChannelSwitchAnnounced):
             self._on_channel_switch_announced(ev)
         else:
@@ -911,9 +911,9 @@ class FocusViewV2(Screen):
             )
             result = ev.save_result
             if result is not None:
-                chip = saved_psk_chip(result.matches_saved_psk)
-                if chip:
-                    self._log(treelog.branch(chip))
+                badge = saved_psk_badge(result.matches_saved_psk)
+                if badge:
+                    self._log(treelog.branch(badge))
                 self._log(treelog.leaf(_save_line(result)))
         elif isinstance(ev, ApDecloaked):
             method_label = DECLOAK_METHOD_LABELS.get(ev.method or "", ev.method or "?")
@@ -1276,8 +1276,8 @@ class FocusViewV2(Screen):
         if camp.pmkid:
             result = self.app.vault.save_pmkid(camp.ap, camp.client_mac)
             hint = _save_line(result) if result is not None else None
-            chip = saved_psk_chip(result.matches_saved_psk) if result is not None else None
-            self._emit_lines(pmkid_log.verdict_success(hint, chip))
+            badge = saved_psk_badge(result.matches_saved_psk) if result is not None else None
+            self._emit_lines(pmkid_log.verdict_success(hint, badge))
             # Detector skips forged MACs, so toast the active-harvest win here too.
             name = camp.ap.ssid_displayable or camp.ap.bssid
             body = (f"[bold]{escape(name)}[/bold] on channel [bold]{camp.ap.channel}[/bold] "
@@ -1377,9 +1377,9 @@ class FocusViewV2(Screen):
         for client_mac in list(twin.handshakes) if twin else ():
             result = self.app.vault.save_handshake(twin, client_mac)
             if result is not None:
-                chip = saved_psk_chip(result.matches_saved_psk)
-                if chip:
-                    self._log(treelog.branch(chip))
+                badge = saved_psk_badge(result.matches_saved_psk)
+                if badge:
+                    self._log(treelog.branch(badge))
                 self._log(treelog.leaf(_save_line(result)))
 
     # ----- WEP: Generate IVs (Replay) + Chop ---------------------------------

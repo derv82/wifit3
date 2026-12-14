@@ -61,12 +61,12 @@ def _fail_leaf(reason: Optional[PmkidFail]) -> str:
     return treelog.leaf(f"{head}{tail}")
 
 
-def verdict_success(save_hint: Optional[str], psk_chip: Optional[str] = None) -> list[str]:
-    """The terminal success line(s) only: the ``✓ PMKID Extracted`` chip closed by
-    the ``saved/exists: …`` leaf (or the chip alone as the closing leaf when
+def verdict_success(save_hint: Optional[str], psk_badge: Optional[str] = None) -> list[str]:
+    """The terminal success line(s) only: the ``✓ PMKID Harvested`` badge closed by
+    the ``saved/exists: …`` leaf (or the badge alone as the closing leaf when
     ``save_hint`` is None). Emitted on its own once progress streams live."""
     if save_hint:
-        psk_branch = [treelog.branch(psk_chip)] if psk_chip else []
+        psk_branch = [treelog.branch(psk_badge)] if psk_badge else []
         return [treelog.branch(_HARVESTED), *psk_branch, treelog.leaf(save_hint)]
     return [treelog.leaf(_HARVESTED)]
 
