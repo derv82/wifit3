@@ -1304,17 +1304,14 @@ class FocusViewV2(Screen):
         if not ap or not array:
             self._log("[red]✗ No target / interface. Aborting Deauth.[/red]")
             return
-        self._log(f"[bold]Deauth[/bold] of [bold]{escape(ap.ssid_displayable or ap.bssid)}[/bold]: "
-                  "forcing a re-handshake")
+        self._log(f"Starting [bold]AutoDeauth[/bold] campaign with "
+                  f"{treelog.on_cyan(escape(ap.ssid_displayable or ap.bssid))}")
         self._controls.start(DeauthCampaign, array, ap, log=self._log)
 
     def _finish_deauth(self, camp) -> None:
-        """Reap a completed deauth run. A captured handshake is saved+toasted by the
-        always-on capture path (HandshakeCaptured); we only log the campaign's end."""
-        if camp.captured:
-            self._log("[bold green]✓ Deauth provoked a crackable handshake[/bold green]")
-        else:
-            self._log("[bright_red bold]Deauth stopped[/]")
+        """A capture ends the run and the capture path logs it; only a stop without one is logged here."""
+        if not camp.captured:
+            self._log(treelog.leaf(treelog.on_red("AutoDeauth stopped")))
 
     # ----- EvilTwin ----------------------------------------------------------
 

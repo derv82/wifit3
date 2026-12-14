@@ -113,19 +113,19 @@ class DeauthClientOnce:
         self.log = log
 
     async def run(self) -> None:
-        self.log(f"De-authenticating [bold]Client {escape(self.client_mac)}[/bold]")
+        self.log(f"[bold]Deauthing[/bold] client [bold]{escape(self.client_mac)}[/bold]")
         try:
             async with self.array.lease(channel=self.ap.channel, active_monitor=False) as iface:
                 res = await deauth_client(iface, self.ap.bssid, self.client_mac, rounds=BURST_ROUNDS)
         except Exception as exc:
             logger.exception("Deauth %s crashed", self.client_mac)
-            self.log(treelog.leaf_fail(f"Deauth failed: {escape(str(exc))}"))
+            self.log(treelog.leaf(treelog.on_red("Deauth failed") + f" [dim]({escape(str(exc))})[/dim]"))
             return
         self.log(treelog.branch(
-            f"sent {res.total_sent} de-auths "
+            f"sent {res.total_sent} deauths "
             f"[dim](AP↔Client ×{res.client_sent})[/dim]"))
         if not res.measured:  # card lacks TX-ACK detection, nothing to confirm
-            self.log(treelog.leaf("[dim]ACKs unknown (device does not support TX-ACK)[/dim]"))
+            self.log(treelog.leaf("[dim]ACKs unknown (device has no TX-ACK)[/dim]"))
             return
         detail = f"[dim](client {res.client_acks}/{res.client_sent} · AP {res.ap_acks}/{res.ap_sent})[/dim]"
         if res.total_acked:
@@ -145,16 +145,16 @@ class DeauthBroadcastOnce:
         self.log = log
 
     async def run(self) -> None:
-        self.log("De-authenticating [bold]all clients[/bold] [dim](Broadcast)[/dim]")
+        self.log("[bold]Deauthing[/bold] all clients [dim](AP→broadcast)[/dim]")
         try:
             async with self.array.lease(channel=self.ap.channel, active_monitor=False) as iface:
                 sent = await deauth_broadcast(iface, self.ap.bssid, count=BCAST_COUNT)
         except Exception as exc:
             logger.exception("Broadcast deauth crashed")
-            self.log(treelog.leaf_fail(f"Broadcast failed: {escape(str(exc))}"))
+            self.log(treelog.leaf(treelog.on_red("Deauth all failed") + f" [dim]({escape(str(exc))})[/dim]"))
             return
         # Broadcast frames are never ACKed: a neutral leaf (no green ✓).
-        self.log(treelog.leaf(f"sent {sent} de-auths [dim](AP→broadcast)[/dim]"))
+        self.log(treelog.leaf(f"sent {sent} deauths"))
 
 
 class DeauthCampaign(Campaign):
@@ -235,32 +235,33 @@ class DeauthCampaign(Campaign):
         deauth_allowed = self.ap.pmf_posture in (PmfPosture.DISABLED, PmfPosture.OPTIONAL)
         csa = self._csa_frame()
         if not deauth_allowed and csa is None:
-            self.log(treelog.leaf("PMF required or invalid and no beacon captured: nothing to send"))
+            self.log(treelog.branch(treelog.on_orange("PMF Required + No beacons seen")
+                                    + " [dim](nothing to send)[/dim]"))
             return
         if not deauth_allowed:
-            self.log(treelog.leaf("PMF required or invalid: CSA only"))
-        else:
-            self.log(treelog.leaf(f"targeting {len(self._target_clients())} client(s) + broadcast"))
+            self.log(treelog.branch(
+                "[italic][orange1]PMF Required:[/orange1] Deauthing with [bold]CSA[/bold] only[/italic]"))
         async with self.array.lease(channel=self.ap.channel, active_monitor=False) as iface:
             while not self.stopped and not self._new_capture():
                 if deauth_allowed:
                     for mac in self._target_clients():
                         if self.stopped or self._new_capture():
                             break
-                        self.log(f"Deauthing client [cyan]{mac}[/cyan]…")
+                        self.log(treelog.branch(f"Deauthing client [bold]{mac}[/bold] [dim](AP→Client)[/dim]"))
                         res = await deauth_client(iface, self.ap.bssid, mac, rounds=BURST_ROUNDS)
                         self.client_sent += res.total_sent
                         self.client_acks += res.total_acked
                         await self._settle()
                     if self.stopped or self._new_capture():
                         break
-                    self.log("Deauthing [cyan]broadcast[/cyan]…")
+                    self.log(treelog.branch("Deauthing [bold]all clients[/bold] [dim](AP→broadcast)[/dim]"))
                     self.bcast_sent += await deauth_broadcast(iface, self.ap.bssid,
                                                               count=BCAST_COUNT)
                     await self._settle()
                 if self.stopped or self._new_capture() or csa is None:
                     continue
-                self.log("Sending [cyan]CSA[/cyan] beacons…")
+                self.log(treelog.branch(
+                    "Spoofing [bold]CSA beacons[/bold] [dim](Channel Switch Announcement)[/dim]"))
                 await self._send_csa_burst(iface, csa)
                 await self._settle()
         self.captured = self._new_capture()
