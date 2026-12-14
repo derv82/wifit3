@@ -142,6 +142,10 @@ class Association:
         self.auth_status: Optional[int] = None
         self.assoc_status: Optional[int] = None
         self.state = AssocState.UNAUTHENTICATED
+        self.auth_reqs_sent = 0
+        self.assoc_reqs_sent = 0
+        self.auth_resps_received = 0
+        self.assoc_resps_received = 0
         self._active = False
 
     # ---- lifecycle ----------------------------------------------------------
@@ -170,15 +174,13 @@ class Association:
             self.auth_status = None
             self.assoc_status = None
             self.fail_reason = None
-            logger.info("-> Auth Req to %s", self.bssid)
-            await self._send_until(auth_req(self.bssid_bytes, self.our_mac),
-                                   lambda: self.auth_status is not None, self.auth_timeout)
+            self.auth_reqs_sent += await self._send_until(auth_req(self.bssid_bytes, self.our_mac), "Auth Req",
+                                                          lambda: self.auth_status is not None, self.auth_timeout)
             if self.auth_status is not None and self.auth_status != 0:
                 break
             # Send Assoc whether or not the Auth Resp surfaced
-            logger.info("-> Assoc Req to %s", self.bssid)
-            await self._send_until(self.assoc_req_frame(self.ssid_bytes),
-                                   lambda: self.assoc_status is not None, self.assoc_timeout)
+            self.assoc_reqs_sent += await self._send_until(self.assoc_req_frame(self.ssid_bytes), "Assoc Req",
+                                                           lambda: self.assoc_status is not None, self.assoc_timeout)
             if self._assoc_ok:
                 self.associated = True
                 return True
@@ -195,9 +197,8 @@ class Association:
             await self.iface.set_channel(self.ap.channel)
         self._auth_ok = False
         self.auth_status = None
-        logger.info("-> Auth Req to %s", self.bssid)
-        await self._send_until(auth_req(self.bssid_bytes, self.our_mac),
-                               lambda: self.auth_status is not None, self.auth_timeout)
+        self.auth_reqs_sent += await self._send_until(auth_req(self.bssid_bytes, self.our_mac), "Auth Req",
+                                                      lambda: self.auth_status is not None, self.auth_timeout)
         return self._auth_ok
 
     async def associate_as(self, ssid: str) -> Optional[int]:
@@ -207,9 +208,8 @@ class Association:
         self._assoc_ok = False
         self.assoc_status = None
         self.ssid_bytes = ssid.encode("utf-8")
-        logger.info("-> Assoc Req to %s as %r", self.bssid, ssid)
-        await self._send_until(self.assoc_req_frame(self.ssid_bytes),
-                               lambda: self.assoc_status is not None, self.assoc_timeout)
+        self.assoc_reqs_sent += await self._send_until(self.assoc_req_frame(self.ssid_bytes), f"Assoc Req as {ssid!r}",
+                                                       lambda: self.assoc_status is not None, self.assoc_timeout)
         self.associated = self._assoc_ok
         return self.assoc_status
 
@@ -217,13 +217,16 @@ class Association:
         return assoc_req(self.bssid_bytes, self.our_mac, ssid_bytes, self.assoc_trailer_ies,
                          channel=self.ap.channel, privacy=self.privacy, beacon_frame=self.beacon_frame)
 
-    async def _send_until(self, frame: bytes, done, timeout: float,
-                          resend_after: float = 0.2) -> None:
+    async def _send_until(self, frame: bytes, label: str, done, timeout: float,
+                          resend_after: float = 0.2) -> int:
         """Send ``frame``, then resend every ``resend_after`` (mac80211's 200 ms) until ``done()``
-        or ``timeout``. Wakes on each AP reply instead of polling."""
+        or ``timeout``. Wakes on each AP reply instead of polling. Returns how many times it was sent."""
+        sent = 0
         deadline = time.monotonic() + timeout
         while not done() and not self.should_stop() and time.monotonic() < deadline:
+            logger.info("-> %s to %s", label, self.bssid)
             await self.iface.send_no_wait(frame)
+            sent += 1
             resend_at = min(time.monotonic() + resend_after, deadline)
             while not done() and not self.should_stop():
                 remaining = resend_at - time.monotonic()
@@ -234,12 +237,14 @@ class Association:
                     await asyncio.wait_for(self._replied.wait(), remaining)
                 except asyncio.TimeoutError:
                     break
+        return sent
 
     def _rx_cb(self, pkt: Packet) -> None:
         if (not self._active or pkt.raw[4:10] != self.our_mac   # addressed to us
                 or pkt.raw[10:16] != self.bssid_bytes):         # by the AP we targeted
             return
         if isinstance(pkt, AssocRespPacket):
+            self.assoc_resps_received += 1
             self.assoc_status = pkt.status
             desc = status_description(pkt.status)
             if pkt.status == 0:
@@ -250,6 +255,7 @@ class Association:
                 self.fail_reason = f"Assoc rejected (status {pkt.status}: {desc})"
                 logger.info("<- Assoc Resp rejected (status %s: %s) from %s", pkt.status, desc, self.bssid)
         elif isinstance(pkt, AuthPacket):
+            self.auth_resps_received += 1
             self.auth_status = pkt.status
             desc = status_description(pkt.status)
             if pkt.status == 0:

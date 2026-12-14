@@ -52,3 +52,6 @@ scripts/wps/lab_results.jsonl
 !.claude/commands/
 # ...but the /sweep skill is private to this machine (references local APs/config) — keep it local.
 .claude/skills/sweep/
+
+# AP lists from scripts/station/assoc.py --scan (real BSSIDs)
+*.csv
