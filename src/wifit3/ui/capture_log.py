@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import List, Optional
 
+from wifit3.campaigns import treelog
 from wifit3.ui.colors import PASSWORD_MISMATCH_COLOR
 from wifit3.watchers.ap_watcher import EapolFrameSeen
 
@@ -66,6 +67,6 @@ def saved_psk_chip(matches_saved_psk: Optional[bool]) -> Optional[str]:
     if matches_saved_psk is None:
         return None
     if matches_saved_psk:
-        return "[black bold on cyan1] Saved PSK Still Works [/black bold on cyan1] [dim](see vault)[/dim]"
+        return treelog.on_cyan("Saved PSK Still Works") + " [dim](see vault)[/dim]"
     return (f"[black bold on {PASSWORD_MISMATCH_COLOR}] No Saved PSKs Work [/] "
             f"[dim](password changed)[/dim]")

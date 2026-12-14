@@ -26,6 +26,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Optional
 
+from wifit3.campaigns import treelog
 from wifit3.persist.common import wps_run_state_name
 from wifit3.persist.config import Config
 
@@ -120,8 +121,7 @@ def wps_status_markup(camp) -> str:
     from rich.markup import escape
     st = camp.state
     if st.found_pin is not None:
-        return (f"[black bold on cyan] PIN CRACKED: ✓ "
-                f"{escape(st.found_pin or EMPTY_PIN_LABEL)} [/black bold on cyan]")
+        return treelog.on_cyan(f"✓ WPS PIN: {escape(st.found_pin or EMPTY_PIN_LABEL)}")
     tested = _compact_count(st.tested)
     if camp.status == "locked":
         # Countdown updates each tick
@@ -177,7 +177,7 @@ class WpsCampaign(Campaign):
     def status_headlines(self, vault) -> list[str]:
         from rich.markup import escape
         if self.state.found_pin is not None:
-            return ["[black bold on green] ✓ WPS PIN cracked [/black bold on green]",
+            return [treelog.on_green("✓ WPS PIN cracked"),
                     f"[dim]PIN {escape(self.state.found_pin or EMPTY_PIN_LABEL)}[/dim]"]
         return ["[bold cyan]● WPS PIN brute-force[/bold cyan]",
                 f"[dim]{wps_status_markup(self)}[/dim]"]
@@ -452,9 +452,8 @@ class WpsCampaign(Campaign):
     async def _loop(self) -> None:
         st = self.state
         if st.updated and st.found_pin is not None:
-            self.log(f"resumed campaign: previously recovered PIN "
-                     f"[black bold on cyan] {st.found_pin or EMPTY_PIN_LABEL} "
-                     f"[/black bold on cyan]")
+            self.log("resumed campaign: previously recovered PIN "
+                     + treelog.on_cyan(st.found_pin or EMPTY_PIN_LABEL))
         elif st.updated and st.first_half:
             self.log(f"resumed campaign: [cyan]{st.tested:,}[/cyan]"
                      f"/11,000 pins, [cyan bold]{st.first_half}[/cyan bold]"

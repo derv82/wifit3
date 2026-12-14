@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
+from wifit3.campaigns import treelog
 from wifit3.dot11 import str_to_mac
 from wifit3.dot11.ap import ChannelSwitch, Encryption, build_beacon, parse_bss_config
 from wifit3.dot11.pmf import PmfPosture
@@ -88,7 +89,7 @@ class EvilTwinCampaign(Campaign):
     def status_headlines(self, vault) -> list[str]:
         from wifit3.persist.config import Config
         if self.captured:
-            return ["[black bold on green] ✓ Captured [/black bold on green] crackable M2",
+            return [treelog.on_green("✓ Handshake captured (M1+M2)"),
                     f"[dim]saved to {Path(Config.captures_dir)}{os.sep}[/dim]"]
         if self.fakeap is None:
             return [f"[bold cyan]EvilTwin starting…[/bold cyan] on CH {self.twin_channel}"]

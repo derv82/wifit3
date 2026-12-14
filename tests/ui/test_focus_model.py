@@ -358,7 +358,7 @@ def test_headline_unsupported_akm_with_saved_psk_shows_psk_without_listening():
 def test_a_psk_the_ap_gave_up_is_a_green_tick():
     _write_saved_psk("wps_pbc", "from-the-ap")
     assert fm.status_headlines(build_ap(akms=["PSK"], akm_suites=[2]), None, Vault())[0] == (
-        "[black bold on green] ✓ PSK: from-the-ap [/black bold on green]")
+        "[black bold on green1] ✓ PSK: from-the-ap [/black bold on green1]")
 
 
 def test_a_psk_nothing_confirms_reads_not_verified():
@@ -909,7 +909,7 @@ def test_headline_eviltwin_active_and_captured():
     assert "auth:2" in active[1] and "assoc:1" in active[1]
     assert "3 direct" in active[2] and "5 wildcard" in active[2]
     camp.captured = True
-    assert "Captured" in _headline(_rsn_ap())[0]
+    assert "Handshake captured" in _headline(_rsn_ap())[0]
 
 
 @pytest.mark.asyncio(loop_scope="module")

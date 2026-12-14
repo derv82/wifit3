@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from typing import Optional, TYPE_CHECKING
 
 from rich.markup import escape
+from wifit3.campaigns import treelog
 from wifit3.wlan.array import WlanArray
 
 from .colors import PASSWORD_MISMATCH_COLOR
@@ -299,7 +300,7 @@ def _psk_chip(psk: Optional[str], state: ApState) -> Optional[str]:
                 f"[bold {PASSWORD_MISMATCH_COLOR}]{state.status.value}[/]")
     if state.status is PasswordStatus.NOT_VERIFIED and key is not None and key.value == psk:
         return f"[black bold on yellow] PSK: {escape(psk)} [/black bold on yellow] [bold yellow]NOT VERIFIED[/bold yellow]"
-    return f"[black bold on green] ✓ PSK: {escape(psk)} [/black bold on green]"
+    return treelog.on_green(f"✓ PSK: {escape(psk)}")
 
 
 def _wep_chip(recovered: Optional[bytes], state: ApState) -> Optional[str]:
@@ -308,7 +309,7 @@ def _wep_chip(recovered: Optional[bytes], state: ApState) -> Optional[str]:
         return None
     text = escape(wep_key_hex_and_ascii(recovered.hex() if recovered is not None else key.value))
     if recovered is not None or state.status is PasswordStatus.CURRENT:
-        return f"[black bold on green] ✓ WEP key: {text} [/black bold on green]"
+        return treelog.on_green(f"✓ WEP key: {text}")
     if state.status is PasswordStatus.NOT_VERIFIED:
         return f"[black bold on yellow] WEP key: {text} [/black bold on yellow] [bold yellow]NOT VERIFIED[/bold yellow]"
     return (f"[black bold on {PASSWORD_MISMATCH_COLOR}] WEP key: {text} [/] "
@@ -380,7 +381,7 @@ def status_headlines(ap: AccessPoint, array: WlanArray, vault: Vault) -> list[st
             bits.append(f"handshake ×{n_complete}")
         if n_pmkid:
             bits.append(f"PMKID ×{n_pmkid}")
-        return ["[black bold on green] ✓ Captured [/black bold on green] " + " · ".join(bits),
+        return [treelog.on_green("✓ Captured") + " " + " · ".join(bits),
                 f"[dim]saved to {Config.captures_dir}[/dim]"]
     if n_partial:
         breakdown = " · ".join(f"M{m}×{msg_counts[m]}" for m in sorted(msg_counts))

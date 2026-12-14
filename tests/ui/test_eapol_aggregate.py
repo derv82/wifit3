@@ -32,7 +32,7 @@ def test_complete_handshake_flushes_one_tree():
     assert "M1" in text and "AP→Client" in text                # M1 direction
     assert "M2" in text and "AP←Client" in text                # M2 direction
     assert "PMKID" in text                                      # M1's PMKID tick
-    assert "Valid 4-Way Handshake (M1+M2)" in text
+    assert "Handshake captured (M1+M2)" in text
     assert len(lines) == 4                                      # header + M1 + M2 + verdict
 
 
@@ -46,7 +46,7 @@ def test_save_hint_folds_in_as_the_closing_leaf():
     # the terminal node; the save note closes the tree.
     assert len(lines) == 5
     assert "saved: " in lines[-1]
-    assert "Valid 4-Way Handshake" in "\n".join(lines)
+    assert "Handshake captured" in "\n".join(lines)
 
 
 def test_aggregates_repeated_messages_with_count():
@@ -57,7 +57,7 @@ def test_aggregates_repeated_messages_with_count():
     assert len(flushed) == 1
     text = "\n".join(flushed[0])
     assert "M1 ×20" in text
-    assert "Valid 4-Way Handshake" not in text                 # partial → no verdict
+    assert "Handshake captured" not in text                 # partial → no verdict
 
 
 def test_partial_waits_for_settle_then_flushes_once():
@@ -75,7 +75,7 @@ def test_uncrackable_handshake_closes_with_the_reason():
     agg.on_eapol(_eapol(2), now=0.1)                           # a real (keystone-bearing) 4-way
     text = "\n".join(agg.tick(now=5.0, label_for=lambda mac: "SAE")[0])
     assert "SAE 4-Way Handshake" in text and "not crackable" in text
-    assert "Valid 4-Way Handshake" not in text
+    assert "Handshake captured" not in text
 
 
 def test_incomplete_uncrackable_still_labelled():
@@ -107,7 +107,7 @@ def test_suppress_until_new_instance():
     # A genuinely new instance completing re-announces compactly as ×2.
     second = agg.on_handshake(_hs("M2+M3"))
     text = "\n".join(second)
-    assert "Valid 4-Way Handshake (M2+M3)" in text and "capture ×2" in text
+    assert "Handshake captured (M2+M3)" in text and "capture ×2" in text
     assert len(second) == 1                                    # one-liner, no tree
 
 

@@ -18,18 +18,18 @@ from wifit3.campaigns.pmkid import PmkidFail
 
 _M1_DIR = "AP→Client"
 _REQ_DIR = "Client→AP"
-_HARVESTED = "[black bold on green1] ✓ PMKID Harvested [/black bold on green1]"
+_HARVESTED = treelog.on_green("✓ PMKID Harvested")
 
 # reason -> (styled headline markup, dim parenthetical why).
 _FAIL_LEAF = {
-    PmkidFail.NO_KDE:       ("[black bold on orange1] No PMKID in M1 [/black bold on orange1]",
+    PmkidFail.NO_KDE:       (treelog.on_orange("No PMKID in M1"),
                              "AP does not send PMKID in M1"),
-    PmkidFail.NO_RESPONSE:  ("[bold grey100 on red3] M1 never received [/bold grey100 on red3]", "AP did not respond"),
-    PmkidFail.PMF_REQUIRED: ("[black bold on orange1] PMF Required [/black bold on orange1]",
+    PmkidFail.NO_RESPONSE:  (treelog.on_red("M1 never received"), "AP did not respond"),
+    PmkidFail.PMF_REQUIRED: (treelog.on_orange("PMF Required"),
                              "AP only associates protected clients"),
-    PmkidFail.PMF_INVALID:  ("[black bold on orange1] PMF Invalid [/black bold on orange1]",
+    PmkidFail.PMF_INVALID:  (treelog.on_orange("PMF Invalid"),
                              "contradicting required/capable flags"),
-    PmkidFail.NO_PSK_AKM:   ("[black bold on orange1] No PSK [/black bold on orange1]",
+    PmkidFail.NO_PSK_AKM:   (treelog.on_orange("No PSK"),
                              "e.g. SAE-only"),
 }
 

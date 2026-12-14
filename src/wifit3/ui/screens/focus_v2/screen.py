@@ -144,7 +144,7 @@ def _wep_key_chip(key_hex) -> str:
     """Black-bold-on-cyan WEP key chip (bare hex for non-printable keys)."""
     if not key_hex:
         return "[dim]?[/dim]"
-    return f"[black bold on cyan] {wep_key_hex_and_ascii(key_hex)} [/black bold on cyan]"
+    return treelog.on_cyan(wep_key_hex_and_ascii(key_hex))
 
 
 class FocusViewV2(Screen):
@@ -626,7 +626,7 @@ class FocusViewV2(Screen):
         enc = fm.encryption_chip(ap)
         guessid = self.app.guessid(ap)
         if ap.ssid_displayable:
-            chip = f"[black bold on cyan] {escape(ap.ssid_displayable)} [/black bold on cyan]"
+            chip = treelog.on_cyan(escape(ap.ssid_displayable))
             self._log(f"[bold]Target acquired:[/bold] {chip}")
         elif guessid:
             self._log("[bold]Target acquired:[/bold] "
@@ -701,7 +701,7 @@ class FocusViewV2(Screen):
             elif label in ("WPS PIN", "WPS PBC"):
                 creds = []
                 if cap.value:
-                    creds.append(f"[black bold on cyan] {escape(cap.value)} [/black bold on cyan]")
+                    creds.append(treelog.on_cyan(escape(cap.value)))
                 if cap.pin is not None:
                     creds.append(f"[dim]PIN[/dim] {escape(cap.pin or EMPTY_PIN_LABEL)}")
                 joined = ("  ".join(creds) + "  ") if creds else ""
@@ -906,8 +906,8 @@ class FocusViewV2(Screen):
     def _log_capture_event(self, ev: ApEvent) -> None:
         if isinstance(ev, PmkidCaptured):
             self._log(
-                f"[black bold on green] ✓ PMKID captured [/black bold on green] "
-                f"from [bold]{short_sta(ev.client_mac)}[/bold]"
+                treelog.on_green("✓ PMKID captured")
+                + f" from [bold]{short_sta(ev.client_mac)}[/bold]"
             )
             result = ev.save_result
             if result is not None:
@@ -1041,7 +1041,7 @@ class FocusViewV2(Screen):
     def _log_wps_implementation(self, implementation: WpsImplementation) -> None:
         if implementation is WpsImplementation.BROADCOM_WPS_MONITOR:
             self._log(treelog.branch(
-                "[cyan bold]broadcom-wps:[/cyan bold] [black bold on green] may be vulnerable [/black bold on green]"
+                "[cyan bold]broadcom-wps:[/cyan bold] " + treelog.on_green("may be vulnerable")
             ))
             self._log(treelog.branch("runs Broadcom wps_monitor"))
             self._log(treelog.branch(
@@ -1446,17 +1446,14 @@ class FocusViewV2(Screen):
 
     def _finish_wps(self, camp) -> None:
         """Reap a finished WPS PIN sweep: log/save the found PIN, else the give-up reason."""
-        ssid = escape(camp.ap.ssid_displayable or camp.bssid)
         if camp.state.found_pin is not None:
             camp.ap.wps_pin = camp.state.found_pin
             camp.ap.wps_pin_psk = camp.state.found_psk
             displayed_pin = camp.state.found_pin or EMPTY_PIN_LABEL
-            self._log(treelog.branch_ok(
-                f"[black bold on cyan]  WPS PIN for {ssid}: "
-                f"{escape(displayed_pin)}  [/black bold on cyan]"))
             self._log(treelog.branch(
-                f"[black bold on green] Password for {ssid}: "
-                f"\"{escape(camp.state.found_psk or '')}\" [/black bold on green]"))
+                treelog.on_cyan(f"✓ WPS PIN: {escape(displayed_pin)}")))
+            self._log(treelog.branch(
+                treelog.on_green(f"✓ PSK: {escape(camp.state.found_psk or '')}")))
             try:
                 result = self.app.vault.save_wps_pin(
                     camp.ap, camp.state.found_pin, camp.state.found_psk)
@@ -1501,9 +1498,7 @@ class FocusViewV2(Screen):
             return
         if outcome.result is PinResult.SUCCESS:
             ap.wps_pbc_psk = outcome.psk
-            name = escape(outcome.ssid or ap.ssid or ap.bssid)
-            password = (f"[black bold on green] Password for {name}: "
-                        f"\"{escape(outcome.psk)}\" [/black bold on green]")
+            password = treelog.on_green(f"✓ PSK: {escape(outcome.psk)}")
             try:
                 result = self.app.vault.save_wps_pbc(ap, outcome.psk)
             except Exception:

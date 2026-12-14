@@ -29,6 +29,7 @@ from rich.markup import escape
 from wifit3.models import AccessPoint
 from wifit3.wlan.array import WlanArray
 from wifit3.dot11 import str_to_mac
+from wifit3.campaigns import treelog
 from wifit3.campaigns.campaign import Campaign
 from wifit3.campaigns.wep.fake_auth import WepFakeAuth
 from wifit3.campaigns.wep.arp_replay import WepArpReplay
@@ -48,7 +49,7 @@ def _key_markup(key: bytes) -> str:
     ascii_hint = (
         f' = "{key.decode("ascii")}"' if all(0x20 <= b < 0x7F for b in key) else ""
     )
-    return f"[bold black on cyan] ✓ CRACKED WEP KEY: {key.hex()}{ascii_hint} [/bold black on cyan]"
+    return treelog.on_cyan(f"✓ WEP key: {key.hex()}{ascii_hint}")
 
 
 class WepCampaign(Campaign):

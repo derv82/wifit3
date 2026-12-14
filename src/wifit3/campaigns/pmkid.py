@@ -95,7 +95,7 @@ class PmkidHarvestAttack(Campaign):
 
     def status_headlines(self, vault) -> list[str]:
         if self.pmkid:
-            return ["[black bold on green] ✓ PMKID harvested [/black bold on green]",
+            return [treelog.on_green("✓ PMKID harvested"),
                     "[dim]saved to captures/[/dim]"]
         if self.fail_reason:
             return ["[bold red]● PMKID harvest failed[/bold red]",
@@ -230,7 +230,7 @@ class PmkidHarvestAttack(Campaign):
                     f"[PMKID] Attempt {attempt}: no M1 (AP silent), rotating MAC and retrying."
                 )
                 if attempt < self.attempts:
-                    self.log(treelog.branch("[black bold on orange1] M1 not received [/black bold on orange1] "
-                                            "[dim](AP silent, retrying…)[/dim]"))
+                    self.log(treelog.branch(treelog.on_orange("M1 not received")
+                                            + " [dim](AP silent, retrying…)[/dim]"))
 
         self.fail_reason = PmkidFail.NO_RESPONSE
