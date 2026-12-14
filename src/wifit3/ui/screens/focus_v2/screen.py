@@ -1276,14 +1276,14 @@ class FocusViewV2(Screen):
     def _finish_pmkid(self, camp) -> None:
         """Handle a completed harvest."""
         if camp.pmkid:
-            result = self.app.vault.save_pmkid(camp.target, camp.client_mac)
+            result = self.app.vault.save_pmkid(camp.ap, camp.client_mac)
             hint = _save_line(result) if result is not None else None
             chip = saved_psk_chip(result.matches_saved_psk) if result is not None else None
             self._emit_lines(pmkid_log.verdict_success(hint, chip))
             # Detector skips forged MACs, so toast the active-harvest win here too.
-            name = camp.target.ssid_displayable or camp.target.bssid
-            body = (f"[bold]{escape(name)}[/bold] on channel [bold]{camp.target.channel}[/bold] "
-                    f"[dim bold](BSSID: {escape(camp.target.bssid)})[/dim bold]")
+            name = camp.ap.ssid_displayable or camp.ap.bssid
+            body = (f"[bold]{escape(name)}[/bold] on channel [bold]{camp.ap.channel}[/bold] "
+                    f"[dim bold](BSSID: {escape(camp.ap.bssid)})[/dim bold]")
             self.notify(body, title="PMKID captured (M1)", timeout=6)
         elif getattr(camp, "stopped", False):
             self._log(treelog.leaf_fail("[bright_red bold]Stopped harvest[/]"))
@@ -1408,7 +1408,7 @@ class FocusViewV2(Screen):
 
     def _finish_wep(self, camp) -> None:
         if camp.recovered_key is not None:
-            result = self.app.vault.save_wep_key(camp.target, camp.recovered_key)
+            result = self.app.vault.save_wep_key(camp.ap, camp.recovered_key)
             if result is not None:
                 self._log(treelog.leaf(_save_line(result)))
 
@@ -1447,10 +1447,10 @@ class FocusViewV2(Screen):
 
     def _finish_wps(self, camp) -> None:
         """Reap a finished WPS PIN sweep: log/save the found PIN, else the give-up reason."""
-        ssid = escape(camp.target.ssid_displayable or camp.bssid)
+        ssid = escape(camp.ap.ssid_displayable or camp.bssid)
         if camp.state.found_pin is not None:
-            camp.target.wps_pin = camp.state.found_pin
-            camp.target.wps_pin_psk = camp.state.found_psk
+            camp.ap.wps_pin = camp.state.found_pin
+            camp.ap.wps_pin_psk = camp.state.found_psk
             displayed_pin = camp.state.found_pin or EMPTY_PIN_LABEL
             self._log(treelog.branch_ok(
                 f"[black bold on cyan]  WPS PIN for {ssid}: "
@@ -1460,7 +1460,7 @@ class FocusViewV2(Screen):
                 f"\"{escape(camp.state.found_psk or '')}\" [/black bold on green]"))
             try:
                 result = self.app.vault.save_wps_pin(
-                    camp.target, camp.state.found_pin, camp.state.found_psk)
+                    camp.ap, camp.state.found_pin, camp.state.found_psk)
                 if result is None:
                     self._log(treelog.leaf("[dim](save failed)[/dim]"))
                 else:
@@ -1488,7 +1488,7 @@ class FocusViewV2(Screen):
 
     def _finish_pbc(self, camp) -> None:
         """Handle a completed PBC attempt."""
-        ap = camp.target
+        ap = camp.ap
         if getattr(camp, "stopped", False):
             self._log(treelog.leaf(
                 "[yellow]stopped[/yellow] [dim](radio freed; auto-invade resumes on "

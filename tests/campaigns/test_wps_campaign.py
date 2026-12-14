@@ -457,7 +457,7 @@ async def test_teardown_releases_lease_and_saves_state(tmp_path):
     array.attach(iface)
     c = WpsCampaign(array, _target(), log=lambda m: None)
     c.state.tested = 42
-    c._lease = array.lease(channel=c.target.channel, enable_rx_acks=c._tx_ack)
+    c._lease = array.lease(channel=c.ap.channel, enable_rx_acks=c._tx_ack)
     await c._lease.acquire()
     await c.teardown()
     iface.driver.exit_active_monitor.assert_awaited_once()   # lease release cleared the armed MAC

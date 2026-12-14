@@ -17,7 +17,7 @@ class VerifyPinCampaign(VerifyCampaign):
     credential_type = CaptureType.WPS_PIN
 
     async def _exchange(self, iface, our_mac: bytes, our_mac_str: str) -> tuple[VerifyOutcome, Optional[str]]:
-        ap = self.target
+        ap = self.ap
         bssid_mac = str_to_mac(ap.bssid)
         wsc_2_0 = ap.wps_version == "2.0"
         association = Association(iface, ap.bssid, ap.ssid_bytes or b"", ap, our_mac=our_mac,

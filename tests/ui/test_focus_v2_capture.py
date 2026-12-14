@@ -38,7 +38,7 @@ def test_finish_wps_preserves_empty_pin():
     vault = Vault()
     host = SimpleNamespace(app=SimpleNamespace(vault=vault), _log=MagicMock())
     camp = SimpleNamespace(
-        target=ap,
+        ap=ap,
         bssid=ap.bssid,
         state=SimpleNamespace(found_pin="", found_psk="hunter2"),
     )

@@ -37,7 +37,6 @@ class VerifyCampaign(Campaign):
 
     def __init__(self, array: WlanArray, ap: AccessPoint, value: str, log: Optional[Callable[[str], None]] = None):
         super().__init__(array, ap, log)
-        self.target = ap
         self.value = value
         self.step = "waiting for a beacon"
         self.outcome: Optional[VerifyOutcome] = None
@@ -60,15 +59,15 @@ class VerifyCampaign(Campaign):
         self.log(step)
 
     async def _loop(self) -> None:
-        bssid = self.target.bssid.lower()
+        bssid = self.ap.bssid.lower()
         heard = await self.array.wait_until(
-            lambda: time.time() - self.array.access_points.get(bssid, self.target).last_seen <= _BEACON_AGE_S,
+            lambda: time.time() - self.array.access_points.get(bssid, self.ap).last_seen <= _BEACON_AGE_S,
             timeout=_BEACON_WAIT_S)
         if not heard:
-            self.outcome, self.error = VerifyOutcome.ERROR, f"AP not heard on channel {self.target.channel}"
+            self.outcome, self.error = VerifyOutcome.ERROR, f"AP not heard on channel {self.ap.channel}"
             return
         bssid_mac = str_to_mac(bssid)
-        lease = self.array.lease(channel=self.target.channel, bssid=bssid_mac, enable_rx_acks=True)
+        lease = self.array.lease(channel=self.ap.channel, bssid=bssid_mac, enable_rx_acks=True)
         async with lease as iface:
             our_mac = lease.active_monitor_mac
             try:

@@ -74,7 +74,6 @@ class WepCampaign(Campaign):
 
     def __init__(self, array: WlanArray, ap: AccessPoint, log: Optional[Callable[[str], None]] = None):
         super().__init__(array, ap, log)
-        self.target = ap
         self._active = False
         self._lease: Optional[Lease] = None           # campaign-lifetime hold: STA MAC + channel
 
@@ -97,23 +96,23 @@ class WepCampaign(Campaign):
         self._active = True
         self.log(
             f"[bold green]ARP Replay starting[/bold green] on "
-            f"[bold]{escape(self.target.ssid_displayable or '<hidden>')}[/bold]"
+            f"[bold]{escape(self.ap.ssid_displayable or '<hidden>')}[/bold]"
         )
         # The lease registers our STA MAC as own and holds it for the whole run. fake-auth, replay and
         # chopchop share this MAC.
-        self._lease = self.array.lease(channel=self.target.channel, bssid=str_to_mac(self.target.bssid))
+        self._lease = self.array.lease(channel=self.ap.channel, bssid=str_to_mac(self.ap.bssid))
         await self._lease.acquire()
         source_mac = self._lease.active_monitor_mac
-        self.fake_auth = WepFakeAuth(self._lease.iface, self.target, source_mac=source_mac,
+        self.fake_auth = WepFakeAuth(self._lease.iface, self.ap, source_mac=source_mac,
                                      log_callback=self.log)
-        self.replay = WepArpReplay(self._lease.iface, self.target, self.array.wep_store,
+        self.replay = WepArpReplay(self._lease.iface, self.ap, self.array.wep_store,
                                    fake_auth=self.fake_auth, source_mac=source_mac,
                                    log_callback=self.log)
         self.fake_auth.start()
         self.replay.start()
         # One reusable worker process for the crack search
         self._crack_pool = ProcessPoolExecutor(max_workers=1)
-        logger.info("[WEP-Campaign] Started on %s", self.target.bssid)
+        logger.info("[WEP-Campaign] Started on %s", self.ap.bssid)
 
         loop = asyncio.get_event_loop()
         while not self.stopped and self.recovered_key is None:
@@ -122,7 +121,7 @@ class WepCampaign(Campaign):
                 if self.stopped:
                     return
                 await asyncio.sleep(0.2)
-            samples = self.array.wep_store.crack_samples(self.target.bssid)
+            samples = self.array.wep_store.crack_samples(self.ap.bssid)
             for iv, cipher in samples[self._crack_cursor:]:
                 self.cracker.feed(iv, keystream_from_arp_cipher(cipher))
             self._crack_cursor = len(samples)
@@ -142,7 +141,7 @@ class WepCampaign(Campaign):
                 continue   # retry next tick on a fresh snapshot
             if key is not None:
                 self.recovered_key = key
-                self.target.wep_key = key   # persist on the AP (Save / UI)
+                self.ap.wep_key = key   # persist on the AP (Save / UI)
                 self.log(_key_markup(key))
                 # Done: stop transmitting (replay + fake-auth keepalive).
                 self.replay.stop()
@@ -172,7 +171,7 @@ class WepCampaign(Campaign):
         # Quiet when we stopped because we WON
         if self.recovered_key is None:
             self.log("[bold red]✗ Generate IVs stopped.[/bold red]")
-        logger.info("[WEP-Campaign] Stopped on %s", self.target.bssid)
+        logger.info("[WEP-Campaign] Stopped on %s", self.ap.bssid)
 
     # ---- ChopChop sub-mode --------------------------------------------------
 
@@ -183,7 +182,7 @@ class WepCampaign(Campaign):
         self.replay.pause()
         self.chop = WepChopChop(
             self._lease.iface,
-            self.target,
+            self.ap,
             self.array.wep_store,
             source_mac=self.fake_auth.source_mac,
             on_forged_arp=self._on_chop_success,
@@ -202,7 +201,7 @@ class WepCampaign(Campaign):
     def _on_chop_success(self, forged_frame: bytes) -> None:
         """Chop FORGED a broadcast ARP (from recovered keystream)."""
         self.chop = None
-        self.array.wep_store.record_broadcast_frame(self.target.bssid, forged_frame)
+        self.array.wep_store.record_broadcast_frame(self.ap.bssid, forged_frame)
         self.replay.resume()
 
     def check_auto_stop(self) -> bool:
@@ -221,11 +220,11 @@ class WepCampaign(Campaign):
 
     def status_under_dash(self, array, now: float) -> list[str]:
         from wifit3.ui.focus_model import wep_status_lines
-        return wep_status_lines(self.target, array, self, now)
+        return wep_status_lines(self.ap, array, self, now)
 
     def status_headlines(self, vault) -> list[str]:
         from wifit3.crack.wep import CRACK_READY_THRESHOLD
-        n_ivs = self.target.wep.unique_ivs if self.target.wep else 0
+        n_ivs = self.ap.wep.unique_ivs if self.ap.wep else 0
         cracker_samples = self.cracker.sample_count
 
         if self.chop_active:

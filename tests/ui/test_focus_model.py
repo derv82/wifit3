@@ -63,17 +63,17 @@ class _FakeWep(WepCampaign):
         self.cracker = types.SimpleNamespace(sample_count=cracker_samples)
         self.replay = types.SimpleNamespace(state=replay_state)
         self.recovered_key = recovered_key
-        self.target = target or _wep_ap()
+        self.ap = target or _wep_ap()
 
 class _FakeWps(WpsCampaign):
     def __init__(self, *, found_pin=None, target=None):
         self.stopped = False
         self.state = types.SimpleNamespace(found_pin=found_pin)
-        self.target = target or _wpa_ap()
+        self.ap = target or _wpa_ap()
 
 class _FakeDeauth(DeauthCampaign):
     def __init__(self, *, target=None):
-        self.target = target or _wpa_ap()
+        self.ap = target or _wpa_ap()
         self.stopped = False
 
 class _FakeEvilTwin(EvilTwinCampaign):
@@ -82,11 +82,11 @@ class _FakeEvilTwin(EvilTwinCampaign):
         self.captured = captured
         self.twin_channel = twin_channel
         self.fakeap = fakeap
-        self.target = target or _rsn_ap()
+        self.ap = target or _rsn_ap()
 
 class _FakePmkid(PmkidHarvestAttack):
     def __init__(self, *, target=None):
-        self.target = target or _wpa_ap()
+        self.ap = target or _wpa_ap()
         self.stopped = False
         self.source_mac = b"\x00\x11\x22\x33\x44\x55"
         self.fail_reason = None
@@ -94,7 +94,7 @@ class _FakePmkid(PmkidHarvestAttack):
 
 class _FakePbc(WpsPbcCampaign):
     def __init__(self, *, target=None):
-        self.target = target or _wpa_ap()
+        self.ap = target or _wpa_ap()
         self.stopped = False
 
 

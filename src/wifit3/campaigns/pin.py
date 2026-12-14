@@ -184,7 +184,6 @@ class WpsCampaign(Campaign):
 
     def __init__(self, array: WlanArray, ap: AccessPoint, log: Optional[Callable[[str], None]] = None):
         super().__init__(array, ap, log)
-        self.target = ap
         self.bssid = ap.bssid.lower()
         self.state_dir = Config.captures_dir
 
@@ -260,7 +259,7 @@ class WpsCampaign(Campaign):
                 return st
             except Exception as e:
                 logger.warning("WPS state load failed (%s); starting fresh", e)
-        return CampaignState(bssid=self.bssid, ssid=self.target.ssid or "")
+        return CampaignState(bssid=self.bssid, ssid=self.ap.ssid or "")
 
     def _save_state(self) -> None:
         self.state.updated = time.time()
@@ -312,11 +311,11 @@ class WpsCampaign(Campaign):
     # ---- the sweep ----------------------------------------------------------
     async def _ensure_session(self) -> bool:
         if self.assoc is None:
-            self.assoc = Association(self._lease.iface, self.bssid, self.target.ssid_bytes or b"",
-                                     self.target, our_mac=self.our_mac,
+            self.assoc = Association(self._lease.iface, self.bssid, self.ap.ssid_bytes or b"",
+                                     self.ap, our_mac=self.our_mac,
                                      assoc_trailer_ies=wps_assoc_ie(WPS_REQ_REGISTRAR, self.wsc_2_0),
                                      should_stop=lambda: self.stopped,
-                                     beacon_frame=self.target.last_beacon_frame)
+                                     beacon_frame=self.ap.last_beacon_frame)
             self.assoc.start()
             self.transport = WlanTransport(self._lease.iface, str_to_mac(self.bssid), self.our_mac)
             self.transport.start()
@@ -330,7 +329,7 @@ class WpsCampaign(Campaign):
             return AttemptOutcome(PinResult.PROTO_ERROR, pin, detail="assoc failed")
         self.transport.drain()
         reg = WpsRegistrar(self.transport, str_to_mac(self.bssid), self.our_mac,
-                           channel=self.target.channel, wsc_2_0=self.wsc_2_0,
+                           channel=self.ap.channel, wsc_2_0=self.wsc_2_0,
                            tx_ack=self._tx_ack,
                            ack_resends=self._ack_resends if self._tx_ack else 0,
                            should_stop=lambda: self.stopped)
@@ -468,14 +467,14 @@ class WpsCampaign(Campaign):
 
     async def _loop(self) -> None:
         self.status = "running"
-        self._lease = self.array.lease(channel=self.target.channel,
+        self._lease = self.array.lease(channel=self.ap.channel,
                                        bssid=str_to_mac(self.bssid), enable_rx_acks=self._tx_ack)
         await self._lease.acquire()
         warning = self._lease.iface.active_monitor_warning()
         if warning is not None:
             self.log(warning)
         self.our_mac = self._lease.active_monitor_mac
-        name = self.target.ssid or self.bssid
+        name = self.ap.ssid or self.bssid
         logger.info("WPS campaign start on %s (mac %s)", name, self.our_mac.hex())
 
         # When resuming with a previously-recovered PIN, re-verify it against the AP

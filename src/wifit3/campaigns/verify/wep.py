@@ -26,7 +26,7 @@ class VerifyWepCampaign(VerifyCampaign):
     credential_type = CaptureType.WEP
 
     async def _exchange(self, iface, our_mac: bytes, our_mac_str: str) -> tuple[VerifyOutcome, Optional[str]]:
-        ap = self.target
+        ap = self.ap
         bssid = ap.bssid.lower()
         try:
             key = bytes.fromhex(self.value)

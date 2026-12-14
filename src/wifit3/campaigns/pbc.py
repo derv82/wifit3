@@ -47,7 +47,6 @@ class WpsPbcCampaign(Campaign):
 
     def __init__(self, array: WlanArray, ap: AccessPoint, log: Optional[Callable[[str], None]] = None, *, tx_observer=None):
         super().__init__(array, ap, log)
-        self.target = ap
         self.bssid = ap.bssid.lower()
         self.our_mac: Optional[bytes] = None
         self.tx_observer = tx_observer
@@ -68,19 +67,19 @@ class WpsPbcCampaign(Campaign):
         # The lease enters active monitor + own-MAC registration + ACK tally on enter, and
         # clears all three (and restores the channel) on exit.
         try:
-            lease = self.array.lease(channel=self.target.channel,
+            lease = self.array.lease(channel=self.ap.channel,
                                      bssid=str_to_mac(self.bssid), enable_rx_acks=True)
         except RuntimeError as exc:
             return AttemptOutcome(PinResult.ABORTED, "<PBC>", detail=str(exc))
-        wsc_2_0 = self.target.wps_version == "2.0"
+        wsc_2_0 = self.ap.wps_version == "2.0"
         async with lease as iface:
             await asyncio.sleep(SETTLE_S)
             self.our_mac = lease.active_monitor_mac
-            assoc = Association(iface, self.bssid, self.target.ssid_bytes or b"",
-                                self.target, our_mac=self.our_mac,
+            assoc = Association(iface, self.bssid, self.ap.ssid_bytes or b"",
+                                self.ap, our_mac=self.our_mac,
                                 assoc_trailer_ies=wps_assoc_ie(WPS_REQ_ENROLLEE, wsc_2_0),
                                 should_stop=lambda: self.stopped,
-                                beacon_frame=self.target.last_beacon_frame)
+                                beacon_frame=self.ap.last_beacon_frame)
             assoc.start()
             warning = iface.active_monitor_warning()
             if isinstance(warning, str):
@@ -97,7 +96,7 @@ class WpsPbcCampaign(Campaign):
                     if not await assoc.associate():
                         self.log(f"assoc failed ({assoc.fail_reason}); running EAPOL anyway")
                     outcome = await WpsEnrollee(transport, str_to_mac(self.bssid),
-                                                self.our_mac, channel=self.target.channel,
+                                                self.our_mac, channel=self.ap.channel,
                                                 wsc_2_0=wsc_2_0, log=self.log,
                                                 should_stop=lambda: self.stopped,
                                                 msg_timeout=8.0, eapol_start_timeout=6.0,

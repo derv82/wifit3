@@ -28,7 +28,7 @@ class VerifyPskCampaign(VerifyCampaign):
     credential_type = CaptureType.WPA_PSK
 
     async def _exchange(self, iface, our_mac: bytes, our_mac_str: str) -> tuple[VerifyOutcome, Optional[str]]:
-        ap = self.target
+        ap = self.ap
         bssid = ap.bssid.lower()
         trailer = force_psk_akm(ap.rsn_ie or GENERIC_RSN_IE) or GENERIC_RSN_IE
         association = Association(iface, bssid, ap.ssid_bytes or b"", ap, our_mac=our_mac,
