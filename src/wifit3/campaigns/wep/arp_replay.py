@@ -185,10 +185,7 @@ class WepArpReplay:
         self._trial_started = time.time()
         self._stall_started = 0.0
         self._reauth_requested = False
-        self._log(
-            f"[bold green]ARP Replay:[/bold green] Testing candidate packet "
-            f"({len(cand)} B)…"
-        )
+        self._log(treelog.branch(f"testing ARP ({len(cand)} B)…"))
 
     # ---- Replay loop --------------------------------------------------------
 
@@ -318,7 +315,7 @@ class WepArpReplay:
             if stalled > self._STALL_REAUTH_AFTER and not self._reauth_requested:
                 self._reauth_requested = True
                 self.fake_auth.request_reauth()
-                self._log("[yellow]ARP replay stalled: re-authenticating[/yellow]")
+                self._log(treelog.branch(treelog.on_orange("Replay stalled") + " [dim](re-authenticating)[/dim]"))
             if stalled > self._STALL_DEMOTE_AFTER:
                 self._winner = None
                 self._current = None
@@ -330,22 +327,14 @@ class WepArpReplay:
         if self._trial_gain >= self._MIN_TRIAL_GAIN:
             self._winner = self._current
             self._failed.discard(self._current)
-            self._log(treelog.branch_ok(
-                f"Candidate packet ({len(self._current)} B) is "
-                "[bold green]replayable[/bold green]"
-            ))
-            self._log(treelog.leaf_ok(
-                "[bold green]ARP Replaying now[/bold green] [dim]for IVs[/dim]"
-            ))
+            self._log(treelog.branch("[green]replayable[/green]: replaying for IVs"))
         elif (time.time() - self._trial_started) >= self._TRIAL_WINDOW:
             failed_len = len(self._current)
             self._failed.add(self._current)
             self._failed_at = time.time()
             self._current = None
-            self._log(treelog.leaf_fail(
-                f"[yellow]failed to replay ({failed_len} B)[/yellow] "
-                "[dim](AP never echoed it)[/dim]"
-            ))
+            self._log(treelog.branch(treelog.on_orange("Not replayable")
+                                     + f" [dim]({failed_len} B; AP never echoed it)[/dim]"))
 
     def _reset_rate_search(self) -> None:
         """Reset the rate controller to its start state. Used by start() and on winner-demote so a
@@ -400,5 +389,5 @@ class WepArpReplay:
             return
         self._last_state = state
         if state == "waiting-arp":
-            self._log("[bold green]ARP Replay:[/bold green] waiting for ARP")
+            self._log(treelog.branch("waiting for an ARP to replay"))
 

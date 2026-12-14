@@ -1392,6 +1392,8 @@ class FocusViewV2(Screen):
         if not ap or not array:
             self._log("[red]✗ No target / interface. Cannot Generate IVs.[/red]")
             return
+        self._log(f"Starting [bold]ARP Replay[/bold] campaign on "
+                  f"{treelog.on_cyan(escape(ap.ssid_displayable or ap.bssid))}")
         try:
             self._controls.start(WepCampaign, array, ap, log=self._log)
         except Exception as exc:
@@ -1407,12 +1409,11 @@ class FocusViewV2(Screen):
     def _toggle_chop(self) -> None:
         camp = self._controls.current
         if camp is None or camp.key != "wep":
-            self._log("[yellow]Start Replay first[/yellow] [dim](ChopChop "
-                      "manufactures an ARP seed for the replay engine)[/dim]")
+            self._log(treelog.on_orange("Start ARP Replay first") + " [dim](ChopChop feeds it an ARP)[/dim]")
             return
         if camp.chop_active:
             camp.stop_chop()
-            self._log("[cyan]→ Chop stopped[/cyan] [dim](back to ARP replay)[/dim]")
+            self._log(treelog.branch("[cyan bold]ChopChop[/]: stopped [dim](back to ARP replay)[/dim]"))
         else:
             camp.start_chop()
         self.refresh_buttons()

@@ -24,7 +24,6 @@ import logging
 from concurrent.futures import ProcessPoolExecutor
 from typing import Optional
 
-from rich.markup import escape
 
 from wifit3.models import AccessPoint
 from wifit3.wlan.array import WlanArray
@@ -44,12 +43,12 @@ logger = logging.getLogger(__name__)
 
 
 def _key_markup(key: bytes) -> str:
-    """The recovered key as an unmissable black-on-cyan block (matching the
-    Focus CAPTURE panel), with the ASCII form when it's a printable word."""
+    """The recovered key as a green badge (like the PSK and the Focus CAPTURE panel), with the ASCII form
+    when it's a printable word."""
     ascii_hint = (
         f' = "{key.decode("ascii")}"' if all(0x20 <= b < 0x7F for b in key) else ""
     )
-    return treelog.on_cyan(f"✓ WEP key: {key.hex()}{ascii_hint}")
+    return treelog.on_green(f"✓ WEP key: {key.hex()}{ascii_hint}")
 
 
 class WepCampaign(Campaign):
@@ -95,10 +94,6 @@ class WepCampaign(Campaign):
         """Hold one lease (STA MAC + channel) for the campaign, then run fake-auth + ARP replay and
         supervise the PTW crack. The STA stays own-registered so our fixed-IV ARP isn't recounted."""
         self._active = True
-        self.log(
-            f"[bold green]ARP Replay starting[/bold green] on "
-            f"[bold]{escape(self.ap.ssid_displayable or '<hidden>')}[/bold]"
-        )
         # The lease registers our STA MAC as own and holds it for the whole run. fake-auth, replay and
         # chopchop share this MAC.
         self._lease = self.array.lease(channel=self.ap.channel, bssid=str_to_mac(self.ap.bssid))
@@ -130,10 +125,7 @@ class WepCampaign(Campaign):
                 continue
             if not self._crack_started:
                 self._crack_started = True
-                self.log(
-                    "[bold cyan]Cracking Key[/bold cyan] with "
-                    ">10k IVs [dim](may require >40K)[/dim]"
-                )
+                self.log(treelog.branch("cracking with [cyan]10,000[/cyan] IVs [dim](may need 40,000+)[/dim]"))
             # Ship the (picklable) cracker to the worker.
             try:
                 key = await loop.run_in_executor(self._crack_pool, self.cracker.recover)
@@ -143,7 +135,7 @@ class WepCampaign(Campaign):
             if key is not None:
                 self.recovered_key = key
                 self.ap.wep_key = key   # persist on the AP (Save / UI)
-                self.log(_key_markup(key))
+                self.log(treelog.branch(_key_markup(key)))
                 # Done: stop transmitting (replay + fake-auth keepalive).
                 self.replay.stop()
                 self.fake_auth.stop()
@@ -159,7 +151,6 @@ class WepCampaign(Campaign):
         if self.chop is not None:
             self.chop.stop()
             self.chop = None
-            self.log("[dim]· ChopChop stopped (Generate IVs ended)[/dim]")
         # Stop replay (TX) before releasing the lease that exits active monitor.
         if self.replay is not None:
             self.replay.stop()
@@ -171,7 +162,7 @@ class WepCampaign(Campaign):
         self._active = False
         # Quiet when we stopped because we WON
         if self.recovered_key is None:
-            self.log("[bold red]✗ Generate IVs stopped.[/bold red]")
+            self.log(treelog.leaf(treelog.on_red("ARP Replay stopped")))
         logger.info("[WEP-Campaign] Stopped on %s", self.ap.bssid)
 
     # ---- ChopChop sub-mode --------------------------------------------------

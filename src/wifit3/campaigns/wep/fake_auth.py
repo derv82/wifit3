@@ -17,6 +17,7 @@ import time
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Callable, Optional
 
+from wifit3.campaigns import treelog
 from wifit3.models import AccessPoint
 from wifit3.dot11 import mac_to_str, random_client_mac, str_to_mac
 from wifit3.dot11.auth_assoc import auth_req, assoc_req, status_description
@@ -145,10 +146,8 @@ class WepFakeAuth:
                 self.next_reauth_at = None
                 self.stats.associations += 1
                 if self._announced_failure:
-                    self._log(
-                        "[green]✓ Fake-Auth recovered[/green] "
-                        f"[dim](associated as {mac_to_str(self.source_mac)})[/dim]"
-                    )
+                    self._log(treelog.branch(
+                        f"Fake-Auth recovered [dim](associated as {mac_to_str(self.source_mac)})[/dim]"))
                     self._announced_failure = False
                 return True
 
@@ -159,10 +158,8 @@ class WepFakeAuth:
         self.next_reauth_at = time.time() + self._FAIL_BACKOFF
         if not self._announced_failure:
             self._announced_failure = True
-            self._log(
-                f"[red]✗ Fake-Auth failed:[/red] {self.fail_reason} "
-                f"[dim](retry in {int(self._FAIL_BACKOFF)}s)[/dim]"
-            )
+            self._log(treelog.branch(treelog.on_orange("Fake-Auth failed")
+                                     + f" [dim]({self.fail_reason}; retry in {int(self._FAIL_BACKOFF)}s)[/dim]"))
         return False
 
     async def _auth_round(self) -> bool:
