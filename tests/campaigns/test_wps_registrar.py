@@ -309,7 +309,7 @@ async def test_deauth_before_m1_is_an_active_refusal():
     assert out.result is PinResult.TIMEOUT
     assert out.refused
     assert out.reached_m1 is False
-    assert out.detail == "deauth (802.1X-auth-failed)"
+    assert out.detail == "deauth: 802.1X-auth-failed"
 
 
 async def test_eap_failure_before_m1_is_an_active_refusal():

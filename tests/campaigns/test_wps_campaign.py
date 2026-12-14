@@ -649,7 +649,7 @@ async def test_permanent_wps_lock_bails_after_zero_progress_cycles(tmp_path):
     assert c.status == "failed"
     assert c.state.tested == 0
     assert c._consecutive_locks_no_progress == c._MAX_LOCKS_NO_PROGRESS
-    assert c.fail_reason == "WPS stayed locked for 5 cycles without PIN progress"
+    assert c.fail_reason == "WPS locked for 5 cycles without PIN progress"
 
 
 def test_lock_counter_resets_after_pin_progress(tmp_path):
@@ -706,7 +706,7 @@ def test_wps_status_shows_fail_reason():
     camp = types.SimpleNamespace(
         state=types.SimpleNamespace(found_pin=None, tested=0, phase="common", first_half=None),
         status="failed",
-        fail_reason="WPS stayed locked for 5 cycles without PIN progress",
+        fail_reason="WPS locked for 5 cycles without PIN progress",
         eta_seconds=None,
         lock_kind=None,
     )
@@ -714,4 +714,4 @@ def test_wps_status_shows_fail_reason():
     line = wps_status_markup(camp)
 
     assert "failed" in line
-    assert "stayed locked" in line
+    assert "WPS locked" in line

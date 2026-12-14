@@ -415,7 +415,7 @@ class WpsCampaign(Campaign):
                          f"[dim](PSK unchanged)[/dim]")
             elif old_psk != "":
                 self.log(f"[bold green]verified[/bold green] PIN [cyan]{pin}[/cyan]: "
-                         f"[bold yellow]PSK CHANGED[/bold yellow] "
+                         f"[bold yellow]PSK changed[/bold yellow] "
                          f"[dim](updated below)[/dim]")
             else:
                 self.log(f"[bold green]verified[/bold green] PIN [cyan]{pin}[/cyan]")
@@ -425,9 +425,7 @@ class WpsCampaign(Campaign):
         if out.first_half_ok:
             # PIN changed: SECOND_HALF_WRONG, first half still valid
             kept = pinmod.split_pin(pin)[0]
-            self.log(f"[yellow]PIN's second half changed[/yellow], "
-                     f"first half [green]{kept}[/green] still valid; "
-                     f"sweeping second half again")
+            self.log(f"[yellow]PIN's 2nd half changed[/yellow]; first half [green]{kept}[/green] still valid")
             st.first_half = kept
             st.found_pin = None
             st.found_psk = None
@@ -438,7 +436,7 @@ class WpsCampaign(Campaign):
         if out.result is PinResult.FIRST_HALF_WRONG:
             # PIN changed: Nothing from old PIN is recoverable.
             self.log("[red]PIN no longer valid[/red] "
-                     "[dim](first half wrong, restarting full sweep)[/dim]")
+                     "[dim](first half wrong, starting over)[/dim]")
             st.first_half = None
             st.found_pin = None
             st.found_psk = None
@@ -452,33 +450,29 @@ class WpsCampaign(Campaign):
     async def _loop(self) -> None:
         st = self.state
         if st.updated and st.found_pin is not None:
-            self.log("resumed campaign: previously recovered PIN "
+            self.log("resuming with recovered PIN "
                      + treelog.on_cyan(st.found_pin or EMPTY_PIN_LABEL))
         elif st.updated and st.first_half:
-            self.log(f"resumed campaign: [cyan]{st.tested:,}[/cyan]"
+            self.log(f"resuming from [cyan]{st.tested:,}[/cyan]"
                      f"/11,000 pins, [cyan bold]{st.first_half}[/cyan bold]"
                      f"[bold]????[/bold]")
         elif st.updated:
-            self.log(f"resumed campaign: [cyan]{st.tested:,}[/cyan]"
+            self.log(f"resuming from [cyan]{st.tested:,}[/cyan]"
                      f"/11,000 pins")
         self.status = "running"
         self._lease = self.array.lease(channel=self.ap.channel,
                                        bssid=str_to_mac(self.bssid), enable_rx_acks=self._tx_ack)
         await self._lease.acquire()
-        warning = self._lease.iface.active_monitor_warning()
-        if warning is not None:
-            self.log(warning)
         self.our_mac = self._lease.active_monitor_mac
         name = self.ap.ssid or self.bssid
         logger.info("WPS campaign start on %s (mac %s)", name, self.our_mac.hex())
 
         # When resuming with a previously-recovered PIN, re-verify it against the AP
         if self.state.phase == "done" and self.state.found_pin is not None:
-            self.log("re-verifying PIN against the AP")
+            self.log("re-verifying PIN with the AP")
             self.state.phase = "verify"
         elif self._oui_pin_count:
-            self.log(f"[dim]prioritizing [bold]{self._oui_pin_count} OUI-matching "
-                     f"default PIN(s)[/bold][/dim]")
+            self.log(f"[dim]trying [bold]{self._oui_pin_count}[/bold] vendor default PINs first[/dim]")
 
         try:
             while not self.stopped:
@@ -499,7 +493,7 @@ class WpsCampaign(Campaign):
                     if self._consecutive_locks_no_progress >= self._MAX_LOCKS_NO_PROGRESS:
                         self.status = "failed"
                         self.fail_reason = (
-                            f"WPS stayed locked for {self._consecutive_locks_no_progress} "
+                            f"WPS locked for {self._consecutive_locks_no_progress} "
                             "cycles without PIN progress"
                         )
                         self._save_state()
@@ -582,7 +576,7 @@ class WpsCampaign(Campaign):
         """Mark the lock state, optionally wait it out, then release."""
         # Don't treat a silent AP (0 ACKs) as locked.
         if not beacon_locked and self._tx_ack and not self._ap_ever_acked:
-            self.log("[orange1]No ACK from AP[/orange1] [dim](retrying, no backoff)[/dim]")
+            self.log("[yellow]no ACK from AP[/yellow] [dim](retrying)[/dim]")
             self.lock.note_progress()
             self._last_attempt_sig = None
             return
@@ -707,13 +701,11 @@ class WpsCampaign(Campaign):
             return False
         self._timeout_retries += 1
         if self._timeout_retries > self._MAX_TIMEOUT_RETRIES:
-            self.log(f"{self._attempt_prefix(pin)} → [dim]no reply after "
-                     f"{self._timeout_retries} tries, conceding as wrong[/dim]")
+            self.log(f"{self._attempt_prefix(pin)} → [dim]no reply {self._timeout_retries}x, assuming wrong[/dim]")
             self._timeout_retries = 0
             return False                  # give up retrying; fall through to advance
         lost = "M5" if out.result is PinResult.FIRST_HALF_WRONG else "M7"
-        self.log(f"{self._attempt_prefix(pin)} → [dim]no reply (likely a lost {lost}), "
-                 f"retrying (#{self._timeout_retries})[/dim]")
+        self.log(f"{self._attempt_prefix(pin)} → [dim]no reply (lost {lost}?), retrying (#{self._timeout_retries})[/dim]")
         self.lock.note_progress()         # a lost reply isn't a lock; keep the strike clean
         return True
 
@@ -768,7 +760,7 @@ class WpsCampaign(Campaign):
             return
         if first_half_retired:
             self.log(f"{label} → [red]first half wrong[/red] [dim bold]\\[M4][/dim bold] "
-                     f"[yellow](half {prev_first_half} was wrong, resuming the sweep)[/yellow]")
+                     f"[yellow]({prev_first_half} was wrong)[/yellow]")
             return
         if out.result is PinResult.FIRST_HALF_WRONG:
             self.log(f"{label} → [red]first half wrong[/red] [dim bold]\\[M4][/dim bold]")
@@ -779,11 +771,11 @@ class WpsCampaign(Campaign):
             if out.detail == "assoc failed":   # not a NACK, we never associated (AP often locked)
                 if self._tx_ack and not self._ap_ever_acked:
                     # Zero ACKs: the AP isn't hearing us at all (out of range).
-                    self.log(f"{label} → [orange1]no assoc[/orange1] "
+                    self.log(f"{label} → [yellow]no assoc[/yellow] "
                              f"[dim bold](0 TX ACKs)[/dim bold]")
                 else:
                     # AP heard us (ACKed) but wouldn't complete association.
-                    self.log(f"{label} → [orange1]no assoc response[/orange1]")
+                    self.log(f"{label} → [yellow]no assoc response[/yellow]")
             else:
                 # De-swallowed reason: the AP answered with a NACK carrying a config-error.
                 why = (config_error_name(out.config_error)

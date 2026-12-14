@@ -82,10 +82,6 @@ class WpsPbcCampaign(Campaign):
                                 should_stop=lambda: self.stopped,
                                 beacon_frame=self.ap.last_beacon_frame)
             assoc.start()
-            warning = iface.active_monitor_warning()
-            if isinstance(warning, str):
-                self.log(treelog.branch(warning))
-                self.log(treelog.branch("[dim]Continuing anyway (expect failures/timeouts)[/dim]"))
             transport = WlanTransport(iface, str_to_mac(self.bssid), self.our_mac,
                                       tx_observer=self.tx_observer)
             transport.start()

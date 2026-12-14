@@ -283,8 +283,7 @@ class WpsRegistrar:
                     # class-2/3 kicks, and no PIN verdict can be read off a dead link.
                     # Before M1 this is the AP refusing an external registrar outright.
                     return _out(PinResult.TIMEOUT, refused=not reached_m1,
-                                detail=f"{kind.removeprefix('mgmt/').lower()} "
-                                       f"({disassoc_reason(frame)})")
+                                detail=f"{kind.removeprefix('mgmt/').lower()}: {disassoc_reason(frame)}")
                 continue
 
             if p.is_identity_request:

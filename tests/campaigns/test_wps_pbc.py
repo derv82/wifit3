@@ -41,9 +41,6 @@ class _FakeIface:
     async def disable_rx_acks(self):
         self.calls.append(("disable_rx_acks",))
 
-    def active_monitor_warning(self):
-        return None
-
     async def send_no_wait(self, frame):
         self.sent.append(frame)
         return True

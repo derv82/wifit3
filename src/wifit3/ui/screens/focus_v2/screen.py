@@ -1430,7 +1430,7 @@ class FocusViewV2(Screen):
     def _launch_wps_pin(self, ap, array) -> None:
         try:
             name = escape(ap.ssid_displayable or ap.bssid)
-            self._log(f"[bold]WPS PIN brute[/bold] started on [bold cyan]{name}[/bold cyan]")
+            self._log(f"Starting [bold]WPS PIN[/bold] campaign on {treelog.on_cyan(name)}")
             self._controls.start(WpsCampaign, array, ap,
                                  log=lambda m: self._log(treelog.branch(m)))
         except Exception as exc:
@@ -1451,18 +1451,15 @@ class FocusViewV2(Screen):
                 result = self.app.vault.save_wps_pin(
                     camp.ap, camp.state.found_pin, camp.state.found_psk)
                 if result is None:
-                    self._log(treelog.leaf("[dim](save failed)[/dim]"))
+                    self._log(treelog.leaf(treelog.on_red("Save failed")))
                 else:
                     self._log(treelog.leaf(_save_line(result)))
             except Exception:
-                self._log(treelog.leaf("[dim](save failed)[/dim]"))
+                self._log(treelog.leaf(treelog.on_red("Save failed")))
         elif getattr(camp, "fail_reason", None):
-            self._log(treelog.leaf_fail(
-                f"[bold red]giving up:[/bold red] [yellow]{escape(camp.fail_reason)}[/yellow]"))
+            self._log(treelog.leaf(treelog.on_red("Giving up") + f" [dim]({escape(camp.fail_reason)})[/dim]"))
         else:
-            self._log(treelog.leaf(
-                f"[yellow]WPS PIN stopped[/yellow] "
-                f"[dim]({camp.state.tested} tested, phase {camp.state.phase})[/dim]"))
+            self._log(treelog.leaf(treelog.on_red("WPS PIN stopped") + f" [dim]({camp.state.tested} tested)[/dim]"))
 
     # ----- WPS PBC auto-capture ----------------------------------------------
 

@@ -149,7 +149,7 @@ class WpsEnrollee:
                         why = disassoc_reason(frame)
                         self.log(treelog.on_orange("Deauthenticated") + f" [dim](reason {why})[/dim]")
                         last_eap_id = None
-                        return AttemptOutcome(PinResult.TIMEOUT, "<PBC>", detail=f"deauth ({why})")
+                        return AttemptOutcome(PinResult.TIMEOUT, "<PBC>", detail=f"deauth: {why}")
                     continue
                 last_eap_id = p.eap_id
                 self._request_answered = False
