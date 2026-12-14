@@ -105,8 +105,7 @@ def _render_tree(client_mac: str, burst: _Burst, hs_ev: HandshakeCaptured | None
         else:
             lines.append(treelog.leaf(verdict))            # … else verdict closes it
     elif uncrackable:                                      # real handshake, AKM can't crack
-        leaf = (f"[black bold on yellow] ✗ {uncrackable} 4-Way Handshake "
-                f"[/black bold on yellow] [dim](not crackable)[/dim]")
+        leaf = treelog.on_orange(f"✗ {uncrackable} 4-Way Handshake") + " [dim](not crackable)[/dim]"
         lines += [treelog.branch(b) for b in bodies]
         lines.append(treelog.leaf(leaf))
     else:                                                  # partial: no verdict

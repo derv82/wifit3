@@ -57,5 +57,9 @@ def on_orange(msg: str) -> str:
     return f"[black bold on orange1] {msg} [/black bold on orange1]"
 
 
+def on_yellow(msg: str) -> str:
+    return f"[black bold on yellow1] {msg} [/black bold on yellow1]"
+
+
 def on_red(msg: str) -> str:
     return f"[bold grey100 on red3] {msg} [/bold grey100 on red3]"

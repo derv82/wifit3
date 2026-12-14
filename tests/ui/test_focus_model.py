@@ -377,7 +377,7 @@ def test_a_psk_a_newer_capture_refutes_reads_stale_in_orange():
 
     headline = fm.status_headlines(build_ap(akms=["PSK"], akm_suites=[2]), None, Vault())[0]
 
-    assert headline == (f"[black bold on {PASSWORD_MISMATCH_COLOR}] PSK: old-pass [/] "
+    assert headline == ("[black bold on orange1] PSK: old-pass [/black bold on orange1] "
                         f"[bold {PASSWORD_MISMATCH_COLOR}]STALE PASSWORD[/]")
 
 

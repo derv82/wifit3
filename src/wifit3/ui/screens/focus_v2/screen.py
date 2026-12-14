@@ -623,7 +623,7 @@ class FocusViewV2(Screen):
         self._refresh_status_footer()  # dashboard footer (cleared by reconfigure)
 
         # Log initial "target acquired"
-        enc = fm.encryption_chip(ap)
+        enc = fm.format_encryption_markup(ap, detailed=False)
         guessid = self.app.guessid(ap)
         if ap.ssid_displayable:
             chip = treelog.on_cyan(escape(ap.ssid_displayable))
@@ -932,12 +932,11 @@ class FocusViewV2(Screen):
             return
         status = self.app.vault.manager.key_status(job) or PasswordStatus.CURRENT
         if status is PasswordStatus.CURRENT:
-            chip, label = "black bold on green", ""
+            badge, label = treelog.on_green("✓ PSK cracked"), ""
         else:
-            chip, label = "black bold on yellow", f" [bold yellow]{status.value}[/bold yellow]"
+            badge, label = treelog.on_yellow("✓ PSK cracked"), f" [bold yellow]{status.value}[/bold yellow]"
         self._log(
-            f'[{chip}] ✓ PSK cracked [/{chip}] '
-            f'"{escape(job.key or "")}"{label} [dim](via {escape(job.display_name)})[/dim]'
+            f'{badge} "{escape(job.key or "")}"{label} [dim](via {escape(job.display_name)})[/dim]'
         )
 
     def _log(self, markup: str) -> None:

@@ -68,5 +68,4 @@ def saved_psk_chip(matches_saved_psk: Optional[bool]) -> Optional[str]:
         return None
     if matches_saved_psk:
         return treelog.on_cyan("Saved PSK Still Works") + " [dim](see vault)[/dim]"
-    return (f"[black bold on {PASSWORD_MISMATCH_COLOR}] No Saved PSKs Work [/] "
-            f"[dim](password changed)[/dim]")
+    return treelog.on_orange("No Saved PSKs Work") + " [dim](password changed)[/dim]"

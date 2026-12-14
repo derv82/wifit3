@@ -177,11 +177,6 @@ def wep_status_lines(ap, array, campaign, now: float) -> list[str]:
     return lines
 
 
-def encryption_chip(ap) -> str:
-    """The encryption family for the 'Target acquired' log."""
-    return format_encryption_markup(ap, detailed=False)
-
-
 # Identity, Notification, Nak: EAP framing, not the authentication method.
 _EAP_FRAMING_TYPES = frozenset({1, 2, 3})
 
@@ -296,10 +291,10 @@ def _psk_chip(psk: Optional[str], state: ApState) -> Optional[str]:
     if psk is None:
         if state.status is not PasswordStatus.STALE or key is None or key.type != CaptureType.WPA_PSK:
             return None
-        return (f"[black bold on {PASSWORD_MISMATCH_COLOR}] PSK: {escape(key.value)} [/] "
+        return (treelog.on_orange(f"PSK: {escape(key.value)}") + " "
                 f"[bold {PASSWORD_MISMATCH_COLOR}]{state.status.value}[/]")
     if state.status is PasswordStatus.NOT_VERIFIED and key is not None and key.value == psk:
-        return f"[black bold on yellow] PSK: {escape(psk)} [/black bold on yellow] [bold yellow]NOT VERIFIED[/bold yellow]"
+        return treelog.on_yellow(f"PSK: {escape(psk)}") + " [bold yellow]NOT VERIFIED[/bold yellow]"
     return treelog.on_green(f"✓ PSK: {escape(psk)}")
 
 
@@ -311,8 +306,8 @@ def _wep_chip(recovered: Optional[bytes], state: ApState) -> Optional[str]:
     if recovered is not None or state.status is PasswordStatus.CURRENT:
         return treelog.on_green(f"✓ WEP key: {text}")
     if state.status is PasswordStatus.NOT_VERIFIED:
-        return f"[black bold on yellow] WEP key: {text} [/black bold on yellow] [bold yellow]NOT VERIFIED[/bold yellow]"
-    return (f"[black bold on {PASSWORD_MISMATCH_COLOR}] WEP key: {text} [/] "
+        return treelog.on_yellow(f"WEP key: {text}") + " [bold yellow]NOT VERIFIED[/bold yellow]"
+    return (treelog.on_orange(f"WEP key: {text}") + " "
             f"[bold {PASSWORD_MISMATCH_COLOR}]{state.status.value}[/]")
 
 
