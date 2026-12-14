@@ -28,7 +28,7 @@ def test_no_kde_echoes_tx_then_red_m1_and_orange_badge_leaf():
     assert "Auth request" in lines[1] and "Assoc. request" in lines[2]
     assert "M1 Message (AP→Client) PMKID[red]✗[/red]" in lines[3]
     assert "└─►" in lines[4]                                    # neutral leaf, not └─╳
-    assert "[black bold on orange1] No PMKID in M1 [/black bold on orange1]" in lines[4]
+    assert "[black bold on #ffaf00] No PMKID in M1 [/black bold on #ffaf00]" in lines[4]
     assert "AP does not send PMKID in M1" in lines[4]
 
 
@@ -37,17 +37,17 @@ def test_no_response_echoes_tx_but_has_no_m1():
     assert "Auth request" in lines[1] and "Assoc. request" in lines[2]
     assert not any("M1 Message" in ln for ln in lines)         # no M1 ever arrived
     assert "└─►" in lines[-1]                                   # neutral leaf, not └─╳
-    assert "[bold grey100 on red3] M1 never received [/bold grey100 on red3]" in lines[-1]
+    assert "[bold #ffffff on #d70000] M1 never received [/bold #ffffff on #d70000]" in lines[-1]
     assert "AP did not respond" in lines[-1]
 
 
 def test_pmf_and_no_psk_are_header_plus_leaf_only():
     pmf = render_failure(_ESSID, PmkidFail.PMF_REQUIRED)
     assert len(pmf) == 2                                        # bailed before any TX
-    assert "[black bold on orange1] PMF Required [/black bold on orange1]" in pmf[1]
+    assert "[black bold on #ffaf00] PMF Required [/black bold on #ffaf00]" in pmf[1]
     invalid = render_failure(_ESSID, PmkidFail.PMF_INVALID)
     assert len(invalid) == 2
-    assert "[black bold on orange1] PMF Invalid [/black bold on orange1]" in invalid[1]
+    assert "[black bold on #ffaf00] PMF Invalid [/black bold on #ffaf00]" in invalid[1]
     no_psk = render_failure(_ESSID, PmkidFail.NO_PSK_AKM)
     assert len(no_psk) == 2
     assert "No PSK " in no_psk[1]

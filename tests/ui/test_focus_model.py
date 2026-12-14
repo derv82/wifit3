@@ -358,7 +358,7 @@ def test_headline_unsupported_akm_with_saved_psk_shows_psk_without_listening():
 def test_a_psk_the_ap_gave_up_is_a_green_tick():
     _write_saved_psk("wps_pbc", "from-the-ap")
     assert fm.status_headlines(build_ap(akms=["PSK"], akm_suites=[2]), None, Vault())[0] == (
-        "[black bold on green1] ✓ PSK: from-the-ap [/black bold on green1]")
+        "[black bold on #00ff00] ✓ PSK: from-the-ap [/black bold on #00ff00]")
 
 
 def test_a_psk_nothing_confirms_reads_not_verified():
@@ -377,7 +377,7 @@ def test_a_psk_a_newer_capture_refutes_reads_stale_in_orange():
 
     headline = fm.status_headlines(build_ap(akms=["PSK"], akm_suites=[2]), None, Vault())[0]
 
-    assert headline == ("[black bold on orange1] PSK: old-pass [/black bold on orange1] "
+    assert headline == ("[black bold on #ffaf00] PSK: old-pass [/black bold on #ffaf00] "
                         f"[bold {PASSWORD_MISMATCH_COLOR}]STALE PASSWORD[/]")
 
 
