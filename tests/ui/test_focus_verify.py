@@ -62,7 +62,7 @@ def test_the_chosen_credentials_type_picks_the_campaign(key_type, campaign_class
 
     started_class = host._controls.start.call_args.args[0]
     assert started_class is campaign_class
-    assert host._controls.start.call_args.kwargs["verify_value"] == "6162636465"
+    assert host._controls.start.call_args.args[3] == "6162636465"
     assert host._verify_key is key
 
 
@@ -89,7 +89,7 @@ async def test_controls_construct_a_verify_campaign_with_its_value():
     array.wait_until = AsyncMock(return_value=False)
 
     campaign = controls.start(VerifyPskCampaign, array, AccessPoint(bssid=BSSID, ssid="TestNet", channel=6),
-                              verify_value="hunter22", log=print)
+                              "hunter22", log=print)
     await campaign.stop()
 
     assert (campaign.value, campaign.log) == ("hunter22", print)

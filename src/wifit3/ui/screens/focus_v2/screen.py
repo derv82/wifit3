@@ -1221,7 +1221,7 @@ class FocusViewV2(Screen):
             self.refresh_buttons()
             return
         self._log(treelog.header(f"Decloaking {escape(ap.bssid)}"))
-        started = self._controls.start(DecloakCampaign, array, ap, decloak_input=chosen,
+        started = self._controls.start(DecloakCampaign, array, ap, chosen,
                                        log=lambda m: self._log(treelog.branch(m)))
         if started is None:
             self._log(treelog.branch("another campaign owns the radio"))
@@ -1352,7 +1352,7 @@ class FocusViewV2(Screen):
         if not ap or not array:
             return
         try:
-            started = self._controls.start(EvilTwinCampaign, array, ap, evil_input=evil_input)
+            started = self._controls.start(EvilTwinCampaign, array, ap, evil_input)
         except Exception as exc:
             logger.exception("EvilTwin start failed")
             self._log(f"[bold red]✗ EvilTwin failed to start:[/bold red] {escape(str(exc))}")
@@ -1545,7 +1545,7 @@ class FocusViewV2(Screen):
             return
         campaign = VERIFY_CAMPAIGNS[key.type]
         self._log(f"Verifying {CREDENTIAL_NAMES[key.type]} [cyan]{escape(key_text(key))}[/]...")
-        started = self._controls.start(campaign, array, ap, verify_value=key.value,
+        started = self._controls.start(campaign, array, ap, key.value,
                                        log=lambda m: self._log(treelog.branch(m)))
         if started is None:
             self._log(treelog.leaf("another campaign owns the radio"))
