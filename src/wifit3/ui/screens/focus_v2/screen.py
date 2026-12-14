@@ -920,11 +920,8 @@ class FocusViewV2(Screen):
             ssid = ev.ssid
             if self._target_ap is not None:
                 ssid = self._target_ap.ssid_displayable
-            self._log(
-                f"[bold]Decloaked[/bold] [cyan]{escape(ev.bssid)}[/cyan] → "
-                f"[green]{escape(ssid or '')}[/green] "
-                f"[dim]via {method_label}[/dim]"
-            )
+            self._log(treelog.on_green(f"✓ Decloaked: {escape(ssid or '')}")
+                      + f" [dim]{escape(ev.bssid)} (via {method_label})[/dim]")
 
     def on_wifite_app_job_cracked(self, message: "WifiteApp.JobCracked") -> None:
         job = message.job
@@ -1216,14 +1213,13 @@ class FocusViewV2(Screen):
             self._log("[red]✗ No target / interface. Aborting decloak.[/red]")
             return
         if not ap.is_hidden:
-            self._log(treelog.branch("SSID was revealed while the dialog was open"))
+            self._log(treelog.branch("SSID revealed while the dialog was open"))
             self.refresh_buttons()
             return
-        self._log(treelog.header(f"Decloaking {escape(ap.bssid)}"))
-        started = self._controls.start(DecloakCampaign, array, ap, chosen,
-                                       log=lambda m: self._log(treelog.branch(m)))
+        self._log(f"Starting [bold]Decloak[/bold] campaign with {treelog.on_cyan(escape(ap.bssid))}")
+        started = self._controls.start(DecloakCampaign, array, ap, chosen, log=self._log)
         if started is None:
-            self._log(treelog.branch("another campaign owns the radio"))
+            self._log(treelog.leaf(treelog.on_red("Device busy") + " [dim](in use by another campaign)[/dim]"))
         self.refresh_buttons()
 
     def _toggle_known_decloak(self) -> None:
@@ -1237,11 +1233,10 @@ class FocusViewV2(Screen):
         if not ap or not array:
             self._log("[red]✗ No target / interface. Aborting decloak.[/red]")
             return
-        self._log(treelog.header(f"Decloaking {escape(ap.bssid)}"))
-        started = self._controls.start(KnownDecloakCampaign, array, ap,
-                                       log=lambda m: self._log(treelog.branch(m)))
+        self._log(f"Starting [bold]Decloak[/bold] campaign with {treelog.on_cyan(escape(ap.bssid))}")
+        started = self._controls.start(KnownDecloakCampaign, array, ap, log=self._log)
         if started is None:
-            self._log(treelog.branch("another campaign owns the radio"))
+            self._log(treelog.leaf(treelog.on_red("Device busy") + " [dim](in use by another campaign)[/dim]"))
         self.refresh_buttons()
 
     def _toggle_pmkid(self) -> None:
@@ -1262,12 +1257,14 @@ class FocusViewV2(Screen):
         self._controls.start(PmkidHarvestAttack, array, ap, log=self._log)
 
     def _finish_decloak(self, camp) -> None:
+        """A reveal ends the run and the decloak event logs it; only a miss or a stop is logged here."""
         if camp.revealed:
-            self._log(treelog.leaf_ok(f"revealed [bold]{escape(camp.ap.ssid_displayable or camp.revealed)}[/bold]"))
             if Config.remember_decloak(camp.ap.bssid, camp.revealed):
                 self.app.persist_config()
+        elif camp.stopped:
+            self._log(treelog.leaf(treelog.on_red("Decloak stopped") + f" [dim]({camp.sent} guesses)[/dim]"))
         else:
-            self._log(treelog.leaf_fail(f"no match in {camp.sent} guesses"))
+            self._log(treelog.leaf(treelog.on_red("No match") + f" [dim]({camp.sent} guesses)[/dim]"))
 
     _finish_known_decloak = _finish_decloak
 
