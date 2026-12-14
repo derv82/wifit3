@@ -9,7 +9,7 @@ import os
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 
 from wifit3.dot11 import str_to_mac
 from wifit3.dot11.ap import ChannelSwitch, Encryption, build_beacon, parse_bss_config
@@ -98,29 +98,30 @@ class EvilTwinCampaign(Campaign):
                 f"[dim]probes: {stats.probes_direct} direct · "
                 f"{stats.probes_wildcard} wildcard[/dim]"]
 
-    def __init__(self, array: WlanArray, target: AccessPoint, evil_input: EvilTwinInput):
-        if not target.last_beacon_frame:
+    def __init__(self, array: WlanArray, ap: AccessPoint, evil_input: EvilTwinInput,
+                 log: Optional[Callable[[str], None]] = None):
+        if not ap.last_beacon_frame:
             raise ValueError("EvilTwin needs a captured beacon to clone; none seen yet.")
-        if not target.ssid:
+        if not ap.ssid:
             raise ValueError("EvilTwin needs a known SSID: target is hidden.")
-        super().__init__(ap=target, array=array)
+        super().__init__(array, ap, log)
         self.ssid_bytes = evil_input.ssid_bytes
-        self.target_channel = target.channel
+        self.target_channel = ap.channel
         self.twin_iface = evil_input.twin_iface
         self.punt_iface = evil_input.punt_iface
         self.twin_channel = evil_input.twin_channel
         self.twin_bssid = evil_input.twin_bssid.lower()
-        self.same_bssid = self.twin_bssid == target.bssid
+        self.same_bssid = self.twin_bssid == ap.bssid
         self.punt_period_sec = evil_input.punt_period_sec
         self.punt_once = evil_input.punt_once
-        self.real_beacon = target.last_beacon_frame
+        self.real_beacon = ap.last_beacon_frame
         self.twin_bss = parse_bss_config(self.real_beacon, self.twin_channel,
                                          None if self.same_bssid else str_to_mac(self.twin_bssid),
                                          encryption=Encryption.WPA2_PSK, ssid=self.ssid_bytes)
         target_tsf = int.from_bytes(self.real_beacon[24:32], "little")
         self.twin_beacon = build_beacon(self.twin_bss, target_tsf)
-        self.tsf_zero = target.last_beacon_time - target_tsf / 1_000_000
-        self.punter = self._make_punter(evil_input, target.bssid)
+        self.tsf_zero = ap.last_beacon_time - target_tsf / 1_000_000
+        self.punter = self._make_punter(evil_input, ap.bssid)
         self.fakeap: Optional[FakeAP] = None
         self.twin_lease: Optional[Lease] = None
         self.punt_lease: Optional[Lease] = None

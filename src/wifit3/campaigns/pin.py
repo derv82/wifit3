@@ -24,12 +24,14 @@ import logging
 import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 
 from wifit3.persist.common import wps_run_state_name
 from wifit3.persist.config import Config
 
 from .campaign import Campaign
+from wifit3.models import AccessPoint
+from wifit3.wlan.array import WlanArray
 from .wps import known_pins
 from .wps import pins as pinmod
 from wifit3.wlan.lease import Lease
@@ -180,16 +182,14 @@ class WpsCampaign(Campaign):
         return ["[bold cyan]● WPS PIN brute-force[/bold cyan]",
                 f"[dim]{wps_status_markup(self)}[/dim]"]
 
-    def __init__(self, array, target, log=None, attempt_delay: float = 0.0):
-        super().__init__(ap=target, array=array)
-        self.target = target
-        self.bssid = target.bssid.lower()
+    def __init__(self, array: WlanArray, ap: AccessPoint, log: Optional[Callable[[str], None]] = None):
+        super().__init__(array, ap, log)
+        self.target = ap
+        self.bssid = ap.bssid.lower()
         self.state_dir = Config.captures_dir
-        self.log = log or logger.info
-        self.attempt_delay = attempt_delay
 
         self.our_mac = random_client_mac()
-        self.wsc_2_0 = target.wps_version == "2.0"
+        self.wsc_2_0 = ap.wps_version == "2.0"
         self.assoc: Optional[Association] = None
         self.transport: Optional[WlanTransport] = None
         self._lease: Optional[Lease] = None
@@ -571,8 +571,6 @@ class WpsCampaign(Campaign):
 
                 if self.state.attempts % self._SAVE_EVERY == 0:
                     self._save_state()
-                if self.attempt_delay:
-                    await asyncio.sleep(self.attempt_delay)
             logger.info("WPS campaign %s on %s after %d attempt(s)%s", self.status, name,
                         self.state.attempts,
                         f": {self.fail_reason}" if self.fail_reason else "")

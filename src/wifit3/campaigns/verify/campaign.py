@@ -5,10 +5,12 @@ import asyncio
 from enum import Enum, auto
 import logging
 import time
-from typing import Optional
+from typing import Callable, Optional
 
 from wifit3.wlan.station import build_client_leaving
 from wifit3.campaigns.campaign import Campaign
+from wifit3.models import AccessPoint
+from wifit3.wlan.array import WlanArray
 from wifit3.dot11 import mac_to_str, str_to_mac
 from wifit3.models import CREDENTIAL_NAMES, CaptureType
 
@@ -33,11 +35,10 @@ class VerifyCampaign(Campaign):
     idle_label = "Verify"
     credential_type: CaptureType
 
-    def __init__(self, array, target, value: str, log=None):
-        super().__init__(ap=target, array=array)
-        self.target = target
+    def __init__(self, array: WlanArray, ap: AccessPoint, value: str, log: Optional[Callable[[str], None]] = None):
+        super().__init__(array, ap, log)
+        self.target = ap
         self.value = value
-        self.log = log or logger.info
         self.step = "waiting for a beacon"
         self.outcome: Optional[VerifyOutcome] = None
         self.error: Optional[str] = None

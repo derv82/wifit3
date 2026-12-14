@@ -28,7 +28,7 @@ import asyncio
 import enum
 import logging
 import time
-from typing import Optional
+from typing import Callable, Optional
 
 from wifit3.models import AccessPoint
 from wifit3.dot11 import build_deauth, mac_to_str, str_to_mac
@@ -37,6 +37,7 @@ from wifit3.dot11.pmf import PmfPosture
 from wifit3.dot11.rsn import AKM_PSK
 
 from .campaign import Campaign
+from wifit3.wlan.array import WlanArray
 from wifit3.wlan.interface import WlanInterface
 from wifit3.wlan.station import Association
 
@@ -103,21 +104,14 @@ class PmkidHarvestAttack(Campaign):
         return ["[bold cyan]● Harvesting PMKID[/bold cyan]",
                 f"[dim]authenticating as {self.client_mac}[/dim]"]
 
-    def __init__(
-        self,
-        array,
-        target: AccessPoint,
-        attempts: int = 3,
-        m1_timeout: float = 2.0,
-        log=None,
-    ):
-        super().__init__(ap=target, array=array)
-        self.target = target
-        self.bssid_bytes = str_to_mac(target.bssid)
+    def __init__(self, array: WlanArray, ap: AccessPoint, log: Optional[Callable[[str], None]] = None, *,
+                 attempts: int = 3, m1_timeout: float = 2.0):
+        super().__init__(array, ap, log)
+        self.target = ap
+        self.bssid_bytes = str_to_mac(ap.bssid)
         self.source_mac: Optional[bytes] = None
         self.attempts = attempts
         self.m1_timeout = m1_timeout
-        self.log = log or (lambda m: None)
         self.fail_reason: Optional[PmkidFail] = None
         self.pmkid: Optional[bytes] = None
         # The Assoc RSN IE (single AKM=PSK), rebuilt from the AP's ciphers.

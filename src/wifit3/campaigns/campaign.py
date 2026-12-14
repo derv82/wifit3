@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import Optional
+from typing import Callable, Optional
 
 from wifit3.models.access_point import AccessPoint
 from wifit3.wlan.array import WlanArray
@@ -44,9 +44,10 @@ class Campaign:
     idle_variant: str = "primary"
     run_variant: str = "error"
 
-    def __init__(self, ap: AccessPoint, array: WlanArray):
-        self.ap: AccessPoint = ap
+    def __init__(self, array: WlanArray, ap: AccessPoint, log: Optional[Callable[[str], None]] = None):
         self.array: WlanArray = array
+        self.ap: AccessPoint = ap
+        self.log: Callable[[str], None] = log or (lambda _message: None)
         self.stopped: bool = False
         self._task: Optional[asyncio.Task] = None
 

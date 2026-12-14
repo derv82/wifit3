@@ -25,14 +25,13 @@ class CampaignControls:
               verify_value: Optional[str] = None) -> Optional[Campaign]:
         """Construct and run one campaign, None if another campaign is active.
 
-        Constructors differ per campaign (intentionally not unified): wep takes
-        ``log_callback``, EvilTwin takes its ``evil_input`` dataclass, Verify its ``verify_value``,
-        the rest take ``log``.
+        EvilTwin takes its ``evil_input`` dataclass, Decloak its ``decloak_input``, Verify its
+        ``verify_value``; every campaign takes ``log``.
         """
         if Campaign.active is not None or self._campaign is not None:
             return None
         if campaign is WepCampaign:
-            inst = campaign(array, ap, log_callback=log)
+            inst = campaign(array, ap, log=log)
         elif campaign is EvilTwinCampaign:
             inst = campaign(array, ap, evil_input)
         elif campaign is DecloakCampaign:

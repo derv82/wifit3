@@ -109,21 +109,20 @@ class DecloakCampaign(Campaign):
     def visible(cls, ap: AccessPoint) -> bool:
         return ap.is_hidden
 
-    def __init__(self, array: WlanArray, target: AccessPoint,
-                 decloak_input: Optional[DecloakInput] = None, *,
+    def __init__(self, array: WlanArray, ap: AccessPoint,
+                 decloak_input: Optional[DecloakInput] = None,
                  log: Optional[Callable[[str], None]] = None) -> None:
-        super().__init__(ap=target, array=array)
-        self.sibling_ssid = array.guessid(target)
+        super().__init__(array, ap, log)
+        self.sibling_ssid = array.guessid(ap)
         chosen = decloak_input or DecloakInput(candidates_from_sibling(self.sibling_ssid))
         self.candidate_ssids = list(chosen.candidate_ssids)
         self.use_directed_probe = chosen.use_directed_probe
         self.use_broadcast_probe = chosen.use_broadcast_probe
         self.use_authassoc_probe = chosen.use_authassoc_probe
-        self.bssid_bytes = str_to_mac(target.bssid)
+        self.bssid_bytes = str_to_mac(ap.bssid)
         self.source_mac = random_client_mac()
         self.revealed: Optional[str] = None
         self.sent = 0
-        self._log = log or (lambda _message: None)
 
     @property
     def planned(self) -> int:
@@ -141,12 +140,12 @@ class DecloakCampaign(Campaign):
 
     async def _loop(self) -> None:
         if not self.candidate_ssids:
-            self._log("no named sibling to guess from")
+            self.log("no named sibling to guess from")
             return
         if len(self.candidate_ssids) == 1:
-            self._log(f"trying '{self.candidate_ssids[0]}'")
+            self.log(f"trying '{self.candidate_ssids[0]}'")
         else:
-            self._log(f"guessing from '{self.sibling_ssid}'")
+            self.log(f"guessing from '{self.sibling_ssid}'")
         lease = self.array.lease(channel=self.ap.channel, bssid=self.bssid_bytes)
         async with lease as iface:
             self.source_mac = lease.active_monitor_mac
@@ -217,15 +216,15 @@ class DecloakCampaign(Campaign):
             if not await association.authenticate():
                 logger.info("[DECLOAK] %s will not authenticate us", self.ap.bssid)
                 if association.auth_status is None:
-                    self._log("no Auth response")
+                    self.log("no Auth response")
                 else:
-                    self._log(f"Auth refused (status {association.auth_status})")
+                    self.log(f"Auth refused (status {association.auth_status})")
                 return None
             invented = os.urandom(8).hex()
             if await association.associate_as(invented) == 0:
                 logger.info("[DECLOAK] %s accepts any SSID; association proves nothing",
                             self.ap.bssid)
-                self._log("AP accepts any SSID; association can't reveal it")
+                self.log("AP accepts any SSID; association can't reveal it")
                 return None
             return await self._claim_each(association)
         finally:
@@ -242,7 +241,7 @@ class DecloakCampaign(Campaign):
             if association.state is AssocState.UNAUTHENTICATED:
                 if not await association.authenticate():
                     logger.info("[DECLOAK] %s deauthenticated us mid-sweep", self.ap.bssid)
-                    self._log(f"deauthenticated after {self.sent} guesses")
+                    self.log(f"deauthenticated after {self.sent} guesses")
                     return None
             self.sent += 1
             logger.debug("[DECLOAK] %s: association request for %r", self.ap.bssid, ssid)
@@ -276,10 +275,9 @@ class KnownDecloakCampaign(DecloakCampaign):
     def button_label(cls, ap: AccessPoint) -> str:
         return f"Decloak {Config.decloaked_ssid(ap.bssid)}"
 
-    def __init__(self, array: WlanArray, target: AccessPoint, *,
-                 log: Optional[Callable[[str], None]] = None) -> None:
-        known_ssid = Config.decloaked_ssid(target.bssid) or ""
-        super().__init__(array, target,
+    def __init__(self, array: WlanArray, ap: AccessPoint, log: Optional[Callable[[str], None]] = None) -> None:
+        known_ssid = Config.decloaked_ssid(ap.bssid) or ""
+        super().__init__(array, ap,
                          DecloakInput([known_ssid], use_directed_probe=True,
                                       use_broadcast_probe=True, use_authassoc_probe=True),
                          log=log)

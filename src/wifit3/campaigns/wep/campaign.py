@@ -27,6 +27,7 @@ from typing import Callable, Optional
 from rich.markup import escape
 
 from wifit3.models import AccessPoint
+from wifit3.wlan.array import WlanArray
 from wifit3.dot11 import str_to_mac
 from wifit3.campaigns.campaign import Campaign
 from wifit3.campaigns.wep.fake_auth import WepFakeAuth
@@ -71,15 +72,9 @@ class WepCampaign(Campaign):
             return "hidden SSID: can't associate"
         return None
 
-    def __init__(
-        self,
-        array,
-        target: AccessPoint,
-        log_callback: Optional[Callable[[str], None]] = None,
-    ):
-        super().__init__(ap=target, array=array)
-        self.target = target
-        self._log = log_callback or (lambda _m: None)
+    def __init__(self, array: WlanArray, ap: AccessPoint, log: Optional[Callable[[str], None]] = None):
+        super().__init__(array, ap, log)
+        self.target = ap
         self._active = False
         self._lease: Optional[Lease] = None           # campaign-lifetime hold: STA MAC + channel
 
@@ -100,7 +95,7 @@ class WepCampaign(Campaign):
         """Hold one lease (STA MAC + channel) for the campaign, then run fake-auth + ARP replay and
         supervise the PTW crack. The STA stays own-registered so our fixed-IV ARP isn't recounted."""
         self._active = True
-        self._log(
+        self.log(
             f"[bold green]ARP Replay starting[/bold green] on "
             f"[bold]{escape(self.target.ssid_displayable or '<hidden>')}[/bold]"
         )
@@ -110,10 +105,10 @@ class WepCampaign(Campaign):
         await self._lease.acquire()
         source_mac = self._lease.active_monitor_mac
         self.fake_auth = WepFakeAuth(self._lease.iface, self.target, source_mac=source_mac,
-                                     log_callback=self._log)
+                                     log_callback=self.log)
         self.replay = WepArpReplay(self._lease.iface, self.target, self.array.wep_store,
                                    fake_auth=self.fake_auth, source_mac=source_mac,
-                                   log_callback=self._log)
+                                   log_callback=self.log)
         self.fake_auth.start()
         self.replay.start()
         # One reusable worker process for the crack search
@@ -135,7 +130,7 @@ class WepCampaign(Campaign):
                 continue
             if not self._crack_started:
                 self._crack_started = True
-                self._log(
+                self.log(
                     "[bold cyan]Cracking Key[/bold cyan] with "
                     ">10k IVs [dim](may require >40K)[/dim]"
                 )
@@ -148,7 +143,7 @@ class WepCampaign(Campaign):
             if key is not None:
                 self.recovered_key = key
                 self.target.wep_key = key   # persist on the AP (Save / UI)
-                self._log(_key_markup(key))
+                self.log(_key_markup(key))
                 # Done: stop transmitting (replay + fake-auth keepalive).
                 self.replay.stop()
                 self.fake_auth.stop()
@@ -164,7 +159,7 @@ class WepCampaign(Campaign):
         if self.chop is not None:
             self.chop.stop()
             self.chop = None
-            self._log("[dim]· ChopChop stopped (Generate IVs ended)[/dim]")
+            self.log("[dim]· ChopChop stopped (Generate IVs ended)[/dim]")
         # Stop replay (TX) before releasing the lease that exits active monitor.
         if self.replay is not None:
             self.replay.stop()
@@ -176,7 +171,7 @@ class WepCampaign(Campaign):
         self._active = False
         # Quiet when we stopped because we WON
         if self.recovered_key is None:
-            self._log("[bold red]✗ Generate IVs stopped.[/bold red]")
+            self.log("[bold red]✗ Generate IVs stopped.[/bold red]")
         logger.info("[WEP-Campaign] Stopped on %s", self.target.bssid)
 
     # ---- ChopChop sub-mode --------------------------------------------------
@@ -193,7 +188,7 @@ class WepCampaign(Campaign):
             source_mac=self.fake_auth.source_mac,
             on_forged_arp=self._on_chop_success,
             fake_auth=self.fake_auth,
-            log_callback=self._log,
+            log_callback=self.log,
         )
         self.chop.start()
 
