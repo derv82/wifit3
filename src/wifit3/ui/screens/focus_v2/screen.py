@@ -1324,14 +1324,14 @@ class FocusViewV2(Screen):
         ap = self._target_ap
         array = self.app.array
         if not ap or not array or not array.members:
-            self._log("[red]✗ No target / interface. Cannot start EvilTwin.[/red]")
+            self._log(treelog.on_red("Can't start EvilTwin") + " [dim](no target or interface)[/dim]")
             return
         # Every member here is FAKE_MAC=NONE/UNIMPLEMENTED, so the modal's host Select
         # would be built empty and raise EmptySelectError at compose. Guarding on members
         # alone left the button live but the campaign unstartable -- a crash, not a no-op.
         if not any(_can_host(m) for m in array.members):
-            self._log("[red]✗ No interface can spoof a MAC, so none can host the twin."
-                      " EvilTwin needs a SPOOFABLE or FIXED_MAC card.[/red]")
+            self._log(treelog.on_red("Can't start EvilTwin")
+                      + " [dim](no interface can spoof a MAC to host the twin)[/dim]")
             return
         self.app.push_screen(EvilTwinInputModal(ap, array.members), self._on_eviltwin_input)
 
@@ -1347,25 +1347,27 @@ class FocusViewV2(Screen):
             started = self._controls.start(EvilTwinCampaign, array, ap, evil_input, log=self._log)
         except Exception as exc:
             logger.exception("EvilTwin start failed")
-            self._log(f"[bold red]✗ EvilTwin failed to start:[/bold red] {escape(str(exc))}")
+            self._log(treelog.on_red("Can't start EvilTwin") + f" [dim]({escape(str(exc))})[/dim]")
             return
         if started is None:
             return
-        self._log(f"[bold cyan]EvilTwin[/bold cyan] of [bold cyan]"
-                  f"{escape(ap.ssid_displayable or ap.bssid)}[/bold cyan] active on ch {evil_input.twin_channel}"
-                  f" [dim]({evil_input.twin_bssid})[/dim]")
-        self._log(treelog.branch(f"[italic]punting clients[/italic] [dim]on[/dim] ch {ap.channel}"))
-        self._log(treelog.leaf("[dim]waiting for clients to auth…[/dim]"))
+        self._log(f"Starting [bold]EvilTwin[/bold] campaign on {treelog.on_cyan(escape(ap.ssid_displayable or ap.bssid))} "
+                  f"[dim]({escape(ap.bssid)} on ch {ap.channel})[/dim]")
+        if started.same_bssid:
+            self._log(treelog.branch(f"Twin on channel {evil_input.twin_channel} with same BSSID"))
+        else:
+            self._log(treelog.branch(f"Twin on channel {evil_input.twin_channel} as {escape(evil_input.twin_bssid)}"))
         self.refresh_buttons()
 
     def _finish_eviltwin(self, camp) -> None:
         """Reap a finished EvilTwin (user-stopped, or captured and released the radio itself)."""
         if camp.error is not None:
-            self._log(f"[bold red]✗ EvilTwin failed:[/bold red] {escape(camp.error)}")
-        elif camp.captured:
-            self._log("[bold green]✓ EvilTwin captured a crackable handshake[/bold green]")
-        else:
-            self._log("[bold red]EvilTwin stopped[/bold red]")
+            self._log(treelog.leaf(treelog.on_red("EvilTwin failed") + f" [dim]({escape(camp.error)})[/dim]"))
+        elif camp.captured and not camp.same_bssid:
+            # The capture path logs only the target's BSSID, so a twin on its own BSSID logs its capture here
+            self._log(treelog.branch(treelog.on_green("✓ Handshake captured (M1+M2)")))
+        elif not camp.captured:
+            self._log(treelog.leaf(treelog.on_red("EvilTwin stopped")))
         array = self.app.array
         twin = None if camp.same_bssid or not array else array.access_points.get(camp.twin_bssid)
         for client_mac in list(twin.handshakes) if twin else ():

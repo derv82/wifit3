@@ -21,7 +21,7 @@ from wifit3.models import AccessPoint
 from wifit3.wlan.array import WlanArray
 from wifit3.wlan.lease import Lease
 from wifit3.campaigns.campaign import Campaign
-from wifit3.campaigns.eviltwin.fake_ap import FakeAP
+from wifit3.campaigns.eviltwin.fake_ap import ClientPhase, FakeAP
 from wifit3.campaigns.eviltwin.punter import Punter, PuntMode, BURST_SIZE, FRAME_GAP_SEC
 
 logger = logging.getLogger(__name__)
@@ -45,6 +45,9 @@ def default_punt_modes(ap: AccessPoint) -> tuple[PuntMode, ...]:
     if ap.pmf_posture in (PmfPosture.REQUIRED, PmfPosture.INVALID):
         return (PuntMode.CSA,)
     return (PuntMode.DEAUTH, PuntMode.CSA, PuntMode.BTM)
+
+
+_PHASE_TEXT = {ClientPhase.AUTHED: "authenticated", ClientPhase.ASSOCED: "associated"}
 
 
 @dataclass(frozen=True)
@@ -127,6 +130,7 @@ class EvilTwinCampaign(Campaign):
         self.punt_lease: Optional[Lease] = None
         self.error: Optional[str] = None
         self.captured = False
+        self._logged_phases: dict[str, ClientPhase] = {}
         self.captures_before_start: set[tuple[str, str, bytes]] = set()
 
     def _make_punter(self, evil_input: EvilTwinInput, target_bssid: str) -> Optional[Punter]:
@@ -161,8 +165,13 @@ class EvilTwinCampaign(Campaign):
             self.array.record_injected_beacon(self.twin_beacon, self.twin_iface.name, self.twin_channel)
         await self.fakeap.start()
 
+        if self._should_punt(False):
+            modes = " + ".join(mode.value for mode in self.punter.modes)
+            self.log(treelog.branch(f"Punting clients [dim]({modes}, ch {self.target_channel})[/dim]"))
+        self.log(treelog.branch("waiting for clients to connect…"))
         punted = False
         while not self.stopped:
+            self._log_client_progress()
             if self._has_crackable_capture():
                 self.captured = True
                 break
@@ -195,6 +204,15 @@ class EvilTwinCampaign(Campaign):
         while elapsed < seconds and not self.stopped and not self._has_crackable_capture():
             await asyncio.sleep(_POLL_SEC)
             elapsed += _POLL_SEC
+            self._log_client_progress()
+
+    def _log_client_progress(self) -> None:
+        """A branch per client as it first authenticates and associates to the twin."""
+        for client, progress in list(self.fakeap.stats.clients.items()):
+            for phase, text in _PHASE_TEXT.items():
+                if self._logged_phases.get(client, 0) < phase <= progress.phase:
+                    self.log(treelog.branch(f"client [bold]{client}[/bold] {text}"))
+            self._logged_phases[client] = progress.phase
 
     def _has_crackable_capture(self) -> bool:
         return bool(self._crackable_captures() - self.captures_before_start)
