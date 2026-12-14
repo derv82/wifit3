@@ -11,12 +11,11 @@ class _StubCampaign(Campaign):
     and ``done`` is a plain flag the test flips."""
     key = "stub"
 
-    def __init__(self, array, ap, log=None):
+    def __init__(self, array, ap):
         super().__init__(ap=ap, array=array)
-        self.log = log
         self.finished = False
 
-    def run(self) -> bool:
+    def run(self, write_log) -> bool:
         if Campaign.active is not None:
             return False
         Campaign.active = self
@@ -37,7 +36,7 @@ def _reset_active():
 
 def test_start_runs_campaign_and_claims_the_radio():
     controls = CampaignControls()
-    camp = controls.start(_StubCampaign, None, None)
+    camp = controls.start(_StubCampaign, None, None, log=lambda _message: None)
     assert isinstance(camp, _StubCampaign)
     assert controls.current is camp
     assert Campaign.active is camp          # run() claimed the mutex
@@ -45,8 +44,8 @@ def test_start_runs_campaign_and_claims_the_radio():
 
 def test_start_blocked_while_a_campaign_is_active():
     controls = CampaignControls()
-    first = controls.start(_StubCampaign, None, None)
-    second = controls.start(_StubCampaign, None, None)
+    first = controls.start(_StubCampaign, None, None, log=lambda _message: None)
+    second = controls.start(_StubCampaign, None, None, log=lambda _message: None)
     assert second is None                   # mutex: only one at a time
     assert controls.current is first
 
@@ -54,13 +53,13 @@ def test_start_blocked_while_a_campaign_is_active():
 def test_start_blocked_when_another_owner_holds_the_radio():
     Campaign.active = _StubCampaign(None, None)   # some other screen owns it
     controls = CampaignControls()
-    assert controls.start(_StubCampaign, None, None) is None
+    assert controls.start(_StubCampaign, None, None, log=lambda _message: None) is None
     assert controls.current is None
 
 
 def test_request_stop_keeps_campaign_for_reaping():
     controls = CampaignControls()
-    camp = controls.start(_StubCampaign, None, None)
+    camp = controls.start(_StubCampaign, None, None, log=lambda _message: None)
     controls.request_stop()
     assert camp.stopped is True
     assert controls.current is camp         # kept so its result can be reaped
@@ -72,7 +71,7 @@ def test_request_stop_keeps_campaign_for_reaping():
 
 def test_stop_forgets_immediately_without_reaping():
     controls = CampaignControls()
-    camp = controls.start(_StubCampaign, None, None)
+    camp = controls.start(_StubCampaign, None, None, log=lambda _message: None)
     controls.stop()
     assert camp.stopped is True
     assert controls.current is None         # forgotten at once
@@ -81,7 +80,7 @@ def test_stop_forgets_immediately_without_reaping():
 
 def test_reap_returns_none_until_the_campaign_is_done():
     controls = CampaignControls()
-    camp = controls.start(_StubCampaign, None, None)
+    camp = controls.start(_StubCampaign, None, None, log=lambda _message: None)
     assert controls.reap() is None
     camp.finished = True
     assert controls.reap() is camp

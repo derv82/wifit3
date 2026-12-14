@@ -357,7 +357,7 @@ async def test_run_drives_loop_and_restores_channel():
     array.access_points[_BSSID] = SimpleNamespace(handshakes={})
     camp = EvilTwinCampaign(array, _target(), _input(twin, punt, modes=(PuntMode.CSA,)))
     try:
-        assert camp.run() is True                    # claims the radio, schedules _drive
+        assert camp.run(lambda _message: None) is True                    # claims the radio, schedules _drive
         await asyncio.sleep(0.05)
         await camp.stop()                            # cooperative stop, awaits teardown
     finally:

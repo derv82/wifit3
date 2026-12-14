@@ -171,7 +171,7 @@ async def _run(args, decoy, watch) -> None:
           f"{decoy_channel} (target {real_bssid} on ch {target.channel})")
     print("[*] no punting: reconnect your test client by hand. Ctrl-C to stop.\n")
 
-    if not campaign.run():
+    if not campaign.run(print):
         print("[-] another campaign already owns the radio")
         return
     try:

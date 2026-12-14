@@ -29,7 +29,7 @@ def _ap() -> AccessPoint:
 
 async def _start(campaign: WepCampaign) -> None:
     """run() and yield until _loop has leased and started fake-auth + replay (sleeps are collapsed)."""
-    campaign.run()
+    campaign.run(lambda _message: None)
     for _ in range(100):
         if campaign.replay is not None and campaign.replay.is_active:
             return

@@ -9,7 +9,7 @@ import os
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Optional
 
 from wifit3.dot11 import str_to_mac
 from wifit3.dot11.ap import ChannelSwitch, Encryption, build_beacon, parse_bss_config
@@ -98,13 +98,12 @@ class EvilTwinCampaign(Campaign):
                 f"[dim]probes: {stats.probes_direct} direct · "
                 f"{stats.probes_wildcard} wildcard[/dim]"]
 
-    def __init__(self, array: WlanArray, ap: AccessPoint, evil_input: EvilTwinInput,
-                 log: Optional[Callable[[str], None]] = None):
+    def __init__(self, array: WlanArray, ap: AccessPoint, evil_input: EvilTwinInput):
         if not ap.last_beacon_frame:
             raise ValueError("EvilTwin needs a captured beacon to clone; none seen yet.")
         if not ap.ssid:
             raise ValueError("EvilTwin needs a known SSID: target is hidden.")
-        super().__init__(array, ap, log)
+        super().__init__(array, ap)
         self.ssid_bytes = evil_input.ssid_bytes
         self.target_channel = ap.channel
         self.twin_iface = evil_input.twin_iface

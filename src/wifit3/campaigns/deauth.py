@@ -187,8 +187,8 @@ class DeauthCampaign(Campaign):
                 f"[dim]client acks:{self.client_acks}/{self.client_sent} · "
                 f"bcast:{self.bcast_sent} · csa:{self.csa_sent}[/dim]"]
 
-    def __init__(self, array: WlanArray, ap: AccessPoint, log: Optional[Callable[[str], None]] = None):
-        super().__init__(array, ap, log)
+    def __init__(self, array: WlanArray, ap: AccessPoint):
+        super().__init__(array, ap)
         self.client_acks = 0
         self.client_sent = 0
         self.bcast_sent = 0

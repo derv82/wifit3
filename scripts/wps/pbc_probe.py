@@ -130,8 +130,9 @@ async def main_async(args) -> int:
                 return 1
 
         step("Associate as Enrollee + run WSC (M1..M8)")
-        cap = WpsPbcCampaign(array, target, log=lambda m: print(f"    {m}"),
+        cap = WpsPbcCampaign(array, target,
                             tx_observer=lambda fr: capture.append((time.time(), bytes(fr))))
+        cap.log = lambda m: print(f"    {m}")
         outcome = await cap.capture()
 
         step("Results")

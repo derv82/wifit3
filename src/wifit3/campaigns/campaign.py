@@ -44,20 +44,21 @@ class Campaign:
     idle_variant: str = "primary"
     run_variant: str = "error"
 
-    def __init__(self, array: WlanArray, ap: AccessPoint, log: Optional[Callable[[str], None]] = None):
+    def __init__(self, array: WlanArray, ap: AccessPoint):
         self.array: WlanArray = array
         self.ap: AccessPoint = ap
-        self.log: Callable[[str], None] = log or (lambda _message: None)
+        self.log: Callable[[str], None] = lambda _message: None
         self.stopped: bool = False
         self._task: Optional[asyncio.Task] = None
 
     # ---- lifecycle (framework-owned; subclasses do NOT override) ------------
-    def run(self) -> bool:
+    def run(self, write_log: Callable[[str], None]) -> bool:
         """Run this campaign: claim the radio and schedule its ``_loop()`` in the
         background. Returns False (a no-op) if a campaign already owns the radio."""
         if Campaign.active is not None:
             return False
         Campaign.active = self
+        self.log = write_log
         self.stopped = False
         self._task = asyncio.create_task(self._drive())
         return True

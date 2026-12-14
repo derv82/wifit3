@@ -14,7 +14,7 @@ import logging
 import os
 import time
 from dataclasses import dataclass, field
-from typing import Callable, Optional
+from typing import Optional
 
 from wifit3.wlan.station import Association, AssocState, build_client_leaving
 from wifit3.campaigns.campaign import Campaign
@@ -110,9 +110,8 @@ class DecloakCampaign(Campaign):
         return ap.is_hidden
 
     def __init__(self, array: WlanArray, ap: AccessPoint,
-                 decloak_input: Optional[DecloakInput] = None,
-                 log: Optional[Callable[[str], None]] = None) -> None:
-        super().__init__(array, ap, log)
+                 decloak_input: Optional[DecloakInput] = None) -> None:
+        super().__init__(array, ap)
         self.sibling_ssid = array.guessid(ap)
         chosen = decloak_input or DecloakInput(candidates_from_sibling(self.sibling_ssid))
         self.candidate_ssids = list(chosen.candidate_ssids)
@@ -275,9 +274,8 @@ class KnownDecloakCampaign(DecloakCampaign):
     def button_label(cls, ap: AccessPoint) -> str:
         return f"Decloak {Config.decloaked_ssid(ap.bssid)}"
 
-    def __init__(self, array: WlanArray, ap: AccessPoint, log: Optional[Callable[[str], None]] = None) -> None:
+    def __init__(self, array: WlanArray, ap: AccessPoint) -> None:
         known_ssid = Config.decloaked_ssid(ap.bssid) or ""
         super().__init__(array, ap,
                          DecloakInput([known_ssid], use_directed_probe=True,
-                                      use_broadcast_probe=True, use_authassoc_probe=True),
-                         log=log)
+                                      use_broadcast_probe=True, use_authassoc_probe=True))

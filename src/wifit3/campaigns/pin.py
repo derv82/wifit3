@@ -24,7 +24,7 @@ import logging
 import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Optional
 
 from wifit3.persist.common import wps_run_state_name
 from wifit3.persist.config import Config
@@ -182,8 +182,8 @@ class WpsCampaign(Campaign):
         return ["[bold cyan]● WPS PIN brute-force[/bold cyan]",
                 f"[dim]{wps_status_markup(self)}[/dim]"]
 
-    def __init__(self, array: WlanArray, ap: AccessPoint, log: Optional[Callable[[str], None]] = None):
-        super().__init__(array, ap, log)
+    def __init__(self, array: WlanArray, ap: AccessPoint):
+        super().__init__(array, ap)
         self.bssid = ap.bssid.lower()
         self.state_dir = Config.captures_dir
 
@@ -240,23 +240,7 @@ class WpsCampaign(Campaign):
             try:
                 data = json.loads(path.read_text())
                 data.setdefault("bssid", self.bssid)
-                st = CampaignState(**{k: data[k] for k in data if k in CampaignState.__annotations__})
-                if st.found_pin is not None:
-                    # Previous run recovered the PIN. The user clicking WPS PIN
-                    # again means "verify against the live AP", handled by
-                    # _run switching to the "verify" phase.
-                    self.log(f"resumed campaign: previously recovered PIN "
-                             f"[black bold on cyan] {st.found_pin or EMPTY_PIN_LABEL} "
-                             f"[/black bold on cyan]")
-                elif st.first_half:
-                    # In-progress with first-half locked in. Surface it.
-                    self.log(f"resumed campaign: [cyan]{st.tested:,}[/cyan]"
-                             f"/11,000 pins, [cyan bold]{st.first_half}[/cyan bold]"
-                             f"[bold]????[/bold]")
-                else:
-                    self.log(f"resumed campaign: [cyan]{st.tested:,}[/cyan]"
-                             f"/11,000 pins")
-                return st
+                return CampaignState(**{k: data[k] for k in data if k in CampaignState.__annotations__})
             except Exception as e:
                 logger.warning("WPS state load failed (%s); starting fresh", e)
         return CampaignState(bssid=self.bssid, ssid=self.ap.ssid or "")
@@ -466,6 +450,18 @@ class WpsCampaign(Campaign):
             st.dead_first_halves = [pin[:4]]   # earlier rejections were against the old PIN
 
     async def _loop(self) -> None:
+        st = self.state
+        if st.updated and st.found_pin is not None:
+            self.log(f"resumed campaign: previously recovered PIN "
+                     f"[black bold on cyan] {st.found_pin or EMPTY_PIN_LABEL} "
+                     f"[/black bold on cyan]")
+        elif st.updated and st.first_half:
+            self.log(f"resumed campaign: [cyan]{st.tested:,}[/cyan]"
+                     f"/11,000 pins, [cyan bold]{st.first_half}[/cyan bold]"
+                     f"[bold]????[/bold]")
+        elif st.updated:
+            self.log(f"resumed campaign: [cyan]{st.tested:,}[/cyan]"
+                     f"/11,000 pins")
         self.status = "running"
         self._lease = self.array.lease(channel=self.ap.channel,
                                        bssid=str_to_mac(self.bssid), enable_rx_acks=self._tx_ack)

@@ -81,7 +81,7 @@ async def test_campaign_finds_common_pin_fast(tmp_path, monkeypatch):
     monkeypatch.setattr(known_pins, "known_pins_for", lambda bssid: [])   # isolate COMMON phase
     known = "12345670"                       # in COMMON_PINS
     c = ScriptedCampaign(_array(), _target(),
-                         log=lambda m: None, known_pin=known, psk="pw")
+                         known_pin=known, psk="pw")
     await c._loop()
     assert c.state.found_pin == known
     assert len(c.tried) == 1                 # found on the first common attempt
@@ -106,7 +106,7 @@ async def test_campaign_resumes_the_sweep_when_a_pixie_half_is_wrong(tmp_path, m
         async def _run_pixie(self, bundle):
             return PixieResult(first_half="9999", mode=PixieMode.RTL819X)
 
-    c = PixieWrongHalf(_array(), _target(), log=lambda m: None, known_pin=known, psk="pw")
+    c = PixieWrongHalf(_array(), _target(), known_pin=known, psk="pw")
     await c._loop()
 
     wrong = pins.full_pin("9999", "000")
@@ -132,7 +132,7 @@ async def test_campaign_verifies_and_reports_an_empty_pin(tmp_path, monkeypatch)
         async def _run_pixie(self, bundle):
             return PixieResult(pin="", mode=PixieMode.NULL_SECRET, found=True)
 
-    c = PixieEmptyPin(_array(), _target(), log=lambda m: None, known_pin="", psk="pw")
+    c = PixieEmptyPin(_array(), _target(), known_pin="", psk="pw")
     await c._loop()
 
     assert c.status == "found"
@@ -167,7 +167,7 @@ class _FakePool:
 
 
 def _pixie_campaign(known=PIXIE_PIN):
-    c = ScriptedCampaign(_array(), _target(), log=lambda m: None, known_pin=known, psk="pw")
+    c = ScriptedCampaign(_array(), _target(), known_pin=known, psk="pw")
     c._PIXIE_POLL = 0.001   # the production 0.2s Stop cadence only slows the tests down
     return c
 
@@ -283,7 +283,8 @@ async def test_stopped_search_does_not_claim_there_were_no_matches(monkeypatch):
     monkeypatch.setattr(pin_mod, "recover_pin", _parked_recover(started, release))
     zero = bytes(wc.SECRET_NONCE_LEN)
     logged = []
-    c = ScriptedCampaign(_array(), _target(), log=logged.append, known_pin=PIXIE_PIN, psk="pw")
+    c = ScriptedCampaign(_array(), _target(), known_pin=PIXIE_PIN, psk="pw")
+    c.log = logged.append
     c._PIXIE_POLL = 0.001
     out = AttemptOutcome(PinResult.FIRST_HALF_WRONG, PIXIE_PIN,
                          pixie=_pixie_bundle(PIXIE_PIN, zero, zero))
@@ -339,7 +340,7 @@ async def test_resume_verifies_pin_psk_unchanged(tmp_path):
     known = pins.full_pin("1357", "246")
     _write_done_state(tmp_path, known, "originalpsk")
     c = ScriptedCampaign(_array(), _target(),
-                         log=lambda m: None, known_pin=known, psk="originalpsk")
+                         known_pin=known, psk="originalpsk")
     await c._loop()
     assert c.state.phase == "done"
     assert c.state.found_pin == known
@@ -353,7 +354,7 @@ async def test_resume_catches_psk_rotation(tmp_path):
     known = pins.full_pin("1357", "246")
     _write_done_state(tmp_path, known, "oldpassword")
     c = ScriptedCampaign(_array(), _target(),
-                         log=lambda m: None, known_pin=known, psk="rotatedpassword")
+                         known_pin=known, psk="rotatedpassword")
     await c._loop()
     assert c.state.phase == "done"
     assert c.state.found_pin == known
@@ -365,7 +366,7 @@ def test_resume_pin_changed_resets_sweep(tmp_path):
     # sees FIRST_HALF_WRONG and invalidates everything, restarting the sweep from "common".
     stored = pins.full_pin("1357", "246")
     _write_done_state(tmp_path, stored, "oldpassword")
-    c = WpsCampaign(_array(), _target(), log=lambda m: None)
+    c = WpsCampaign(_array(), _target())
     assert c.state.found_pin == stored
     c.state.phase = "verify"                     # _loop switches done→verify on resume
     c._apply_outcome(stored, AttemptOutcome(PinResult.FIRST_HALF_WRONG, stored))
@@ -385,7 +386,7 @@ async def test_second_half_sweep_skips_already_tested_dummy(tmp_path):
     # wastes an attempt right after the phase transition.
     known = pins.full_pin("1357", "246")
     c = ScriptedCampaign(_array(), _target(),
-                         log=lambda m: None, known_pin=known, psk="pw")
+                         known_pin=known, psk="pw")
     await c._loop()
     dummy = pins.full_pin("1357", "000")
     assert c.tried.count(dummy) == 1   # tried once (the discovery), never again
@@ -394,7 +395,7 @@ async def test_second_half_sweep_skips_already_tested_dummy(tmp_path):
 async def test_first_half_confirmed_switches_phase(tmp_path):
     known = pins.full_pin("2468", "135")
     c = ScriptedCampaign(_array(), _target(),
-                         log=lambda m: None, known_pin=known, psk="x")
+                         known_pin=known, psk="x")
     await c._loop()
     assert c.state.found_pin == known
     # Once "2468" matched, it must have pinned the first half and swept halves.
@@ -404,7 +405,7 @@ async def test_first_half_confirmed_switches_phase(tmp_path):
 async def test_run_state_persisted_and_resumed(tmp_path):
     known = pins.full_pin("1357", "246")
     c = ScriptedCampaign(_array(), _target(),
-                         log=lambda m: None, known_pin=known, psk="pw")
+                         known_pin=known, psk="pw")
     await c._loop()
 
     path = _state_path(str(tmp_path), "02:00:00:00:00:ff")
@@ -414,7 +415,7 @@ async def test_run_state_persisted_and_resumed(tmp_path):
     assert data["found_pin"] == known and data["phase"] == "done"
 
     # A fresh campaign loads the prior state.
-    c2 = WpsCampaign(_array(), _target(), log=lambda m: None)
+    c2 = WpsCampaign(_array(), _target())
     assert c2.state.found_pin == known
 
 
@@ -438,7 +439,7 @@ async def test_rate_limit_does_not_skip_untested_pin(tmp_path, monkeypatch):
             return await super()._try(pin)
 
     c = RateLimited(_array(), _target(),
-                    log=lambda m: None, known_pin=known, psk="pw")
+                    known_pin=known, psk="pw")
     await c._loop()
 
     # First three sessions were all the SAME first pin (2 refused + 1 real test).
@@ -455,7 +456,7 @@ async def test_teardown_releases_lease_and_saves_state(tmp_path):
     iface.driver.enter_active_monitor.return_value = bytes.fromhex("02aabbccddee")   # HW-ACK armed
     array = WlanArray()
     array.attach(iface)
-    c = WpsCampaign(array, _target(), log=lambda m: None)
+    c = WpsCampaign(array, _target())
     c.state.tested = 42
     c._lease = array.lease(channel=c.ap.channel, enable_rx_acks=c._tx_ack)
     await c._lease.acquire()
@@ -520,7 +521,7 @@ def test_dead_first_half_skips_shared_prefix_common(tmp_path, monkeypatch):
     monkeypatch.setattr(known_pins, "known_pins_for", lambda bssid: [])   # isolate COMMON phase
     # 12345670 and 12345678 share first half "1234". Once 12345670 is first-half-wrong,
     # 12345678 is a guaranteed first-half-wrong too. It must be skipped.
-    c = WpsCampaign(_array(), _target(), log=lambda m: None)
+    c = WpsCampaign(_array(), _target())
     assert "12345670" in pins.COMMON_PINS and "12345678" in pins.COMMON_PINS
 
     seen = []
@@ -538,7 +539,7 @@ def test_dead_first_half_skips_shared_prefix_common(tmp_path, monkeypatch):
 
 def test_a_changed_pin_forgets_the_old_pins_dead_first_halves(monkeypatch):
     monkeypatch.setattr(known_pins, "known_pins_for", lambda bssid: ["00025614", "20001322"])
-    c = WpsCampaign(_array(), _target(), log=lambda m: None)
+    c = WpsCampaign(_array(), _target())
     c.state.dead_first_halves = ["0002", "2000"]
     c.state.found_pin = "12345670"
     c.state.phase = "verify"
@@ -552,7 +553,7 @@ def test_a_changed_pin_forgets_the_old_pins_dead_first_halves(monkeypatch):
 def test_dead_first_half_skips_common_prefix_in_sweep(tmp_path):
     # A COMMON prefix ruled out (e.g. "0000" via 00000000) is not re-tried when the
     # first-half sweep reaches p1_index 0.
-    c = WpsCampaign(_array(), _target(), log=lambda m: None)
+    c = WpsCampaign(_array(), _target())
     c.state.phase = "first_half"
     c.state.dead_first_halves = ["0000"]
     c.state.p1_index = 0
@@ -578,8 +579,7 @@ def test_campaign_seeds_oui_pins_ahead_of_common(tmp_path):
     from wifit3.campaigns.wps.known_pins import known_pins_for
     oui_pins = known_pins_for("00:18:e7:aa:bb:cc")
     assert oui_pins                                       # generated from the BSSID
-    c = WpsCampaign(_array(), _target(bssid="00:18:e7:aa:bb:cc"),
-                    log=lambda m: None)
+    c = WpsCampaign(_array(), _target(bssid="00:18:e7:aa:bb:cc"))
     assert c._oui_pin_count == len(oui_pins)
     assert c._common_pins[:len(oui_pins)] == oui_pins     # BSSID-derived pins first
     assert pins.COMMON_PINS[0] in c._common_pins          # then the generic list
@@ -590,8 +590,7 @@ def test_campaign_seeds_generated_pins_for_any_bssid(tmp_path):
     from wifit3.campaigns.wps.known_pins import known_pins_for
     # No OUI is "unknown" now: the generators fire for every BSSID.
     bssid = "fe:dc:ba:98:76:54"
-    c = WpsCampaign(_array(), _target(bssid=bssid),
-                    log=lambda m: None)
+    c = WpsCampaign(_array(), _target(bssid=bssid))
     assert c._oui_pin_count > 0
     assert c._common_pins[:c._oui_pin_count] == known_pins_for(bssid)
     assert all(p in c._common_pins for p in pins.COMMON_PINS)  # generic list still follows
@@ -600,7 +599,7 @@ def test_campaign_seeds_generated_pins_for_any_bssid(tmp_path):
 # ---- lost-reply retry (timeout-as-NACK on a known-NACKing AP) ----------------
 
 def test_lost_reply_retries_for_nacking_ap(tmp_path):
-    c = WpsCampaign(_array(), _target(), log=lambda m: None)
+    c = WpsCampaign(_array(), _target())
     # An explicit NACK (config_error set) proves the AP answers wrong guesses.
     c._should_retry_lost_reply("00000000", AttemptOutcome(
         PinResult.FIRST_HALF_WRONG, "00000000", config_error=18))
@@ -612,7 +611,7 @@ def test_lost_reply_retries_for_nacking_ap(tmp_path):
 
 def test_lost_reply_no_retry_for_silent_ap(tmp_path):
     # No NACK ever seen → a silent timeout is genuine timeout-as-NACK; advance, don't retry.
-    c = WpsCampaign(_array(), _target(), log=lambda m: None)
+    c = WpsCampaign(_array(), _target())
     assert c._should_retry_lost_reply("01030006", AttemptOutcome(
         PinResult.FIRST_HALF_WRONG, "01030006", via_timeout=True)) is False
 
@@ -625,7 +624,7 @@ async def test_active_refusal_bails_not_churns(tmp_path):
             return AttemptOutcome(PinResult.TIMEOUT, pin, refused=True,
                                   detail="AP disassociated us (802.1X-auth-failed)")
 
-    c = Refusing(_array(), _target(), log=lambda m: None)
+    c = Refusing(_array(), _target())
     await c._loop()
     assert c.status == "failed"
     assert c.state.tested == 0
@@ -643,7 +642,8 @@ async def test_permanent_wps_lock_bails_after_zero_progress_cycles(tmp_path):
     target.wps_locked = True
     array = _array()
     array.access_points[target.bssid.lower()] = target
-    c = PermanentLock(array, target, log=logs.append)
+    c = PermanentLock(array, target)
+    c.log = logs.append
     await c._loop()
 
     assert c.status == "failed"
@@ -653,7 +653,7 @@ async def test_permanent_wps_lock_bails_after_zero_progress_cycles(tmp_path):
 
 
 def test_lock_counter_resets_after_pin_progress(tmp_path):
-    c = WpsCampaign(_array(), _target(), log=lambda m: None)
+    c = WpsCampaign(_array(), _target())
     c._consecutive_locks_no_progress = 4
 
     c._apply_outcome("12345670", AttemptOutcome(PinResult.FIRST_HALF_WRONG, "12345670"))
@@ -672,7 +672,7 @@ async def test_silence_does_not_bail(tmp_path):
                 self.request_stop()                  # stop the otherwise-infinite retry
             return AttemptOutcome(PinResult.TIMEOUT, pin, detail="AP didn't respond")
 
-    c = Silent(_array(), _target(), log=lambda m: None)
+    c = Silent(_array(), _target())
     await c._loop()
     assert hits["n"] >= 5                             # kept retrying (no bail), until we stopped it
 
@@ -680,7 +680,7 @@ async def test_silence_does_not_bail(tmp_path):
 def test_config_error_setup_locked_locks_immediately(tmp_path):
     # An explicit WPS Setup-Locked NACK (config_error 15) is a lock, not a wrong PIN: lock at
     # once and do not advance the keyspace.
-    c = WpsCampaign(_array(), _target(), log=lambda m: None)
+    c = WpsCampaign(_array(), _target())
     before = c.state.common_index
     c._apply_outcome("12345670", AttemptOutcome(PinResult.PROTO_ERROR, "12345670", config_error=15))
     assert c.lock.is_locked(beacon_locked=False)
@@ -688,7 +688,7 @@ def test_config_error_setup_locked_locks_immediately(tmp_path):
 
 
 def test_lost_reply_retry_is_bounded(tmp_path):
-    c = WpsCampaign(_array(), _target(), log=lambda m: None)
+    c = WpsCampaign(_array(), _target())
     c._ap_sends_nacks = True
     out = AttemptOutcome(PinResult.FIRST_HALF_WRONG, "01030006", via_timeout=True)
     trues = 0

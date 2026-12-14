@@ -1352,7 +1352,7 @@ class FocusViewV2(Screen):
         if not ap or not array:
             return
         try:
-            started = self._controls.start(EvilTwinCampaign, array, ap, evil_input)
+            started = self._controls.start(EvilTwinCampaign, array, ap, evil_input, log=self._log)
         except Exception as exc:
             logger.exception("EvilTwin start failed")
             self._log(f"[bold red]✗ EvilTwin failed to start:[/bold red] {escape(str(exc))}")

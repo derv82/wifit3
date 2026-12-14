@@ -75,7 +75,8 @@ def _associates(monkeypatch, associated: bool = True):
 
 
 async def _run(campaign_class, array, value):
-    campaign = campaign_class(array, array.access_points[BSSID], value, log=MagicMock())
+    campaign = campaign_class(array, array.access_points[BSSID], value)
+    campaign.log = MagicMock()
     await campaign._loop()
     return campaign
 

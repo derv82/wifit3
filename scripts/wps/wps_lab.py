@@ -338,8 +338,8 @@ async def mode_campaign(iface, array, tgt, args):
     print(f"\n=== CAMPAIGN from seed (first_half={args.seed_first_half}, p2_index={args.seed_p2}), "
           f"up to {args.max_secs:.0f}s ===")
     Config.captures_dir = str(tmp)
-    camp = WpsCampaign(array, target, log=lambda m: print(f"    {m}"))
-    camp.run()
+    camp = WpsCampaign(array, target)
+    camp.run(lambda m: print(f"    {m}"))
     end = time.monotonic() + args.max_secs
     while time.monotonic() < end and camp.status in ("idle", "running", "paused", "locked"):
         await asyncio.sleep(0.5)

@@ -28,7 +28,7 @@ import asyncio
 import enum
 import logging
 import time
-from typing import Callable, Optional
+from typing import Optional
 
 from wifit3.models import AccessPoint
 from wifit3.dot11 import build_deauth, mac_to_str, str_to_mac
@@ -104,9 +104,9 @@ class PmkidHarvestAttack(Campaign):
         return ["[bold cyan]● Harvesting PMKID[/bold cyan]",
                 f"[dim]authenticating as {self.client_mac}[/dim]"]
 
-    def __init__(self, array: WlanArray, ap: AccessPoint, log: Optional[Callable[[str], None]] = None, *,
+    def __init__(self, array: WlanArray, ap: AccessPoint, *,
                  attempts: int = 3, m1_timeout: float = 2.0):
-        super().__init__(array, ap, log)
+        super().__init__(array, ap)
         self.bssid_bytes = str_to_mac(ap.bssid)
         self.source_mac: Optional[bytes] = None
         self.attempts = attempts

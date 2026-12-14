@@ -22,7 +22,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from concurrent.futures import ProcessPoolExecutor
-from typing import Callable, Optional
+from typing import Optional
 
 from rich.markup import escape
 
@@ -72,8 +72,8 @@ class WepCampaign(Campaign):
             return "hidden SSID: can't associate"
         return None
 
-    def __init__(self, array: WlanArray, ap: AccessPoint, log: Optional[Callable[[str], None]] = None):
-        super().__init__(array, ap, log)
+    def __init__(self, array: WlanArray, ap: AccessPoint):
+        super().__init__(array, ap)
         self._active = False
         self._lease: Optional[Lease] = None           # campaign-lifetime hold: STA MAC + channel
 

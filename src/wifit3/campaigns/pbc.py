@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import Callable, Optional
+from typing import Optional
 
 from .campaign import Campaign
 from wifit3.models import AccessPoint
@@ -45,8 +45,8 @@ class WpsPbcCampaign(Campaign):
     def status_headlines(self, vault) -> list[str]:
         return ["[bold green]● WPS PushButton[/bold green] window: capturing PSK"]
 
-    def __init__(self, array: WlanArray, ap: AccessPoint, log: Optional[Callable[[str], None]] = None, *, tx_observer=None):
-        super().__init__(array, ap, log)
+    def __init__(self, array: WlanArray, ap: AccessPoint, *, tx_observer=None):
+        super().__init__(array, ap)
         self.bssid = ap.bssid.lower()
         self.our_mac: Optional[bytes] = None
         self.tx_observer = tx_observer
