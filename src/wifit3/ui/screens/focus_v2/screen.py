@@ -1260,8 +1260,7 @@ class FocusViewV2(Screen):
             self._log("[red]✗ No target / interface. Aborting PMKID harvest.[/red]")
             return
         self._log(pmkid_log.header(escape(ap.ssid_displayable or ap.bssid)))
-        self._controls.start(PmkidHarvestAttack, array, ap,
-                             log=lambda m: self._log(treelog.branch(m)))
+        self._controls.start(PmkidHarvestAttack, array, ap, log=self._log)
 
     def _finish_decloak(self, camp) -> None:
         if camp.revealed:

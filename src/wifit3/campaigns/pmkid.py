@@ -36,6 +36,7 @@ from wifit3.dot11.ie import force_psk_akm, GENERIC_RSN_IE
 from wifit3.dot11.pmf import PmfPosture
 from wifit3.dot11.rsn import AKM_PSK
 
+from . import treelog
 from .campaign import Campaign
 from wifit3.wlan.array import WlanArray
 from wifit3.wlan.interface import WlanInterface
@@ -184,8 +185,8 @@ class PmkidHarvestAttack(Campaign):
                     f"[PMKID] Attempt {attempt}/{self.attempts}: Auth + Assoc Req to "
                     f"{self.ap.bssid} as {mac_to_str(self.source_mac)}"
                 )
-                self.log(f"Auth → Assoc [dim bold](client MAC: {self.client_mac})[/dim bold]"
-                         + (f" [dim](retry {attempt})[/dim]" if attempt > 1 else ""))
+                self.log(treelog.branch(f"Auth → Assoc [dim bold](client: {self.client_mac})[/dim bold]"
+                                        + (f" [dim](retry {attempt})[/dim]" if attempt > 1 else "")))
                 assoc = Association(iface, self.ap.bssid, self.ap.ssid_bytes or b"",
                                     self.ap, our_mac=self.source_mac,
                                     assoc_trailer_ies=self._assoc_rsn_ie,
@@ -213,8 +214,8 @@ class PmkidHarvestAttack(Campaign):
                                 f"[PMKID] Harvested {hs.pmkid.hex()} from {self.ap.bssid} "
                                 f"(STA {mac_to_str(self.source_mac)})"
                             )
-                            self.log("[bold]M1[/bold] received: "
-                                     "[bright_green]PMKID present[/bright_green]")
+                            self.log(treelog.branch("[bold]M1[/bold] received: "
+                                                    "[bright_green]PMKID present[/bright_green]"))
                             self.pmkid = hs.pmkid
                             return
                         self.fail_reason = PmkidFail.NO_KDE
@@ -228,7 +229,8 @@ class PmkidHarvestAttack(Campaign):
                 logger.info(
                     f"[PMKID] Attempt {attempt}: no M1 (AP silent), rotating MAC and retrying."
                 )
-                self.log("[bold orange1]M1 not received[/bold orange1] "
-                         "[dim](AP silent, rotating MAC)[/dim]")
+                if attempt < self.attempts:
+                    self.log(treelog.branch("[black bold on orange1] M1 not received [/black bold on orange1] "
+                                            "[dim](AP silent, retrying…)[/dim]"))
 
         self.fail_reason = PmkidFail.NO_RESPONSE
