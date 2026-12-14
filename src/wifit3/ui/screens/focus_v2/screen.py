@@ -1470,21 +1470,18 @@ class FocusViewV2(Screen):
         array = self.app.array
         if not array:
             return
-        self._log("[bold cyan]WPS PushButton:[/bold cyan] [bold green]Window Open[/bold green] "
-                  "(auto-capturing PSK)")
-        self._controls.start(WpsPbcCampaign, array, ap,
-                             log=lambda m: self._log(treelog.branch(m)))
+        self._log(f"Starting [bold]WPS PBC[/bold] campaign with "
+                  f"{treelog.on_cyan(escape(ap.ssid_displayable or ap.bssid))} [dim](push-button window open)[/dim]")
+        self._controls.start(WpsPbcCampaign, array, ap, log=self._log)
 
     def _finish_pbc(self, camp) -> None:
         """Handle a completed PBC attempt."""
         ap = camp.ap
         if getattr(camp, "stopped", False):
-            self._log(treelog.leaf(
-                "[yellow]stopped[/yellow] [dim](radio freed; auto-invade resumes on "
-                "the next window)[/dim]"))
+            self._log(treelog.leaf(treelog.on_red("PBC stopped") + " [dim](resumes on the next window)[/dim]"))
             return
         if camp.error is not None:
-            self._log(treelog.leaf_fail(f"capture error: {escape(str(camp.error))}"))
+            self._log(treelog.leaf(treelog.on_red("PBC failed") + f" [dim]({escape(str(camp.error))})[/dim]"))
             return
         outcome = camp.outcome
         if outcome is None:
@@ -1496,16 +1493,16 @@ class FocusViewV2(Screen):
                 result = self.app.vault.save_wps_pbc(ap, outcome.psk)
             except Exception:
                 result = None
+            self._log(treelog.branch(password))
             if result is None:
-                self._log(treelog.branch(password))
-                self._log(treelog.leaf("[dim](save failed)[/dim]"))
+                self._log(treelog.leaf(treelog.on_red("Save failed")))
             else:
-                self._log(treelog.leaf(password))
+                self._log(treelog.leaf(_save_line(result)))
         else:
             self._pbc_retry_after = time.monotonic() + _PBC_RETRY_COOLDOWN_S
-            self._log(treelog.leaf_warn(
-                f"{outcome.result.value} [dim]({escape(outcome.detail)})[/dim], "
-                f"retrying in {_PBC_RETRY_COOLDOWN_S:.0f}s while the window's open"))
+            self._log(treelog.leaf(
+                treelog.on_orange(outcome.result.value.replace("_", " ").capitalize())
+                + f" [dim]{escape(outcome.detail)}, retrying in {_PBC_RETRY_COOLDOWN_S:.0f}s[/dim]"))
 
     def _toggle_pbc(self) -> None:
         cur = self._controls.current

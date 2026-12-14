@@ -12,6 +12,7 @@ import asyncio
 import logging
 from typing import Optional
 
+from . import treelog
 from .campaign import Campaign
 from wifit3.models import AccessPoint
 from wifit3.wlan.array import WlanArray
@@ -83,8 +84,8 @@ class WpsPbcCampaign(Campaign):
             assoc.start()
             warning = iface.active_monitor_warning()
             if isinstance(warning, str):
-                self.log(warning)
-                self.log("[dim]Continuing anyway (expect failures/timeouts)[/dim]")
+                self.log(treelog.branch(warning))
+                self.log(treelog.branch("[dim]Continuing anyway (expect failures/timeouts)[/dim]"))
             transport = WlanTransport(iface, str_to_mac(self.bssid), self.our_mac,
                                       tx_observer=self.tx_observer)
             transport.start()
@@ -94,10 +95,11 @@ class WpsPbcCampaign(Campaign):
                     outcome = AttemptOutcome(PinResult.ABORTED, "<PBC>", detail="stopped by user")
                 else:
                     if not await assoc.associate():
-                        self.log(f"assoc failed ({assoc.fail_reason}); running EAPOL anyway")
+                        self.log(treelog.branch(treelog.on_orange("Assoc failed")
+                                                + f" [dim]({assoc.fail_reason}; running EAPOL anyway)[/dim]"))
                     outcome = await WpsEnrollee(transport, str_to_mac(self.bssid),
                                                 self.our_mac, channel=self.ap.channel,
-                                                wsc_2_0=wsc_2_0, log=self.log,
+                                                wsc_2_0=wsc_2_0, log=lambda m: self.log(treelog.branch(m)),
                                                 should_stop=lambda: self.stopped,
                                                 msg_timeout=8.0, eapol_start_timeout=6.0,
                                                 overall_timeout=40.0,

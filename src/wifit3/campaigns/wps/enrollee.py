@@ -21,6 +21,7 @@ import logging
 import os
 import time
 
+from wifit3.campaigns import treelog
 from wifit3.dot11.wsc import messages as M
 from wifit3.dot11.wsc import crypto as wc
 from wifit3.text import displayable_ssid
@@ -77,7 +78,8 @@ class WpsEnrollee:
         if self.tx_ack:
             landed = await self.t.send_until_ack(frame, max_retries=self.ack_resends)
             if landed is False:
-                self.log(f"[WPS] → frame un-ACKed after {self.ack_resends + 1} sends (AP not hearing us)")
+                self.log(treelog.on_orange("No ACK")
+                         + f" [dim](after {self.ack_resends + 1} sends, AP not hearing us)[/dim]")
         else:
             await self.t.send_no_wait(frame)
 
@@ -145,7 +147,7 @@ class WpsEnrollee:
                     kind = describe_frame(frame)
                     if kind in ("mgmt/DEAUTH", "mgmt/DISASSOC"):
                         why = disassoc_reason(frame)
-                        self.log(f"[WPS] ← {kind} reason={why} (AP dropped us), abandoning to retry")
+                        self.log(treelog.on_orange("Deauthenticated") + f" [dim](reason {why})[/dim]")
                         last_eap_id = None
                         return AttemptOutcome(PinResult.TIMEOUT, "<PBC>", detail=f"deauth ({why})")
                     continue
@@ -180,7 +182,7 @@ class WpsEnrollee:
                         phase("→ M1")
                         await self._send_1x(M.eap_wsc_response(p.eap_id, M.WSC_MSG, m1))
                         sent_m1 = True
-                        once("m1", "M1: sending enrollee identity + public key")
+                        once("m1", "[cyan bold]M1[/]: sending enrollee identity + public key")
                     continue
 
                 mt = p.wsc_msg_type
@@ -202,7 +204,7 @@ class WpsEnrollee:
                                              authkey, p.raw_wsc_attrs)
                     phase("→ M3")
                     await self._send_1x(M.eap_wsc_response(p.eap_id, M.WSC_MSG, m3))
-                    once("m3", "M2 → M3: E-hash committed")
+                    once("m3", "[cyan bold]M2 → M3[/]: sending E-Hash1 + E-Hash2")
 
                 elif mt == M.WPS_M4:
                     phase("← M4")
@@ -211,14 +213,14 @@ class WpsEnrollee:
                     m5 = M.build_m5_enrollee(nonce_r, e_s1, authkey, keywrapkey, p.raw_wsc_attrs)
                     phase("→ M5")
                     await self._send_1x(M.eap_wsc_response(p.eap_id, M.WSC_MSG, m5))
-                    once("m5", "M4 → M5: revealing E-S1")
+                    once("m5", "[cyan bold]M4 → M5[/]: revealing E-S1")
 
                 elif mt == M.WPS_M6:
                     phase("← M6")
                     m7 = M.build_m7_enrollee(nonce_r, e_s2, authkey, keywrapkey, p.raw_wsc_attrs)
                     phase("→ M7")
                     await self._send_1x(M.eap_wsc_response(p.eap_id, M.WSC_MSG, m7))
-                    once("m7", "M6 → M7: revealing E-S2")
+                    once("m7", "[cyan bold]M6 → M7[/]: revealing E-S2")
 
                 elif mt == M.WPS_M8:
                     phase("← M8")
@@ -231,7 +233,7 @@ class WpsEnrollee:
                         return AttemptOutcome(PinResult.PROTO_ERROR, "<PBC>", detail="M8 had no Network Key")
                     ssid = creds.get("ssid")
                     psk = creds["network_key"]
-                    once("m8", "M8 → SUCCESS: credential decrypted")
+                    once("m8", "[cyan bold]M8[/]: PSK decrypted")
                     return AttemptOutcome(
                         PinResult.SUCCESS, "<PBC>",
                         psk=psk.decode("utf-8", "replace"),
