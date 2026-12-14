@@ -32,7 +32,7 @@ class VerifyPinCampaign(VerifyCampaign):
             if not await association.associate(attempts=2):
                 return VerifyOutcome.ERROR, association.fail_reason or "association rejected"
             self._log_step("associated")
-            self._log_step(f"trying PIN {self.value or EMPTY_PIN_LABEL}")
+            self._log_step(f"[cyan bold]M1 … M6[/]: trying PIN {self.value or EMPTY_PIN_LABEL}")
             registrar = WpsRegistrar(transport, bssid_mac, our_mac, channel=ap.channel, wsc_2_0=wsc_2_0,
                                      should_stop=lambda: self.stopped)
             attempt = await registrar.try_pin(self.value)
@@ -40,7 +40,7 @@ class VerifyPinCampaign(VerifyCampaign):
             association.stop()
             transport.stop()
         if attempt.result == PinResult.SUCCESS:
-            self._log_step("M7 received")
+            self._log_step("[cyan bold]M7[/]: AP accepted the PIN")
             return VerifyOutcome.VERIFIED, None
         if attempt.result in (PinResult.FIRST_HALF_WRONG, PinResult.SECOND_HALF_WRONG):
             return VerifyOutcome.REJECTED, None

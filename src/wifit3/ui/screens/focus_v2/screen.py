@@ -1525,25 +1525,26 @@ class FocusViewV2(Screen):
         if key is None or ap is None or array is None:
             return
         campaign = VERIFY_CAMPAIGNS[key.type]
-        self._log(f"Verifying {CREDENTIAL_NAMES[key.type]} [cyan]{escape(key_text(key))}[/]...")
-        started = self._controls.start(campaign, array, ap, key.value,
-                                       log=lambda m: self._log(treelog.branch(m)))
+        self._log(f"Verifying {treelog.on_yellow(f'{CREDENTIAL_NAMES[key.type]}: {escape(key_text(key))}')} "
+                  f"on {treelog.on_cyan(escape(ap.ssid_displayable or ap.bssid))}")
+        started = self._controls.start(campaign, array, ap, key.value, log=self._log)
         if started is None:
-            self._log(treelog.leaf("another campaign owns the radio"))
+            self._log(treelog.leaf(treelog.on_red("Device busy") + " [dim](in use by another campaign)[/dim]"))
             return
         self._verify_key = key
         self.refresh_buttons()
 
     def _finish_verify(self, camp: VerifyCampaign) -> None:
         if camp.stopped or camp.outcome is None:
-            self._log(treelog.leaf("[yellow]Stopped[/yellow]"))
+            self._log(treelog.leaf(treelog.on_red("Verify stopped")))
             return
+        name = CREDENTIAL_NAMES[self._verify_key.type]
         if camp.outcome is VerifyOutcome.VERIFIED:
-            self._log(treelog.leaf("[green]Verified correct[/green]"))
+            self._log(treelog.leaf(treelog.on_green(f"✓ {name} verified")))
         elif camp.outcome is VerifyOutcome.REJECTED:
-            self._log(treelog.leaf("[red]Incorrect (stale)[/red]"))
+            self._log(treelog.leaf(treelog.on_red(f"{name} rejected") + " [dim](marked stale)[/dim]"))
         else:
-            self._log(treelog.leaf(f"[yellow]Error:[/yellow] {escape(camp.error or '')}"))
+            self._log(treelog.leaf(treelog.on_orange("Verify failed") + f" [dim]({escape(camp.error or '')})[/dim]"))
             return
         self.app.vault.record_live_verification(self._verify_key, correct=camp.outcome is VerifyOutcome.VERIFIED)
 

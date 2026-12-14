@@ -73,6 +73,6 @@ class VerifyWepCampaign(VerifyCampaign):
             await asyncio.sleep(0.1)
         self._log_step("encrypted ARP request sent")
         if await relayed is not None:
-            self._log_step("relayed ARP decrypted")
+            self._log_step("AP relayed our ARP; decrypted")
             return VerifyOutcome.VERIFIED, None
         return VerifyOutcome.REJECTED, None

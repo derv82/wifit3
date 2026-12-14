@@ -8,6 +8,7 @@ import time
 from typing import Optional
 
 from wifit3.wlan.station import build_client_leaving
+from wifit3.campaigns import treelog
 from wifit3.campaigns.campaign import Campaign
 from wifit3.models import AccessPoint
 from wifit3.wlan.array import WlanArray
@@ -56,7 +57,7 @@ class VerifyCampaign(Campaign):
 
     def _log_step(self, step: str) -> None:
         self.step = step
-        self.log(step)
+        self.log(treelog.branch(step))
 
     async def _loop(self) -> None:
         bssid = self.ap.bssid.lower()

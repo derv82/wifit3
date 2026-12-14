@@ -76,7 +76,7 @@ class VerifyPskCampaign(VerifyCampaign):
                                 replay=replay, rsn_ie=trailer)
             if not await iface.send_until_ack(m2, max_retries=_M2_RESENDS):
                 return VerifyOutcome.ERROR, "AP never ACKed M2"
-            self._log_step("M1 received, M2 sent")
+            self._log_step("[cyan bold]M1 → M2[/]: sending our MIC")
             reply = await self.array.next_frame(answers_m2, timeout=_EAPOL_REPLY_TIMEOUT_S)
             if reply is None:
                 return VerifyOutcome.ERROR, "no reply after M2"
@@ -87,7 +87,7 @@ class VerifyPskCampaign(VerifyCampaign):
                     return VerifyOutcome.REJECTED, None
                 return VerifyOutcome.ERROR, f"AP sent {reply.type} (reason {reply.reason}) after M2"
             if reply.msg_num == 3:
-                self._log_step("M3 received")
+                self._log_step("[cyan bold]M3[/]: AP accepted our MIC")
                 return VerifyOutcome.VERIFIED, None
             m1, replay = reply, _replay_counter(reply)
         return VerifyOutcome.REJECTED, None
