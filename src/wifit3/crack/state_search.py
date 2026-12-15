@@ -69,8 +69,13 @@ def search_task(task_index: int, sums: frozenset[int]) -> list[int]:
 
 
 def worker_processes() -> int:
-    """One core stays free for the TUI and the card's RX loop; the sweep is background work."""
-    return max(1, (os.cpu_count() or 1) - 1)
+    """One core stays free for the TUI and the card's RX loop; the sweep is background work.
+    ``cpu_count`` counts cores this process may not be allowed to run on (8 of 6 on Nethunter)."""
+    if sys.platform.startswith("linux"):
+        cores = len(os.sched_getaffinity(0))
+    else:
+        cores = os.cpu_count() or 1
+    return max(1, cores - 1)
 
 
 def lower_worker_priority() -> None:
