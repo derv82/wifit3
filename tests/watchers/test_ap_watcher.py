@@ -104,7 +104,7 @@ def test_no_handshake_for_sae_or_reserved_akm():
 def test_every_frame_reported_once_and_pmkid_flag_only_on_m1():
     det = EapolFrameDetector()
     ap = AccessPoint(bssid="aa:bb:cc:dd:ee:ff", ssid="X")
-    hs = _hs_with(ap, offered=[8], pmkid=b"\x01" * 16)   # SAE: frames still reported
+    hs = _hs_with(ap, offered=[2], pmkid=b"\x01" * 16)
     _m1_m2(hs)
 
     events = det.poll(ap, _CLIENT, hs)
@@ -133,7 +133,6 @@ def test_uncrackable_handshake_badged_once_per_ap():
     for bssid, offered, badge in (
         ("aa:bb:cc:dd:ee:f5", [18], "OWE"),
         ("aa:bb:cc:dd:ee:f6", [1], "EAP/Enterprise"),
-        ("aa:bb:cc:dd:ee:f7", [8], "SAE"),
         ("aa:bb:cc:dd:ee:f8", [4], "FT"),
         ("aa:bb:cc:dd:ee:f9", [42], "Unsupported AKM"),
     ):
@@ -143,6 +142,15 @@ def test_uncrackable_handshake_badged_once_per_ap():
         assert [e.akm_label for e in det.poll(ap, _CLIENT, hs)] == [badge]
         hs.messages.append(_ef(3, 6, b"\xaa" * 32, 100.2))
         assert det.poll(ap, _CLIENT, hs) == []
+
+
+def test_sae_handshake_is_neither_reported_nor_badged():
+    """An SAE 4-way has no crack path at all: wifit3 does not save or report one."""
+    ap = AccessPoint(bssid="aa:bb:cc:dd:ee:f7", ssid="Net")
+    hs = _hs_with(ap, offered=[8])
+    _m1_m2(hs)
+    assert EapolFrameDetector().poll(ap, _CLIENT, hs) == []
+    assert UncrackableHandshakeDetector().poll(ap, _CLIENT, hs) == []
 
 
 def test_crackable_handshake_is_not_badged():
