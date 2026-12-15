@@ -69,27 +69,37 @@ def test_partial_waits_for_settle_then_flushes_once():
     assert agg.tick(now=10.0) == []                            # burst consumed
 
 
-def test_uncrackable_handshake_closes_with_the_reason():
+def test_uncrackable_akm_closes_with_the_label():
     agg = EapolAggregator(settle_s=3.0)
     agg.on_eapol(_eapol(1), now=0.0)
     agg.on_eapol(_eapol(2), now=0.1)                           # a real (keystone-bearing) 4-way
-    text = "\n".join(agg.tick(now=5.0, label_for=lambda mac: "SAE")[0])
-    assert "SAE 4-Way Handshake" in text and "not crackable" in text
+    text = "\n".join(agg.tick(now=5.0, label_for=lambda mac: "EAP/Enterprise")[0])
+    assert "Not crackable: EAP/Enterprise" in text
+    assert "Partial" not in text                               # the AKM is the problem, not the capture
     assert "Handshake captured" not in text
 
 
 def test_incomplete_uncrackable_still_labelled():
     agg = EapolAggregator(settle_s=3.0)
-    agg.on_eapol(_eapol(1), now=0.0)                           # M1 only: no valid pair, still SAE
-    text = "\n".join(agg.tick(now=5.0, label_for=lambda mac: "SAE")[0])
-    assert "SAE 4-Way Handshake" in text and "not crackable" in text
+    agg.on_eapol(_eapol(1), now=0.0)                           # M1 only, and the AKM is worthless
+    text = "\n".join(agg.tick(now=5.0, label_for=lambda mac: "EAP/Enterprise")[0])
+    assert "Not crackable: EAP/Enterprise" in text
 
 
-def test_no_reason_leaf_when_label_is_none():
+def test_partial_names_the_message_it_is_missing():
     agg = EapolAggregator(settle_s=3.0)
-    agg.on_eapol(_eapol(1), now=0.0)
+    agg.on_eapol(_eapol(1), now=0.0)                           # M1 + M3: the client's M2 never arrived
+    agg.on_eapol(_eapol(3), now=0.1)
     text = "\n".join(agg.tick(now=5.0, label_for=lambda mac: None)[0])
-    assert "not crackable" not in text
+    assert "Partial 4-Way Handshake" in text
+    assert "Not crackable: Missing M2" in text
+
+
+def test_partial_missing_the_anonce_donor():
+    agg = EapolAggregator(settle_s=3.0)
+    agg.on_eapol(_eapol(2), now=0.0)
+    text = "\n".join(agg.tick(now=5.0)[0])
+    assert "Not crackable: Missing M1" in text
 
 
 def test_suppress_until_new_instance():

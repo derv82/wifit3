@@ -119,6 +119,7 @@ _EAP_LABEL = "EAP/Enterprise"               # badge for a captured-but-worthless
 _OWE_LABEL = "OWE"                          # badge for a captured-but-worthless OWE (open) 4-way
 _PSK_SHA384_LABEL = "PSK-SHA384"
 _UNSUPPORTED_LABEL = "Unsupported AKM"
+_SAE_LABEL = "SAE"                          # an SAE 4-way: the PMK comes from the PWE, nothing to crack
 
 
 def eapol_verdict(akm: Optional[int], hs: Handshake) -> str:
@@ -175,7 +176,7 @@ def uncrackable_label(akm: Optional[int], hs: Handshake) -> Optional[str]:
         if akm in _FT_PSK_AKMS:
             return "FT"
         if akm in SAE_AKM_SUITES:
-            return "SAE"
+            return _SAE_LABEL
         return _UNSUPPORTED_LABEL
     # AKM unknown → reached only when every offered AKM is uncrackable, so
     # name it by the dominant family.
@@ -193,7 +194,7 @@ def uncrackable_label(akm: Optional[int], hs: Handshake) -> Optional[str]:
     if AKM_PSK_SHA384 in off and not (has_sae or has_ft):
         return _PSK_SHA384_LABEL
     if has_sae:
-        return "SAE"
+        return _SAE_LABEL
     return _UNSUPPORTED_LABEL
 
 
@@ -370,6 +371,11 @@ def handshake_uncrackable_label(hs: Handshake) -> Optional[str]:
     if selection.akm_selection_rejected:
         return _UNSUPPORTED_LABEL
     return uncrackable_label(selection.akm, hs)
+
+
+def handshake_akm_is_sae(hs: Handshake) -> bool:
+    """True when this 4-way's AKM is SAE, selected or (unknown) the only family the AP offers."""
+    return handshake_uncrackable_label(hs) == _SAE_LABEL
 
 
 def _pairs_ignoring_akm(hs: Handshake) -> List[CrackablePair]:

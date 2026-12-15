@@ -762,8 +762,7 @@ class FocusViewV2(Screen):
         self._refresh_status_footer()
         array = self.app.array
         self._drive_leds(ap, array)
-        if not is_mediatek_sae(ap):
-            self._flush_eapol_bursts(ap)
+        self._flush_eapol_bursts(ap)
 
     def _target_wants_pbc(self, ap) -> bool:
         if not ap.wps_pbc_active or self.app.pbc_ignore_reasons(ap):

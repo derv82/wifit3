@@ -68,6 +68,16 @@ class _Burst:
             agg.merge(ev)
 
 
+def _missing_message(burst: _Burst) -> str:
+    """A crackable pair needs an ANonce donor (M1/M3) and a MIC keystone (M2/M4)."""
+    nums = set(burst.msgs)
+    if not nums & {2, 4}:
+        return "Missing M2"
+    if not nums & {1, 3}:
+        return "Missing M1"
+    return "No usable pair"
+
+
 def _msg_label(msg_num: int, count: int) -> str:
     base = f"M{msg_num}" if msg_num else "EAPOL?"
     return f"{base} ×{count}" if count > 1 else base
@@ -81,7 +91,8 @@ def _render_tree(client_mac: str, burst: _Burst, hs_ev: HandshakeCaptured | None
     ``save_hint`` (the screen's short 'saved: captures/…' string) closes the tree
     as its terminal leaf, so the save note lives *inside* the handshake tree
     rather than as a stray left-aligned line below it."""
-    header = f"[bold]4-Way Handshake[/bold] [dim]·[/dim] Client: [bold]{client_mac}[/bold]"
+    name = "4-Way Handshake" if hs_ev is not None or uncrackable else "Partial 4-Way Handshake"
+    header = f"[bold]{name}[/bold] [dim]·[/dim] Client: [bold]{client_mac}[/bold]"
     nums = sorted(burst.msgs, key=lambda m: (m == 0, m))   # M1..M4, unclassified last
     label_w = max((len(_msg_label(m, burst.msgs[m].count)) for m in nums), default=0)
     bodies = []
@@ -104,14 +115,10 @@ def _render_tree(client_mac: str, burst: _Burst, hs_ev: HandshakeCaptured | None
             lines.append(treelog.leaf(save_hint))
         else:
             lines.append(treelog.leaf(verdict))            # … else verdict closes it
-    elif uncrackable:                                      # real handshake, AKM can't crack
-        leaf = treelog.on_orange(f"✗ {uncrackable} 4-Way Handshake") + " [dim](not crackable)[/dim]"
+    else:                                                  # the AKM, or the capture, is the problem
+        reason = uncrackable or _missing_message(burst)
         lines += [treelog.branch(b) for b in bodies]
-        lines.append(treelog.leaf(leaf))
-    else:                                                  # partial: no verdict
-        for i, body in enumerate(bodies):
-            connector = treelog.leaf if i == len(bodies) - 1 else treelog.branch
-            lines.append(connector(body))
+        lines.append(treelog.leaf(treelog.on_orange(f"Not crackable: {reason}")))
     return lines
 
 
