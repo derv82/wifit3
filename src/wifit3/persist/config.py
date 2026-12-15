@@ -67,7 +67,6 @@ class Config:
     enable_dfs_channels: bool = False
     auto_crack: ToolName | None = ToolName.CPU_CRACK
     cpu_crack: CpuCrackSettings = CpuCrackSettings()
-    sae_crack: CpuCrackSettings = CpuCrackSettings()
     hashcat: HashcatSettings = HashcatSettings()
     hashtopolis: HashtopolisSettings = HashtopolisSettings()
 
@@ -144,7 +143,6 @@ class Config:
         cls.auto_crack = _auto_crack(data, cls.auto_crack)
         legacy_wordlists = _legacy_wordlists(data)
         cls.cpu_crack = _load_table(_table(data, "cpu_crack"), cls.cpu_crack)
-        cls.sae_crack = _load_table(_table(data, "sae_crack"), cls.sae_crack)
         cls.hashcat = _load_table(
             {"path": data.get("hashcat_path"), "args": data.get("hashcat_args"),
              "wordlists": legacy_wordlists, **_table(data, "hashcat")}, cls.hashcat)
@@ -171,7 +169,6 @@ class Config:
             f"auto_crack = {_fmt(cls.auto_crack or '')}\n"
         )
         text += _table_text("cpu_crack", cls.cpu_crack)
-        text += _table_text("sae_crack", cls.sae_crack)
         text += _table_text("hashcat", cls.hashcat)
         text += _table_text("hashtopolis", cls.hashtopolis)
         if cls.decloaked_ssids:

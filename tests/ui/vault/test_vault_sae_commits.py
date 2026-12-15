@@ -120,7 +120,7 @@ async def test_the_modal_composes_every_checkbox_its_launch_config_reads():
         modal = SaeCrackConfigModal(bssid=_BSSID, probed_ssids=("Probed1",))
         await app.push_screen(modal)
         await pilot.pause()
-        assert modal._settings() is Config.sae_crack
+        assert modal._settings() is Config.cpu_crack
         for selector in ("#default-passwords", "#ap-ssid-passwords", "#probed-ssid-passwords"):
             assert modal.query_one(selector, Checkbox) is not None
         config = modal._launch_config()
