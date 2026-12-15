@@ -1,0 +1,111 @@
+"""SaeCpuCrackTool: the capture it accepts, and a job run against a capture whose PWE is stored."""
+from pathlib import Path
+
+import pytest
+
+from wifit3.crack import sae
+from wifit3.crack.sae_recovery import store_recovered_state
+from wifit3.crack.state_search import rand_and_mask, scalar_of
+from wifit3.dot11.mac import str_to_mac
+from wifit3.models import CaptureType, PersistedCapture, ToolStatus
+from wifit3.models.jobs import JobAction, JobState, ToolName
+from wifit3.persist.sae_capture import SaeCapture, write_sae_capture
+from wifit3.vault.tools.sae_crack import SaeCpuCrackTool, SaeCrackQueue
+
+_STATE = 0x1e1bb039
+_BSSID = "02:00:00:00:00:01"
+_CLIENT = "02:00:00:00:00:02"
+_SSID = b"example"
+_PASSPHRASE = "password"
+
+
+def _capture_with_pwe(status: int) -> SaeCapture:
+    rand, mask = rand_and_mask(_STATE)
+    if status == 126:
+        pwe = sae.derive_pwe_from_pt(sae.derive_pt(_PASSPHRASE.encode(), _SSID),
+                                     str_to_mac(_BSSID), str_to_mac(_CLIENT))
+    else:
+        pwe = sae.derive_pwe_hunting_and_pecking(_PASSPHRASE.encode(), str_to_mac(_BSSID),
+                                                 str_to_mac(_CLIENT))
+    element_x, element_y = sae.point_negate(sae.point_multiply(mask, pwe))
+    capture = SaeCapture(bssid=_BSSID, ssid="example", ssid_bytes=_SSID, client_mac=_CLIENT,
+                         channel=6, status=status, group=19, captured_at=1765900000,
+                         elicited=False, scalar=scalar_of(rand, mask),
+                         element_x=element_x, element_y=element_y)
+    assert store_recovered_state(capture, _STATE)
+    return capture
+
+
+def _job_for(tmp_path: Path, status: int, words: list[str]) -> tuple[JobState, PersistedCapture]:
+    capture_path = tmp_path / f"example_{_BSSID.replace(':', '-')}_1765900000_sae.json"
+    write_sae_capture(_capture_with_pwe(status), capture_path)
+    wordlist = tmp_path / "words.txt"
+    wordlist.write_text("\n".join(words) + "\n", encoding="utf-8")
+    job = JobState(job_id="sae_cpu_crack_example_1", tool_name=ToolName.SAE_CPU_CRACK,
+                   capture_path=str(capture_path), hashlines_path="",
+                   status=ToolStatus.QUEUED, progress_msg="",
+                   config={"wordlists": [str(wordlist)], "processes": 1})
+    return job, PersistedCapture(type=CaptureType.SAE, timestamp=1765900000,
+                                 path=str(capture_path), bssid=_BSSID, ssid="example")
+
+
+def _run_to_completion(tool: SaeCpuCrackTool, job: JobState):
+    tool._runs[job.job_id].thread.join(timeout=30)
+    return tool.poll_status(job)
+
+
+def test_the_tool_is_never_offered_for_hashlines():
+    tool = SaeCpuCrackTool()
+    assert tool.capture_types == frozenset({CaptureType.SAE})
+    assert tool.can_crack([]) is False
+
+
+def test_it_is_registered_with_the_job_manager():
+    from wifit3.persist.vault import Vault
+    tools = Vault().manager.tools
+    assert ToolName.SAE_CPU_CRACK in tools
+    assert tools[ToolName.SAE_CPU_CRACK].capture_types == frozenset({CaptureType.SAE})
+
+
+@pytest.mark.parametrize("status", [126, 0])
+def test_a_stored_pwe_cracks_without_sweeping(tmp_path: Path, status: int):
+    tool = SaeCpuCrackTool()
+    job, capture = _job_for(tmp_path, status, ["letmein11", "hunter222", _PASSPHRASE, "nope1234"])
+    tool.launch(job, capture)
+    result = _run_to_completion(tool, job)
+    assert result.status == ToolStatus.SUCCESS
+    assert result.keys == (_PASSPHRASE,)
+
+
+def test_an_exhausted_wordlist_reports_not_found(tmp_path: Path):
+    tool = SaeCpuCrackTool()
+    job, capture = _job_for(tmp_path, 126, ["letmein11", "hunter222", "nope1234"])
+    tool.launch(job, capture)
+    result = _run_to_completion(tool, job)
+    assert result.status == ToolStatus.FAILURE
+    assert result.keys == ()
+
+
+def test_launching_without_a_wordlist_is_refused(tmp_path: Path):
+    tool = SaeCpuCrackTool()
+    job, capture = _job_for(tmp_path, 126, ["password"])
+    job.config = {}
+    with pytest.raises(ValueError, match="No passwords to try"):
+        tool.launch(job, capture)
+
+
+def test_launching_on_a_file_that_is_not_a_capture_is_refused(tmp_path: Path):
+    tool = SaeCpuCrackTool()
+    job, capture = _job_for(tmp_path, 126, ["password"])
+    Path(job.capture_path).write_text("{}", encoding="utf-8")
+    with pytest.raises(ValueError, match="Not a readable SAE capture"):
+        tool.launch(job, capture)
+
+
+def test_the_sweep_can_be_stopped_but_not_paused_or_skipped():
+    tool = SaeCpuCrackTool()
+    queue = SaeCrackQueue(wordlists=["a", "b"], identities=["", ""])
+    sweeping = tool._running_actions(queue, "Recovering PWE (3.00%)")
+    assert sweeping == JobAction.STOP
+    cracking = tool._running_actions(queue, "Running (3.00%)")
+    assert JobAction.PAUSE in cracking and JobAction.SKIP in cracking

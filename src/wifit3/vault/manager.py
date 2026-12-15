@@ -13,6 +13,7 @@ from wifit3.vault.tools.base import VaultTool, job_file, jobs_dir
 from wifit3.vault.tools.cpu_crack import CpuCrackTool
 from wifit3.vault.tools.hashcat import HashcatTool
 from wifit3.vault.tools.hashtopolis import HashtopolisTool
+from wifit3.vault.tools.sae_crack import SaeCpuCrackTool
 from wifit3.crack import wpa_psk
 from wifit3.crack.hc22000_format import read_hc22000
 from wifit3.persist.ap_state import PasswordStatus
@@ -49,6 +50,7 @@ class JobManager:
         self.register_tool(HashcatTool())
         self.register_tool(CpuCrackTool())
         self.register_tool(HashtopolisTool())
+        self.register_tool(SaeCpuCrackTool())
         self._load()
 
     def register_tool(self, tool: VaultTool) -> None:
@@ -139,9 +141,10 @@ class JobManager:
         display_name = f"{self.tools[tool_name].label} ({capture.ssid or Path(capture.path).stem})"
         job_id = self._new_job_id(tool_name, capture)
         hashlines_path = job_file(job_id, ".hc22000")
-        hashlines_path.parent.mkdir(parents=True, exist_ok=True)
-        hashlines_path.write_text("".join(f"{line}\n" for line in hashlines), encoding="utf-8",
-                                  newline="\n")
+        if hashlines:
+            hashlines_path.parent.mkdir(parents=True, exist_ok=True)
+            hashlines_path.write_text("".join(f"{line}\n" for line in hashlines),
+                                      encoding="utf-8", newline="\n")
 
         job = JobState(
             job_id=job_id,

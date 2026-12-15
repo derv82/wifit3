@@ -38,6 +38,7 @@ class CaptureType(StrEnum):
 
 
 WPS_CAPTURE_TYPES = frozenset({CaptureType.WPS_PIN, CaptureType.WPS_PBC})
+HASHLINE_CAPTURE_TYPES = frozenset({CaptureType.HS, CaptureType.PMKID})   # crackable as .hc22000
 PSK_CAPTURE_TYPES = frozenset({CaptureType.WPA_PSK, *WPS_CAPTURE_TYPES})    # value is a WPA PSK
 # A WEP key cracked from the AP's IVs, or WPS credentials the AP sent.
 AP_RECOVERED_CAPTURE_TYPES = frozenset({CaptureType.WEP, *WPS_CAPTURE_TYPES})

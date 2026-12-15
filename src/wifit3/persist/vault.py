@@ -390,6 +390,7 @@ class Vault:
             client_mac=mac_to_str(commit.receiver), channel=ap.channel, status=commit.status,
             group=commit.group, captured_at=int(time.time()), elicited=elicited,
             scalar=commit.scalar, element_x=commit.element_x, element_y=commit.element_y))
+        update_meta(ap.ssid, ap.bssid, ap.ssid_bytes)
         if result.was_new:
             epoch = int(LEGACY_CAPTURE_RE.match(result.path.name).group("epoch"))
             self._insert_capture(PersistedCapture(

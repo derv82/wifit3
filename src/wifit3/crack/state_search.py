@@ -60,7 +60,8 @@ def search_task(task_index: int, sums: frozenset[int]) -> list[int]:
 
 
 def recover_state(scalar: int, processes: int,
-                  on_progress: Optional[Callable[[int, int], None]] = None) -> Optional[int]:
+                  on_progress: Optional[Callable[[int, int], None]] = None,
+                  should_stop: Optional[Callable[[], bool]] = None) -> Optional[int]:
     """The RandomByte state whose stream yields ``scalar``, or None once the sweep is exhausted."""
     sums = {scalar + P256_ORDER, scalar + P256_ORDER + (1 << 256)}
     if scalar < P256_ORDER:
@@ -71,6 +72,9 @@ def recover_state(scalar: int, processes: int,
         for done, states in enumerate(pool.imap_unordered(task, range(task_count)), 1):
             if on_progress is not None:
                 on_progress(done, task_count)
+            if should_stop is not None and should_stop():
+                pool.terminate()
+                return None
             for state in states:
                 rand, mask = rand_and_mask(state)
                 if scalar_of(rand, mask) == scalar:

@@ -9,7 +9,7 @@ from wifit3.crack import wpa_psk
 from wifit3.crack.hc22000_format import Hc22000Line
 from wifit3.crack.passwords import DEFAULT_PASSWORDS_PATH, expand_wordlists, read_passwords, ssid_passwords
 from wifit3.dot11 import wpa
-from wifit3.models import PersistedCapture, ToolCapability, ToolResult, ToolStatus
+from wifit3.models import HASHLINE_CAPTURE_TYPES, PersistedCapture, ToolCapability, ToolResult, ToolStatus
 from wifit3.models.jobs import JobAction, JobState, ToolName
 from wifit3.persist.config import Config
 from wifit3.persist.exhaustion import (SSID_VARIANTS_IDENTITY, capture_hashline_ids,
@@ -92,6 +92,7 @@ class CpuCrackTool(CrackerTool[CpuCrackQueue]):
     label = "CPU Crack"
     description = "Built-in CPU cracker (WPA/WPA2/PMKID)"
     capabilities = ToolCapability.KILLABLE | ToolCapability.SINGLETON | ToolCapability.ADOPTABLE
+    capture_types = HASHLINE_CAPTURE_TYPES
     queue_type = CpuCrackQueue
 
     def __init__(self) -> None:
