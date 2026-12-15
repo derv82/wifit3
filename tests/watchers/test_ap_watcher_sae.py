@@ -5,7 +5,7 @@ from pathlib import Path
 
 from wifit3.dot11.mac import str_to_mac
 from wifit3.dot11.sae import SaeCommit
-from wifit3.models import AccessPoint, CaptureType
+from wifit3.models import AccessPoint, CaptureType, ToolName
 from wifit3.persist.capture_history import load_capture_index
 from wifit3.persist.config import Config
 from wifit3.persist.sae_capture import SAE_SUFFIX, read_sae_capture
@@ -126,3 +126,29 @@ def test_the_watcher_reports_an_unsaved_commit_while_the_ap_is_hidden():
     array.access_points[ap.bssid] = ap
     reported = [e for e in ApWatcher(Vault()).poll(array) if isinstance(e, SaeCommitCaptured)]
     assert len(reported) == 1 and reported[0].save_result is None
+
+
+def test_a_new_commit_is_auto_cracked(mocker):
+    vault = Vault()
+    mocker.patch.object(vault.manager, "submit_job")
+    vault.save_sae_commit(_mediatek_ap(), _SCALAR_HEX)
+    tool_name, capture, config = vault.manager.submit_job.call_args.args
+    assert tool_name is ToolName.SAE_CPU_CRACK and capture.type is CaptureType.SAE
+    assert config["default_passwords"] and config["ap_ssid_passwords"]
+    assert vault.manager.submit_job.call_args.kwargs == {"hashlines": [], "auto_crack": True}
+
+
+def test_a_commit_is_not_auto_cracked_when_auto_crack_is_off(mocker, monkeypatch):
+    monkeypatch.setattr(Config, "auto_crack", None)
+    vault = Vault()
+    mocker.patch.object(vault.manager, "submit_job")
+    vault.save_sae_commit(_mediatek_ap(), _SCALAR_HEX)
+    vault.manager.submit_job.assert_not_called()
+
+
+def test_re_saving_a_commit_does_not_auto_crack_it_again(mocker):
+    vault = Vault()
+    vault.save_sae_commit(_mediatek_ap(), _SCALAR_HEX)
+    mocker.patch.object(vault.manager, "submit_job")
+    vault.save_sae_commit(_mediatek_ap(), _SCALAR_HEX)
+    vault.manager.submit_job.assert_not_called()

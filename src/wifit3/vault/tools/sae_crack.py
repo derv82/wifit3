@@ -1,20 +1,20 @@
 """The built-in SAE cracker: recover the AP's PWE from its Commit, once per capture (a 2^32 LFSR
 sweep), then try passphrases against it. H2E compares a candidate's PT, H&P compares PWE.x."""
 import logging
-import os
 import threading
 from dataclasses import dataclass, field, replace
 from itertools import islice
 from pathlib import Path
-from typing import Dict, Iterator, Optional, Sequence
+from typing import Any, Dict, Iterator, Optional, Sequence
 
 from wifit3.crack.hc22000_format import Hc22000Line
 from wifit3.crack.passwords import (DEFAULT_PASSWORDS_PATH, all_ssid_variants, expand_wordlists,
                                     read_passwords, ssid_passwords)
 from wifit3.crack.sae_recovery import (SaeTarget, passphrase_matches, sae_target,
                                        store_recovered_state)
-from wifit3.crack.state_search import recover_state
+from wifit3.crack.state_search import recover_state, worker_processes
 from wifit3.models import CaptureType, PersistedCapture, ToolCapability, ToolResult, ToolStatus
+from wifit3.persist.config import Config
 from wifit3.models.jobs import JobAction, JobState, ToolName
 from wifit3.persist.exhaustion import SSID_VARIANTS_IDENTITY, wordlist_identity
 from wifit3.persist.sae_capture import SaeCapture, read_sae_capture, write_sae_capture
@@ -82,6 +82,16 @@ class SaeCpuCrackTool(CrackerTool[SaeCrackQueue]):
         """Never: an SAE Commit is not a hashline, so this tool is offered by ``capture_types``."""
         return False
 
+    def auto_crack_config(self) -> Optional[dict[str, Any]]:
+        settings = Config.cpu_crack
+        if not (settings.wordlists or settings.default_passwords or settings.ap_ssid_passwords
+                or settings.probed_ssid_passwords):
+            return None
+        return {"wordlists": list(settings.wordlists),
+                "default_passwords": settings.default_passwords,
+                "ap_ssid_passwords": settings.ap_ssid_passwords,
+                "probed_ssid_passwords": settings.probed_ssid_passwords}
+
     def launch(self, job: JobState, capture: PersistedCapture) -> None:
         requested = job.config.get("wordlists") or []
         wordlists = expand_wordlists(requested)
@@ -108,7 +118,7 @@ class SaeCpuCrackTool(CrackerTool[SaeCrackQueue]):
         run = _SaeRun(capture_path=job.capture_path,
                       wordlist=Path(queue.current) if queue.current else None,
                       ssid_passwords=self._ssid_passwords_for(job, queue),
-                      processes=job.config.get("processes") or os.cpu_count() or 1,
+                      processes=job.config.get("processes") or worker_processes(),
                       passwords_tried=queue.passwords_tried,
                       passwords_total=queue.passwords_total)
         if not paused:

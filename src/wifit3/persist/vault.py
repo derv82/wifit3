@@ -18,7 +18,7 @@ from wifit3.crack.hc22000_format import Hc22000Line
 from wifit3.dot11.mac import mac_to_str
 from wifit3.crack.wpa_psk import psk_matches, psk_verdict
 from wifit3.id.ssid import strip_suffix
-from wifit3.models import WPS_CAPTURE_TYPES, CaptureType, PersistedCapture
+from wifit3.models import WPS_CAPTURE_TYPES, CaptureType, PersistedCapture, ToolName
 from wifit3.persist import ap_state, save
 from wifit3.persist.ap_state import ApState, Key, PasswordStatus, read_hashlines
 from wifit3.persist.capture_history import load_capture_index, summarize
@@ -393,10 +393,26 @@ class Vault:
         update_meta(ap.ssid, ap.bssid, ap.ssid_bytes)
         if result.was_new:
             epoch = int(LEGACY_CAPTURE_RE.match(result.path.name).group("epoch"))
-            self._insert_capture(PersistedCapture(
+            capture = PersistedCapture(
                 type=CaptureType.SAE, timestamp=epoch, path=str(result.path), bssid=ap.bssid,
-                ssid=ap.ssid, ssid_bytes=ap.ssid_bytes))
+                ssid=ap.ssid, ssid_bytes=ap.ssid_bytes)
+            self._insert_capture(capture)
+            self._auto_crack_sae(ap, capture)
         return result
+
+    def _auto_crack_sae(self, ap: "AccessPoint", capture: PersistedCapture) -> None:
+        """SAE Crack a new Commit when auto-crack is on, whichever tool it names: no other tool
+        reads a Commit, and the sweep it starts is this AP's only path to a passphrase."""
+        if not Config.auto_crack:
+            return
+        tool = self.manager.tools.get(ToolName.SAE_CPU_CRACK)
+        config = tool.auto_crack_config() if tool is not None else None
+        if config is None:
+            return
+        if self.ap_state(ap.bssid).status is PasswordStatus.CURRENT:
+            return      # don't auto-crack known networks
+        self.manager.submit_job(tool.name, capture, self.add_probed_ssids(config),
+                                hashlines=[], auto_crack=True)
 
     def _save_hashlines(self, ap: "AccessPoint", kind: CaptureType,
                         write: Callable[[], Optional[SaveResult]]) -> Optional[HashlineSaveResult]:
