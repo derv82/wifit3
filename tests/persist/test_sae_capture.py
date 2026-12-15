@@ -1,0 +1,84 @@
+from pathlib import Path
+
+from wifit3.persist.config import Config
+from wifit3.persist.sae_capture import (
+    SAE_SUFFIX,
+    SaeCapture,
+    read_sae_capture,
+    save_sae_capture,
+    write_sae_capture,
+)
+
+_BSSID = "02:00:00:00:00:01"
+_CLIENT = "02:00:00:00:00:02"
+_SCALAR = 0x1122334455667788991122334455667788991122334455667788991122334455
+_ELEMENT_X = 0x00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff
+_ELEMENT_Y = 0xdeadbeef00000000000000000000000000000000000000000000000000000001
+
+
+def _capture(**overrides) -> SaeCapture:
+    fields = dict(bssid=_BSSID, ssid="example", ssid_bytes=b"example", client_mac=_CLIENT,
+                  channel=6, status=126, group=19, captured_at=1765900000, elicited=True,
+                  scalar=_SCALAR, element_x=_ELEMENT_X, element_y=_ELEMENT_Y)
+    fields.update(overrides)
+    return SaeCapture(**fields)
+
+
+def test_sae_capture_round_trips_without_a_recovery_layer(tmp_path: Path):
+    path = tmp_path / "commit.json"
+    write_sae_capture(_capture(), path)
+    assert read_sae_capture(path) == _capture()
+
+
+def test_sae_capture_round_trips_a_recovered_pwe(tmp_path: Path):
+    path = tmp_path / "commit.json"
+    recovered = _capture(lfsr_state=0x1e1bb039, mask=_SCALAR, pwe_x=_ELEMENT_X, pwe_y=_ELEMENT_Y)
+    write_sae_capture(recovered, path)
+    assert read_sae_capture(path) == recovered
+
+
+def test_sae_capture_keeps_an_ssid_that_is_not_utf8(tmp_path: Path):
+    path = tmp_path / "commit.json"
+    write_sae_capture(_capture(ssid=None, ssid_bytes=b"\xff\xfe\x00example"), path)
+    stored = read_sae_capture(path)
+    assert stored is not None and stored.ssid is None
+    assert stored.ssid_bytes == b"\xff\xfe\x00example"
+
+
+def test_reading_a_malformed_sae_capture_is_none(tmp_path: Path):
+    path = tmp_path / "commit.json"
+    path.write_text("{not json", encoding="utf-8")
+    assert read_sae_capture(path) is None
+
+
+def test_reading_an_sae_capture_without_a_scalar_is_none(tmp_path: Path):
+    path = tmp_path / "commit.json"
+    path.write_text('{"bssid": "02:00:00:00:00:01", "status": 126}', encoding="utf-8")
+    assert read_sae_capture(path) is None
+
+
+def test_reading_a_missing_sae_capture_is_none(tmp_path: Path):
+    assert read_sae_capture(tmp_path / "absent.json") is None
+
+
+def test_saving_names_the_file_from_the_ssid_bssid_and_capture_time():
+    result = save_sae_capture(_capture())
+    assert result.was_new
+    assert result.path.name == f"example_02-00-00-00-00-01_1765900000{SAE_SUFFIX}"
+    assert read_sae_capture(result.path) == _capture()
+
+
+def test_saving_the_same_scalar_twice_returns_the_first_file():
+    first = save_sae_capture(_capture())
+    again = save_sae_capture(_capture(captured_at=1765900999, elicited=False))
+    assert not again.was_new
+    assert again.path == first.path
+    assert len(list(Path(Config.captures_dir).glob(f"*{SAE_SUFFIX}"))) == 1
+
+
+def test_saving_a_different_scalar_writes_a_second_file():
+    first = save_sae_capture(_capture())
+    second = save_sae_capture(_capture(scalar=_SCALAR ^ 1, captured_at=1765900999))
+    assert second.was_new
+    assert second.path != first.path
+    assert len(list(Path(Config.captures_dir).glob(f"*{SAE_SUFFIX}"))) == 2
