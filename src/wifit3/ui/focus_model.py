@@ -22,7 +22,7 @@ from wifit3.dot11.eap import method_name
 from wifit3.dot11.pmf import PmfPosture
 from wifit3.dot11.rsn import SAE_AKM_SUITES
 from wifit3.models import CaptureType, IdKey, IdSource
-from wifit3.models.access_point import eap_only, no_passphrase
+from wifit3.models.access_point import eap_only, is_mediatek_sae, no_passphrase
 from wifit3.ui.encryption_format import psk_capture_supported
 from wifit3.persist.ap_state import ApState, PasswordStatus
 from wifit3.persist.config import Config
@@ -363,8 +363,14 @@ def status_headlines(ap: AccessPoint, array: WlanArray, vault: Vault) -> list[st
                     f"[dim]{n_ivs:,} captured · press Replay to generate more[/dim]"]
         return ["[green]● Listening for WEP IVs[/green]"]
 
-    if (ap.wpa3 and not ap.transition_mode
-            and SAE_AKM_SUITES.intersection(ap.akm_suites)):
+    if is_mediatek_sae(ap) and unsupported:
+        if ap.sae_commits:
+            return [treelog.on_green("✓ Captured") + f" SAE Commit ×{len(ap.sae_commits)}",
+                    f"[dim]saved to {Config.captures_dir}[/dim]"]
+        return ["[green]● Listening for an SAE Commit[/green]",
+                "[dim]passive: press SAEnguine to elicit one[/dim]"]
+
+    if ap.wpa3 and not ap.transition_mode and SAE_AKM_SUITES.intersection(ap.akm_suites):
         return ["[dim]● WPA3/SAE: passive capture not applicable[/dim]"]
 
     if unsupported:

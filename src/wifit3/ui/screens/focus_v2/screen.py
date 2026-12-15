@@ -55,7 +55,7 @@ from wifit3.dot11.chan import is_dfs_channel
 from wifit3.dot11.pmf import PmfPosture
 from wifit3.errors import SetChannelError
 from wifit3.models import CREDENTIAL_NAMES, AccessPoint, IdSource
-from wifit3.models.access_point import eap_only, no_passphrase
+from wifit3.models.access_point import eap_only, is_mediatek_sae, no_passphrase
 from wifit3.persist.ap_state import Key, PasswordStatus, epoch_sort_key
 from wifit3.persist.config import Config
 from wifit3.persist.save import SaveResult
@@ -70,6 +70,7 @@ from wifit3.ui.toasts import TOAST_TIMEOUT_S
 from wifit3.ui.vault.global_tracker import GlobalJobTracker
 from wifit3.watchers.ap_watcher import (
     ApDecloaked, ApEvent, ChannelSwitchAnnounced, EapolFrameSeen, HandshakeCaptured, PmkidCaptured,
+    SaeCommitCaptured
 )
 
 from .campaign_controls import CampaignControls
@@ -666,6 +667,8 @@ class FocusViewV2(Screen):
             self._log("[bold italic]Passively listening[/bold italic] for [bold]WEP IVs[/bold]")
         elif enc in ("OPEN", ""):
             pass
+        elif is_mediatek_sae(ap) and psk_capture_supported(ap) is False:
+            self._log("[bold italic]Passively listening[/bold italic] for an [bold]SAE Commit[/bold]")
         elif eap_only(ap):
             self._log("[dim]802.1X Enterprise: not yet supported[/dim]")
         elif ap.wpa3 and not ap.transition_mode:
@@ -759,7 +762,8 @@ class FocusViewV2(Screen):
         self._refresh_status_footer()
         array = self.app.array
         self._drive_leds(ap, array)
-        self._flush_eapol_bursts(ap)
+        if not is_mediatek_sae(ap):
+            self._flush_eapol_bursts(ap)
 
     def _target_wants_pbc(self, ap) -> bool:
         if not ap.wps_pbc_active or self.app.pbc_ignore_reasons(ap):
@@ -924,6 +928,14 @@ class FocusViewV2(Screen):
                 ssid = self._target_ap.ssid_displayable
             self._log(treelog.on_green(f"✓ Decloaked: {escape(ssid or '')}")
                       + f" [dim]{escape(ev.bssid)} (via {method_label})[/dim]")
+        elif isinstance(ev, SaeCommitCaptured):
+            ssid = ev.ssid
+            if self._target_ap is not None:
+                ssid = self._target_ap.ssid_displayable
+            self._log(treelog.on_green(f"✓ SAE Commit Captured: {escape(ssid or '')}"))
+            result = ev.save_result
+            if result is not None:
+                self._log(treelog.leaf(_save_line(result)))
 
     def on_wifite_app_job_cracked(self, message: "WifiteApp.JobCracked") -> None:
         job = message.job

@@ -8,6 +8,7 @@ from typing import AbstractSet, Dict, Iterable, List, NamedTuple, Optional, Set
 
 from wifit3.crack import handshake as wpa
 from wifit3.models import AccessPoint, Handshake, HandshakeMessage
+from wifit3.models.access_point import is_mediatek_sae
 from wifit3.persist.config import Config
 from wifit3.dot11.mac import mac_to_str
 from wifit3.persist.save import SaveResult
@@ -259,6 +260,8 @@ class UncrackableHandshakeDetector:
              handshake: Handshake) -> List[UncrackableHandshakeSeen]:
         if ap.bssid in self._reported_bssids:
             return []
+        if is_mediatek_sae(ap):
+            return []       # SAEnguine announces its Commit instead
         key = ApClient(ap.bssid, client_mac)
         pairing_inputs = _pairing_inputs(handshake)
         if self._polled_pairing_inputs.get(key) == pairing_inputs:

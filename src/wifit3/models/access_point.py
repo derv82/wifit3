@@ -9,7 +9,7 @@ from typing import Dict, List, Optional, Set
 
 from wifit3.dot11.ie import ChannelSwitchAnnouncement
 from wifit3.dot11.pmf import PmfPosture
-from wifit3.dot11.rsn import AKM_OWE, ENTERPRISE_AKM_SUITES
+from wifit3.dot11.rsn import AKM_OWE, ENTERPRISE_AKM_SUITES, SAE_AKM_SUITES
 from wifit3.dot11.sae import SaeCommit
 from wifit3.text import displayable_ssid
 
@@ -44,6 +44,7 @@ PSK_CAPTURE_TYPES = frozenset({CaptureType.WPA_PSK, *WPS_CAPTURE_TYPES})    # va
 AP_RECOVERED_CAPTURE_TYPES = frozenset({CaptureType.WEP, *WPS_CAPTURE_TYPES})
 # A stored key's type as it reads in a sentence: ``WPS PIN 12345670``.
 CREDENTIAL_NAMES = {CaptureType.WPA_PSK: "PSK", CaptureType.WPS_PIN: "WPS PIN", CaptureType.WEP: "WEP key"}
+MEDIATEK_CHIPSET = "MediaTek"
 
 
 @dataclass
@@ -193,3 +194,8 @@ def no_passphrase(ap: AccessPoint) -> bool:
     """True when every advertised AKM is 802.1X/EAP, FILS or OWE."""
     return (bool(ap.akm_suites) and not ap.vendor_akm_offered
             and set(ap.akm_suites) <= _NO_PASSPHRASE_AKM_SUITES)
+
+
+def is_mediatek_sae(ap: AccessPoint) -> bool:
+    """True when AP is WPA3/SAE and has a MediaTek chipset."""
+    return ap.chipset == MEDIATEK_CHIPSET and bool(SAE_AKM_SUITES.intersection(ap.akm_suites))

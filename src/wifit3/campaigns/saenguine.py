@@ -20,6 +20,7 @@ from wifit3.dot11.sae import (AUTH_ALGORITHM_SAE, GROUP_P256, SAE_COMMIT,
                               STATUS_SAE_HASH_TO_ELEMENT, SaeCommit, anti_clogging_token,
                               build_sae_commit)
 from wifit3.models import AccessPoint
+from wifit3.models.access_point import MEDIATEK_CHIPSET, is_mediatek_sae
 from wifit3.wlan.array import WlanArray
 from wifit3.wlan.interface import WlanInterface
 
@@ -28,7 +29,6 @@ from .campaign import Campaign
 
 logger = logging.getLogger(__name__)
 
-MEDIATEK_CHIPSET = "MediaTek"
 STATUS_HUNTING_AND_PECKING = 0
 REASON_LEAVING = 3
 _REPLY_TIMEOUT = 2.0
@@ -58,9 +58,8 @@ class SaeCommitCampaign(Campaign):
 
     @classmethod
     def visible(cls, ap: AccessPoint) -> bool:
-        """Shown for a MediaTek AP offering SAE. The chipset comes from a beacon vendor IE, so an
-        AP that sends none never shows the button."""
-        return ap.chipset == MEDIATEK_CHIPSET and bool(SAE_AKM_SUITES & set(ap.akm_suites))
+        """Shown for a MediaTek AP offering SAE; an AP sending no vendor IE never shows the button."""
+        return is_mediatek_sae(ap)
 
     @classmethod
     def ineligible_reason(cls, ap: AccessPoint) -> Optional[str]:

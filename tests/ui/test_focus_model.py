@@ -113,7 +113,7 @@ def _wep_ap(*, wep_key=None, unique_ivs=0):
         encryption="WEP", wep_key=wep_key,
         wep=types.SimpleNamespace(unique_ivs=unique_ivs),
         handshakes={}, wpa3=False, transition_mode=False, bssid="aa:bb:cc:dd:ee:ff",
-        akm_suites=[],
+        akm_suites=[], chipset=None,
     )
 
 
@@ -121,7 +121,7 @@ def _wpa_ap(*, wps_pbc_psk=None):
     return types.SimpleNamespace(
         encryption="WPA2", wep_key=None, wep=None, handshakes={},
         wpa3=False, transition_mode=False, bssid="aa:bb:cc:dd:ee:ff",
-        wps_pbc_psk=wps_pbc_psk, wps_pin_psk=None, akm_suites=[],
+        wps_pbc_psk=wps_pbc_psk, wps_pin_psk=None, akm_suites=[], chipset=None,
     )
 
 

@@ -26,7 +26,8 @@ from wifit3.crack.handshake import pmkid_crackable
 from wifit3.ui.vault.global_tracker import GlobalJobTracker
 from wifit3.watchers.ap_watcher import (
     ApDecloaked, HandshakeCaptured, PbcWindowOpened, PmkidCaptured, UncrackableHandshakeSeen,
-    WepKeyRecovered, WpsPbcPskRecovered, WpsPinRecovered, WpsPskRecovered,
+    WepKeyRecovered, WpsPbcPskRecovered, WpsPinRecovered, WpsPskRecovered, SaeCommitCaptured,
+    HashlineSaveResult
 )
 
 from ..capture_log import DECLOAK_METHOD_LABELS, saved_psk_markup
@@ -416,12 +417,17 @@ class ScannerView(Screen):
         elif isinstance(ev, UncrackableHandshakeSeen):
             msg = (
                 f"[bold yellow]● {escape(ev.akm_label)} 4-way[/bold yellow] on "
-                f"[bold cyan]{ap_label}[/bold cyan] [dim](not crackable, -m 22000)[/dim]"
+                f"[bold cyan]{ap_label}[/bold cyan] [dim](not crackable)[/dim]"
             )
         elif isinstance(ev, PmkidCaptured):
             msg = (
                 f"[bold green]✓ PMKID[/bold green] on "
                 f"[bold cyan]{ap_label}[/bold cyan] from [bold]{escape(ev.client_mac)}[/bold]"
+            )
+        elif isinstance(ev, SaeCommitCaptured):
+            msg = (
+                f"[bold green]✓ SAE COMMIT[/bold green] on "
+                f"[bold cyan]{ap_label}[/bold cyan] to [bold]{escape(ev.client_mac)}[/bold]"
             )
         elif isinstance(ev, PbcWindowOpened):
             if ap is not None:
@@ -451,16 +457,18 @@ class ScannerView(Screen):
             return  # eapol events suppressed in scanner
         # Leading space aligns the ✓ win with the ● / ├─► / └─► tree log above it.
         self._write_log(Text.from_markup(f" {msg}", emoji=False))
-        if isinstance(ev, (HandshakeCaptured, PmkidCaptured)):
+        if isinstance(ev, (HandshakeCaptured, PmkidCaptured, SaeCommitCaptured)):
             save_result = ev.save_result
             if save_result is None:
                 reason = "not saved: SSID unknown" if not ev.ssid else "not saved"
                 self._write_log(Text.from_markup(treelog.leaf(f"[dim]({reason})[/dim]"), emoji=False))
             else:
                 verb = "saved" if save_result.was_new else "already saved as"
+                psk_markup = ""
+                if isinstance(save_result, HashlineSaveResult):
+                    psk_markup = saved_psk_markup(save_result.matches_saved_psk)
                 self._write_log(Text.from_markup(treelog.leaf(
-                    f"[dim]({verb} {escape(save_result.path.name)})[/dim]"
-                    f"{saved_psk_markup(save_result.matches_saved_psk)}"), emoji=False))
+                    f"[dim]({verb} {escape(save_result.path.name)})[/dim]{psk_markup}"), emoji=False))
 
     def _write_log(self, text) -> None:
         try:

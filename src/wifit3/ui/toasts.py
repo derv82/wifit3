@@ -11,7 +11,7 @@ from wifit3.campaigns.pin import EMPTY_PIN_LABEL
 from wifit3.ui.encryption_format import wep_key_hex_and_ascii
 from wifit3.watchers.ap_watcher import (
     ApEvent, HandshakeCaptured, PbcWindowOpened, PmkidCaptured, WepKeyRecovered, WpsPbcPskRecovered,
-    WpsPinRecovered, WpsPskRecovered,
+    WpsPinRecovered, WpsPskRecovered, SaeCommitCaptured
 )
 
 TOAST_TIMEOUT_S = 6
@@ -50,6 +50,8 @@ class Toasts:
         elif isinstance(event, PmkidCaptured):
             self._show_capture(event.bssid, ShownCaptureRank.AUTHORIZED, "PMKID captured (M1)",
                                f"{name} {location}")
+        elif isinstance(event, SaeCommitCaptured):
+            self._app.notify(f"{name} {location}", title="SAE Commit captured", timeout=TOAST_TIMEOUT_S)
         elif isinstance(event, WepKeyRecovered):
             self._app.notify(f"{name}: {escape(wep_key_hex_and_ascii(event.key_hex))}",
                              title="WEP key recovered", timeout=TOAST_TIMEOUT_S)
