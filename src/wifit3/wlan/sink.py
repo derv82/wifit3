@@ -21,11 +21,12 @@ from wifit3.dot11.eapol import AES_128_CMAC, HMAC_SHA1_AES, KEY_DESCRIPTOR_VERSI
 from wifit3.dot11.mac import mac_to_str
 from wifit3.dot11.parser import WlanFrameParser
 from wifit3.dot11.rsn import AKM_FT_PSK, AKM_PSK, AKM_PSK_SHA256
+from wifit3.dot11.sae import parse_sae_commit
 from wifit3.dot11.wsc import messages as WSC
 from wifit3.dot11.wsc.identity import apply_wsc_identity
 from wifit3.dot11.packet import (
     Packet, BeaconPacket, ProbeResponsePacket, EapolPacket, EapPacket, WepDataPacket, AssocRequestPacket,
-    AssocRespPacket, ProbeReqPacket, is_group_mac,
+    AssocRespPacket, AuthPacket, ProbeReqPacket, is_group_mac,
 )
 from wifit3.wlan.packet_stats import PacketStats
 from wifit3.wlan.wep_store import WepCaptureStore
@@ -66,6 +67,7 @@ class WlanSink:
     SIBLING_BIT_DIFF_MAX = 4
     SIGNAL_WINDOW_SIZE = 8
     ASSOC_RESPONSE_WINDOW_S = 0.1  # Max time gap between an Assoc Req & Assoc Resp
+    SAE_COMMITS_MAX = 8            # One is enough to recover the stream; the rest bound memory
 
     def __init__(self):
         self.access_points: Dict[str, AccessPoint] = {}
@@ -132,6 +134,7 @@ class WlanSink:
         self._on_wepdata_frame(pkt)
         self._track_client(pkt, card_id, timestamp)
         self._on_eapol_frame(pkt, timestamp)
+        self._on_sae_auth_frame(pkt)
         self._on_eap_frame(pkt)
 
     def record_signal(self, card_id: str, bssid: str, rssi: int) -> None:
@@ -372,6 +375,19 @@ class WlanSink:
                 if timestamp - request_time <= self.ASSOC_RESPONSE_WINDOW_S:
                     self.decloak(ap, request_pkt.ssid, request_pkt.type, request_pkt.ssid_bytes, request_pkt.raw)
         return True
+
+    def _on_sae_auth_frame(self, pkt: Packet) -> None:
+        """Keep the AP's own group-19 SAE Commit: its scalar is the key, so a retransmit of the
+        same Commit collapses onto the one already stored."""
+        if not isinstance(pkt, AuthPacket):
+            return
+        ap = self.access_points.get(pkt.bssid)
+        if ap is None or len(ap.sae_commits) >= self.SAE_COMMITS_MAX:
+            return
+        commit = parse_sae_commit(pkt.raw)
+        if commit is None or mac_to_str(commit.sender) != pkt.bssid:
+            return
+        ap.sae_commits.setdefault(f"{commit.scalar:064x}", commit)
 
     def _on_eapol_frame(self, pkt: Packet, timestamp: float) -> bool:
         """Track the 4-way handshake / PMKID for a client on a known AP."""

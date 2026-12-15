@@ -10,6 +10,7 @@ from typing import Dict, List, Optional, Set
 from wifit3.dot11.ie import ChannelSwitchAnnouncement
 from wifit3.dot11.pmf import PmfPosture
 from wifit3.dot11.rsn import AKM_OWE, ENTERPRISE_AKM_SUITES
+from wifit3.dot11.sae import SaeCommit
 from wifit3.text import displayable_ssid
 
 from .handshake import Handshake
@@ -118,6 +119,9 @@ class AccessPoint:
 
     # Per-client handshake captures, keyed by client MAC (clients can capture simultaneously).
     handshakes: Dict[str, Handshake] = field(default_factory=dict)
+
+    # The AP's own group-19 SAE Commits, keyed by scalar hex so retransmits collapse into one.
+    sae_commits: Dict[str, SaeCommit] = field(default_factory=dict)
 
     # WEP IV counters, populated for WEP APs on the first encrypted Data frame (None otherwise).
     wep: Optional[WepStats] = None
