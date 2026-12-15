@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Callable, Dict, Iterable, List, Optional
 
 from wifit3.crack.hc22000_format import Hc22000Line
+from wifit3.dot11.mac import mac_to_str
 from wifit3.crack.wpa_psk import psk_matches, psk_verdict
 from wifit3.id.ssid import strip_suffix
 from wifit3.models import WPS_CAPTURE_TYPES, CaptureType, PersistedCapture
@@ -25,6 +26,7 @@ from wifit3.persist.common import LEGACY_CAPTURE_RE, bssid_to_dashed, safe_ssid,
 from wifit3.persist.config import Config
 from wifit3.persist.meta import clear_meta_paths_cache, meta_path, read_meta, update_meta, update_meta_file
 from wifit3.persist.pcap import FourWayHandshake, HandshakePcaps, read_handshakes
+from wifit3.persist.sae_capture import SaeCapture, save_sae_capture
 from wifit3.persist.save import SaveResult
 from wifit3.text import displayable_ssid
 from wifit3.vault.manager import JobManager
@@ -92,6 +94,7 @@ class Vault:
     _KIND_LABELS = {
         CaptureType.HS: "Handshake",
         CaptureType.PMKID: "PMKID",
+        CaptureType.SAE: "SAE Commit",
         CaptureType.WEP: "WEP Key",
         CaptureType.WPS_PIN: "WPS PIN",
         CaptureType.WPS_PBC: "WPS PBC",
@@ -374,6 +377,25 @@ class Vault:
 
     def save_pmkid(self, ap: "AccessPoint", client_mac: str) -> Optional[HashlineSaveResult]:
         return self._save_hashlines(ap, CaptureType.PMKID, lambda: save.save_pmkid(ap, client_mac))
+
+    def save_sae_commit(self, ap: "AccessPoint", scalar_hex: str,
+                        elicited: bool = False) -> Optional[SaveResult]:
+        """Write ``ap.sae_commits[scalar_hex]`` to captures/, without the PWE: recovering that
+        costs a 2^32 sweep, which the cracker runs and stores back into the same file."""
+        commit = ap.sae_commits.get(scalar_hex)
+        if commit is None or not ap.ssid:
+            return None
+        result = save_sae_capture(SaeCapture(
+            bssid=ap.bssid, ssid=ap.ssid, ssid_bytes=ap.ssid_bytes,
+            client_mac=mac_to_str(commit.receiver), channel=ap.channel, status=commit.status,
+            group=commit.group, captured_at=int(time.time()), elicited=elicited,
+            scalar=commit.scalar, element_x=commit.element_x, element_y=commit.element_y))
+        if result.was_new:
+            epoch = int(LEGACY_CAPTURE_RE.match(result.path.name).group("epoch"))
+            self._insert_capture(PersistedCapture(
+                type=CaptureType.SAE, timestamp=epoch, path=str(result.path), bssid=ap.bssid,
+                ssid=ap.ssid, ssid_bytes=ap.ssid_bytes))
+        return result
 
     def _save_hashlines(self, ap: "AccessPoint", kind: CaptureType,
                         write: Callable[[], Optional[SaveResult]]) -> Optional[HashlineSaveResult]:

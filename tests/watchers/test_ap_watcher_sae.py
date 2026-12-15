@@ -1,0 +1,128 @@
+"""SaeCommitDetector and the Vault write it drives."""
+from __future__ import annotations
+
+from pathlib import Path
+
+from wifit3.dot11.mac import str_to_mac
+from wifit3.dot11.sae import SaeCommit
+from wifit3.models import AccessPoint, CaptureType
+from wifit3.persist.capture_history import load_capture_index
+from wifit3.persist.config import Config
+from wifit3.persist.sae_capture import SAE_SUFFIX, read_sae_capture
+from wifit3.persist.vault import Vault
+from wifit3.watchers.ap_watcher import (
+    ApWatcher, CaptureEventDetector, SaeCommitCaptured, SaeCommitDetector,
+)
+from wifit3.wlan.array import WlanArray
+
+_BSSID = "aa:bb:cc:dd:ee:ff"
+_CLIENT = "11:22:33:44:55:66"
+_SCALAR = 0x1122334455667788991122334455667788991122334455667788991122334455
+_SCALAR_HEX = f"{_SCALAR:064x}"
+
+
+def _mediatek_ap(**overrides) -> AccessPoint:
+    fields = dict(bssid=_BSSID, ssid="example", channel=6, chipset="MediaTek")
+    fields.update(overrides)
+    ap = AccessPoint(**fields)
+    ap.ssid_bytes = b"example"
+    ap.sae_commits[_SCALAR_HEX] = SaeCommit(
+        sender=str_to_mac(_BSSID), receiver=str_to_mac(_CLIENT), status=126, group=19,
+        scalar=_SCALAR, element_x=0xaa, element_y=0xbb)
+    return ap
+
+
+def test_a_mediatek_commit_is_reported_once():
+    detector = SaeCommitDetector()
+    ap = _mediatek_ap()
+    events = detector.poll(ap, frozenset())
+    assert [(e.status, e.scalar_hex, e.client_mac) for e in events] == [(126, _SCALAR_HEX, _CLIENT)]
+    assert events[0].channel == 6 and events[0].ssid == "example"
+    assert detector.poll(ap, frozenset()) == []
+
+
+def test_a_commit_from_another_chipset_is_not_reported():
+    detector = SaeCommitDetector()
+    assert detector.poll(_mediatek_ap(chipset="Broadcom"), frozenset()) == []
+
+
+def test_a_commit_is_reported_once_the_chipset_becomes_known():
+    detector = SaeCommitDetector()
+    ap = _mediatek_ap(chipset=None)
+    assert detector.poll(ap, frozenset()) == []
+    ap.chipset = "MediaTek"
+    assert len(detector.poll(ap, frozenset())) == 1
+
+
+def test_our_own_elicited_commit_is_marked_reported_but_not_announced():
+    detector = SaeCommitDetector()
+    ap = _mediatek_ap()
+    assert detector.poll(ap, frozenset({_CLIENT})) == []
+    assert detector.poll(ap, frozenset()) == []     # stays quiet once the MAC is released
+
+
+def test_saving_a_commit_writes_the_file_and_indexes_it():
+    vault = Vault()
+    ap = _mediatek_ap()
+    result = vault.save_sae_commit(ap, _SCALAR_HEX)
+    assert result is not None and result.was_new
+    assert result.path.name.endswith(SAE_SUFFIX)
+    capture = read_sae_capture(result.path)
+    assert capture is not None
+    assert capture.scalar == _SCALAR and capture.status == 126
+    assert capture.client_mac == _CLIENT and capture.ssid_bytes == b"example"
+    assert capture.mask is None                     # the sweep has not run yet
+    assert [c.type for c in vault.persisted(_BSSID)] == [CaptureType.SAE]
+
+
+def test_saving_the_same_commit_twice_does_not_index_it_twice():
+    vault = Vault()
+    ap = _mediatek_ap()
+    vault.save_sae_commit(ap, _SCALAR_HEX)
+    again = vault.save_sae_commit(ap, _SCALAR_HEX)
+    assert again is not None and not again.was_new
+    assert len(vault.persisted(_BSSID)) == 1
+
+
+def test_a_commit_is_not_saved_without_an_ssid():
+    vault = Vault()
+    assert vault.save_sae_commit(_mediatek_ap(ssid=None), _SCALAR_HEX) is None
+    assert list(Path(Config.captures_dir).glob(f"*{SAE_SUFFIX}")) == []
+
+
+def test_an_unknown_scalar_is_not_saved():
+    assert Vault().save_sae_commit(_mediatek_ap(), "00") is None
+
+
+def test_a_saved_commit_is_found_by_the_capture_index():
+    vault = Vault()
+    vault.save_sae_commit(_mediatek_ap(), _SCALAR_HEX)
+    captures = load_capture_index()[_BSSID]
+    assert [c.type for c in captures] == [CaptureType.SAE]
+    assert captures[0].ssid == "example" and captures[0].ssid_bytes == b"example"
+
+
+def test_the_detector_is_wired_into_the_capture_event_detector():
+    events = CaptureEventDetector().poll(_mediatek_ap(), frozenset())
+    assert [type(e) for e in events] == [SaeCommitCaptured]
+
+
+def test_the_watcher_saves_a_commit_and_reports_it_once():
+    array = WlanArray()
+    ap = _mediatek_ap()
+    array.access_points[ap.bssid] = ap
+    watcher = ApWatcher(Vault())
+
+    reported = [e for e in watcher.poll(array) if isinstance(e, SaeCommitCaptured)]
+    assert len(reported) == 1
+    assert reported[0].save_result is not None and reported[0].save_result.was_new
+    assert read_sae_capture(reported[0].save_result.path) is not None
+    assert [e for e in watcher.poll(array) if isinstance(e, SaeCommitCaptured)] == []
+
+
+def test_the_watcher_reports_an_unsaved_commit_while_the_ap_is_hidden():
+    array = WlanArray()
+    ap = _mediatek_ap(ssid=None)
+    array.access_points[ap.bssid] = ap
+    reported = [e for e in ApWatcher(Vault()).poll(array) if isinstance(e, SaeCommitCaptured)]
+    assert len(reported) == 1 and reported[0].save_result is None

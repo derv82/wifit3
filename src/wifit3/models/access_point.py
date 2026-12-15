@@ -30,6 +30,7 @@ class CaptureType(StrEnum):
     from the watchers.ap_watcher.ApEvent classes, which are live AP events."""
     HS = "HS"
     PMKID = "PMKID"
+    SAE = "SAE"                   # an AP's group-19 SAE Commit, crackable once its PWE is recovered
     WEP = "WEP"
     WPS_PIN = "WPS_PIN"
     WPS_PBC = "WPS_PBC"
@@ -54,7 +55,8 @@ class PersistedCapture:
     value: Optional[str] = None     # WEP key (hex) / WPS PSK; None for HS/PMKID
     ssid: Optional[str] = None      # parsed from the filename, for display (VAULT)
     pin: Optional[str] = None       # WPS PIN (WPS_PIN captures only)
-    ssid_bytes: Optional[bytes] = None  # .hc22000 only: the first hashline's ESSID, when its SSID names the file
+    ssid_bytes: Optional[bytes] = None  # .hc22000: the first hashline's ESSID when its SSID names the
+                                        # file; _sae.json: the SSID the commit was captured under
 
 
 @dataclass

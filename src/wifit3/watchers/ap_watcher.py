@@ -9,6 +9,8 @@ from typing import AbstractSet, Dict, Iterable, List, NamedTuple, Optional, Set
 from wifit3.crack import handshake as wpa
 from wifit3.models import AccessPoint, Handshake, HandshakeMessage
 from wifit3.persist.config import Config
+from wifit3.dot11.mac import mac_to_str
+from wifit3.persist.save import SaveResult
 from wifit3.persist.vault import HashlineSaveResult, Vault
 from wifit3.wlan.array import WlanArray
 
@@ -52,6 +54,14 @@ class UncrackableHandshakeSeen(ApEvent):
 class PmkidCaptured(ApEvent):
     client_mac: str
     save_result: Optional[HashlineSaveResult] = None   # None when not saved (no SSID yet)
+
+
+@dataclass(frozen=True)
+class SaeCommitCaptured(ApEvent):
+    client_mac: str
+    status: int                  # 0 = hunting-and-pecking, 126 = hash-to-element
+    scalar_hex: str
+    save_result: Optional[SaveResult] = None    # None when not saved (no SSID yet)
 
 
 @dataclass(frozen=True)
@@ -112,7 +122,7 @@ class ApWatcher:
             if Config.is_silenced(ap.bssid):
                 continue
             for event in self._detector.poll(ap, array.forged_macs):
-                if isinstance(event, (HandshakeCaptured, PmkidCaptured)):
+                if isinstance(event, (HandshakeCaptured, PmkidCaptured, SaeCommitCaptured)):
                     event = self._saved(ap, event)
                     if event.save_result is None and ap.is_hidden:
                         self._captures_waiting_for_ssid.setdefault(ap.bssid, []).append(event)
@@ -122,10 +132,12 @@ class ApWatcher:
                     events.append(self._saved(ap, replace(event, ssid=ap.ssid)))
         return events
 
-    def _saved(self, ap: AccessPoint,
-               event: HandshakeCaptured | PmkidCaptured) -> HandshakeCaptured | PmkidCaptured:
+    def _saved(self, ap: AccessPoint, event: HandshakeCaptured | PmkidCaptured | SaeCommitCaptured
+               ) -> HandshakeCaptured | PmkidCaptured | SaeCommitCaptured:
         if isinstance(event, HandshakeCaptured):
             return replace(event, save_result=self._vault.save_handshake(ap, event.client_mac))
+        if isinstance(event, SaeCommitCaptured):
+            return replace(event, save_result=self._vault.save_sae_commit(ap, event.scalar_hex))
         return replace(event, save_result=self._vault.save_pmkid(ap, event.client_mac))
 
 
@@ -274,6 +286,30 @@ class PmkidDetector:
         return [PmkidCaptured(bssid=ap.bssid, ssid=ap.ssid, channel=ap.channel, client_mac=client_mac)]
 
 
+class SaeCommitDetector:
+    """An AP's own group-19 SAE Commit, once per scalar. MediaTek only: recovering the PWE breaks
+    its RandomByte() LFSR, so a Commit from any other chipset is not crackable."""
+
+    def __init__(self) -> None:
+        self._reported: Set[tuple[str, str]] = set()
+
+    def poll(self, ap: AccessPoint, forged_macs: AbstractSet[str]) -> List[SaeCommitCaptured]:
+        if ap.chipset != "MediaTek":
+            return []
+        events: List[SaeCommitCaptured] = []
+        for scalar_hex, commit in ap.sae_commits.items():
+            key = (ap.bssid, scalar_hex)
+            if key in self._reported:
+                continue
+            self._reported.add(key)
+            client_mac = mac_to_str(commit.receiver)
+            if client_mac not in forged_macs:
+                events.append(SaeCommitCaptured(
+                    bssid=ap.bssid, ssid=ap.ssid, channel=ap.channel, client_mac=client_mac,
+                    status=commit.status, scalar_hex=scalar_hex))
+        return events
+
+
 class PbcWindowDetector:
     """A WPS Push-Button window opening; again after it closes and reopens."""
 
@@ -384,6 +420,7 @@ class CaptureEventDetector:
         self._handshakes = HandshakeDetector()
         self._uncrackable_handshakes = UncrackableHandshakeDetector()
         self._pmkids = PmkidDetector()
+        self._sae_commits = SaeCommitDetector()
         self._pbc_windows = PbcWindowDetector()
         self._channel_switches = ChannelSwitchDetector()
         self._wep_keys = WepKeyDetector()
@@ -408,6 +445,7 @@ class CaptureEventDetector:
             events += self._handshakes.poll(ap, client_mac, handshake)
             events += self._uncrackable_handshakes.poll(ap, client_mac, handshake)
             events += self._pmkids.poll(ap, client_mac, handshake)
+        events += self._sae_commits.poll(ap, forged_macs)
         events += self._pbc_windows.poll(ap)
         events += self._channel_switches.poll(ap)
         events += self._wep_keys.poll(ap)

@@ -22,6 +22,7 @@ from wifit3.persist.common import (
     safe_ssid,
 )
 from wifit3.persist.config import Config
+from wifit3.persist.sae_capture import read_sae_capture
 
 logger = logging.getLogger(__name__)
 
@@ -91,6 +92,13 @@ def _parse_file(path: Path, bssid: str) -> List[PersistedCapture]:
     epoch = int(m.group("epoch"))
     kind = m.group("kind")
     ext = m.group("ext")
+    if kind == "sae" and ext == "json":
+        commit = read_sae_capture(path)
+        if commit is None:
+            return []
+        return [PersistedCapture(type=CaptureType.SAE, timestamp=epoch, path=str(path),
+                                 bssid=bssid, ssid=commit.ssid or m.group("ssid"),
+                                 ssid_bytes=commit.ssid_bytes)]
     text = _read_text(path) or "" if ext == "txt" else ""
     lines = read_hc22000(path) if ext == "hc22000" else []
     ssid_bytes: Optional[bytes] = None
