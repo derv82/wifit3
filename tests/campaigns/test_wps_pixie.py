@@ -1,6 +1,7 @@
 """Tests for native PixieWPS offline recovery."""
 
-from wifit3.campaigns.wps import pins, pixie_prng
+from wifit3.campaigns.wps import pins
+from wifit3.crack import prng
 from wifit3.campaigns.wps.pixie import PixieBundle, PixieMode, recover_pin
 from wifit3.dot11.wsc import crypto as wc
 
@@ -124,7 +125,7 @@ def _bundle_for(pin, es1, es2, e_nonce):
 
 def test_ralink_mode_recovers_pin():
     pin = pins.full_pin("1357", "246")
-    stream = pixie_prng.ralink_forward_stream(0x12345678, 48)
+    stream = prng.ralink_forward_stream(0x12345678, 48)
     bundle = _bundle_for(pin, stream[0:16], stream[16:32], stream[32:48])
     result = recover_pin(bundle, modes=(PixieMode.RALINK,))
     assert result.found and result.pin == pin and result.mode is PixieMode.RALINK
@@ -132,7 +133,7 @@ def test_ralink_mode_recovers_pin():
 
 def test_ralink_mode_recovers_forward_secrets():
     pin = pins.full_pin("1357", "246")
-    stream = pixie_prng.ralink_forward_stream(0x12345678, 64)
+    stream = prng.ralink_forward_stream(0x12345678, 64)
     bundle = _bundle_for(pin, stream[32:48], stream[48:64], stream[16:32])
     result = recover_pin(bundle, modes=(PixieMode.RALINK,))
     assert result.found and result.pin == pin and result.mode is PixieMode.RALINK
@@ -140,7 +141,7 @@ def test_ralink_mode_recovers_forward_secrets():
 
 def test_ralink_mode_skips_non_ralink_nonce():
     pin = pins.full_pin("1357", "246")
-    stream = pixie_prng.ralink_forward_stream(0x12345678, 48)
+    stream = prng.ralink_forward_stream(0x12345678, 48)
     bundle = _bundle_for(pin, stream[0:16], stream[16:32], b"\x01" * 16)
     assert recover_pin(bundle, modes=(PixieMode.RALINK,)).found is False
 
@@ -148,7 +149,7 @@ def test_ralink_mode_skips_non_ralink_nonce():
 def test_rtl819x_mode_recovers_pin():
     pin = pins.full_pin("9753", "864")
     seed = 1700000000
-    nonce = pixie_prng.glibc_nonce(seed)             # dist-0 enrollee: nonce == E-S1 == E-S2
+    nonce = prng.glibc_nonce(seed)             # dist-0 enrollee: nonce == E-S1 == E-S2
     bundle = _bundle_for(pin, nonce, nonce, nonce)
     result = recover_pin(bundle, modes=(PixieMode.RTL819X,), rtl_window=(seed + 3, seed - 3))
     assert result.found and result.pin == pin and result.mode is PixieMode.RTL819X
@@ -159,8 +160,8 @@ def test_rtl819x_mode_recovers_pin_from_neighbouring_seeds():
     # seeds the search has to walk out to. A low first half keeps the 10^4 half-sweep cheap.
     pin = pins.full_pin("0001", "000")
     seed = 1700000000
-    bundle = _bundle_for(pin, pixie_prng.glibc_nonce(seed + 1), pixie_prng.glibc_nonce(seed + 2),
-                         pixie_prng.glibc_nonce(seed))
+    bundle = _bundle_for(pin, prng.glibc_nonce(seed + 1), prng.glibc_nonce(seed + 2),
+                         prng.glibc_nonce(seed))
     result = recover_pin(bundle, modes=(PixieMode.RTL819X,), rtl_window=(seed + 2, seed - 2))
     assert result.found and result.pin == pin and result.mode is PixieMode.RTL819X
 
@@ -174,7 +175,7 @@ def test_rtl819x_mode_rejects_non_glibc_nonce():
 def test_rtl819x_mode_absent_when_seed_outside_window():
     pin = pins.full_pin("9753", "864")
     seed = 1700000000
-    nonce = pixie_prng.glibc_nonce(seed)
+    nonce = prng.glibc_nonce(seed)
     bundle = _bundle_for(pin, nonce, nonce, nonce)
     result = recover_pin(bundle, modes=(PixieMode.RTL819X,), rtl_window=(seed + 1000, seed + 900))
     assert result.found is False
@@ -190,7 +191,7 @@ def test_static_secret_nonce_reuse_recovers_pin():
 
 def test_default_modes_recover_ralink_bundle():
     pin = pins.full_pin("1357", "246")
-    stream = pixie_prng.ralink_forward_stream(0xABCDEF01, 48)
+    stream = prng.ralink_forward_stream(0xABCDEF01, 48)
     bundle = _bundle_for(pin, stream[0:16], stream[16:32], stream[32:48])
     result = recover_pin(bundle)   # DEFAULT_MODES
     assert result.found and result.pin == pin and result.mode is PixieMode.RALINK
@@ -199,7 +200,7 @@ def test_default_modes_recover_ralink_bundle():
 def test_ecos_simple_mode_recovers_pin():
     pin = pins.full_pin("8642", "097")
     seed = (0x05 << 25) | 137          # small low bits so the 25-bit sweep is fast in a test
-    nonce, es1, es2 = pixie_prng.ecos_simple_model(seed)
+    nonce, es1, es2 = prng.ecos_simple_model(seed)
     bundle = _bundle_for(pin, es1, es2, nonce)
     result = recover_pin(bundle, modes=(PixieMode.ECOS_SIMPLE,), ecos_max_counter=1000)
     assert result.found and result.pin == pin and result.mode is PixieMode.ECOS_SIMPLE
@@ -207,7 +208,7 @@ def test_ecos_simple_mode_recovers_pin():
 
 def test_ecos_simplest_mode_recovers_pin_when_explicitly_bounded():
     pin = pins.full_pin("8642", "097")
-    nonce, es1, es2 = pixie_prng.ecos_simplest_model(137)
+    nonce, es1, es2 = prng.ecos_simplest_model(137)
     bundle = _bundle_for(pin, es1, es2, nonce)
     result = recover_pin(
         bundle, modes=(PixieMode.ECOS_SIMPLEST,), ecos_simplest_max_counter=1_000,
@@ -217,7 +218,7 @@ def test_ecos_simplest_mode_recovers_pin_when_explicitly_bounded():
 
 def test_ecos_knuth_mode_recovers_pin_when_explicitly_bounded():
     pin = pins.full_pin("8642", "097")
-    nonce, es1, es2 = pixie_prng.ecos_knuth_model(137)
+    nonce, es1, es2 = prng.ecos_knuth_model(137)
     bundle = _bundle_for(pin, es1, es2, nonce)
     result = recover_pin(bundle, modes=(PixieMode.ECOS_KNUTH,), ecos_knuth_max_counter=1_000)
     assert result.found and result.pin == pin and result.mode is PixieMode.ECOS_KNUTH
@@ -238,7 +239,7 @@ def test_rtl819x_mode_recovers_pin_past_2038():
     # still reconstruct the nonce there, not just before the rollover.
     pin = pins.full_pin("9753", "864")
     seed = 2**31 + 100000
-    nonce = pixie_prng.glibc_nonce(seed)
+    nonce = prng.glibc_nonce(seed)
     bundle = _bundle_for(pin, nonce, nonce, nonce)
     result = recover_pin(bundle, modes=(PixieMode.RTL819X,), rtl_window=(seed + 3, seed - 3))
     assert result.found and result.pin == pin and result.mode is PixieMode.RTL819X

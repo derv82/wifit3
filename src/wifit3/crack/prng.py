@@ -1,7 +1,8 @@
-"""Weak-PRNG recovery for the PixieDust WPS attack described by Dominique Bongard (Hack.lu 2014).
+"""Weak-PRNG recovery: glibc's TYPE_3 additive generator, the Ralink/MediaTek Galois LFSR and the
+eCos LCG. Drives the PixieDust WPS attack described by Dominique Bongard (Hack.lu 2014); the Ralink
+LFSR is also MediaTek's RandomByte(), which ``crack.sae`` recovers an SAE commit from.
 
-Independent implementations derived from the published algorithms -- glibc's TYPE_3 additive
-generator, the Ralink/MediaTek Galois LFSR and the eCos LCG -- and not a port of any tool.
+Independent implementations derived from the published algorithms, not a port of any tool.
 Pure functions over ints and bytes, stdlib only, safe to call from a worker process.
 """
 

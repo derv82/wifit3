@@ -1,6 +1,6 @@
-"""Known-answer tests for the PixieDust weak-PRNG module (campaigns/wps/pixie_prng.py).
+"""Known-answer tests for the PixieDust weak-PRNG module (crack/prng.py).
 
-Vectors in data/pixie_prng_vectors.json come from literal reference implementations of glibc's
+Vectors in data/prng_vectors.json come from literal reference implementations of glibc's
 TYPE_3 additive generator, the Ralink Galois LFSR and the eCos LCG (see the fixture's
 _provenance), anchored to the canonical glibc srandom(1) sequence 1804289383, 846930886,
 1681692777, 1714636915.
@@ -12,9 +12,9 @@ from pathlib import Path
 
 import pytest
 
-from wifit3.campaigns.wps import pixie_prng as P
+from wifit3.crack import prng as P
 
-_VEC = json.loads((Path(__file__).parent / "data" / "pixie_prng_vectors.json").read_text())
+_VEC = json.loads((Path(__file__).parent / "data" / "prng_vectors.json").read_text())
 
 
 @pytest.mark.parametrize("seed, want", _VEC["glibc_nonce"].items())
