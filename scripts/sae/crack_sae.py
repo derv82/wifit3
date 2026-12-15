@@ -1,14 +1,13 @@
 """Crack one captures/*_sae.json against a wordlist: sweep for the LFSR state when the file has
 none, store the recovered PWE back into it, then walk the wordlist."""
 import argparse
-import os
 import sys
 import time
 from pathlib import Path
 
 from wifit3.crack.passwords import read_passwords
 from wifit3.crack.sae_recovery import passphrase_matches, sae_target, store_recovered_state
-from wifit3.crack.state_search import recover_state
+from wifit3.crack.state_search import recover_state, worker_processes
 from wifit3.dot11.sae import STATUS_SAE_HASH_TO_ELEMENT
 from wifit3.persist.sae_capture import read_sae_capture, write_sae_capture
 
@@ -25,7 +24,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("capture", help="a captures/*_sae.json file")
     parser.add_argument("wordlist")
-    parser.add_argument("--processes", type=int, default=os.cpu_count() or 1)
+    parser.add_argument("--processes", type=int, default=worker_processes())
     args = parser.parse_args()
 
     path = Path(args.capture)

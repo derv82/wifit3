@@ -3,11 +3,20 @@
 Port of mtpoc/sae_state_search.c: Gray-code walk, one basis-row XOR per state, then the scalar check.
 """
 
+import ctypes
+import logging
+import os
+import sys
 from functools import partial
 from multiprocessing import Pool
 from typing import Callable, Optional
 
 from wifit3.crack.prng import ralink_forward_stream
+
+logger = logging.getLogger(__name__)
+
+BELOW_NORMAL_PRIORITY_CLASS = 0x00004000    # Windows; elsewhere a positive niceness
+WORKER_NICENESS = 10
 
 P256_ORDER = 0xFFFFFFFF00000000FFFFFFFFFFFFFFFFBCE6FAADA7179E84F3B9CAC2FC632551
 MASK_256 = (1 << 256) - 1
@@ -59,6 +68,25 @@ def search_task(task_index: int, sums: frozenset[int]) -> list[int]:
     return states
 
 
+def worker_processes() -> int:
+    """One core stays free for the TUI and the card's RX loop; the sweep is background work."""
+    return max(1, (os.cpu_count() or 1) - 1)
+
+
+def lower_worker_priority() -> None:
+    """Run a sweep worker below normal priority, so a busy pool does not stall the rest of the OS."""
+    if sys.platform == "win32":
+        kernel32 = ctypes.windll.kernel32
+        kernel32.GetCurrentProcess.restype = ctypes.c_void_p   # or the pseudo-handle truncates to 32 bits
+        kernel32.SetPriorityClass.argtypes = (ctypes.c_void_p, ctypes.c_uint32)
+        kernel32.SetPriorityClass(kernel32.GetCurrentProcess(), BELOW_NORMAL_PRIORITY_CLASS)
+        return
+    try:
+        os.nice(WORKER_NICENESS)
+    except OSError:                 # a sandbox may refuse it; the sweep still runs
+        logger.debug("could not lower sweep worker priority", exc_info=True)
+
+
 def recover_state(scalar: int, processes: int,
                   on_progress: Optional[Callable[[int, int], None]] = None,
                   should_stop: Optional[Callable[[], bool]] = None) -> Optional[int]:
@@ -68,7 +96,7 @@ def recover_state(scalar: int, processes: int,
         sums.add(scalar)
     task_count = 1 << (STATE_BITS - TASK_BITS)
     task = partial(search_task, sums=frozenset(sums))
-    with Pool(processes) as pool:
+    with Pool(processes, initializer=lower_worker_priority) as pool:
         for done, states in enumerate(pool.imap_unordered(task, range(task_count)), 1):
             if on_progress is not None:
                 on_progress(done, task_count)
