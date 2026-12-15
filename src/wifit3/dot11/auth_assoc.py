@@ -44,7 +44,12 @@ STATUS_CODES = {
     53: "invalid-pmkid",
     54: "invalid-mde",
     72: "invalid-rsne",
+    76: "anti-clogging-token-required",
+    77: "finite-cyclic-group-unsupported",
     104: "vht-caps-required",
+    123: "unknown-password-identifier",
+    126: "sae-hash-to-element",
+    127: "sae-pk",
 }
 
 
