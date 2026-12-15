@@ -18,6 +18,7 @@ from wifit3.persist.exhaustion import ExhaustedWordlist, read_exhausted_wordlist
 from wifit3.persist.meta import (bssid_meta_paths, meta_path, read_bssid_metas, read_meta, update_meta,
                                  update_meta_file)
 from wifit3.persist.pcap import read_pcap
+from wifit3.persist.sae_capture import read_sae_capture
 from wifit3.text import displayable_ssid
 
 HASHLINES_KEY = "hashlines"
@@ -97,6 +98,15 @@ class SsidHistory:
 
 
 @dataclass(frozen=True)
+class SaeCommitFile:
+    """One captures/*_sae.json: what the Vault lists and files an SAE Crack job under."""
+    capture: PersistedCapture
+    status: int                 # 0 = hunting-and-pecking, 126 = hash-to-element
+    client_mac: str
+    pwe_recovered: bool         # the 2^32 sweep already ran and its PWE is stored
+
+
+@dataclass(frozen=True)
 class ApState:
     bssid: str
     ssids: tuple[SsidHistory, ...]          # newest first
@@ -110,6 +120,7 @@ class ApState:
     uncracked: tuple[DatedHashline, ...]            # the hashlines no key matches, newest first
     exhausted_wordlists: Mapping[str, frozenset[ExhaustedWordlist]]   # by uncracked hashline id
     handshake_and_pmkid_files: tuple[PersistedCapture, ...]    # one per file, crackable or not, newest first
+    sae_commits: tuple[SaeCommitFile, ...]                     # newest first
 
 
 def epoch_sort_key(epoch: Optional[int]) -> tuple[bool, int]:
@@ -323,11 +334,14 @@ def load_ap_state(bssid: str, captures: list[PersistedCapture]) -> ApState:
     keys.sort(key=lambda k: epoch_sort_key(confirmed_at(k, hashlines)), reverse=True)
 
     status, status_key = password_status(hashlines, keys)
-    ssids = _ssid_histories(hashlines, keys)
+    sae_commits = _sae_commits(captures)
+    ssids = _ssid_histories(hashlines, keys, sae_commits)
     newest_ssid = safe_ssid(ssids[0].ssid) if ssids else None
     ssid_bytes: Optional[bytes] = None
     if hashlines:
         ssid_bytes = bytes.fromhex(hashlines[0].line.essid)
+    elif ssids and ssids[0].ssid_bytes is not None:
+        ssid_bytes = ssids[0].ssid_bytes
     elif ssids:
         ssid_hex = read_meta(meta_path(ssids[0].ssid, bssid)).get("ssid_hex")
         if isinstance(ssid_hex, str):
@@ -345,10 +359,25 @@ def load_ap_state(bssid: str, captures: list[PersistedCapture]) -> ApState:
     return ApState(bssid, ssids, ssid_bytes, tuple(hashlines), tuple(keys), status, status_key,
                    key_statuses(keys, hashlines, status, status_key),
                    hc22000[0] if hc22000 else None, uncracked, MappingProxyType(exhausted),
-                   tuple(reversed(handshake_and_pmkid_files.values())))
+                   tuple(reversed(handshake_and_pmkid_files.values())), sae_commits)
 
 
-def _ssid_histories(hashlines: list[DatedHashline], keys: list[Key]) -> tuple[SsidHistory, ...]:
+def _sae_commits(captures: list[PersistedCapture]) -> tuple[SaeCommitFile, ...]:
+    """Each saved SAE Commit, read for the fields the Vault lists; unreadable files are skipped."""
+    files = []
+    for capture in sorted((c for c in captures if c.type == CaptureType.SAE),
+                          key=lambda c: c.timestamp, reverse=True):
+        commit = read_sae_capture(Path(capture.path))
+        if commit is None:
+            continue
+        files.append(SaeCommitFile(capture=capture, status=commit.status,
+                                   client_mac=commit.client_mac,
+                                   pwe_recovered=commit.pwe_x is not None))
+    return tuple(files)
+
+
+def _ssid_histories(hashlines: list[DatedHashline], keys: list[Key],
+                    sae_commits: tuple[SaeCommitFile, ...]) -> tuple[SsidHistory, ...]:
     seen: dict[str, list[int]] = {}
     ssid_bytes_by_ssid: dict[str, bytes] = {}
     for h in hashlines:
@@ -358,6 +387,13 @@ def _ssid_histories(hashlines: list[DatedHashline], keys: list[Key]) -> tuple[Ss
         for capture in key.captures:
             if capture.ssid and capture.ssid not in seen:
                 seen[capture.ssid] = [capture.timestamp]
+    for commit in sae_commits:                      # an SAE-only AP has no hashline to name it
+        capture = commit.capture
+        if not capture.ssid:
+            continue
+        seen.setdefault(capture.ssid, []).append(capture.timestamp)
+        if capture.ssid_bytes is not None:
+            ssid_bytes_by_ssid.setdefault(capture.ssid, capture.ssid_bytes)
     histories = [SsidHistory(ssid, ssid_bytes_by_ssid.get(ssid), min(epochs, default=None), max(epochs, default=None))
                  for ssid, epochs in seen.items()]
     return tuple(sorted(histories, key=lambda s: epoch_sort_key(s.last_seen), reverse=True))
