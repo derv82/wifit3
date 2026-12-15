@@ -152,3 +152,18 @@ def test_re_saving_a_commit_does_not_auto_crack_it_again(mocker):
     mocker.patch.object(vault.manager, "submit_job")
     vault.save_sae_commit(_mediatek_ap(), _SCALAR_HEX)
     vault.manager.submit_job.assert_not_called()
+
+
+def test_only_an_aps_first_commit_is_auto_cracked(mocker):
+    """A later Commit costs another 2^32 sweep for the same passphrase; the user starts that."""
+    vault = Vault()
+    vault.save_sae_commit(_mediatek_ap(), _SCALAR_HEX)
+    mocker.patch.object(vault.manager, "submit_job")
+    ap = _mediatek_ap()
+    second = f"{_SCALAR + 1:064x}"
+    ap.sae_commits[second] = SaeCommit(
+        sender=str_to_mac(_BSSID), receiver=str_to_mac(_CLIENT), status=126, group=19,
+        scalar=_SCALAR + 1, element_x=0xaa, element_y=0xbb)
+
+    assert vault.save_sae_commit(ap, second).was_new
+    vault.manager.submit_job.assert_not_called()

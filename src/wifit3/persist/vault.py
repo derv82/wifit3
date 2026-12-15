@@ -20,7 +20,8 @@ from wifit3.crack.wpa_psk import psk_matches, psk_verdict
 from wifit3.id.ssid import strip_suffix
 from wifit3.models import WPS_CAPTURE_TYPES, CaptureType, PersistedCapture, ToolName
 from wifit3.persist import ap_state, save
-from wifit3.persist.ap_state import ApState, Key, PasswordStatus, read_hashlines
+from wifit3.persist.ap_state import (ApState, Key, PasswordStatus, SaeCommitFile,
+                                     read_hashlines)
 from wifit3.persist.capture_history import load_capture_index, summarize
 from wifit3.persist.common import LEGACY_CAPTURE_RE, bssid_to_dashed, safe_ssid, wps_run_state_name
 from wifit3.persist.config import Config
@@ -83,6 +84,12 @@ def crosses_auto_crack_threshold(before: List[Hc22000Line], after: List[Hc22000L
         return bool(after)
     return (not any(line.authorized for line in before)
             and any(line.authorized for line in after))
+
+
+def crosses_sae_auto_crack_threshold(sae_commits: Iterable[SaeCommitFile]) -> bool:
+    """True on the AP's first Commit only: a later one costs another 2^32 sweep to learn the same
+    passphrase, and the user can still start that by hand."""
+    return len(list(sae_commits)) == 1
 
 
 class Vault:
@@ -409,8 +416,11 @@ class Vault:
         config = tool.auto_crack_config() if tool is not None else None
         if config is None:
             return
-        if self.ap_state(ap.bssid).status is PasswordStatus.CURRENT:
+        state = self.ap_state(ap.bssid)
+        if state.status is PasswordStatus.CURRENT:
             return      # don't auto-crack known networks
+        if not crosses_sae_auto_crack_threshold(state.sae_commits):
+            return
         self.manager.submit_job(tool.name, capture, self.add_probed_ssids(config),
                                 hashlines=[], auto_crack=True)
 
