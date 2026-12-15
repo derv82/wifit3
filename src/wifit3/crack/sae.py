@@ -12,6 +12,8 @@ B = 0x5ac635d8aa3a93e7b3ebbd55769886bc651d06b0cc53b0f63bce3c3e27d2604b
 SSWU_Z = PRIME - 10            # sswu_curve_param(), group 19: z = -10
 PRIME_LENGTH = 32
 HASH_LENGTH = 32               # sae_ecc_prime_len_2_hash_len(32)
+HUNTING_AND_PECKING_ITERATIONS = 40   # dragonfly_min_pwe_loop_iter(19); hostap runs on past it
+                                      # until found, so a match is missed with probability 2^-40
 
 Point = tuple[int, int]
 
@@ -166,3 +168,20 @@ def pwe_from_commit(mask: int, element: Point) -> Optional[Point]:
     """COMMIT-ELEMENT = inverse(mask * PWE) in hostap sae_derive_commit_element_ecc(),
     so PWE = -(mask^-1 * COMMIT-ELEMENT)."""
     return point_multiply(pow(mask, -1, ORDER), point_negate(element))
+
+
+def hunting_and_pecking_matches_x(password: bytes, mac_a: bytes, mac_b: bytes,
+                                  pwe_x: int) -> bool:
+    """True when a counter in 1..40 maps ``password`` to ``pwe_x``: the status-0 dictionary
+    check, with no Legendre and no square root since equality on 256 bits settles it."""
+    high, low = (mac_a, mac_b) if mac_a > mac_b else (mac_b, mac_a)
+    mac_pair = high + low
+    pwd_value_input = ((1).to_bytes(2, "little") + b"SAE Hunting and Pecking"
+                       + PRIME.to_bytes(PRIME_LENGTH, "big")
+                       + (PRIME_LENGTH * 8).to_bytes(2, "little"))
+    target = pwe_x.to_bytes(PRIME_LENGTH, "big")
+    for counter in range(1, HUNTING_AND_PECKING_ITERATIONS + 1):
+        pwd_seed = hmac.new(mac_pair, password + bytes([counter]), hashlib.sha256).digest()
+        if hmac.new(pwd_seed, pwd_value_input, hashlib.sha256).digest() == target:
+            return True
+    return False

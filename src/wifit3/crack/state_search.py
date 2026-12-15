@@ -3,12 +3,9 @@
 Port of mtpoc/sae_state_search.c: Gray-code walk, one basis-row XOR per state, then the scalar check.
 """
 
-import argparse
-import os
-import sys
-import time
 from functools import partial
 from multiprocessing import Pool
+from typing import Callable, Optional
 
 from wifit3.crack.prng import ralink_forward_stream
 
@@ -62,46 +59,21 @@ def search_task(task_index: int, sums: frozenset[int]) -> list[int]:
     return states
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--scalar", required=True, help="AP commit scalar, 64 hex digits")
-    parser.add_argument("--threads", type=int, default=os.cpu_count() or 1)
-    parser.add_argument("--all", action="store_true", help="keep searching after the first match")
-    args = parser.parse_args()
-    scalar_hex = args.scalar.removeprefix("0x").removeprefix("0X")
-    if len(scalar_hex) != 64:
-        parser.error("--scalar needs 64 hex digits")
-    scalar = int(scalar_hex, 16)
-
-    # rand + mask values that candidate_is() maps to this scalar
+def recover_state(scalar: int, processes: int,
+                  on_progress: Optional[Callable[[int, int], None]] = None) -> Optional[int]:
+    """The RandomByte state whose stream yields ``scalar``, or None once the sweep is exhausted."""
     sums = {scalar + P256_ORDER, scalar + P256_ORDER + (1 << 256)}
     if scalar < P256_ORDER:
         sums.add(scalar)
-
     task_count = 1 << (STATE_BITS - TASK_BITS)
-    started = time.monotonic()
-    matches = 0
-    done_tasks = 0
-    with Pool(args.threads) as pool:
-        for states in pool.imap_unordered(partial(search_task, sums=frozenset(sums)), range(task_count)):
-            done_tasks += 1
+    task = partial(search_task, sums=frozenset(sums))
+    with Pool(processes) as pool:
+        for done, states in enumerate(pool.imap_unordered(task, range(task_count)), 1):
+            if on_progress is not None:
+                on_progress(done, task_count)
             for state in states:
                 rand, mask = rand_and_mask(state)
-                if scalar_of(rand, mask) != scalar:
-                    sys.exit(f"0x{state:08x} hit the search but fails re-verification")
-                print(f"FOUND 0x{state:08x}")
-                print(f"rand {rand:064x}")
-                print(f"mask {mask:064x}", flush=True)
-                matches += 1
-            if matches and not args.all:
-                pool.terminate()
-                break
-    elapsed = time.monotonic() - started
-    searched = done_tasks << TASK_BITS
-    print(f"searched {searched} states in {elapsed:.1f} s ({searched / elapsed / 1e6:.1f} Mstates/s), "
-          f"{matches} match(es)", file=sys.stderr)
-    sys.exit(0 if matches else 2)
-
-
-if __name__ == "__main__":
-    main()
+                if scalar_of(rand, mask) == scalar:
+                    pool.terminate()
+                    return state
+    return None
