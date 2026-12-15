@@ -46,6 +46,7 @@ from wifit3.campaigns.pin import (EMPTY_PIN_LABEL, WpsCampaign, load_run_state,
                                   run_progress_line)
 from wifit3.campaigns.probe import probe_ap
 from wifit3.campaigns.probe.broadcom_wps import WpsImplementation, probe_wps_implementation
+from wifit3.campaigns.saenguine import SaeCommitCampaign
 from wifit3.campaigns.verify import VERIFY_CAMPAIGNS
 from wifit3.campaigns.verify.campaign import VerifyCampaign, VerifyOutcome
 from wifit3.campaigns.wps.registrar import PinResult
@@ -108,6 +109,7 @@ _ATTACK_BUTTONS = [
     ("btn-decloak", "Decloak"), ("btn-known-decloak", "Decloak"),
     ("btn-gen-ivs", "ARP Replay"), ("btn-chop", "ChopChop"), ("btn-deauth", "AutoDeauth"),
     ("btn-pmkid", "PMKID"), ("btn-wps-pin", "WPS PIN"), ("btn-eviltwin", "EvilTwin"),
+    ("btn-saenguine", "SAEnguine"),
     ("btn-verify", "Verify"), ("btn-pbc", "Stop PBC"),
 ]
 
@@ -964,6 +966,8 @@ class FocusViewV2(Screen):
             self._toggle_wps_pin()
         elif bid == "btn-eviltwin":
             self._toggle_eviltwin()
+        elif bid == "btn-saenguine":
+            self._toggle_saenguine()
         elif bid == "btn-gen-ivs":
             self._toggle_generate_ivs()
         elif bid == "btn-chop":
@@ -1284,6 +1288,39 @@ class FocusViewV2(Screen):
             self._log(treelog.leaf_fail("[bright_red bold]Stopped harvest[/]"))
         else:
             self._emit_lines(pmkid_log.verdict_failure(camp.fail_reason))
+
+    def _toggle_saenguine(self) -> None:
+        cur = self._controls.current
+        if cur is not None and cur.key == "saenguine":
+            self._controls.request_stop()
+        else:
+            self._start_saenguine()
+        self.refresh_buttons()
+
+    def _start_saenguine(self) -> None:
+        ap = self._target_ap
+        array = self.app.array
+        if not ap or not array:
+            self._log("[red]✗ No target / interface. Aborting SAEnguine.[/red]")
+            return
+        self._log(treelog.header(f"SAEnguine [dim]({escape(ap.ssid_displayable or ap.bssid)})[/dim]"))
+        self._controls.start(SaeCommitCampaign, array, ap, log=self._log)
+
+    def _finish_saenguine(self, camp) -> None:
+        """Save the Commit we elicited: the detector skips our forged MAC, so nothing else will."""
+        if camp.commit_key is not None:
+            result = self.app.vault.save_sae_commit(camp.ap, camp.commit_key, elicited=True)
+            hint = _save_line(result) if result is not None else None
+            self._log(treelog.leaf(treelog.on_green("SAE Commit captured")
+                                   + (f" [dim]{hint}[/dim]" if hint else "")))
+            name = camp.ap.ssid_displayable or camp.ap.bssid
+            self.notify(f"[bold]{escape(name)}[/bold] on channel [bold]{camp.ap.channel}[/bold]",
+                        title="SAE Commit captured", timeout=6)
+        elif camp.stopped:
+            self._log(treelog.leaf_fail("[bright_red bold]Stopped[/]"))
+        else:
+            reason = camp.fail_reason.value if camp.fail_reason is not None else "no reply"
+            self._log(treelog.leaf_fail(f"[bright_red bold]No SAE Commit[/] [dim]({reason})[/dim]"))
 
     # ----- Deauth ------------------------------------------------------------
 
