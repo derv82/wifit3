@@ -14,7 +14,7 @@ from textual.screen import ModalScreen
 from textual.theme import Theme
 from textual.widgets import Button, Checkbox, Input, Label, Select
 
-from wifit3.models import ToolName
+from wifit3.models import ToolName, HASHLINE_CAPTURE_TYPES
 from wifit3.persist.config import Config
 from wifit3.ui.path_picker import PathInput
 from wifit3.ui.vault.tools_ui import UI_TOOLS
@@ -100,7 +100,8 @@ class AutoCrackSetting(VerticalGroup):
     def compose(self) -> ComposeResult:
         self.border_title = "Auto-crack new captures with"
         self._chosen = Config.auto_crack or ""
-        tools = sorted(self.app.vault.manager.tools.values(), key=lambda t: t.label)
+        tools = sorted([tool for tool in self.app.vault.manager.tools.values()
+                        if tool.capture_types & HASHLINE_CAPTURE_TYPES], key=lambda t: t.label)
         options = [("Off", "")] + [(tool.label, tool.name) for tool in tools]
         with Horizontal():
             yield Select(options, id="auto_crack", value=self._chosen, allow_blank=False)
