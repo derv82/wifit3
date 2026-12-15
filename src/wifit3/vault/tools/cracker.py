@@ -68,6 +68,34 @@ class WordlistQueue:
         return self.current_name
 
 
+@dataclass
+class SsidPasswordsQueue(WordlistQueue):
+    """A queue whose entries are the wordlists plus one in-memory SSID-passwords entry, held at
+    ``ssid_passwords_index`` so the queue's position survives in ``job.tool_state``."""
+    ssid_passwords_index: Optional[int] = None
+
+    @property
+    def on_ssid_passwords(self) -> bool:
+        return self.index == self.ssid_passwords_index
+
+    @property
+    def entry_count(self) -> int:
+        return len(self.wordlists) + (0 if self.ssid_passwords_index is None else 1)
+
+    @property
+    def current(self) -> Optional[str]:
+        if self.on_ssid_passwords:
+            return None
+        wordlist_index = self.index
+        if self.ssid_passwords_index is not None and self.index > self.ssid_passwords_index:
+            wordlist_index -= 1
+        return self.wordlists[wordlist_index] if 0 <= wordlist_index < len(self.wordlists) else None
+
+    @property
+    def current_name(self) -> str:
+        return "SSID passwords" if self.on_ssid_passwords else super().current_name
+
+
 QueueT = TypeVar("QueueT", bound=WordlistQueue)
 
 

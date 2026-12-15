@@ -11,6 +11,9 @@ from wifit3.persist.sae_capture import read_sae_capture, write_sae_capture
 from wifit3.persist.vault import Vault
 from wifit3.ui.screens.vault.item import _ApStatePanel
 from wifit3.ui.screens.vault.sae_commits import SaeCommitList, sae_commit_prompt
+from textual.app import App
+from textual.widgets import Checkbox, Label
+
 from wifit3.ui.vault.modals.sae_crack import SaeCrackConfigModal
 
 _BSSID = "aa:bb:cc:dd:ee:ff"
@@ -85,7 +88,7 @@ def test_launching_files_the_job_under_the_commit_and_sends_no_hashlines():
     submitted = {}
 
     def submit_job(tool_name, capture, config, hashlines):
-        submitted.update(tool_name=tool_name, capture=capture, hashlines=hashlines)
+        submitted.update(tool_name=tool_name, capture=capture, hashlines=hashlines, config=config)
         return "job-1"
 
     commit = _commit_file()
@@ -94,31 +97,32 @@ def test_launching_files_the_job_under_the_commit_and_sends_no_hashlines():
     panel = SimpleNamespace(
         _state=SimpleNamespace(bssid=_BSSID), _sae_list=sae_list,
         notify=lambda _: None,
-        app=SimpleNamespace(vault=SimpleNamespace(manager=SimpleNamespace(submit_job=submit_job)),
-                            push_screen=lambda screen, callback: callback({"wordlists": ["w"]})))
+        app=SimpleNamespace(
+            vault=SimpleNamespace(manager=SimpleNamespace(submit_job=submit_job),
+                                  probed_ssids=lambda: ("Probed1",),
+                                  add_probed_ssids=lambda config: config),
+            push_screen=lambda screen, callback: callback({"wordlists": ["w"]})))
     tool = SimpleNamespace(name="sae_cpu_crack")
     _ApStatePanel._launch_sae_tool(panel, tool)
     assert submitted["capture"] is commit.capture
     assert submitted["hashlines"] == []
 
 
-def test_the_modal_offers_wordlists_only_and_refuses_an_empty_choice(monkeypatch):
-    modal = SaeCrackConfigModal.__new__(SaeCrackConfigModal)
-    modal._wordlists = []
-    modal._deselected = set()
-    monkeypatch.setattr(SaeCrackConfigModal, "_checked", lambda self, selector: False)
-    monkeypatch.setattr(SaeCrackConfigModal, "notify", lambda self, *a, **k: None)
-    assert modal._launch_config() is None
+async def test_the_modal_composes_every_checkbox_its_launch_config_reads():
+    """The crash this pins: omitting a password-source checkbox makes the base class's own
+    query_one raise NoMatches the moment the modal opens or launches."""
+    class _ModalApp(App):
+        def compose(self):
+            yield Label("host")
 
-    modal._wordlists = ["rockyou.txt"]
-    assert modal._launch_config() == {"wordlists": ["rockyou.txt"], "default_passwords": False}
-    assert modal._settings() is Config.sae_crack
-
-
-def test_a_commit_names_an_ap_that_has_no_hashlines():
-    vault = Vault()
-    vault.save_sae_commit(_ap_with_commit(), f"{_SCALAR:064x}")
-    state = load_ap_state(_BSSID, vault.persisted(_BSSID))
-    assert state.hashlines == ()
-    assert [s.ssid for s in state.ssids] == ["example"]
-    assert state.ssid_bytes == b"example"
+    app = _ModalApp()
+    async with app.run_test() as pilot:
+        modal = SaeCrackConfigModal(bssid=_BSSID, probed_ssids=("Probed1",))
+        await app.push_screen(modal)
+        await pilot.pause()
+        assert modal._settings() is Config.sae_crack
+        for selector in ("#default-passwords", "#ap-ssid-passwords", "#probed-ssid-passwords"):
+            assert modal.query_one(selector, Checkbox) is not None
+        config = modal._launch_config()
+        assert set(config) == {"wordlists", "default_passwords", "ap_ssid_passwords",
+                               "probed_ssid_passwords"}

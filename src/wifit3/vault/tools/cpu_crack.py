@@ -15,39 +15,18 @@ from wifit3.persist.config import Config
 from wifit3.persist.exhaustion import (SSID_VARIANTS_IDENTITY, capture_hashline_ids,
                                      wordlist_identity)
 from wifit3.vault.tools.base import require_hashlines
-from wifit3.vault.tools.cracker import CrackerTool, WordlistQueue, capture_ssid_variants
+from wifit3.vault.tools.cracker import (CrackerTool, SsidPasswordsQueue,
+                                        capture_ssid_variants)
 
 
 logger = logging.getLogger(__name__)
 
 
 @dataclass
-class CpuCrackQueue(WordlistQueue):
-    ssid_passwords_index: Optional[int] = None  # queue entry of the in-memory SSID passwords
+class CpuCrackQueue(SsidPasswordsQueue):
     keys: list[str] = field(default_factory=list)   # recovered by the job's earlier wordlists
     passwords_tried: int = 0                        # in the current entry
     passwords_total: int = 0                        # in the current entry; 0 until counted
-
-    @property
-    def on_ssid_passwords(self) -> bool:
-        return self.index == self.ssid_passwords_index
-
-    @property
-    def entry_count(self) -> int:
-        return len(self.wordlists) + (0 if self.ssid_passwords_index is None else 1)
-
-    @property
-    def current(self) -> Optional[str]:
-        if self.on_ssid_passwords:
-            return None
-        wordlist_index = self.index
-        if self.ssid_passwords_index is not None and self.index > self.ssid_passwords_index:
-            wordlist_index -= 1
-        return self.wordlists[wordlist_index] if 0 <= wordlist_index < len(self.wordlists) else None
-
-    @property
-    def current_name(self) -> str:
-        return "SSID passwords" if self.on_ssid_passwords else super().current_name
 
 
 @dataclass

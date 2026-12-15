@@ -429,11 +429,13 @@ class _ApStatePanel(VerticalGroup):
         def _on_config(config: dict | None) -> None:
             if not config:
                 return
-            job_id = self.app.vault.manager.submit_job(tool.name, commit.capture, config,
-                                                       hashlines=[])
+            job_id = self.app.vault.manager.submit_job(
+                tool.name, commit.capture, self.app.vault.add_probed_ssids(config), hashlines=[])
             self.notify(f"Queued job: {job_id}")
 
-        self.app.push_screen(UI_TOOLS[tool.name](bssid=state.bssid), _on_config)
+        self.app.push_screen(UI_TOOLS[tool.name](bssid=state.bssid,
+                                                 probed_ssids=self.app.vault.probed_ssids()),
+                             _on_config)
 
 
 class VaultItemView(Vertical):
