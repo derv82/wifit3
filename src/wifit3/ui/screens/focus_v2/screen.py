@@ -127,6 +127,9 @@ _BUTTON_TIPS = {
     "Stop EvilTwin": "Tear down the twin and return clients to the AP",
     "Verify": "Connect & verify the stored credential",
     "Verify ▾": "Connect & verify stored credentials",
+    "SAEnguine": "[bold]Extract SAE Commit[/] [dim](weak PRNG)[/]\n"
+                 "[dim]Certain MediaTek routers only.[/]\n\n"
+                 "[italic]Thanks MediaTek for the free Wi-Fi![/]"
 }
 
 
@@ -1314,7 +1317,7 @@ class FocusViewV2(Screen):
         if not ap or not array:
             self._log("[red]✗ No target / interface. Aborting SAEnguine.[/red]")
             return
-        self._log(treelog.header(f"SAEnguine [dim]({escape(ap.ssid_displayable or ap.bssid)})[/dim]"))
+        self._log(treelog.header(f"[bold]Harvesting SAE Commit[/bold] via [italic]SAEnguine[/italic] [dim](may have crackable PRNG)[/dim]"))
         self._controls.start(SaeCommitCampaign, array, ap, log=self._log)
 
     def _finish_saenguine(self, camp) -> None:
