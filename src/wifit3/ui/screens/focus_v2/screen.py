@@ -1323,7 +1323,7 @@ class FocusViewV2(Screen):
     def _finish_saenguine(self, camp) -> None:
         """Save the Commit we elicited: the detector skips our forged MAC, so nothing else will."""
         if camp.commit_key is not None:
-            result = self.app.vault.save_sae_commit(camp.ap, camp.commit_key, elicited=True)
+            result = self.app.vault.save_sae_commit(camp.ap, camp.commit_key)
             hint = _save_line(result) if result is not None else None
             self._log(treelog.leaf(treelog.on_green("SAE Commit captured")
                                    + (f" [dim]{hint}[/dim]" if hint else "")))

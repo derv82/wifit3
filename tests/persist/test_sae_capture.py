@@ -18,7 +18,7 @@ _ELEMENT_Y = 0xdeadbeef00000000000000000000000000000000000000000000000000000001
 
 def _capture(**overrides) -> SaeCapture:
     fields = dict(bssid=_BSSID, ssid="example", ssid_bytes=b"example", client_mac=_CLIENT,
-                  channel=6, status=126, group=19, captured_at=1765900000, elicited=True,
+                  status=126, group=19, captured_at=1765900000,
                   scalar=_SCALAR, element_x=_ELEMENT_X, element_y=_ELEMENT_Y)
     fields.update(overrides)
     return SaeCapture(**fields)
@@ -70,7 +70,7 @@ def test_saving_names_the_file_from_the_ssid_bssid_and_capture_time():
 
 def test_saving_the_same_scalar_twice_returns_the_first_file():
     first = save_sae_capture(_capture())
-    again = save_sae_capture(_capture(captured_at=1765900999, elicited=False))
+    again = save_sae_capture(_capture(captured_at=1765900999))
     assert not again.was_new
     assert again.path == first.path
     assert len(list(Path(Config.captures_dir).glob(f"*{SAE_SUFFIX}"))) == 1

@@ -22,7 +22,7 @@ def _commit_for(pwe: sae.Point, state: int, status: int) -> SaeCapture:
     rand, mask = rand_and_mask(state)
     element_x, element_y = sae.point_negate(sae.point_multiply(mask, pwe))
     return SaeCapture(bssid=_BSSID, ssid="example", ssid_bytes=_SSID, client_mac=_CLIENT,
-                      channel=6, status=status, group=19, captured_at=1765900000, elicited=True,
+                      status=status, group=19, captured_at=1765900000,
                       scalar=scalar_of(rand, mask), element_x=element_x, element_y=element_y)
 
 

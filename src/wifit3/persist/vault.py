@@ -385,8 +385,7 @@ class Vault:
     def save_pmkid(self, ap: "AccessPoint", client_mac: str) -> Optional[HashlineSaveResult]:
         return self._save_hashlines(ap, CaptureType.PMKID, lambda: save.save_pmkid(ap, client_mac))
 
-    def save_sae_commit(self, ap: "AccessPoint", scalar_hex: str,
-                        elicited: bool = False) -> Optional[SaveResult]:
+    def save_sae_commit(self, ap: "AccessPoint", scalar_hex: str) -> Optional[SaveResult]:
         """Write ``ap.sae_commits[scalar_hex]`` to captures/, without the PWE: recovering that
         costs a 2^32 sweep, which the cracker runs and stores back into the same file."""
         commit = ap.sae_commits.get(scalar_hex)
@@ -394,8 +393,8 @@ class Vault:
             return None
         result = save_sae_capture(SaeCapture(
             bssid=ap.bssid, ssid=ap.ssid, ssid_bytes=ap.ssid_bytes,
-            client_mac=mac_to_str(commit.receiver), channel=ap.channel, status=commit.status,
-            group=commit.group, captured_at=int(time.time()), elicited=elicited,
+            client_mac=mac_to_str(commit.receiver), status=commit.status,
+            group=commit.group, captured_at=int(time.time()),
             scalar=commit.scalar, element_x=commit.element_x, element_y=commit.element_y))
         update_meta(ap.ssid, ap.bssid, ap.ssid_bytes)
         if result.was_new:

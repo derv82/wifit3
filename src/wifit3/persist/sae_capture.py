@@ -24,11 +24,9 @@ class SaeCapture:
     ssid: Optional[str]
     ssid_bytes: Optional[bytes]
     client_mac: str
-    channel: int
     status: int
     group: int
     captured_at: int
-    elicited: bool
     scalar: int
     element_x: int
     element_y: int
@@ -49,11 +47,9 @@ def write_sae_capture(capture: SaeCapture, path: Path) -> None:
         "ssid": capture.ssid,
         "ssid_bytes": None if capture.ssid_bytes is None else capture.ssid_bytes.hex(),
         "client_mac": capture.client_mac,
-        "channel": capture.channel,
         "status": capture.status,
         "group": capture.group,
         "captured_at": capture.captured_at,
-        "elicited": capture.elicited,
         "scalar": f"{capture.scalar:0{_HEX_LENGTH}x}",
         "element_x": f"{capture.element_x:0{_HEX_LENGTH}x}",
         "element_y": f"{capture.element_y:0{_HEX_LENGTH}x}",
@@ -78,11 +74,9 @@ def read_sae_capture(path: Path) -> Optional[SaeCapture]:
             ssid=document.get("ssid"),
             ssid_bytes=None if stored_ssid_bytes is None else bytes.fromhex(stored_ssid_bytes),
             client_mac=document["client_mac"],
-            channel=int(document.get("channel", 0)),
             status=int(document["status"]),
             group=int(document.get("group", GROUP_P256)),
             captured_at=int(document.get("captured_at", 0)),
-            elicited=bool(document.get("elicited", False)),
             scalar=int(document["scalar"], 16),
             element_x=int(document["element_x"], 16),
             element_y=int(document["element_y"], 16),

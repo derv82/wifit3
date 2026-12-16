@@ -30,8 +30,8 @@ def _capture_with_pwe(status: int, passphrase: str = _PASSPHRASE) -> SaeCapture:
                                                  str_to_mac(_CLIENT))
     element_x, element_y = sae.point_negate(sae.point_multiply(mask, pwe))
     capture = SaeCapture(bssid=_BSSID, ssid="example", ssid_bytes=_SSID, client_mac=_CLIENT,
-                         channel=6, status=status, group=19, captured_at=1765900000,
-                         elicited=False, scalar=scalar_of(rand, mask),
+                         status=status, group=19, captured_at=1765900000,
+                         scalar=scalar_of(rand, mask),
                          element_x=element_x, element_y=element_y)
     assert store_recovered_state(capture, _STATE)
     return capture

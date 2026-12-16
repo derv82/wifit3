@@ -1,7 +1,6 @@
 """Write one captures/*.sae file per AP group-19 SAE Commit in a pcap.
 
-SSID and channel come from the capture's own beacons. Pass --elicited for a pcap recorded by a
-Commit probe rather than a passive dump."""
+The SSID comes from the capture's own beacons."""
 import argparse
 from pathlib import Path
 
@@ -15,8 +14,6 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("pcap")
     parser.add_argument("--bssid", help="only this AP's commits")
-    parser.add_argument("--elicited", action="store_true",
-                        help="the commits answer a probe we sent, not a passive capture")
     args = parser.parse_args()
 
     path = Path(args.pcap)
@@ -38,9 +35,9 @@ def main() -> None:
             continue                      # a station's own commit, or another AP
         result = save_sae_capture(SaeCapture(
             bssid=bssid, ssid=ap.ssid, ssid_bytes=ap.ssid_bytes,
-            client_mac=mac_to_str(commit.receiver), channel=ap.channel,
+            client_mac=mac_to_str(commit.receiver),
             status=commit.status, group=commit.group, captured_at=int(timestamp),
-            elicited=args.elicited, scalar=commit.scalar,
+            scalar=commit.scalar,
             element_x=commit.element_x, element_y=commit.element_y))
         saved += 1
         print(f"[{'+' if result.was_new else '='}] status {commit.status} {ap.ssid} "
