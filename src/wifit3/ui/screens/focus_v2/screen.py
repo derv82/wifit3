@@ -56,11 +56,12 @@ from wifit3.dot11.pmf import PmfPosture
 from wifit3.errors import SetChannelError
 from wifit3.models import CREDENTIAL_NAMES, AccessPoint, IdSource
 from wifit3.models.access_point import eap_only, is_mediatek_sae, no_passphrase
-from wifit3.persist.ap_state import Key, PasswordStatus, epoch_sort_key
+from wifit3.persist.ap_state import Key, epoch_sort_key
 from wifit3.persist.config import Config
 from wifit3.persist.save import SaveResult
 from wifit3.ui import focus_model as fm, pmkid_log
-from wifit3.ui.capture_log import DECLOAK_METHOD_LABELS, saved_psk_badge, short_sta
+from wifit3.ui.capture_log import (DECLOAK_METHOD_LABELS, auto_crack_started_markup, job_finished_markup,
+                                  saved_psk_badge, short_sta)
 from wifit3.ui.eapol_aggregate import EapolAggregator
 from wifit3.ui.encryption_format import psk_capture_supported, wep_key_hex_and_ascii
 from wifit3.ui.modals.nickname import NicknameModal
@@ -939,18 +940,18 @@ class FocusViewV2(Screen):
             if result is not None:
                 self._log(treelog.leaf(_save_line(result)))
 
-    def on_wifite_app_job_cracked(self, message: "WifiteApp.JobCracked") -> None:
+    def on_wifite_app_auto_crack_started(self, message: "WifiteApp.AutoCrackStarted") -> None:
+        ap = self._target_ap
+        if ap is None or self.app.vault.manager.job_bssid(message.job) != ap.bssid:
+            return
+        self._log(auto_crack_started_markup(message.tool_label, ap.ssid_displayable or ap.bssid))
+
+    def on_wifite_app_job_finished(self, message: "WifiteApp.JobFinished") -> None:
         job = message.job
         if self._target_ap is None or self.app.vault.manager.job_bssid(job) != self._target_ap.bssid:
             return
-        status = self.app.vault.manager.key_status(job) or PasswordStatus.CURRENT
-        if status is PasswordStatus.CURRENT:
-            badge, label = treelog.on_green("✓ PSK cracked"), ""
-        else:
-            badge, label = treelog.on_yellow("✓ PSK cracked"), f" [bold yellow]{status.value}[/bold yellow]"
-        self._log(
-            f'{badge} "{escape(job.key or "")}"{label} [dim](via {escape(job.display_name)})[/dim]'
-        )
+        psk_status = self.app.vault.manager.key_status(job)
+        self._log(job_finished_markup(job, message.tool_label, psk_status, None))
 
     def _log(self, markup: str) -> None:
         ts = time.strftime("%H:%M:%S")
@@ -1579,8 +1580,8 @@ class FocusViewV2(Screen):
         if key is None or ap is None or array is None:
             return
         campaign = VERIFY_CAMPAIGNS[key.type]
-        self._log(f"Verifying {treelog.on_yellow(f'{CREDENTIAL_NAMES[key.type]}: {escape(key_text(key))}')} "
-                  f"on {treelog.on_cyan(escape(ap.ssid_displayable or ap.bssid))}")
+        self._log(f"[bold]Verifying[/] {CREDENTIAL_NAMES[key.type]} [bold green]{escape(key_text(key))}[/] "
+                  f"on [bold cyan]{escape(ap.ssid_displayable or ap.bssid)}[/]")
         started = self._controls.start(campaign, array, ap, key.value, log=self._log)
         if started is None:
             self._log(treelog.leaf(treelog.on_red("Device busy") + " [dim](in use by another campaign)[/dim]"))

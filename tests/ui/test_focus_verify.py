@@ -72,7 +72,7 @@ def test_start_logs_the_credential_being_verified():
 
     FocusViewV2._start_verify(host, key)
 
-    assert "Verifying [black bold on #ffff00] PSK: hunter22 [/black bold on #ffff00] on" in host._log.call_args_list[0].args[0]
+    assert "[bold]Verifying[/] PSK [bold green]hunter22[/] on" in host._log.call_args_list[0].args[0]
 
 
 def test_a_dismissed_menu_starts_nothing():

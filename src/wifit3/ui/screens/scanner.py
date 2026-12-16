@@ -19,9 +19,9 @@ from ..selectable_rich_log import SelectableRichLog
 
 from wifit3.campaigns import treelog
 from wifit3.campaigns.pin import EMPTY_PIN_LABEL
-from wifit3.persist.ap_state import PasswordStatus
 from wifit3.persist.config import Config
 from wifit3.models import AccessPoint
+from wifit3.models.jobs import JobState
 from wifit3.crack.handshake import pmkid_crackable
 from wifit3.ui.vault.global_tracker import GlobalJobTracker
 from wifit3.watchers.ap_watcher import (
@@ -30,7 +30,8 @@ from wifit3.watchers.ap_watcher import (
     HashlineSaveResult
 )
 
-from ..capture_log import DECLOAK_METHOD_LABELS, saved_psk_markup
+from ..capture_log import (DECLOAK_METHOD_LABELS, auto_crack_started_markup, job_finished_markup,
+                           saved_psk_markup)
 from ..encryption_format import EncryptionSummary, wep_key_hex_and_ascii
 from wifit3.dot11.chan import is_dfs_channel
 from wifit3.wlan.array import WlanArray
@@ -411,8 +412,8 @@ class ScannerView(Screen):
         ap_label = escape(ssid or ev.bssid)
         if isinstance(ev, HandshakeCaptured):
             msg = (
-                f"[bold green]✓ HANDSHAKE[/bold green] ({ev.messages_label}) on "
-                f"[bold cyan]{ap_label}[/bold cyan] from [bold]{escape(ev.client_mac)}[/bold]"
+                f"Captured [bold green]HANDSHAKE[/] [dim]({ev.messages_label})[/] on "
+                f"[bold cyan]{ap_label}[/] from [bold]{escape(ev.client_mac)}[/]"
             )
         elif isinstance(ev, UncrackableHandshakeSeen):
             msg = (
@@ -421,13 +422,11 @@ class ScannerView(Screen):
             )
         elif isinstance(ev, PmkidCaptured):
             msg = (
-                f"[bold green]✓ PMKID[/bold green] on "
-                f"[bold cyan]{ap_label}[/bold cyan] from [bold]{escape(ev.client_mac)}[/bold]"
+                f"Captured [bold green]PMKID[/] on [bold cyan]{ap_label}[/] from [bold]{escape(ev.client_mac)}[/]"
             )
         elif isinstance(ev, SaeCommitCaptured):
             msg = (
-                f"[bold green]✓ SAE COMMIT[/bold green] on "
-                f"[bold cyan]{ap_label}[/bold cyan] to [bold]{escape(ev.client_mac)}[/bold]"
+                f"Captured [bold green]SAE COMMIT[/] on [bold cyan]{ap_label}[/] to [bold]{escape(ev.client_mac)}[/]"
             )
         elif isinstance(ev, PbcWindowOpened):
             if ap is not None:
@@ -455,9 +454,8 @@ class ScannerView(Screen):
                    f'[bold cyan]{ap_label}[/bold cyan] = "{escape(ev.psk)}"')
         else:
             return  # eapol events suppressed in scanner
-        # Leading space aligns the ✓ win with the ● / ├─► / └─► tree log above it.
-        self._write_log(Text.from_markup(f" {msg}", emoji=False))
         if isinstance(ev, (HandshakeCaptured, PmkidCaptured, SaeCommitCaptured)):
+            self._write_log(treelog.header(msg))
             save_result = ev.save_result
             if save_result is None:
                 reason = "not saved: SSID unknown" if not ev.ssid else "not saved"
@@ -469,6 +467,9 @@ class ScannerView(Screen):
                     psk_markup = saved_psk_markup(save_result.matches_saved_psk)
                 self._write_log(Text.from_markup(treelog.leaf(
                     f"[dim]({verb} {escape(save_result.path.name)})[/dim]{psk_markup}"), emoji=False))
+        else:
+            # Leading space aligns the ✓ win with the ● / ├─► / └─► tree log above it.
+            self._write_log(f" {msg}")
 
     def _write_log(self, text) -> None:
         try:
@@ -548,16 +549,21 @@ class ScannerView(Screen):
                 "[bold]Auto-crack[/bold] is [orange1]disabled[/orange1] "
                 "[dim](change in Prefs: [bold]ctrl+p[/bold])[/dim]", color="orange1"))
 
-    def on_wifite_app_job_cracked(self, message: "WifiteApp.JobCracked") -> None:
+    def on_wifite_app_auto_crack_started(self, message: "WifiteApp.AutoCrackStarted") -> None:
+        self._write_log(treelog.header(auto_crack_started_markup(message.tool_label, self._job_ssid(message.job))))
+
+    def on_wifite_app_job_finished(self, message: "WifiteApp.JobFinished") -> None:
         job = message.job
-        status = self.app.vault.manager.key_status(job) or PasswordStatus.CURRENT
-        if status is PasswordStatus.CURRENT:
-            label = "[bold green]✓ WPA PSK[/bold green]"
-        else:
-            label = f"[bold yellow]✓ WPA PSK ({status.value})[/bold yellow]"
-        self._write_log(Text.from_markup(
-            f' {label} [dim](via {escape(job.display_name)})[/dim] '
-            f'= "{escape(job.key or "")}"', emoji=False))
+        psk_status = self.app.vault.manager.key_status(job)
+        self._write_log(treelog.header(job_finished_markup(job, message.tool_label, psk_status,
+                                                           self._job_ssid(job))))
+
+    def _job_ssid(self, job: JobState) -> str:
+        bssid = self.app.vault.manager.job_bssid(job) or ""
+        ap = self.app.array.access_points.get(bssid) if self.app.array else None
+        if ap is not None:
+            return ap.ssid_displayable or bssid
+        return bssid
 
     def _on_pbc_window(self, ap: AccessPoint) -> None:
         if self.app.screen is not self:

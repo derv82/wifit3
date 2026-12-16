@@ -149,12 +149,21 @@ class WifiteApp(App):
     PathPickerModal #picker-roots Button { min-width: 0; margin-right: 1; }
     """
 
-    class JobCracked(Message):
-        """A cracking job recovered a key; posted to every screen on the stack."""
+    class AutoCrackStarted(Message):
+        """Auto-crack submitted a job; posted to every screen on the stack."""
 
-        def __init__(self, job: JobState) -> None:
+        def __init__(self, job: JobState, tool_label: str) -> None:
             super().__init__()
             self.job = job
+            self.tool_label = tool_label
+
+    class JobFinished(Message):
+        """A job ended in SUCCESS, FAILURE or ERROR (not STOPPED); posted to every screen on the stack."""
+
+        def __init__(self, job: JobState, tool_label: str) -> None:
+            super().__init__()
+            self.job = job
+            self.tool_label = tool_label
 
     class ApEventDetected(Message):
         """An ApWatcher event; posted to every screen on the stack."""
@@ -343,21 +352,23 @@ class WifiteApp(App):
         return Config.decloaked_ssid(ap.bssid) or self.array.guessid(ap)
 
     def _notify_completions(self) -> None:
-        """Toast each job the first time it finishes this session (auto-crack jobs only on SUCCESS)
-        and tell every screen about each success; jobs already terminal when the app started are
-        recorded silently."""
+        """Tell every screen about each new auto-crack job, and toast each job the first time it
+        finishes this session; jobs already terminal when the app started are recorded silently."""
         terminal = (
             ToolStatus.SUCCESS, ToolStatus.FAILURE, ToolStatus.ERROR, ToolStatus.STOPPED,
         )
         for job in self.active_jobs:
             prev = self._job_status.get(job.job_id)
+            tool = self.vault.manager.tools.get(job.tool_name)
+            tool_label = tool.label if tool is not None else job.tool_name
+            if prev is None and job.auto_crack and job.status not in terminal:
+                for screen in self.screen_stack:
+                    screen.post_message(self.AutoCrackStarted(job, tool_label))
             if job.status in terminal and prev is not None and prev not in terminal:
-                succeeded = job.status == ToolStatus.SUCCESS
-                if succeeded or not job.auto_crack:
-                    self._toast_job(job)
-                if succeeded:
+                self._toast_job(job)
+                if job.status != ToolStatus.STOPPED:
                     for screen in self.screen_stack:
-                        screen.post_message(self.JobCracked(job))
+                        screen.post_message(self.JobFinished(job, tool_label))
             self._job_status[job.job_id] = job.status
         live = {job.job_id for job in self.active_jobs}
         self._job_status = {k: v for k, v in self._job_status.items() if k in live}
