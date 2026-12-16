@@ -69,7 +69,7 @@ def search_task(task_index: int, sums: frozenset[int]) -> list[int]:
 
 
 def worker_processes() -> int:
-    """One core stays free for the TUI and the card's RX loop; the sweep is background work.
+    """One core stays free for the TUI and the card's RX loop; the state search is background work.
     ``cpu_count`` counts cores this process may not be allowed to run on (8 of 6 on Nethunter)."""
     if sys.platform.startswith("linux"):
         cores = len(os.sched_getaffinity(0))
@@ -79,7 +79,7 @@ def worker_processes() -> int:
 
 
 def lower_worker_priority() -> None:
-    """Run a sweep worker below normal priority, so a busy pool does not stall the rest of the OS."""
+    """Run a search worker below normal priority, so a busy pool does not stall the rest of the OS."""
     if sys.platform == "win32":
         kernel32 = ctypes.windll.kernel32
         kernel32.GetCurrentProcess.restype = ctypes.c_void_p   # or the pseudo-handle truncates to 32 bits
@@ -88,14 +88,14 @@ def lower_worker_priority() -> None:
         return
     try:
         os.nice(WORKER_NICENESS)
-    except OSError:                 # a sandbox may refuse it; the sweep still runs
-        logger.debug("could not lower sweep worker priority", exc_info=True)
+    except OSError:                 # a sandbox may refuse it; the search still runs
+        logger.debug("could not lower search worker priority", exc_info=True)
 
 
 def recover_state(scalar: int, processes: int,
                   on_progress: Optional[Callable[[int, int], None]] = None,
                   should_stop: Optional[Callable[[], bool]] = None) -> Optional[int]:
-    """The RandomByte state whose stream yields ``scalar``, or None once the sweep is exhausted."""
+    """The RandomByte state whose stream yields ``scalar``, or None once the 2^32 search is exhausted."""
     sums = {scalar + P256_ORDER, scalar + P256_ORDER + (1 << 256)}
     if scalar < P256_ORDER:
         sums.add(scalar)

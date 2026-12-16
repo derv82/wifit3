@@ -1,5 +1,5 @@
 """The built-in SAE cracker: recover the AP's PWE from its Commit, once per capture (a 2^32 LFSR
-sweep), then try passphrases against it. H2E compares a candidate's PT, H&P compares PWE.x."""
+search), then try passphrases against it. H2E compares a candidate's PT, H&P compares PWE.x."""
 import logging
 import threading
 from dataclasses import dataclass, field, replace
@@ -22,7 +22,7 @@ from wifit3.vault.tools.cracker import CrackerTool, SsidPasswordsQueue
 
 logger = logging.getLogger(__name__)
 
-_SWEEP_STATE = "Recovering PWE"
+_SEARCH_STATE = "Recovering PWE"
 
 
 @dataclass
@@ -38,8 +38,8 @@ class _SaeRun:
     wordlist: Optional[Path]           # None while trying the SSID passwords
     ssid_passwords: list[str]
     processes: int
-    sweep_percent: float = 0.0
-    sweep_done: bool = False
+    search_percent: float = 0.0
+    search_done: bool = False
     passwords_tried: int = 0
     passwords_total: int = 0
     keys: list[str] = field(default_factory=list)
@@ -154,7 +154,7 @@ class SaeCpuCrackTool(CrackerTool[SaeCrackQueue]):
             run.error = str(exc)
 
     def _recovered_target(self, run: _SaeRun) -> Optional[SaeTarget]:
-        """The capture's dictionary target, sweeping for the LFSR state when the file carries none
+        """The capture's dictionary target, searching for the LFSR state when the file carries none
         and storing the PWE back into it so a later job starts at the wordlist."""
         path = Path(run.capture_path)
         capture = read_sae_capture(path)
@@ -162,11 +162,11 @@ class SaeCpuCrackTool(CrackerTool[SaeCrackQueue]):
             run.error = f"Not a readable SAE capture: {path.name}"
             return None
 
-        def note_sweep(done: int, total: int) -> None:
-            run.sweep_percent = done / total * 100
+        def note_search(done: int, total: int) -> None:
+            run.search_percent = done / total * 100
 
         if capture.mask is None:
-            state = recover_state(capture.scalar, run.processes, note_sweep,
+            state = recover_state(capture.scalar, run.processes, note_search,
                                   run.stop_requested.is_set)
             if run.stop_requested.is_set():
                 return None
@@ -175,7 +175,7 @@ class SaeCpuCrackTool(CrackerTool[SaeCrackQueue]):
                 return None
             write_sae_capture(capture, path)
             logger.info(f"sae_crack recovered state 0x{state:08x} for {path.name}")
-        run.sweep_done = True
+        run.search_done = True
         target = sae_target(capture)
         if target is None:
             run.error = "The capture has no SSID to build a target from"
@@ -201,9 +201,9 @@ class SaeCpuCrackTool(CrackerTool[SaeCrackQueue]):
         run = self._runs.get(job.job_id)
         keys = tuple(dict.fromkeys([*queue.keys, *(run.keys if run is not None else [])]))
         if run is not None and not assume_dead and run.thread.is_alive():
-            if not run.sweep_done:
-                return replace(self._running(self._progress_msg(_SWEEP_STATE, run.sweep_percent),
-                                             run.sweep_percent, queue), keys=keys)
+            if not run.search_done:
+                return replace(self._running(self._progress_msg(_SEARCH_STATE, run.search_percent),
+                                             run.search_percent, queue), keys=keys)
             queue.passwords_tried = run.passwords_tried
             queue.passwords_total = run.passwords_total
             queue.keys = list(keys)
@@ -238,8 +238,8 @@ class SaeCpuCrackTool(CrackerTool[SaeCrackQueue]):
         super()._start_next_wordlist(job, queue)
 
     def _running_actions(self, queue: SaeCrackQueue, progress_msg: str) -> JobAction:
-        """The sweep can be stopped but not paused or skipped: it owns a process pool."""
-        if progress_msg.startswith(_SWEEP_STATE):
+        """The state search can be stopped but not paused or skipped: it owns a process pool."""
+        if progress_msg.startswith(_SEARCH_STATE):
             return JobAction.STOP
         return self._queue_actions(queue) | self._pause_action(progress_msg)
 
@@ -256,7 +256,7 @@ class SaeCpuCrackTool(CrackerTool[SaeCrackQueue]):
 
     def _request_pause(self, job: JobState, queue: SaeCrackQueue) -> bool:
         run = self._live_run(job)
-        if run is None or not run.sweep_done:
+        if run is None or not run.search_done:
             return False
         run.unpaused.clear()
         return True

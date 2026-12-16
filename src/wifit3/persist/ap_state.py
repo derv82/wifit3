@@ -103,7 +103,7 @@ class SaeCommitFile:
     capture: PersistedCapture
     status: int                 # 0 = hunting-and-pecking, 126 = hash-to-element
     client_mac: str
-    pwe_recovered: bool         # the 2^32 sweep already ran and its PWE is stored
+    pwe_recovered: bool         # the 2^32 state search already ran and its PWE is stored
 
 
 @dataclass(frozen=True)

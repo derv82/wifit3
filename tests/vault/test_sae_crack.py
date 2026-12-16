@@ -77,7 +77,7 @@ def test_it_is_registered_with_the_job_manager():
 
 
 @pytest.mark.parametrize("status", [126, 0])
-def test_a_stored_pwe_cracks_without_sweeping(tmp_path: Path, status: int):
+def test_a_stored_pwe_cracks_without_searching(tmp_path: Path, status: int):
     tool = SaeCpuCrackTool()
     job, capture = _job_for(tmp_path, status, ["letmein11", "hunter222", _PASSPHRASE, "nope1234"])
     tool.launch(job, capture)
@@ -103,11 +103,11 @@ def test_launching_on_a_file_that_is_not_a_capture_is_refused(tmp_path: Path):
         tool.launch(job, capture)
 
 
-def test_the_sweep_can_be_stopped_but_not_paused_or_skipped():
+def test_the_state_search_can_be_stopped_but_not_paused_or_skipped():
     tool = SaeCpuCrackTool()
     queue = SaeCrackQueue(wordlists=["a", "b"], identities=["", ""])
-    sweeping = tool._running_actions(queue, "Recovering PWE (3.00%)")
-    assert sweeping == JobAction.STOP
+    searching = tool._running_actions(queue, "Recovering PWE (3.00%)")
+    assert searching == JobAction.STOP
     cracking = tool._running_actions(queue, "Running (3.00%)")
     assert JobAction.PAUSE in cracking and JobAction.SKIP in cracking
 

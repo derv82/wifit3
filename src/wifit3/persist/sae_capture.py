@@ -1,5 +1,5 @@
 """An SAE Commit under captures/ as JSON: the captured frame, plus the LFSR state, mask and PWE
-once the 2^32 sweep has recovered them."""
+once the 2^32 state search has recovered them."""
 from __future__ import annotations
 
 import json
@@ -19,7 +19,7 @@ _HEX_LENGTH = 64
 @dataclass
 class SaeCapture:
     """One AP SAE Commit and the PWE it yields. The recovery fields stay None until the state
-    sweep fills them in; status 0 is hunting-and-pecking, 126 is hash-to-element."""
+    search fills them in; status 0 is hunting-and-pecking, 126 is hash-to-element."""
     bssid: str
     ssid: Optional[str]
     ssid_bytes: Optional[bytes]

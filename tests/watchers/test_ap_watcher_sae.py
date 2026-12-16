@@ -71,7 +71,7 @@ def test_saving_a_commit_writes_the_file_and_indexes_it():
     assert capture is not None
     assert capture.scalar == _SCALAR and capture.status == 126
     assert capture.client_mac == _CLIENT and capture.ssid_bytes == b"example"
-    assert capture.mask is None                     # the sweep has not run yet
+    assert capture.mask is None                     # the state search has not run yet
     assert [c.type for c in vault.persisted(_BSSID)] == [CaptureType.SAE]
 
 
@@ -155,7 +155,7 @@ def test_re_saving_a_commit_does_not_auto_crack_it_again(mocker):
 
 
 def test_only_an_aps_first_commit_is_auto_cracked(mocker):
-    """A later Commit costs another 2^32 sweep for the same passphrase; the user starts that."""
+    """A later Commit costs another 2^32 state search for the same passphrase; the user starts that."""
     vault = Vault()
     vault.save_sae_commit(_mediatek_ap(), _SCALAR_HEX)
     mocker.patch.object(vault.manager, "submit_job")

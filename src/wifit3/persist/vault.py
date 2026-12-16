@@ -87,7 +87,7 @@ def crosses_auto_crack_threshold(before: List[Hc22000Line], after: List[Hc22000L
 
 
 def crosses_sae_auto_crack_threshold(sae_commits: Iterable[SaeCommitFile]) -> bool:
-    """True on the AP's first Commit only: a later one costs another 2^32 sweep to learn the same
+    """True on the AP's first Commit only: a later one costs another 2^32 state search to learn the same
     passphrase, and the user can still start that by hand."""
     return len(list(sae_commits)) == 1
 
@@ -387,7 +387,7 @@ class Vault:
 
     def save_sae_commit(self, ap: "AccessPoint", scalar_hex: str) -> Optional[SaveResult]:
         """Write ``ap.sae_commits[scalar_hex]`` to captures/, without the PWE: recovering that
-        costs a 2^32 sweep, which the cracker runs and stores back into the same file."""
+        costs a 2^32 state search, which the cracker runs and stores back into the same file."""
         commit = ap.sae_commits.get(scalar_hex)
         if commit is None or not ap.ssid:
             return None
@@ -408,7 +408,7 @@ class Vault:
 
     def _auto_crack_sae(self, ap: "AccessPoint", capture: PersistedCapture) -> None:
         """SAE Crack a new Commit when auto-crack is on, whichever tool it names: no other tool
-        reads a Commit, and the sweep it starts is this AP's only path to a passphrase."""
+        reads a Commit, and the search it starts is this AP's only path to a passphrase."""
         if not Config.auto_crack:
             return
         tool = self.manager.tools.get(ToolName.SAE_CPU_CRACK)

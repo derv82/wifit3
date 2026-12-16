@@ -15,7 +15,7 @@ def sae_commits_count_markup(count: int) -> str:
 
 
 def pwe_column(pwe_recovered: bool) -> tuple[str, str]:
-    """The verdict column's (text, style): the PWE is stored, or the 2^32 sweep still has to
+    """The verdict column's (text, style): the PWE is stored, or the 2^32 state search still has to
     recover the PRNG seed it comes from."""
     if pwe_recovered:
         return "PWE ready", "$text-success"

@@ -1,4 +1,4 @@
-"""Crack one captures/*_sae.json against a wordlist: sweep for the LFSR state when the file has
+"""Crack one captures/*_sae.json against a wordlist: search for the LFSR state when the file has
 none, store the recovered PWE back into it, then walk the wordlist."""
 import argparse
 import sys
@@ -12,12 +12,12 @@ from wifit3.dot11.sae import STATUS_SAE_HASH_TO_ELEMENT
 from wifit3.persist.sae_capture import read_sae_capture, write_sae_capture
 
 
-def _report_sweep(done: int, total: int) -> None:
+def _report_search(done: int, total: int) -> None:
     """Redraw only when the whole-number percentage moves, on stderr so a redirect keeps the
     cracked passphrase alone on stdout."""
     percent = done * 100 // total
     if percent != (done - 1) * 100 // total:
-        print(f"\r[*] state sweep {percent}%", end="", file=sys.stderr, flush=True)
+        print(f"\r[*] state search {percent}%", end="", file=sys.stderr, flush=True)
 
 
 def main() -> None:
@@ -39,7 +39,7 @@ def main() -> None:
 
     if capture.mask is None:
         started = time.monotonic()
-        state = recover_state(capture.scalar, args.processes, _report_sweep)
+        state = recover_state(capture.scalar, args.processes, _report_search)
         print(file=sys.stderr)
         if state is None or not store_recovered_state(capture, state):
             sys.exit(f"[-] no LFSR state for this commit "
