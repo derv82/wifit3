@@ -1,11 +1,12 @@
-"""The Vault's SAE COMMITS section: what ApState carries and how a row and a launch behave."""
+"""The Vault's UNCRACKED SAE COMMITS section, and a PSK checked against a Commit: what ApState carries and how a row and a launch behave."""
 from pathlib import Path
 from types import SimpleNamespace
 
+from wifit3.crack.sae import derive_pwe_hunting_and_pecking
 from wifit3.dot11.mac import str_to_mac
 from wifit3.dot11.sae import SaeCommit
 from wifit3.models import AccessPoint, CaptureType
-from wifit3.persist.ap_state import SaeCommitFile, load_ap_state
+from wifit3.persist.ap_state import PasswordStatus, SaeCommitFile, load_ap_state
 from wifit3.persist.config import Config
 from wifit3.persist.exhaustion import (STATE_SEARCH_IDENTITY, STATE_SEARCH_NAME,
                                       record_exhausted, wordlist_identity)
@@ -37,7 +38,19 @@ def _commit_file(status: int = 126, pwe_recovered: bool = False,
     return SaeCommitFile(
         capture=SimpleNamespace(timestamp=1765900000, path="x_sae.json"),
         capture_id="0" * 16, status=status, client_mac=_CLIENT, pwe_recovered=pwe_recovered,
-        state_search_failed=state_search_failed)
+        state_search_failed=state_search_failed, target=None)
+
+
+def _vault_with_hunting_and_pecking_commit(passphrase: str) -> Vault:
+    """A saved H&P Commit whose stored PWE is the one ``passphrase`` derives."""
+    vault = Vault()
+    result = vault.save_sae_commit(_ap_with_commit(status=0), f"{_SCALAR:064x}")
+    capture = read_sae_capture(result.path)
+    capture.pwe_x, capture.pwe_y = derive_pwe_hunting_and_pecking(
+        passphrase.encode(), str_to_mac(_BSSID), str_to_mac(_CLIENT))
+    capture.mask, capture.lfsr_state = 7, 10
+    write_sae_capture(capture, result.path)
+    return vault
 
 
 def test_ap_state_carries_the_saved_commits():
@@ -93,13 +106,40 @@ def test_a_commits_exhaustion_record_stays_out_of_the_hashline_lists():
     assert state.sae_commits[0].state_search_failed is True
 
 
+def test_a_psk_that_derives_a_commits_pwe_verifies_it_and_takes_it_out_of_uncracked():
+    vault = _vault_with_hunting_and_pecking_commit("password")
+    vault.save_wpa_psk("example", _BSSID, "password", manual=True, ssid_bytes=b"example")
+    state = load_ap_state(_BSSID, vault.persisted(_BSSID))
+    assert state.status is PasswordStatus.CURRENT
+    assert state.status_key.sae_commit_ids == {state.sae_commits[0].capture_id}
+    assert state.uncracked_sae_commits == ()
+
+
+def test_a_psk_that_does_not_derive_a_commits_pwe_is_stale():
+    vault = _vault_with_hunting_and_pecking_commit("password")
+    vault.save_wpa_psk("example", _BSSID, "wrong-password", manual=True, ssid_bytes=b"example")
+    state = load_ap_state(_BSSID, vault.persisted(_BSSID))
+    assert state.status is PasswordStatus.STALE
+    assert state.uncracked_sae_commits == state.sae_commits
+
+
+def test_a_commit_without_its_pwe_leaves_a_psk_not_verified():
+    vault = Vault()
+    vault.save_sae_commit(_ap_with_commit(), f"{_SCALAR:064x}")
+    vault.save_wpa_psk("example", _BSSID, "password", manual=True, ssid_bytes=b"example")
+    state = load_ap_state(_BSSID, vault.persisted(_BSSID))
+    assert state.status is PasswordStatus.NOT_VERIFIED
+    assert state.uncracked_sae_commits == state.sae_commits
+
+
 def test_the_section_is_hidden_without_commits():
     panel = SimpleNamespace(_sae_section=SimpleNamespace(display=None),
                             _sae_count_label=SimpleNamespace(update=lambda _: None),
                             _sae_list=SaeCommitList(classes="uncracked"))
-    _ApStatePanel._show_sae_commits(panel, SimpleNamespace(sae_commits=()))
+    _ApStatePanel._show_sae_commits(panel, SimpleNamespace(sae_commits=(_commit_file(),), uncracked_sae_commits=()))
     assert panel._sae_section.display is False
-    _ApStatePanel._show_sae_commits(panel, SimpleNamespace(sae_commits=(_commit_file(),)))
+    _ApStatePanel._show_sae_commits(panel, SimpleNamespace(sae_commits=(_commit_file(),),
+                                                           uncracked_sae_commits=(_commit_file(),)))
     assert panel._sae_section.display is True
     assert panel._sae_list.highlighted_commit() is not None
 

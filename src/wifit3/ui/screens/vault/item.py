@@ -315,7 +315,7 @@ class _ApStatePanel(VerticalGroup):
         with self._sae_section:
             yield Rule(classes="uncracked-rule")
             with Horizontal(classes="section-line"):
-                yield Label("SAE COMMITS", classes="section")
+                yield Label("UNCRACKED SAE COMMITS", classes="section")
                 yield self._sae_count_label
             yield self._sae_list
             with Horizontal(classes="tools"):
@@ -354,9 +354,10 @@ class _ApStatePanel(VerticalGroup):
                                               for h in uncracked])
 
     def _show_sae_commits(self, state: ApState) -> None:
-        commits = state.sae_commits
+        commits = state.uncracked_sae_commits
         self._sae_section.display = bool(commits)
-        self._sae_count_label.update(Content.from_markup(sae_commits_count_markup(len(commits))))
+        self._sae_count_label.update(Content.from_markup(sae_commits_count_markup(len(commits),
+                                                                                  len(state.sae_commits))))
         show_client = len({c.client_mac for c in commits}) > 1
         self._sae_list.show(commits, [sae_commit_prompt(c, show_client) for c in commits])
 

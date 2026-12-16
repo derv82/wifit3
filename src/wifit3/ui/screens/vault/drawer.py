@@ -327,7 +327,7 @@ class VaultDrawer(ModalScreen):
                 if result is not None:
                     state = vault.ap_state(ap.bssid)
                     key = next(k for k in state.keys if k.id == (CaptureType.WPA_PSK, credential.value))
-                    verified = is_confirmed(key, state.hashlines)
+                    verified = is_confirmed(key, state.hashlines, state.sae_commits)
                     if result.was_new:
                         self._psk_to_propagate_after_reload = (ap.bssid, ap.ssid, credential.value)
                     else:

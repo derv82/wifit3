@@ -10,8 +10,8 @@ from wifit3.persist.ap_state import SaeCommitFile
 from wifit3.ui.screens.vault.rows import row_content
 
 
-def sae_commits_count_markup(count: int) -> str:
-    return f"[dim]({count} commit{'' if count == 1 else 's'})[/]"
+def sae_commits_count_markup(count: int, total: int) -> str:
+    return f"[dim]({count}/{total} commits)[/]"
 
 
 def pwe_column(commit: SaeCommitFile) -> tuple[str, str]:
