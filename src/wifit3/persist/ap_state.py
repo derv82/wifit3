@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
 from types import MappingProxyType
-from typing import Iterable, Mapping, Optional
+from typing import Iterable, Mapping, Optional, Sequence
 
 from wifit3.crack.hc22000_format import Hc22000Line, hashline_id, read_hc22000
 from wifit3.crack.wpa_psk import psk_matches
@@ -250,8 +250,9 @@ def _matching_key(hashline: DatedHashline, keys: list[Key]) -> Optional[Key]:
     return next((k for k in keys if hashline.id in k.hashline_ids), None)
 
 
-def password_status(hashlines: Iterable[DatedHashline],
-                    keys: Iterable[Key]) -> tuple[PasswordStatus, Optional[Key]]:
+def password_status(hashlines: Iterable[DatedHashline], keys: Iterable[Key],
+                    sae_commits: Sequence[SaeCommitFile] = ()
+                    ) -> tuple[PasswordStatus, Optional[Key]]:
     """Judged on the newest authorized hashline, correct live check, or AP recovery of a PSK or WEP
     key, else the newest M1+M2 hashline. ``hashlines`` newest first, ``keys`` newest confirmed first."""
     hashlines = list(hashlines)
@@ -271,6 +272,8 @@ def password_status(hashlines: Iterable[DatedHashline],
             proofs.append((key.ap_recovered_at, key))
 
     if not proofs:
+        if sae_commits:
+                return PasswordStatus.CURRENT, keys[0]  # Presume SAE cracks are fresh
         for h in hashlines:
             key = _matching_key(h, keys)
             if key is not None:
@@ -333,8 +336,8 @@ def load_ap_state(bssid: str, captures: list[PersistedCapture]) -> ApState:
                         manual_capture_names.intersection(Path(c.path).name for c in key_captures)))
     keys.sort(key=lambda k: epoch_sort_key(confirmed_at(k, hashlines)), reverse=True)
 
-    status, status_key = password_status(hashlines, keys)
     sae_commits = _sae_commits(captures)
+    status, status_key = password_status(hashlines, keys, sae_commits)
     ssids = _ssid_histories(hashlines, keys, sae_commits)
     newest_ssid = safe_ssid(ssids[0].ssid) if ssids else None
     ssid_bytes: Optional[bytes] = None

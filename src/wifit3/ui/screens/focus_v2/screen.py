@@ -1317,7 +1317,7 @@ class FocusViewV2(Screen):
         if not ap or not array:
             self._log("[red]✗ No target / interface. Aborting SAEnguine.[/red]")
             return
-        self._log(treelog.header(f"[bold]Harvesting SAE Commit[/bold] via [italic]SAEnguine[/italic] [dim](may have crackable PRNG)[/dim]"))
+        self._log(treelog.header("[bold]Harvesting SAE Commit[/bold] via [italic]SAEnguine[/italic] [dim](may have crackable PRNG)[/dim]"))
         self._controls.start(SaeCommitCampaign, array, ap, log=self._log)
 
     def _finish_saenguine(self, camp) -> None:
