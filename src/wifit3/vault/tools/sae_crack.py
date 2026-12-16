@@ -26,7 +26,7 @@ from wifit3.vault.tools.cracker import CrackerTool, SsidPasswordsQueue
 logger = logging.getLogger(__name__)
 
 _SEARCH_STATE = "Recovering PWE"
-_NO_STATE_ERROR = "Unable to recover PRNG (commit not use bad PRNG)"
+_NO_STATE_ERROR = "Uncrackable commit: AP does not use bad PRNG"
 
 
 @dataclass
