@@ -2,7 +2,6 @@
 once the 2^32 state search has recovered them."""
 from __future__ import annotations
 
-import hashlib
 import json
 from dataclasses import dataclass
 from pathlib import Path
@@ -38,9 +37,8 @@ class SaeCapture:
 
 
 def sae_capture_id(capture: SaeCapture) -> str:
-    """16 hex digits identifying a Commit, the shape and length ``hashline_id`` gives a hashline, so
-    both kinds of capture can key the same .meta records."""
-    return hashlib.sha256(f"{capture.bssid}*{capture.scalar:0{_HEX_LENGTH}x}".encode()).hexdigest()[:16]
+    """The scalar's first 16 hex digits: a Commit's id in its AP's .meta, the length of a hashline's."""
+    return f"{capture.scalar:0{_HEX_LENGTH}x}"[:16]
 
 
 def _optional_int(value: Optional[str]) -> Optional[int]:

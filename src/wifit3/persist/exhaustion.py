@@ -12,7 +12,7 @@ from wifit3.persist.sae_capture import SaeCapture, sae_capture_id
 
 SSID_VARIANTS_IDENTITY = f"ssid-variants:v{SSID_VARIANTS_VERSION}"
 SSID_VARIANTS_NAME = "SSID variants"
-STATE_SEARCH_IDENTITY = "sae_commit_search:v1"    # the 2^32 PRNG state search, not a wordlist
+STATE_SEARCH_IDENTITY = "sae_state_search:v1"    # the 2^32 PRNG state search, not a wordlist
 STATE_SEARCH_NAME = "PRNG state search"
 EXHAUSTED_KEY = "exhausted"
 WORDLISTS_KEY = "wordlists"
