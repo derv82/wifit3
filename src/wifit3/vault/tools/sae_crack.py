@@ -26,7 +26,7 @@ from wifit3.vault.tools.cracker import CrackerTool, SsidPasswordsQueue
 logger = logging.getLogger(__name__)
 
 _SEARCH_STATE = "Recovering PWE"
-_NO_STATE_ERROR = "Uncrackable commit: AP does not use bad PRNG"
+NO_STATE_ERROR = "AP does not use bad PRNG"
 
 
 @dataclass
@@ -172,7 +172,7 @@ class SaeCpuCrackTool(CrackerTool[SaeCrackQueue]):
 
         if capture.mask is None:
             if state_search_failed(capture):
-                run.error = _NO_STATE_ERROR
+                run.error = NO_STATE_ERROR
                 return None
             state = recover_state(capture.scalar, run.processes, note_search,
                                   run.stop_requested.is_set)
@@ -181,7 +181,7 @@ class SaeCpuCrackTool(CrackerTool[SaeCrackQueue]):
             if state is None or not store_recovered_state(capture, state):
                 record_exhausted(capture.ssid, capture.bssid, STATE_SEARCH_IDENTITY,
                                  STATE_SEARCH_NAME, [sae_capture_id(capture)])
-                run.error = _NO_STATE_ERROR
+                run.error = NO_STATE_ERROR
                 return None
             write_sae_capture(capture, path)
             logger.info(f"sae_crack recovered state 0x{state:08x} for {path.name}")

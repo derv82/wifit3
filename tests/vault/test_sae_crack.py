@@ -171,5 +171,5 @@ def test_a_state_search_that_found_nothing_is_not_run_again(tmp_path: Path):
     tool.launch(job, capture)
     result = _run_to_completion(tool, job)
     assert result.status == ToolStatus.ERROR
-    assert "Uncrackable commit" in (result.value or "")
+    assert "AP does not use bad PRNG" in (result.value or "")
     assert read_sae_capture(Path(job.capture_path)).mask is None
