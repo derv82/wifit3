@@ -127,7 +127,7 @@ class HashcatTool(CrackerTool[HashcatQueue]):
             raise ValueError("No passwords to try: choose a wordlist or a password source")
         require_hashlines(job.hashlines_path)
         queue = HashcatQueue(wordlists=wordlists, ssid=capture.ssid or "", bssid=capture.bssid,
-                             hashline_ids=capture_hashline_ids(job.hashlines_path),
+                             capture_ids=capture_hashline_ids(job.hashlines_path),
                              identities=[wordlist_identity(path) for path in wordlists])
         if ssid_based_passwords:
             ssid_passwords_index = 1 if job.config.get("default_passwords") else 0

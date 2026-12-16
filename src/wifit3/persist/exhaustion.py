@@ -1,4 +1,4 @@
-"""Which wordlists ran to the end against which hashlines, kept in the AP's .meta file."""
+"""Which wordlists ran to the end against which captures, kept in the AP's .meta file."""
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -7,10 +7,13 @@ from typing import Iterable, Optional
 from wifit3.crack.hc22000_format import hashline_id, read_hc22000
 from wifit3.crack.passwords import DEFAULT_PASSWORDS_PATH, SSID_VARIANTS_VERSION, expand_wordlists
 from wifit3.persist.config import Config
-from wifit3.persist.meta import meta_path, read_meta, update_meta
+from wifit3.persist.meta import meta_path, read_bssid_metas, read_meta, update_meta
+from wifit3.persist.sae_capture import SaeCapture, sae_capture_id
 
 SSID_VARIANTS_IDENTITY = f"ssid-variants:v{SSID_VARIANTS_VERSION}"
 SSID_VARIANTS_NAME = "SSID variants"
+STATE_SEARCH_IDENTITY = "sae_commit_search:v1"    # the 2^32 PRNG state search, not a wordlist
+STATE_SEARCH_NAME = "PRNG state search"
 EXHAUSTED_KEY = "exhausted"
 WORDLISTS_KEY = "wordlists"
 
@@ -59,17 +62,17 @@ def _wordlist_names(meta: dict) -> dict[str, list[str]]:
 
 
 def record_exhausted(ssid: Optional[str], bssid: str, identity: str, wordlist_name: str,
-                     hashline_ids: list[str]) -> None:
+                     capture_ids: list[str]) -> None:
     """Note in the AP's .meta that ``identity`` (named ``wordlist_name``) ran out on these
-    hashlines, now."""
-    if not hashline_ids:
+    captures, now."""
+    if not capture_ids:
         return
     meta = read_meta(meta_path(ssid, bssid))
     exhausted = _exhausted(meta)
     recorded = exhausted.setdefault(identity, {})
     now = int(time.time())
-    for hashline in hashline_ids:
-        recorded[hashline] = max(recorded.get(hashline, 0), now)
+    for capture_id in capture_ids:
+        recorded[capture_id] = max(recorded.get(capture_id, 0), now)
     names = _wordlist_names(meta)
     if wordlist_name and wordlist_name not in names.setdefault(identity, []):
         names[identity].append(wordlist_name)
@@ -137,3 +140,9 @@ def read_exhausted_wordlists(metas: list[dict],
     resolved = _names_for({i for ids in identities_by_hashline.values() for i in ids}, names)
     return {hashline: frozenset(ExhaustedWordlist(identity, resolved[identity]) for identity in identities)
             for hashline, identities in identities_by_hashline.items()}
+
+
+def state_search_failed(capture: SaeCapture) -> bool:
+    """True when a 2^32 state search already ran out on this Commit, so a second one is wasted."""
+    exhausted, _ = _merged_records(read_bssid_metas(capture.bssid))
+    return sae_capture_id(capture) in exhausted.get(STATE_SEARCH_IDENTITY, {})

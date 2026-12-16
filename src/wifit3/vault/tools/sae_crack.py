@@ -16,13 +16,17 @@ from wifit3.crack.state_search import recover_state, worker_processes
 from wifit3.models import CaptureType, PersistedCapture, ToolCapability, ToolResult, ToolStatus
 from wifit3.persist.config import Config
 from wifit3.models.jobs import JobAction, JobState, ToolName
-from wifit3.persist.exhaustion import SSID_VARIANTS_IDENTITY, wordlist_identity
-from wifit3.persist.sae_capture import SaeCapture, read_sae_capture, write_sae_capture
+from wifit3.persist.exhaustion import (SSID_VARIANTS_IDENTITY, STATE_SEARCH_IDENTITY,
+                                      STATE_SEARCH_NAME, record_exhausted,
+                                      state_search_failed, wordlist_identity)
+from wifit3.persist.sae_capture import (SaeCapture, read_sae_capture, sae_capture_id,
+                                       write_sae_capture)
 from wifit3.vault.tools.cracker import CrackerTool, SsidPasswordsQueue
 
 logger = logging.getLogger(__name__)
 
 _SEARCH_STATE = "Recovering PWE"
+_NO_STATE_ERROR = "No LFSR state matches this Commit: its AP may not be MediaTek"
 
 
 @dataclass
@@ -104,6 +108,7 @@ class SaeCpuCrackTool(CrackerTool[SaeCrackQueue]):
         if stored is None:
             raise ValueError(f"Not a readable SAE capture: {capture.path}")
         queue = SaeCrackQueue(wordlists=wordlists, ssid=capture.ssid or "", bssid=capture.bssid,
+                              capture_ids=[sae_capture_id(stored)],
                               identities=[wordlist_identity(path) for path in wordlists])
         ap_ssid_variants = _ap_ssid_variants(job, stored)
         if _ssid_passwords(job, ap_ssid_variants):
@@ -166,12 +171,17 @@ class SaeCpuCrackTool(CrackerTool[SaeCrackQueue]):
             run.search_percent = done / total * 100
 
         if capture.mask is None:
+            if state_search_failed(capture):
+                run.error = _NO_STATE_ERROR
+                return None
             state = recover_state(capture.scalar, run.processes, note_search,
                                   run.stop_requested.is_set)
             if run.stop_requested.is_set():
                 return None
             if state is None or not store_recovered_state(capture, state):
-                run.error = "No LFSR state matches this Commit: its AP may not be MediaTek"
+                record_exhausted(capture.ssid, capture.bssid, STATE_SEARCH_IDENTITY,
+                                 STATE_SEARCH_NAME, [sae_capture_id(capture)])
+                run.error = _NO_STATE_ERROR
                 return None
             write_sae_capture(capture, path)
             logger.info(f"sae_crack recovered state 0x{state:08x} for {path.name}")

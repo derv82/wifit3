@@ -14,7 +14,8 @@ from wifit3.dot11.eapol import LLC_SNAP_EAPOL, MIC_LEN, MIC_OFFSET
 from wifit3.dot11.rsn import RSN_OUI
 from wifit3.models import AP_RECOVERED_CAPTURE_TYPES, PSK_CAPTURE_TYPES, CaptureType, PersistedCapture
 from wifit3.persist.common import safe_ssid
-from wifit3.persist.exhaustion import ExhaustedWordlist, read_exhausted_wordlists
+from wifit3.persist.exhaustion import (ExhaustedWordlist, read_exhausted_wordlists,
+                                      state_search_failed)
 from wifit3.persist.meta import (bssid_meta_paths, meta_path, read_bssid_metas, read_meta, update_meta,
                                  update_meta_file)
 from wifit3.persist.pcap import read_pcap
@@ -104,6 +105,7 @@ class SaeCommitFile:
     status: int                 # 0 = hunting-and-pecking, 126 = hash-to-element
     client_mac: str
     pwe_recovered: bool         # the 2^32 state search already ran and its PWE is stored
+    state_search_failed: bool   # it ran and found nothing: this AP's PRNG is not the broken one
 
 
 @dataclass(frozen=True)
@@ -375,7 +377,8 @@ def _sae_commits(captures: list[PersistedCapture]) -> tuple[SaeCommitFile, ...]:
             continue
         files.append(SaeCommitFile(capture=capture, status=commit.status,
                                    client_mac=commit.client_mac,
-                                   pwe_recovered=commit.pwe_x is not None))
+                                   pwe_recovered=commit.pwe_x is not None,
+                                   state_search_failed=state_search_failed(commit)))
     return tuple(files)
 
 

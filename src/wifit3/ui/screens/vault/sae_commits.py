@@ -14,11 +14,13 @@ def sae_commits_count_markup(count: int) -> str:
     return f"[dim]({count} commit{'' if count == 1 else 's'})[/]"
 
 
-def pwe_column(pwe_recovered: bool) -> tuple[str, str]:
-    """The verdict column's (text, style): the PWE is stored, or the 2^32 state search still has to
-    recover the PRNG seed it comes from."""
-    if pwe_recovered:
+def pwe_column(commit: SaeCommitFile) -> tuple[str, str]:
+    """The verdict column's (text, style): the PWE is stored, the 2^32 state search still has to
+    recover the PRNG seed it comes from, or that search already ran out."""
+    if commit.pwe_recovered:
         return "PWE ready", "$text-success"
+    if commit.state_search_failed:
+        return "no PRNG state", "$text-error"
     return "needs PRNG seed", "$text-warning"
 
 
@@ -26,7 +28,7 @@ def sae_commit_prompt(commit: SaeCommitFile, show_client: bool) -> Content:
     """One row: date, algorithm, client, whether the PWE has been recovered."""
     algorithm = "H2E" if commit.status == STATUS_SAE_HASH_TO_ELEMENT else "H&P"
     return row_content(commit.capture.timestamp, algorithm, f"…{commit.client_mac[-5:]}",
-                       pwe_column(commit.pwe_recovered), show_client, [])
+                       pwe_column(commit), show_client, [])
 
 
 class SaeCommitList(OptionList):

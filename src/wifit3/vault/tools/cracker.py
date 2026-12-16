@@ -27,7 +27,7 @@ class WordlistQueue:
     skipping_wordlist: bool = False
     ssid: str = ""                  # the capture's SSID and BSSID, naming its .meta
     bssid: str = ""
-    hashline_ids: list[str] = field(default_factory=list)      # the capture's, at launch
+    capture_ids: list[str] = field(default_factory=list)       # what this job cracks: hashlines, or an SAE Commit
     identities: list[str] = field(default_factory=list)        # per queue entry; "" records nothing
 
     @classmethod
@@ -179,7 +179,7 @@ class CrackerTool(VaultTool, Generic[QueueT]):
         for identity in filter(None, queue.identities[queue.index:queue.index + 1]):
             name = SSID_VARIANTS_NAME if identity == SSID_VARIANTS_IDENTITY else queue.current_name
             try:
-                record_exhausted(queue.ssid or None, queue.bssid, identity, name, queue.hashline_ids)
+                record_exhausted(queue.ssid or None, queue.bssid, identity, name, queue.capture_ids)
             except OSError:
                 logger.warning(f"Could not record {identity} as exhausted", exc_info=True)
 

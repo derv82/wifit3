@@ -97,7 +97,7 @@ class CpuCrackTool(CrackerTool[CpuCrackQueue]):
         wordlists = list(dict.fromkeys(wordlists))
         require_hashlines(job.hashlines_path)
         queue = CpuCrackQueue(wordlists=wordlists, ssid=capture.ssid or "", bssid=capture.bssid,
-                              hashline_ids=capture_hashline_ids(job.hashlines_path),
+                              capture_ids=capture_hashline_ids(job.hashlines_path),
                               identities=[wordlist_identity(path) for path in wordlists])
         ap_ssid_variants = _ap_ssid_variants(job)
         if _ssid_passwords(job, ap_ssid_variants):

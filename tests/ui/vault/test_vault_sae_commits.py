@@ -7,7 +7,8 @@ from wifit3.dot11.sae import SaeCommit
 from wifit3.models import AccessPoint, CaptureType
 from wifit3.persist.ap_state import SaeCommitFile, load_ap_state
 from wifit3.persist.config import Config
-from wifit3.persist.sae_capture import read_sae_capture, write_sae_capture
+from wifit3.persist.exhaustion import STATE_SEARCH_IDENTITY, STATE_SEARCH_NAME, record_exhausted
+from wifit3.persist.sae_capture import read_sae_capture, sae_capture_id, write_sae_capture
 from wifit3.persist.vault import Vault
 from wifit3.ui.screens.vault.item import _ApStatePanel
 from wifit3.ui.screens.vault.sae_commits import SaeCommitList, sae_commit_prompt
@@ -30,10 +31,12 @@ def _ap_with_commit(status: int = 126) -> AccessPoint:
     return ap
 
 
-def _commit_file(status: int = 126, pwe_recovered: bool = False) -> SaeCommitFile:
+def _commit_file(status: int = 126, pwe_recovered: bool = False,
+                 state_search_failed: bool = False) -> SaeCommitFile:
     return SaeCommitFile(
         capture=SimpleNamespace(timestamp=1765900000, path="x_sae.json"),
-        status=status, client_mac=_CLIENT, pwe_recovered=pwe_recovered)
+        status=status, client_mac=_CLIENT, pwe_recovered=pwe_recovered,
+        state_search_failed=state_search_failed)
 
 
 def test_ap_state_carries_the_saved_commits():
@@ -71,6 +74,22 @@ def test_a_row_names_the_algorithm_and_the_pwe_state():
     assert "55:66" in hash_to_element
     hunting = sae_commit_prompt(_commit_file(0, pwe_recovered=True), show_client=True).plain
     assert "H&P" in hunting and "PWE ready" in hunting
+    searched = sae_commit_prompt(_commit_file(126, state_search_failed=True), show_client=True).plain
+    assert "no PRNG state" in searched
+
+
+def test_a_commits_exhaustion_record_stays_out_of_the_hashline_lists():
+    """The Vault's hashline widgets look exhaustion up by hashline id, so a Commit's record in the
+    same .meta table is never theirs to render."""
+    vault = Vault()
+    vault.save_sae_commit(_ap_with_commit(), f"{_SCALAR:064x}")
+    commit = read_sae_capture(Path(vault.persisted(_BSSID)[0].path))
+    record_exhausted("example", _BSSID, STATE_SEARCH_IDENTITY, STATE_SEARCH_NAME,
+                     [sae_capture_id(commit)])
+
+    state = load_ap_state(_BSSID, vault.persisted(_BSSID))
+    assert state.uncracked == () and dict(state.exhausted_wordlists) == {}
+    assert state.sae_commits[0].state_search_failed is True
 
 
 def test_the_section_is_hidden_without_commits():
