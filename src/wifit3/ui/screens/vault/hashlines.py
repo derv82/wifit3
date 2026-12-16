@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from itertools import groupby
-from typing import Mapping, Optional
+from typing import Mapping, Optional, Sequence
 
 from rich.markup import escape
 from textual.content import Content
@@ -45,10 +45,10 @@ def _wordlists_text(count: int) -> str:
     return f"{count} wordlist{'' if count == 1 else 's'}"
 
 
-def exhausted_count_text(group: HashlineGroup,
+def exhausted_count_text(capture_ids: Sequence[str],
                          exhausted: Mapping[str, frozenset[ExhaustedWordlist]]) -> str:
-    """``2 wordlists exhausted (1 on some lines)``: the wordlists that ran out on the group's lines."""
-    per_line = [exhausted.get(h.id, frozenset()) for h in group]
+    """``2 wordlists exhausted (1 on some lines)``: the wordlists that ran out on these captures."""
+    per_line = [exhausted.get(capture_id, frozenset()) for capture_id in capture_ids]
     on_any = frozenset.union(*per_line)
     on_some = on_any - frozenset.intersection(*per_line)
     if not on_any:
@@ -56,17 +56,18 @@ def exhausted_count_text(group: HashlineGroup,
     return f"{_wordlists_text(len(on_any))} exhausted" + (f" ({len(on_some)} on some lines)" if on_some else "")
 
 
-def _exhausted_names(group: HashlineGroup, exhausted: Mapping[str, frozenset[ExhaustedWordlist]]) -> list[str]:
-    wordlists = frozenset.union(frozenset(), *(exhausted.get(h.id, frozenset()) for h in group))
+def _exhausted_names(capture_ids: Sequence[str], exhausted: Mapping[str, frozenset[ExhaustedWordlist]]) -> list[str]:
+    wordlists = frozenset.union(frozenset(), *(exhausted.get(capture_id, frozenset()) for capture_id in capture_ids))
     return sorted(" / ".join(w.names) or "unnamed wordlist" for w in wordlists)
 
 
-def _hashline_tooltip(group: HashlineGroup, exhausted: Mapping[str, frozenset[ExhaustedWordlist]]) -> str:
-    tooltip = verdict_tooltip(group[0].line.authorized)
-    names = _exhausted_names(group, exhausted)
+def exhausted_tooltip(verdict: str, capture_ids: Sequence[str],
+                      exhausted: Mapping[str, frozenset[ExhaustedWordlist]]) -> str:
+    """``verdict``, then the wordlists that ran out on any of ``capture_ids``."""
+    names = _exhausted_names(capture_ids, exhausted)
     if names:
-        tooltip += f"\n\n[$text-warning]Exhausted {_wordlists_text(len(names))}:[/]\n" + "\n".join(f"- {escape(n)}" for n in names)
-    return tooltip
+        verdict += f"\n\n[$text-warning]Exhausted {_wordlists_text(len(names))}:[/]\n" + "\n".join(f"- {escape(n)}" for n in names)
+    return verdict
 
 
 def hashline_prompt(group: HashlineGroup, show_client: bool, show_ssid: bool,
@@ -109,7 +110,12 @@ class UncrackedHashlineList(SelectionList[HashlineGroup]):
 
     def on_mouse_move(self, event: MouseMove) -> None:
         index = event.style.meta.get("option")
-        tooltip = None if index is None else _hashline_tooltip(self.get_option_at_index(index).value, self._exhausted)
+        if index is None:
+            tooltip = None
+        else:
+            group = self.get_option_at_index(index).value
+            tooltip = exhausted_tooltip(verdict_tooltip(group[0].line.authorized), [h.id for h in group],
+                                        self._exhausted)
         if tooltip != self.tooltip:
             self.tooltip = tooltip
 

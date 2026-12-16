@@ -13,7 +13,8 @@ from wifit3.persist.exhaustion import (STATE_SEARCH_IDENTITY, STATE_SEARCH_NAME,
 from wifit3.persist.sae_capture import read_sae_capture, sae_capture_id, write_sae_capture
 from wifit3.persist.vault import Vault
 from wifit3.ui.screens.vault.item import _ApStatePanel
-from wifit3.ui.screens.vault.sae_commits import SaeCommitList, sae_commit_prompt
+from wifit3.ui.screens.vault.hashlines import exhausted_count_text, exhausted_tooltip
+from wifit3.ui.screens.vault.sae_commits import SaeCommitList, pwe_tooltip, sae_commit_prompt
 from textual.app import App
 from textual.widgets import Checkbox, Label
 
@@ -83,12 +84,12 @@ def test_an_unreadable_commit_file_is_skipped():
 
 
 def test_a_row_names_the_algorithm_and_the_pwe_state():
-    hash_to_element = sae_commit_prompt(_commit_file(126), show_client=True).plain
+    hash_to_element = sae_commit_prompt(_commit_file(126), show_client=True, exhausted_count="", exhausted_width=0).plain
     assert "H2E" in hash_to_element and "needs PRNG seed" in hash_to_element
     assert "55:66" in hash_to_element
-    hunting = sae_commit_prompt(_commit_file(0, pwe_recovered=True), show_client=True).plain
+    hunting = sae_commit_prompt(_commit_file(0, pwe_recovered=True), show_client=True, exhausted_count="", exhausted_width=0).plain
     assert "H&P" in hunting and "PWE ready" in hunting
-    searched = sae_commit_prompt(_commit_file(126, state_search_failed=True), show_client=True).plain
+    searched = sae_commit_prompt(_commit_file(126, state_search_failed=True), show_client=True, exhausted_count="", exhausted_width=0).plain
     assert "no PRNG state" in searched
 
 
@@ -132,14 +133,29 @@ def test_a_commit_without_its_pwe_leaves_a_psk_not_verified():
     assert state.uncracked_sae_commits == state.sae_commits
 
 
+def test_a_commits_exhausted_wordlists_are_counted_but_not_its_state_search():
+    vault = Vault()
+    vault.save_sae_commit(_ap_with_commit(), f"{_SCALAR:064x}")
+    capture_id = sae_capture_id(read_sae_capture(Path(vault.persisted(_BSSID)[0].path)))
+    record_exhausted("example", _BSSID, "9:100", "rockyou.txt", [capture_id])
+    record_exhausted("example", _BSSID, STATE_SEARCH_IDENTITY, STATE_SEARCH_NAME, [capture_id])
+
+    state = load_ap_state(_BSSID, vault.persisted(_BSSID))
+    assert exhausted_count_text([capture_id], state.exhausted_wordlists) == "1 wordlist exhausted"
+    tooltip = exhausted_tooltip(pwe_tooltip(state.sae_commits[0]), [capture_id], state.exhausted_wordlists)
+    assert "no PRNG state" in tooltip and "rockyou.txt" in tooltip
+
+
 def test_the_section_is_hidden_without_commits():
     panel = SimpleNamespace(_sae_section=SimpleNamespace(display=None),
                             _sae_count_label=SimpleNamespace(update=lambda _: None),
                             _sae_list=SaeCommitList(classes="uncracked"))
-    _ApStatePanel._show_sae_commits(panel, SimpleNamespace(sae_commits=(_commit_file(),), uncracked_sae_commits=()))
+    _ApStatePanel._show_sae_commits(panel, SimpleNamespace(sae_commits=(_commit_file(),), uncracked_sae_commits=(),
+                                                           exhausted_wordlists={}))
     assert panel._sae_section.display is False
     _ApStatePanel._show_sae_commits(panel, SimpleNamespace(sae_commits=(_commit_file(),),
-                                                           uncracked_sae_commits=(_commit_file(),)))
+                                                           uncracked_sae_commits=(_commit_file(),),
+                                                           exhausted_wordlists={}))
     assert panel._sae_section.display is True
     assert panel._sae_list.highlighted_commit() is not None
 
@@ -153,7 +169,7 @@ def test_launching_files_the_job_under_the_commit_and_sends_no_hashlines():
 
     commit = _commit_file()
     sae_list = SaeCommitList(classes="uncracked")
-    sae_list.show((commit,), [sae_commit_prompt(commit, show_client=False)])
+    sae_list.show((commit,), [sae_commit_prompt(commit, show_client=False, exhausted_count="", exhausted_width=0)], {})
     panel = SimpleNamespace(
         _state=SimpleNamespace(bssid=_BSSID), _sae_list=sae_list,
         notify=lambda _: None,

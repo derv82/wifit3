@@ -330,7 +330,7 @@ class _ApStatePanel(VerticalGroup):
             Content.from_markup(hashlines_count_markup(len(uncracked), len(state.hashlines))))
         groups = hashline_groups(uncracked)
         ticked = [not all(h.id in unticked_hashline_ids for h in group) for group in groups]
-        exhausted_counts = [exhausted_count_text(group, exhausted) for group in groups]
+        exhausted_counts = [exhausted_count_text([h.id for h in group], exhausted) for group in groups]
         exhausted_width = max(map(len, exhausted_counts), default=0)
         self._uncracked_list.show(
             [Selection(hashline_prompt(group, show_client, show_ssid, count, exhausted_width), group, is_ticked)
@@ -359,7 +359,11 @@ class _ApStatePanel(VerticalGroup):
         self._sae_count_label.update(Content.from_markup(sae_commits_count_markup(len(commits),
                                                                                   len(state.sae_commits))))
         show_client = len({c.client_mac for c in commits}) > 1
-        self._sae_list.show(commits, [sae_commit_prompt(c, show_client) for c in commits])
+        exhausted = state.exhausted_wordlists
+        exhausted_counts = [exhausted_count_text([c.capture_id], exhausted) for c in commits]
+        exhausted_width = max(map(len, exhausted_counts), default=0)
+        self._sae_list.show(commits, [sae_commit_prompt(c, show_client, count, exhausted_width)
+                                      for c, count in zip(commits, exhausted_counts)], exhausted)
 
     def _show_selected_count(self, selected: list[Hc22000Line]) -> None:
         self._selected_count_label.update(selected_count_text(len(selected)))

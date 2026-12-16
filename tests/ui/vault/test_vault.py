@@ -45,9 +45,9 @@ def test_each_uncracked_row_counts_and_names_its_exhausted_wordlists(tmp_path):
     state = Vault().ap_state("aa:bb:cc:dd:ee:ff")
     groups = hashline_groups(state.uncracked)
 
-    assert [exhausted_count_text(g, state.exhausted_wordlists) for g in groups] == [
+    assert [exhausted_count_text([h.id for h in g], state.exhausted_wordlists) for g in groups] == [
         "2 wordlists exhausted (1 on some lines)", "", "1 wordlist exhausted"]
-    assert [_exhausted_names(g, state.exhausted_wordlists) for g in groups] == [
+    assert [_exhausted_names([h.id for h in g], state.exhausted_wordlists) for g in groups] == [
         ["default.txt", "rockyou.txt"], [], ["default.txt"]]
 
 

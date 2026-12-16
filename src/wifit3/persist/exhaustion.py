@@ -116,30 +116,33 @@ def _names_for(identities: Iterable[str], names: dict[str, list[str]]) -> dict[s
     return resolved
 
 
-def read_exhaustion(metas: list[dict], hashline_ids: Iterable[str]) -> dict[str, Exhaustion]:
-    """Per wordlist identity that ran out on any of these hashlines, from the AP's .meta files
+def read_exhaustion(metas: list[dict], capture_ids: Iterable[str]) -> dict[str, Exhaustion]:
+    """Per wordlist identity that ran out on any of these hashlines or Commits, from the AP's .meta files
     (every SSID's, see ``read_bssid_metas``)."""
     exhausted, names = _merged_records(metas)
-    wanted = list(dict.fromkeys(hashline_ids))
+    wanted = list(dict.fromkeys(capture_ids))
     epochs_by_identity = {identity: epochs for identity, recorded in exhausted.items()
-                          if (epochs := [recorded[hashline] for hashline in wanted if hashline in recorded])}
+                          if (epochs := [recorded[capture_id] for capture_id in wanted if capture_id in recorded])}
     resolved = _names_for(epochs_by_identity, names)
     return {identity: Exhaustion(identity, resolved[identity], len(epochs), len(wanted), max(epochs))
             for identity, epochs in epochs_by_identity.items()}
 
 
 def read_exhausted_wordlists(metas: list[dict],
-                             hashline_ids: Iterable[str]) -> dict[str, frozenset[ExhaustedWordlist]]:
-    """Per hashline id, the wordlists that ran out on it; hashlines with none are left out."""
+                             capture_ids: Iterable[str]) -> dict[str, frozenset[ExhaustedWordlist]]:
+    """Per hashline or Commit id, the wordlists that ran out on it; ids with none are left out. The 2^32
+    state search is not a wordlist."""
     exhausted, names = _merged_records(metas)
-    wanted = set(hashline_ids)
-    identities_by_hashline: dict[str, set[str]] = {}
+    wanted = set(capture_ids)
+    identities_by_capture: dict[str, set[str]] = {}
     for identity, recorded in exhausted.items():
-        for hashline in wanted.intersection(recorded):
-            identities_by_hashline.setdefault(hashline, set()).add(identity)
-    resolved = _names_for({i for ids in identities_by_hashline.values() for i in ids}, names)
-    return {hashline: frozenset(ExhaustedWordlist(identity, resolved[identity]) for identity in identities)
-            for hashline, identities in identities_by_hashline.items()}
+        if identity == STATE_SEARCH_IDENTITY:
+            continue
+        for capture_id in wanted.intersection(recorded):
+            identities_by_capture.setdefault(capture_id, set()).add(identity)
+    resolved = _names_for({i for ids in identities_by_capture.values() for i in ids}, names)
+    return {capture_id: frozenset(ExhaustedWordlist(identity, resolved[identity]) for identity in identities)
+            for capture_id, identities in identities_by_capture.items()}
 
 
 def state_search_failed(capture: SaeCapture) -> bool:
