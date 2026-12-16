@@ -86,13 +86,16 @@ class WordlistConfigModal(ModalScreen[dict]):
     BINDINGS = [Binding("escape", "cancel", "Cancel")]
 
     def __init__(self, confirm_label: str = "Launch", bssid: Optional[str] = None,
-                 probed_ssids: Sequence[str] = (), hashlines: Sequence[DatedHashline] = ()) -> None:
+                 probed_ssids: Sequence[str] = (), hashlines: Sequence[DatedHashline] = (),
+                 capture_ids: Sequence[str] = ()) -> None:
         """``confirm_label`` "Save" configures the tool without the caller launching a job;
-        ``hashlines``, of AP ``bssid``, are what a launch cracks."""
+        ``hashlines``, of AP ``bssid``, are what a launch cracks, and ``capture_ids`` are what its
+        exhaustion is recorded under: their ids, or an SAE Commit's."""
         super().__init__()
         self._confirm_label = confirm_label
         self._bssid = bssid
         self._hashlines = list(hashlines)
+        self._capture_ids = list(capture_ids)
         self._probed_ssid_passwords = len(ssid_passwords(probed_ssids))
         self._exhaustion: dict[str, Exhaustion] = {}
         self._wordlists: list[str] = list(self._settings().wordlists)
@@ -221,9 +224,9 @@ class WordlistConfigModal(ModalScreen[dict]):
                    else f"about {_ssid_variants_per_ssid():,} per SSID")
         self.query_one("#ap-ssid-passwords", Checkbox).label = (
             f"This AP's SSID variants [dim]({ap_ssid})[/dim]")
-        if self._bssid is not None and self._hashlines:
+        if self._bssid is not None and self._capture_ids:
             metas = await asyncio.to_thread(read_bssid_metas, self._bssid)
-            self._exhaustion = read_exhaustion(metas, [h.id for h in self._hashlines])
+            self._exhaustion = read_exhaustion(metas, self._capture_ids)
             self._mark_exhausted()
 
     def _mark_exhausted(self) -> None:

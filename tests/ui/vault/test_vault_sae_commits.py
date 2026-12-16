@@ -7,7 +7,8 @@ from wifit3.dot11.sae import SaeCommit
 from wifit3.models import AccessPoint, CaptureType
 from wifit3.persist.ap_state import SaeCommitFile, load_ap_state
 from wifit3.persist.config import Config
-from wifit3.persist.exhaustion import STATE_SEARCH_IDENTITY, STATE_SEARCH_NAME, record_exhausted
+from wifit3.persist.exhaustion import (STATE_SEARCH_IDENTITY, STATE_SEARCH_NAME,
+                                      record_exhausted, wordlist_identity)
 from wifit3.persist.sae_capture import read_sae_capture, sae_capture_id, write_sae_capture
 from wifit3.persist.vault import Vault
 from wifit3.ui.screens.vault.item import _ApStatePanel
@@ -35,7 +36,7 @@ def _commit_file(status: int = 126, pwe_recovered: bool = False,
                  state_search_failed: bool = False) -> SaeCommitFile:
     return SaeCommitFile(
         capture=SimpleNamespace(timestamp=1765900000, path="x_sae.json"),
-        status=status, client_mac=_CLIENT, pwe_recovered=pwe_recovered,
+        capture_id="0" * 16, status=status, client_mac=_CLIENT, pwe_recovered=pwe_recovered,
         state_search_failed=state_search_failed)
 
 
@@ -145,3 +146,27 @@ async def test_the_modal_composes_every_checkbox_its_launch_config_reads():
         config = modal._launch_config()
         assert set(config) == {"wordlists", "default_passwords", "ap_ssid_passwords",
                                "probed_ssid_passwords"}
+
+
+async def test_the_launch_modal_marks_a_wordlist_exhausted_on_this_commit(tmp_path: Path):
+    """The Commit's capture id reaches read_exhaustion, so a wordlist already spent on it opens
+    unticked, as it does for a hashline."""
+    wordlist = tmp_path / "words.txt"
+    wordlist.write_text("one\n", encoding="utf-8")
+    Config.cpu_crack.wordlists = [str(wordlist)]
+    record_exhausted("example", _BSSID, wordlist_identity(wordlist), wordlist.name, ["0" * 16])
+
+    class _ModalApp(App):
+        def compose(self):
+            yield Label("host")
+
+    app = _ModalApp()
+    async with app.run_test() as pilot:
+        modal = SaeCrackConfigModal(bssid=_BSSID, probed_ssids=(), capture_ids=["0" * 16])
+        await app.push_screen(modal)
+        await pilot.pause()
+        for _ in range(20):
+            if modal._exhaustion:
+                break
+            await pilot.pause(0.05)
+        assert list(modal._exhaustion) == [wordlist_identity(wordlist)]

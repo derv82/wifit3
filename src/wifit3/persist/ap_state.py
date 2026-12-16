@@ -19,7 +19,7 @@ from wifit3.persist.exhaustion import (ExhaustedWordlist, read_exhausted_wordlis
 from wifit3.persist.meta import (bssid_meta_paths, meta_path, read_bssid_metas, read_meta, update_meta,
                                  update_meta_file)
 from wifit3.persist.pcap import read_pcap
-from wifit3.persist.sae_capture import read_sae_capture
+from wifit3.persist.sae_capture import read_sae_capture, sae_capture_id
 from wifit3.text import displayable_ssid
 
 HASHLINES_KEY = "hashlines"
@@ -102,6 +102,7 @@ class SsidHistory:
 class SaeCommitFile:
     """One captures/*_sae.json: what the Vault lists and files an SAE Crack job under."""
     capture: PersistedCapture
+    capture_id: str             # what its exhaustion is recorded under, as a hashline id is
     status: int                 # 0 = hunting-and-pecking, 126 = hash-to-element
     client_mac: str
     pwe_recovered: bool         # the 2^32 state search already ran and its PWE is stored
@@ -375,7 +376,8 @@ def _sae_commits(captures: list[PersistedCapture]) -> tuple[SaeCommitFile, ...]:
         commit = read_sae_capture(Path(capture.path))
         if commit is None:
             continue
-        files.append(SaeCommitFile(capture=capture, status=commit.status,
+        files.append(SaeCommitFile(capture=capture, capture_id=sae_capture_id(commit),
+                                   status=commit.status,
                                    client_mac=commit.client_mac,
                                    pwe_recovered=commit.pwe_x is not None,
                                    state_search_failed=state_search_failed(commit)))

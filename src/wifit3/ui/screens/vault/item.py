@@ -416,7 +416,8 @@ class _ApStatePanel(VerticalGroup):
             self.notify(f"Queued job: {job_id}")
 
         self.app.push_screen(UI_TOOLS[tool.name](bssid=state.bssid, probed_ssids=self.app.vault.probed_ssids(),
-                                                 hashlines=selected), _on_config)
+                                                 hashlines=selected,
+                                                 capture_ids=[h.id for h in selected]), _on_config)
 
     def _launch_sae_tool(self, tool: VaultTool) -> None:
         """Queue ``tool`` against the highlighted SAE Commit: the job is filed under that file,
@@ -434,8 +435,8 @@ class _ApStatePanel(VerticalGroup):
             self.notify(f"Queued job: {job_id}")
 
         self.app.push_screen(UI_TOOLS[tool.name](bssid=state.bssid,
-                                                 probed_ssids=self.app.vault.probed_ssids()),
-                             _on_config)
+                                                 probed_ssids=self.app.vault.probed_ssids(),
+                                                 capture_ids=[commit.capture_id]), _on_config)
 
 
 class VaultItemView(Vertical):
