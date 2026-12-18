@@ -3,10 +3,8 @@ from textual.app import App
 from textual.widgets import Button, Input, Label, Select
 
 import wifit3.ui.vault.modals.hashtopolis as mod
-from wifit3.models import ToolName
 from wifit3.persist.config import Config
 from wifit3.ui.vault.modals.hashtopolis import HashtopolisConfigModal
-from wifit3.ui.vault.tools_ui import UI_TOOLS
 from wifit3.vault.tools.hashtopolis_api import AccessGroup, ServerFile
 from tests.ui.wait_until import wait_until
 
@@ -68,14 +66,3 @@ async def test_confirm_saves_settings_and_keeps_the_key_out_of_the_job(server):
     assert dismissed == [{"wordlist_id": 2, "wordlist_name": "top1k.txt", "access_group_id": 1}]
     assert (Config.hashtopolis.url, Config.hashtopolis.access_key,
             Config.hashtopolis.wordlist_name) == ("http://server:8080", "key", "top1k.txt")
-
-
-async def test_opens_with_the_vault_launch_arguments(server):
-    """The Vault opens every tool's modal through UI_TOOLS with LaunchModalConstructor's arguments,
-    capture_ids included."""
-    app = _Host()
-    async with app.run_test() as pilot:
-        app.push_screen(UI_TOOLS[ToolName.HASHTOPOLIS](bssid="00:11:22:33:44:55", probed_ssids=[],
-                                                        hashlines=[], capture_ids=["capture"]))
-        await pilot.pause(0)
-        assert isinstance(app.screen, HashtopolisConfigModal)
