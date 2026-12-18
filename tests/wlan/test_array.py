@@ -182,6 +182,14 @@ def test_ingest_dedupes_same_air_across_cards():
     assert folds["n"] == 1                    # sink.update folds the novel copy only
 
 
+def test_ingest_drops_frames_while_the_cards_channel_is_unknown():
+    card = FakeIface("wlan0", [6])
+    a = _pool(card)
+    card.current_channel = None     # a set_channel failed
+    card.emit(_beacon(_raw()))
+    assert a.get_access_points() == []
+
+
 def test_ingest_drops_our_own_forged_frames():
     card = FakeIface("wlan0", [6])
     a = _pool(card)

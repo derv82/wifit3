@@ -192,8 +192,11 @@ class WlanArray:
             self._disconnect_callbacks.append(cb)
 
     def _ingest(self, iface: WlanInterface, pkt: Packet) -> None:
-        """One card's raw frame: drop our own transmissions, dedupe across cards, and fold the novel
-        copy into the shared 802.11 state (every card still contributes its own signal on a dup)."""
+        """One card's raw frame: drop it while the card's channel is unknown or when we sent it, dedupe
+        across cards, and fold the novel copy into the shared 802.11 state."""
+        channel = iface.current_channel
+        if channel is None:
+            return
         card_id = iface.name
         # Drop frames WE transmitted, keyed on the transmitter (Addr2/TA), NOT pkt.source: on a
         # FromDS frame source is addr3, so the AP's fresh-IV rebroadcast of our replayed ARP (our MAC
@@ -207,7 +210,7 @@ class WlanArray:
             card_id, pkt.raw, time.monotonic()
         )
         if novel_globally:
-            self._sink.update(pkt, card_id, channel_hint=iface.current_channel)
+            self._sink.update(pkt, card_id, channel_hint=channel)
             self._sink.dispatch_rx(pkt)
         elif is_first_for_card:
             self._sink.record_signal(card_id, pkt.bssid, pkt.rssi)
