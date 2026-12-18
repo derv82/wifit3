@@ -113,7 +113,7 @@ _AKM_NAMES = {
     AKM_PSK_SHA384: "PSK-SHA384",
     AKM_FT_802_1X_SHA384: "FT-EAP-SHA384",
     AKM_802_1X_SHA384: "EAP-SHA384",
-    AKM_SAE_EXT_KEY: "SAE-EXT-KEY",      # WPA3 H2E (group-dependent hash)
+    AKM_SAE_EXT_KEY: "SAE-EXT-KEY",      # SAE with a group-dependent hash
     AKM_FT_SAE_EXT_KEY: "FT-SAE-EXT-KEY",
 }
 _VENDOR_AKM_NAMES = {

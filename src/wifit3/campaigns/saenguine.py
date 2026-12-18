@@ -13,8 +13,9 @@ from typing import Optional
 
 from wifit3.crack import sae
 from wifit3.dot11 import build_deauth, mac_to_str, str_to_mac
+from wifit3.dot11.deauth import REASON_DEAUTH_LEAVING
 from wifit3.dot11.rsn import SAE_AKM_SUITES
-from wifit3.dot11.sae import (AUTH_ALGORITHM_SAE, GROUP_P256, SAE_COMMIT,
+from wifit3.dot11.sae import (AUTH_SAE, AUTH_TR_SEQ_SAE_COMMIT, GROUP_P256,
                               STATUS_ANTI_CLOGGING_TOKEN_REQUIRED,
                               STATUS_FINITE_CYCLIC_GROUP_UNSUPPORTED,
                               STATUS_SAE_HASH_TO_ELEMENT, SaeCommit, anti_clogging_token,
@@ -30,7 +31,6 @@ from .campaign import Campaign
 logger = logging.getLogger(__name__)
 
 STATUS_HUNTING_AND_PECKING = 0
-REASON_LEAVING = 3
 _REPLY_TIMEOUT = 2.0
 _POLL_INTERVAL = 0.05
 
@@ -100,9 +100,9 @@ class SaeCommitCampaign(Campaign):
     def _random_commit(self, status: int) -> SaeCommit:
         """Our own Commit: a random scalar and a random point on the curve. The AP never checks
         them, because we never send the Confirm that would have to agree with them."""
-        scalar = int.from_bytes(os.urandom(32), "big") % (sae.ORDER - 2) + 2
+        scalar = int.from_bytes(os.urandom(32), "big") % (sae.P256_ORDER - 2) + 2
         while True:
-            x = int.from_bytes(os.urandom(32), "big") % sae.PRIME
+            x = int.from_bytes(os.urandom(32), "big") % sae.P256_PRIME
             y_squared = sae.curve_y_squared(x)
             if sae.is_quadratic_residue(y_squared):
                 break
@@ -119,7 +119,7 @@ class SaeCommitCampaign(Campaign):
         if raw[10:16] != self.bssid_bytes or raw[4:10] != self.station_mac:
             return
         algorithm, sequence, _ = struct.unpack_from("<HHH", raw, 24)
-        if algorithm == AUTH_ALGORITHM_SAE and sequence == SAE_COMMIT:
+        if algorithm == AUTH_SAE and sequence == AUTH_TR_SEQ_SAE_COMMIT:
             self._replies.append(raw)
 
     def _reply_status(self, wanted: int) -> Optional[bytes]:
@@ -173,7 +173,8 @@ class SaeCommitCampaign(Campaign):
 
     async def _send_leaving_deauth(self, iface: WlanInterface, count: int = 3) -> None:
         """Tear down the session our Commit opened, so the AP is not left holding it."""
-        frame = build_deauth(self.bssid_bytes, self.station_mac, self.bssid_bytes, REASON_LEAVING)
+        frame = build_deauth(self.bssid_bytes, self.station_mac, self.bssid_bytes,
+                             REASON_DEAUTH_LEAVING)
         for _ in range(count):
             await iface.send_no_wait(frame)
             await asyncio.sleep(0.003)

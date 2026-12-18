@@ -5,15 +5,16 @@ from typing import Optional
 
 from wifit3.dot11.mac import mac_header
 
-AUTH_ALGORITHM_SAE = 3
-SAE_COMMIT = 1
-STATUS_SAE_HASH_TO_ELEMENT = 126
+AUTH_SAE = 3
+AUTH_TR_SEQ_SAE_COMMIT = 1
 STATUS_ANTI_CLOGGING_TOKEN_REQUIRED = 76
 STATUS_FINITE_CYCLIC_GROUP_UNSUPPORTED = 77
+STATUS_SAE_HASH_TO_ELEMENT = 126
 GROUP_P256 = 19
+
 _FIELDS_OFFSET = 30   # 24B MAC header + algorithm, sequence, status
-_P256_LENGTH = 32
 _GROUP_LENGTH = 2
+_P256_LENGTH = 32
 _ELEMENT_ID_EXTENSION = 255
 _EXTENSION_ID_ANTI_CLOGGING_TOKEN = 93
 
@@ -35,7 +36,7 @@ def parse_sae_commit(raw: bytes) -> Optional[SaeCommit]:
     if len(raw) < _FIELDS_OFFSET + 2 + 3 * _P256_LENGTH or raw[0] != 0xB0:
         return None
     algorithm, sequence, status = struct.unpack_from("<HHH", raw, 24)
-    if algorithm != AUTH_ALGORITHM_SAE or sequence != SAE_COMMIT:
+    if algorithm != AUTH_SAE or sequence != AUTH_TR_SEQ_SAE_COMMIT:
         return None
     if status not in (0, STATUS_SAE_HASH_TO_ELEMENT):
         return None
@@ -54,7 +55,7 @@ def build_sae_commit(commit: SaeCommit, token: bytes = b"") -> bytes:
     """``commit`` as an Authentication frame addressed to the AP, so addr3 is the receiver.
     A hunting-and-pecking token sits before the scalar, an H2E one in a trailing container."""
     frame = (mac_header(b"\xb0\x00", commit.receiver, commit.sender, commit.receiver)
-             + struct.pack("<HHHH", AUTH_ALGORITHM_SAE, SAE_COMMIT, commit.status, commit.group))
+             + struct.pack("<HHHH", AUTH_SAE, AUTH_TR_SEQ_SAE_COMMIT, commit.status, commit.group))
     scalar_and_element = b"".join(value.to_bytes(_P256_LENGTH, "big") for value in
                                   (commit.scalar, commit.element_x, commit.element_y))
     if not token:

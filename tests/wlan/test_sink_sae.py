@@ -3,7 +3,7 @@ import struct
 
 from wifit3.dot11.mac import mac_header, str_to_mac
 from wifit3.dot11.parser import WlanFrameParser
-from wifit3.dot11.sae import AUTH_ALGORITHM_SAE, GROUP_P256, SAE_COMMIT
+from wifit3.dot11.sae import AUTH_SAE, AUTH_TR_SEQ_SAE_COMMIT, GROUP_P256
 from wifit3.wlan.sink import WlanSink
 
 from tests.frames import pkt
@@ -24,7 +24,7 @@ def _commit_frame(sender: str, receiver: str, scalar: int, status: int = 126) ->
     """An Authentication frame in the AP's direction, so addr3 is the sender's BSSID."""
     sender_bytes, receiver_bytes = str_to_mac(sender), str_to_mac(receiver)
     header = mac_header(b"\xb0\x00", receiver_bytes, sender_bytes, str_to_mac(BSSID))
-    body = struct.pack("<HHHH", AUTH_ALGORITHM_SAE, SAE_COMMIT, status, GROUP_P256)
+    body = struct.pack("<HHHH", AUTH_SAE, AUTH_TR_SEQ_SAE_COMMIT, status, GROUP_P256)
     return header + body + b"".join(value.to_bytes(32, "big")
                                     for value in (scalar, _ELEMENT_X, _ELEMENT_Y))
 
@@ -66,7 +66,7 @@ def test_a_stations_own_commit_is_ignored():
     sink.update(_beacon(), CARD)
     station_frame = (mac_header(b"\xb0\x00", str_to_mac(BSSID), str_to_mac(STATION),
                                 str_to_mac(BSSID))
-                     + struct.pack("<HHHH", AUTH_ALGORITHM_SAE, SAE_COMMIT, 126, GROUP_P256)
+                     + struct.pack("<HHHH", AUTH_SAE, AUTH_TR_SEQ_SAE_COMMIT, 126, GROUP_P256)
                      + b"".join(v.to_bytes(32, "big") for v in (0x9999, _ELEMENT_X, _ELEMENT_Y)))
     _feed(sink, station_frame)
     assert sink.access_points[BSSID].sae_commits == {}

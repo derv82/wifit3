@@ -335,7 +335,7 @@ def parse_elements(elements: bytes, privacy: bool) -> Elements:
                 rsn_element_raw = bytes(raw_elem)
                 rsn_element = rsn
                 # SAE-family => WPA3; SAE + a PSK-family suite => transition.
-                # Suite-number based so WPA3-H2E (SAE-EXT-KEY, 24) is caught.
+                # Suite-number based so SAE-EXT-KEY (24) is caught.
                 has_wpa3 = bool(SAE_AKM_SUITES.intersection(rsn.akm_suites))
                 transition_mode = has_wpa3 and bool(
                     PSK_AKM_SUITES.intersection(rsn.akm_suites)
@@ -439,8 +439,8 @@ def _encryption_label(
     """
     if has_rsn:
         # Every SAE-family name (SAE, FT-SAE, SAE-EXT-KEY, FT-SAE-EXT-KEY)
-        # contains "SAE", so this also catches WPA3-H2E, matching the
-        # suite-number `wpa3` flag so label and flag never disagree.
+        # contains "SAE", matching the suite-number `wpa3` flag so label and
+        # flag never disagree.
         has_sae = any("SAE" in a for a in akms)
         has_psk = any("PSK" in a for a in akms)
         enterprise_akms = [
