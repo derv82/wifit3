@@ -7,13 +7,14 @@ from pathlib import Path
 import pytest
 
 from wifit3.crack.wpa_psk import pmkid
+from wifit3.dot11.eapol import LLC_SNAP_EAPOL, data_header, eapol_key
 from wifit3.dot11.wpa import derive_pmk
 from wifit3.persist.capture_import import CaptureImport
 from wifit3.persist.config import Config
 from wifit3.persist.meta import meta_path, read_meta
 from wifit3.persist.pcap import write_pcap
 from wifit3.persist.vault import Vault
-from tests.persist.test_pcap import _BSSID, _SSID, _beacon, _m1_m2
+from tests.persist.test_pcap import _AA, _BSSID, _SPA, _SSID, _beacon, _m1_m2
 
 PMKID = f"WPA*01*{'33' * 16}*aabbccddeeff*112233445566*5465737431***"
 OTHER_PMKID = f"WPA*01*{'44' * 16}*aabbccddeeff*112233445566*5465737431***"
@@ -85,6 +86,17 @@ def test_a_pcaps_4way_becomes_a_hashline_and_a_pcap_dated_by_its_frames(selected
     result = _imported([selected_dir / "a.pcap"])
     assert (result.handshakes, result.bssids, result.problems) == (1, {_BSSID}, [])
     assert _handshake_pcaps() == ["HomeNet_02-00-00-00-00-01_1000_handshake.pcap"]
+    dates = read_meta(meta_path(_SSID, _BSSID))["hashlines"]
+    assert [record["captured"] for record in dates.values()] == [[1000]]
+
+
+def test_a_pcaps_pmkid_becomes_a_hashline_dated_by_its_m1(selected_dir: Path):
+    m1 = eapol_key(key_info=0x008a, key_len=16, replay=1, nonce=b"\xa0" * 32,
+                   key_data=bytes.fromhex("dd14000fac04") + bytes(range(16)))
+    m1_frame = data_header(to_ds=False, bssid=_AA, client=_SPA) + LLC_SNAP_EAPOL + m1
+    write_pcap(selected_dir / "a.pcap", [(_beacon(), 999.0), (m1_frame, 1000.0)])
+    result = _imported([selected_dir / "a.pcap"])
+    assert (result.pmkids, result.bssids, result.problems) == (1, {_BSSID}, [])
     dates = read_meta(meta_path(_SSID, _BSSID))["hashlines"]
     assert [record["captured"] for record in dates.values()] == [[1000]]
 
