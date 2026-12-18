@@ -30,6 +30,9 @@ uv run pytest tests/wlan/test_parser.py::test_wlan_frame_parser_extracts_ssid
 # Lint (lint only: NEVER format)
 uv run ruff check src/
 
+# Type check (the directories in pyproject.toml's [tool.ty.src] include)
+uv run ty check
+
 # Textual live dev (hot-reload)
 uv run textual run --dev wifit3.ui.app:WifiteApp
 ```
