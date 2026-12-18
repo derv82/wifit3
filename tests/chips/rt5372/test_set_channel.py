@@ -13,6 +13,7 @@ from wifit3.chips.rt5372.constants import (
     ChipInfo,
 )
 from wifit3.chips.rt5372.driver import RT5372Driver
+from wifit3.errors import SetChannelError
 
 
 @pytest.mark.parametrize("lna_gain, bbp66_writes", [(0x72, []), (0xF2, []), (0x10, [(66, 0x3C), (66, 0x3C)])])
@@ -35,6 +36,7 @@ async def test_set_channel_to_the_current_channel_does_not_tune(monkeypatch):
     tunes = []
     monkeypatch.setattr(chan, "set_channel", lambda _t, _chip, _ev, channel: tunes.append(channel))
     driver = RT5372Driver(MagicMock())
+    driver._chip, driver._eeprom = MagicMock(), MagicMock()
     await driver.set_channel(6)
     await driver.set_channel(6)
     await driver.set_channel(1)
@@ -58,3 +60,9 @@ def test_set_channel_caps_tx_power_at_0xc_only(monkeypatch):
     tx_pwr_cfg = (TX_PWR_CFG_0, TX_PWR_CFG_1, TX_PWR_CFG_2, TX_PWR_CFG_3, TX_PWR_CFG_4)
     writes = [c.args for c in t.register_write.call_args_list if c.args[0] in tx_pwr_cfg]
     assert writes == [(offset, 0x5C5C5C5C) for offset in tx_pwr_cfg]
+
+
+async def test_set_channel_before_connect_raises_set_channel_error():
+    d = RT5372Driver(MagicMock())
+    with pytest.raises(SetChannelError, match="rt5372: driver is not connected"):
+        await d.set_channel(6)

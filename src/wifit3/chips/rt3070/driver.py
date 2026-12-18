@@ -122,10 +122,13 @@ class RT3070Driver(Driver):
         monitor.enable_monitor(t, chip, ev, self._drv)         # monitor interface up
 
     def _tune(self, channel: int) -> None:
+        chip, ev, drv = self._chip, self._eeprom, self._drv
+        if chip is None or ev is None or drv is None:
+            raise SetChannelError("rt3070: driver is not connected")
         with self._hw_lock, self._wiphy_mtx:
             if channel == self._channel:         # mac80211 cfg.c:1068-1070
                 return
-            chan.set_channel(self.transport, self._chip, self._eeprom, self._drv, channel)
+            chan.set_channel(self.transport, chip, ev, drv, channel)
             self._channel = channel
 
     async def connect(self, progress_cb: Optional[ProgressCallback] = None) -> bool:

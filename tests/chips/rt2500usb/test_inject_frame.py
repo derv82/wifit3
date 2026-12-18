@@ -7,7 +7,7 @@ import usb.core
 
 import wifit3.chips.rt2500usb.driver as drv
 from wifit3.chips.rt2500usb.constants import rt2x00_supported_rates
-from wifit3.errors import is_device_gone
+from wifit3.errors import BringUpError, is_device_gone
 
 
 def _driver(monkeypatch, send) -> drv.RT2500USBDriver:
@@ -122,3 +122,9 @@ def test_stamp_tx_seq_leaves_frames_without_a_seq_field(frame):
     d = drv.RT2500USBDriver(MagicMock())
     assert d._stamp_tx_seq(frame) == frame
     assert d._seqno == 0
+
+
+async def test_inject_frame_before_connect_raises_bring_up_error():
+    d = drv.RT2500USBDriver(MagicMock())
+    with pytest.raises(BringUpError, match="rt2500usb TX: driver is not connected"):
+        await d.inject_frame(bytes(24))

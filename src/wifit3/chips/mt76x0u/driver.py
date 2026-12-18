@@ -476,6 +476,9 @@ class MT76x0UDriver(Driver):
 
     def _set_channel_sync(self, channel: int, scan: bool) -> None:
         """Sync core of `set_channel`; mac80211 skips an unchanged chandef and scan state (main.c:151-152)."""
+        efuse_full = self.efuse_full
+        if efuse_full is None:
+            raise SetChannelError("MT7610U: driver is not connected")
         if channel == self.current_channel and scan == self._scanning:
             return
         with self._hw_lock:
@@ -485,7 +488,7 @@ class MT76x0UDriver(Driver):
                 self.current_channel = channel   # phy->chandef = *chandef [SRC] mac80211.c:1048
                 self._scanning = scan
                 set_channel_20mhz(self.transport, self.mcu, channel, self.cal_rx, cal=self.cal, scan=scan,
-                                  efuse_full=self.efuse_full, is_mt7630=self.is_mt7630)
+                                  efuse_full=efuse_full, is_mt7630=self.is_mt7630)
                 mt76x02_mac_cc_reset(self.transport)   # [SRC] mt76x0/main.c:21-22
                 mt76x02_edcca_init(self.transport)
             except (PHYInitError, usb.core.USBError) as e:
@@ -835,7 +838,10 @@ class MT76x0UDriver(Driver):
         from .tx import TXWI_RATE_CCK_1MBPS, TXWI_RATE_OFDM_6MBPS, TXError, inject_80211_frame
         loop = asyncio.get_running_loop()
         async with self._tx_lock:   # mt76_tx queues on tx_pending; one tx_worker sends in order [SRC] tx.c:344, usb.c:853
-            if self.current_channel <= 14:
+            current_channel = self.current_channel
+            if current_channel is None:
+                raise BringUpError("MT7610U TX", "driver is not connected")
+            if current_channel <= 14:
                 rate = TXWI_RATE_CCK_1MBPS
             else:
                 rate = TXWI_RATE_OFDM_6MBPS

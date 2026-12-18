@@ -5,6 +5,8 @@ scripts/chips/rt5370/verify_pcap.py; these cover the runtime-EEPROM branches it 
 capture only ever shows the one card)."""
 from __future__ import annotations
 
+from unittest.mock import MagicMock
+
 import pytest
 
 from wifit3.chips.rt5370 import chan, mac
@@ -12,7 +14,7 @@ from wifit3.chips.rt5370 import constants as C
 from wifit3.chips.rt5370.constants import ChipInfo, get_field
 from wifit3.chips.rt5370.driver import RT5370Driver
 from wifit3.chips.rt5370.eeprom import parse_eeprom, validate_eeprom
-from wifit3.errors import BringUpError
+from wifit3.errors import BringUpError, SetChannelError
 
 # rev of the reference card + a pre-F stand-in for the pre-rev arms.
 REV_F = ChipInfo(rt=C.RT5390, rev=C.REV_RT5390F)
@@ -236,3 +238,9 @@ def test_config_channel_rf53xx_bt_coex_forces_pa_pe_g0():
     assert get_field(bt_pin, C.TX_PIN_CFG_PA_PE_G0_EN) == 1
     assert bt_pin == non_bt_pin        # identical on 2.4 GHz
 
+
+
+async def test_set_channel_before_connect_raises_set_channel_error():
+    d = RT5370Driver(MagicMock())
+    with pytest.raises(SetChannelError, match="rt5370: driver is not connected"):
+        await d.set_channel(6)

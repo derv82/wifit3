@@ -136,10 +136,13 @@ class RT2870Driver(Driver):
         monitor.enable_monitor(t, chip, ev, self._conf, self.power_level, self.power_level)
 
     def _tune(self, channel: int) -> None:
+        chip, ev = self._chip, self._eeprom
+        if chip is None or ev is None:
+            raise SetChannelError("rt2870: driver is not connected")
         with self._hw_lock, self._wiphy_mtx:
             if channel == self._channel:         # mac80211 cfg.c:1068-1070
                 return
-            chan.set_channel(self.transport, self._chip, self._eeprom, self._conf,
+            chan.set_channel(self.transport, chip, ev, self._conf,
                              channel, self.power_level, self.power_level)
             self._channel = channel
 

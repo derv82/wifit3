@@ -563,6 +563,8 @@ class RT2500USBDriver(Driver):
     async def _inject_frame(self, frame_bytes: bytes) -> None:
         """One 802.11 frame at the band's lowest rate, retry limit 0. TXD_W0_ACK is set unless addr1 is a group
         address or QoS Ack Policy is NoAck. Only ever reached behind an explicit user action [[passive_by_default]]."""
+        if self.current_channel is None:
+            raise BringUpError("rt2500usb TX", "driver is not connected")
         loop = asyncio.get_event_loop()
         try:
             async with self._io_lock:

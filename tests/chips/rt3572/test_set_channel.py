@@ -36,3 +36,10 @@ async def test_set_channel_rejects_an_unsupported_channel_before_any_write(monke
     with pytest.raises(SetChannelError):
         await d.set_channel(144)
     assert tuned == []
+
+
+async def test_set_channel_after_a_connect_that_failed_before_the_eeprom_read_raises_set_channel_error():
+    d = drv.RT3572Driver(MagicMock())
+    d.chip_id = MagicMock()
+    with pytest.raises(SetChannelError, match="rt3572: driver is not connected"):
+        await d.set_channel(6)

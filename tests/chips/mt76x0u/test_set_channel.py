@@ -200,7 +200,7 @@ def test_phy_rf_init_runs_to_the_vco_calibration_trigger_when_every_mcu_response
     assert mcu.sent[-1][0] == CMD_RANDOM_READ   # rf_set(MT_RF(0, 4)): read failed, no write
 
 
-def test_the_tune_sets_current_channel_first_and_keeps_it_after_a_failure(monkeypatch):
+def test_the_tune_sets_current_channel_first_and_keeps_it_after_a_failure(monkeypatch, efuse_full):
     seen = []
 
     def failing_set_channel_20mhz(*_a, **_kw):
@@ -208,6 +208,7 @@ def test_the_tune_sets_current_channel_first_and_keeps_it_after_a_failure(monkey
         raise usb.core.USBError("no device")
 
     d = MT76x0UDriver(MagicMock(), MagicMock())
+    d.efuse_full = efuse_full
     d.current_channel = 1
     monkeypatch.setattr(driver_mod, "set_channel_20mhz", failing_set_channel_20mhz)
     with pytest.raises(usb.core.USBError):
@@ -216,30 +217,33 @@ def test_the_tune_sets_current_channel_first_and_keeps_it_after_a_failure(monkey
     assert d.current_channel == 36
 
 
-async def test_a_phy_error_in_the_tune_raises_set_channel_error(monkeypatch):
+async def test_a_phy_error_in_the_tune_raises_set_channel_error(monkeypatch, efuse_full):
     def failing_set_channel_20mhz(*_a, **_kw):
         raise PHYInitError("no freq_item")
 
     monkeypatch.setattr(driver_mod, "set_channel_20mhz", failing_set_channel_20mhz)
     d = MT76x0UDriver(MagicMock(), MagicMock())
+    d.efuse_full = efuse_full
     with pytest.raises(SetChannelError):
         await d.set_channel(1)
 
 
-def test_set_channel_tunes_once_with_the_cal_rx_the_rx_decode_reads(monkeypatch):
+def test_set_channel_tunes_once_with_the_cal_rx_the_rx_decode_reads(monkeypatch, efuse_full):
     cals = []
     monkeypatch.setattr(driver_mod, "set_channel_20mhz",
                         lambda _t, _mcu, _channel, cal_rx, **_kw: cals.append(cal_rx))
     d = MT76x0UDriver(MagicMock(), MagicMock())
+    d.efuse_full = efuse_full
     d._set_channel_sync(1, scan=False)
     assert cals == [d.cal_rx]
 
 
-def test_same_channel_is_skipped_only_when_the_scan_state_is_unchanged(monkeypatch):
+def test_same_channel_is_skipped_only_when_the_scan_state_is_unchanged(monkeypatch, efuse_full):
     tuned = []
     monkeypatch.setattr(driver_mod, "set_channel_20mhz",
                         lambda _t, _mcu, channel, _cal_rx, scan, **_kw: tuned.append((channel, scan)))
     d = MT76x0UDriver(MagicMock(), MagicMock())
+    d.efuse_full = efuse_full
     d._set_channel_sync(1, scan=True)
     d._set_channel_sync(1, scan=True)
     d._set_channel_sync(1, scan=False)
@@ -247,12 +251,13 @@ def test_same_channel_is_skipped_only_when_the_scan_state_is_unchanged(monkeypat
     assert tuned == [(1, True), (1, False)]
 
 
-def test_set_channel_reads_ch_busy_before_the_tune_then_runs_cc_reset_and_edcca_init(monkeypatch):
+def test_set_channel_reads_ch_busy_before_the_tune_then_runs_cc_reset_and_edcca_init(monkeypatch, efuse_full):
     ops: list = []
     monkeypatch.setattr(driver_mod, "set_channel_20mhz", lambda *_a, **_kw: ops.append(("tune",)))
     monkeypatch.setattr(driver_mod, "mt76x02_mac_cc_reset", lambda _t: ops.append(("cc_reset",)))
     monkeypatch.setattr(driver_mod, "mt76x02_edcca_init", lambda _t: ops.append(("edcca_init",)))
     d = MT76x0UDriver(MagicMock(), MagicMock())
+    d.efuse_full = efuse_full
     d.transport = _Transport(ops)
     d._set_channel_sync(1, scan=True)
     assert ops == [("rr", MT_CH_BUSY), ("tune",), ("cc_reset",), ("edcca_init",)]
@@ -410,3 +415,11 @@ async def test_close_cancels_cal_work():
     await d.close()
     assert task.cancelled()
     assert d._cal_task is None
+
+
+async def test_set_channel_and_inject_frame_before_connect_raise_not_connected():
+    d = MT76x0UDriver(MagicMock(), MagicMock())
+    with pytest.raises(SetChannelError, match="MT7610U: driver is not connected"):
+        await d.set_channel(6)
+    with pytest.raises(BringUpError, match="MT7610U TX: driver is not connected"):
+        await d.inject_frame(bytes(24))

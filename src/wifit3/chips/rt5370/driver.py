@@ -119,10 +119,13 @@ class RT5370Driver(Driver):
         monitor.enable_monitor(t, chip, ev)                    # airmon monitor entry
 
     def _tune(self, channel: int) -> None:
+        chip, ev = self._chip, self._eeprom
+        if chip is None or ev is None:
+            raise SetChannelError("rt5370: driver is not connected")
         # Runs on an executor thread; _hw_lock guarantees only one hardware op touches
         # the device at a time even when a cancelled tune's thread is still draining.
         with self._hw_lock:
-            chan.set_channel(self.transport, self._chip, self._eeprom, channel)
+            chan.set_channel(self.transport, chip, ev, channel)
 
     async def connect(self, progress_cb: Optional[ProgressCallback] = None) -> bool:
         loop = asyncio.get_running_loop()

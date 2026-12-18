@@ -394,3 +394,9 @@ async def test_exit_active_monitor_clears_the_self_mac():
     await d.exit_active_monitor()
     (_, _, _, idx, data, _) = dev.ctrl_transfer.call_args_list[-1].args
     assert idx == C.MAC_ADDR_DW0 and bytes(data) == bytes(8)
+
+
+async def test_set_channel_before_connect_raises_set_channel_error():
+    d = RT2870Driver(MagicMock())
+    with pytest.raises(SetChannelError, match="rt2870: driver is not connected"):
+        await d.set_channel(6)

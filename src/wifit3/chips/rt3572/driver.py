@@ -406,24 +406,27 @@ class RT3572Driver(Driver):
     # ---- channel tune ---------------------------------------------------
     def _channel_kwargs(self, channel: int = 1) -> dict:
         """set_channel's EEPROM and calibration inputs for ``channel``."""
+        ev = self._eeprom
+        if ev is None:
+            raise SetChannelError("rt3572: driver is not connected")
         # RFCSR12/13 TX_POWER from TXPOWER_BG1/BG2/A1/A2 through txpower_to_dev
         # (rt2800lib.c:11923-11957, 4170-4173)
-        default_power1, default_power2 = _default_power(self._eeprom, channel)
+        default_power1, default_power2 = _default_power(ev, channel)
         return {
-            "lna_gain": rssi_cal_for_channel(self._eeprom, channel).lna_gain,
-            "freq_offset": self._eeprom.freq_offset,
+            "lna_gain": rssi_cal_for_channel(ev, channel).lna_gain,
+            "freq_offset": ev.freq_offset,
             "cal_result": self._rf_cal,
-            "tx_chain_num": self._eeprom.txpath,
-            "rx_chain_num": self._eeprom.rxpath,
-            "has_cap_bt_coexist": self._eeprom.has_cap_bt_coexist,
-            "has_cap_external_lna_a": self._eeprom.has_cap_external_lna_a,
-            "has_cap_external_lna_bg": self._eeprom.has_cap_external_lna_bg,
+            "tx_chain_num": ev.txpath,
+            "rx_chain_num": ev.rxpath,
+            "has_cap_bt_coexist": ev.has_cap_bt_coexist,
+            "has_cap_external_lna_a": ev.has_cap_external_lna_a,
+            "has_cap_external_lna_bg": ev.has_cap_external_lna_bg,
             # TXMIXER_GAIN for RFCSR16 in the RF3052 tune (rt2800lib.c:2739-2742, 2761-2764)
-            "txmixer_gain_24g": self._eeprom.txmixer_gain_bg,
-            "txmixer_gain_5g": self._eeprom.txmixer_gain_a,
+            "txmixer_gain_24g": ev.txmixer_gain_bg,
+            "txmixer_gain_5g": ev.txmixer_gain_a,
             "default_power1": default_power1,
             "default_power2": default_power2,
-            "eeprom": self._eeprom,
+            "eeprom": ev,
             # curr_band is set after rt2800_config, so it is the previous channel's (rt2x00config.c:252)
             "curr_band": NL80211_BAND_2GHZ if self.current_channel <= 14 else NL80211_BAND_5GHZ,
         }
@@ -431,8 +434,11 @@ class RT3572Driver(Driver):
     def _rt2x00mac_config(self, channel: int, kwargs: dict) -> None:
         """Channel change with RX stopped (rt2x00mac.c:326-349): rt2800_config (config_lna_gain,
         update_survey, the tune), curr_band, reset_tuner, then rt2x00lib_config_antenna (config_ant, reset_tuner)."""
-        silicon_id = self.chip_id.silicon_id
-        rssi_cal = rssi_cal_for_channel(self._eeprom, channel)
+        chip_id, ev = self.chip_id, self._eeprom
+        if chip_id is None or ev is None:
+            raise SetChannelError("rt3572: driver is not connected")
+        silicon_id = chip_id.silicon_id
+        rssi_cal = rssi_cal_for_channel(ev, channel)
         is_2g = channel <= 14
         toggle_rx(self.transport, False)
         try:
@@ -442,16 +448,16 @@ class RT3572Driver(Driver):
             self._rssi_cal = rssi_cal
             # rt2800_get_default_vgc reads curr_band, now the new channel's (rt2x00config.c:252, 262-263)
             vgc = get_default_vgc(silicon_id, channel, self._rssi_cal.lna_gain)
-            set_vgc(self.transport, silicon_id, vgc, rx_chain_num=self._eeprom.rxpath)
-            config_ant(self.transport, silicon_id, self._eeprom, is_2g,
-                       self._eeprom.txpath, self._eeprom.rxpath)
-            set_vgc(self.transport, silicon_id, vgc, rx_chain_num=self._eeprom.rxpath)
+            set_vgc(self.transport, silicon_id, vgc, rx_chain_num=ev.rxpath)
+            config_ant(self.transport, silicon_id, ev, is_2g,
+                       ev.txpath, ev.rxpath)
+            set_vgc(self.transport, silicon_id, vgc, rx_chain_num=ev.rxpath)
         finally:
             toggle_rx(self.transport, True)
 
     async def set_channel(self, channel: int, scan: bool = False) -> None:
         if self.chip_id is None:
-            raise SetChannelError(f"rt3572 set_channel({channel}): connect() must run first")
+            raise SetChannelError("rt3572: driver is not connected")
         if channel not in self.SUPPORTED_CHANNELS:
             raise SetChannelError(f"rt3572: channel {channel} not supported")
         async with self._conf_lock:

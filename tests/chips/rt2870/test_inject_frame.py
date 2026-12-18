@@ -163,6 +163,7 @@ async def test_an_inject_called_during_a_slow_tune_is_written_after_the_tune(mon
 
     monkeypatch.setattr(drv.chan, "set_channel", slow_set_channel)
     d = drv.RT2870Driver(MagicMock())
+    d._chip, d._eeprom = MagicMock(), MagicMock()
     d.transport.register_write.side_effect = lambda *_a: usb_writes.append("register_write")
     d.transport.dev.write.side_effect = lambda _ep, data, _timeout: usb_writes.append("bulk-OUT") or len(data)
     tune = asyncio.create_task(d.set_channel(6))
@@ -182,6 +183,7 @@ async def test_an_inject_after_a_cancelled_slow_tune_is_written_after_the_tune_t
 
     monkeypatch.setattr(drv.chan, "set_channel", slow_set_channel)
     d = drv.RT2870Driver(MagicMock())
+    d._chip, d._eeprom = MagicMock(), MagicMock()
     d.transport.register_write.side_effect = lambda *_a: usb_writes.append("register_write")
     d.transport.dev.write.side_effect = lambda _ep, data, _timeout: usb_writes.append("bulk-OUT") or len(data)
     tune = asyncio.create_task(d.set_channel(6))

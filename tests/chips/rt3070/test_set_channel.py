@@ -4,6 +4,8 @@ import pytest
 import usb.core
 
 from wifit3.chips.rt3070 import chan, mac
+from wifit3.chips.rt3070.driver import RT3070Driver
+from wifit3.errors import SetChannelError
 
 
 def test_set_channel_restarts_rx_when_the_tune_raises(monkeypatch):
@@ -20,3 +22,9 @@ def test_set_channel_restarts_rx_when_the_tune_raises(monkeypatch):
     with pytest.raises(usb.core.USBError):
         chan.set_channel(MagicMock(), None, None, None, 6)
     assert rx_queue == ["stop", "start"]
+
+
+async def test_set_channel_before_connect_raises_set_channel_error():
+    d = RT3070Driver(MagicMock())
+    with pytest.raises(SetChannelError, match="rt3070: driver is not connected"):
+        await d.set_channel(6)

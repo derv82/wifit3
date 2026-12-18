@@ -129,10 +129,13 @@ class RT5372Driver(Driver):
         monitor.enable_monitor(t, chip, ev)                    # monitor interface up
 
     def _tune(self, channel: int) -> None:
+        chip, ev = self._chip, self._eeprom
+        if chip is None or ev is None:
+            raise SetChannelError("rt5372: driver is not connected")
         with self._hw_lock, self._wiphy_mtx:
             if channel == self._channel:         # mac80211 cfg.c:1068-1070
                 return
-            chan.set_channel(self.transport, self._chip, self._eeprom, channel)
+            chan.set_channel(self.transport, chip, ev, channel)
             self._channel = channel
 
     async def connect(self, progress_cb: Optional[ProgressCallback] = None) -> bool:
