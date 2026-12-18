@@ -6,7 +6,7 @@ from typing import Optional
 from wifit3.crack import sae
 from wifit3.crack.state_search import rand_and_mask, scalar_of
 from wifit3.dot11.mac import str_to_mac
-from wifit3.dot11.sae import STATUS_SAE_HASH_TO_ELEMENT
+from wifit3.dot11.sae import PweMethod
 from wifit3.persist.sae_capture import SaeCapture
 
 
@@ -38,7 +38,7 @@ def sae_target(capture: SaeCapture) -> Optional[SaeTarget]:
     if capture.pwe_x is None or capture.pwe_y is None or capture.ssid_bytes is None:
         return None
     mac_a, mac_b = str_to_mac(capture.bssid), str_to_mac(capture.client_mac)
-    if capture.status != STATUS_SAE_HASH_TO_ELEMENT:
+    if capture.status != PweMethod.HASH_TO_ELEMENT:
         return SaeTarget(capture.status, capture.ssid_bytes, mac_a, mac_b, pwe_x=capture.pwe_x)
     pt = sae.pt_from_pwe((capture.pwe_x, capture.pwe_y), mac_a, mac_b)
     if pt is None:
@@ -47,7 +47,7 @@ def sae_target(capture: SaeCapture) -> Optional[SaeTarget]:
 
 
 def passphrase_matches(target: SaeTarget, passphrase: bytes) -> bool:
-    if target.status == STATUS_SAE_HASH_TO_ELEMENT:
+    if target.status == PweMethod.HASH_TO_ELEMENT:
         return sae.derive_pt(passphrase, target.ssid_bytes) == target.pt
     if target.pwe_x is None:
         raise ValueError("hunting-and-pecking SAE target has no PWE x")

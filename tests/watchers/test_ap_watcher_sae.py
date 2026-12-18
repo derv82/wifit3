@@ -4,7 +4,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from wifit3.dot11.mac import str_to_mac
-from wifit3.dot11.sae import SaeCommit
+from wifit3.dot11.sae import PweMethod, SaeCommit
 from wifit3.models import AccessPoint, CaptureType, ToolName
 from wifit3.persist.capture_history import load_capture_index
 from wifit3.persist.config import Config
@@ -27,8 +27,8 @@ def _mediatek_ap(**overrides) -> AccessPoint:
     ap = AccessPoint(**fields)
     ap.ssid_bytes = b"example"
     ap.sae_commits[_SCALAR_HEX] = SaeCommit(
-        sender=str_to_mac(_BSSID), receiver=str_to_mac(_CLIENT), status=126, group=19,
-        scalar=_SCALAR, element_x=0xaa, element_y=0xbb)
+        sender=str_to_mac(_BSSID), receiver=str_to_mac(_CLIENT),
+        method=PweMethod.HASH_TO_ELEMENT, group=19, scalar=_SCALAR, element_x=0xaa, element_y=0xbb)
     return ap
 
 
@@ -162,8 +162,8 @@ def test_only_an_aps_first_commit_is_auto_cracked(mocker):
     ap = _mediatek_ap()
     second = f"{_SCALAR + 1:064x}"
     ap.sae_commits[second] = SaeCommit(
-        sender=str_to_mac(_BSSID), receiver=str_to_mac(_CLIENT), status=126, group=19,
-        scalar=_SCALAR + 1, element_x=0xaa, element_y=0xbb)
+        sender=str_to_mac(_BSSID), receiver=str_to_mac(_CLIENT),
+        method=PweMethod.HASH_TO_ELEMENT, group=19, scalar=_SCALAR + 1, element_x=0xaa, element_y=0xbb)
 
     assert vault.save_sae_commit(ap, second).was_new
     vault.manager.submit_job.assert_not_called()

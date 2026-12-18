@@ -396,7 +396,7 @@ class Vault:
             return None
         result = save_sae_capture(SaeCapture(
             bssid=ap.bssid, ssid=ap.ssid, ssid_bytes=ap.ssid_bytes,
-            client_mac=mac_to_str(commit.receiver), status=commit.status,
+            client_mac=mac_to_str(commit.receiver), status=commit.method,
             group=commit.group, captured_at=int(time.time()),
             scalar=commit.scalar, element_x=commit.element_x, element_y=commit.element_y))
         update_meta(ap.ssid, ap.bssid, ap.ssid_bytes)

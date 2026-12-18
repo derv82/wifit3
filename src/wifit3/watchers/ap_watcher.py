@@ -310,7 +310,7 @@ class SaeCommitDetector:
             if client_mac not in forged_macs:
                 events.append(SaeCommitCaptured(
                     bssid=ap.bssid, ssid=ap.ssid, channel=ap.channel, client_mac=client_mac,
-                    status=commit.status, scalar_hex=scalar_hex))
+                    status=commit.method, scalar_hex=scalar_hex))
         return events
 
 

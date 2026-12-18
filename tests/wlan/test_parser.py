@@ -1037,7 +1037,13 @@ def test_reassoc_resp_carries_status():
 def test_auth_carries_status():
     p = WlanFrameParser.parse_80211_frame(_mgmt_frame(0x0b, b"\x00\x00\x02\x00\x0e\x00"), -50)
     assert isinstance(p, AuthPacket)
-    assert p.status == 0x0e
+    assert p.algorithm == 0 and p.transaction_sequence == 2 and p.status == 0x0e
+    sae = WlanFrameParser.parse_80211_frame(_mgmt_frame(0x0b, b"\x03\x00\x01\x00\x7e\x00"), -50)
+    assert isinstance(sae, AuthPacket)
+    assert sae.algorithm == 3 and sae.transaction_sequence == 1 and sae.status == 126
+    short = WlanFrameParser.parse_80211_frame(_mgmt_frame(0x0b, b"\x03\x00\x01\x00"), -50)
+    assert isinstance(short, AuthPacket)
+    assert short.algorithm is None and short.transaction_sequence is None and short.status is None
 
 
 def test_deauth_and_disassoc_carry_reason():

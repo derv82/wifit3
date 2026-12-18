@@ -112,7 +112,9 @@ class AssocRequestPacket(Packet):
 
 @dataclass(slots=True, kw_only=True)
 class AuthPacket(Packet):
-    """An Open-System Authentication frame; ``status`` is the result code (0 = success)."""
+    """An Authentication frame (Open System or SAE); ``status`` is the status code."""
+    algorithm: Optional[int] = None
+    transaction_sequence: Optional[int] = None
     status: Optional[int] = None
 
 

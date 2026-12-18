@@ -384,12 +384,13 @@ class WlanSink:
         ap = self.access_points.get(pkt.bssid)
         if ap is None:
             return
-        commit = parse_sae_commit(pkt.raw)
-        if commit is None or mac_to_str(commit.sender) != pkt.bssid:
+        if pkt.source != pkt.bssid:
+            return
+        commit = parse_sae_commit(pkt)
+        if commit is None:
             return
         # The cap bounds what other clients' Commits can pile up; one we elicited is the whole point.
-        if (len(ap.sae_commits) >= self.SAE_COMMITS_MAX
-                and mac_to_str(commit.receiver) not in self.own_macs):
+        if len(ap.sae_commits) >= self.SAE_COMMITS_MAX and pkt.dest not in self.own_macs:
             return
         ap.sae_commits.setdefault(f"{commit.scalar:064x}", commit)
 

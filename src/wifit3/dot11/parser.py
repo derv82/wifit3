@@ -142,9 +142,11 @@ class WlanFrameParser:
             label = "assoc_resp" if subtype == cls.SUBTYPE_ASSOC_RESP else "reassoc_resp"
             return AssocRespPacket(**base, type=label, status=status)
         if subtype == cls.SUBTYPE_AUTH:
-            # Body: Algorithm(2) + Seq(2) + Status(2); status at offset 28.
-            status = struct.unpack("<H", frame[28:30])[0] if len(frame) >= 30 else None
-            return AuthPacket(**base, type=f"mgmt_{subtype}", status=status)
+            if len(frame) < 30:
+                return AuthPacket(**base, type=f"mgmt_{subtype}")
+            algorithm, transaction_sequence, status = struct.unpack_from("<HHH", frame, 24)
+            return AuthPacket(**base, type=f"mgmt_{subtype}", algorithm=algorithm,
+                              transaction_sequence=transaction_sequence, status=status)
         if subtype in (cls.SUBTYPE_DEAUTH, cls.SUBTYPE_DISASSOC):
             # Reason code is the 2-byte body right after the 24-byte header.
             reason = struct.unpack("<H", frame[24:26])[0] if len(frame) >= 26 else None

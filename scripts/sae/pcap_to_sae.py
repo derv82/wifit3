@@ -5,6 +5,8 @@ import argparse
 from pathlib import Path
 
 from wifit3.dot11.mac import mac_to_str
+from wifit3.dot11.packet import AuthPacket
+from wifit3.dot11.parser import WlanFrameParser
 from wifit3.dot11.sae import parse_sae_commit
 from wifit3.persist.pcap import read_access_points, read_pcap
 from wifit3.persist.sae_capture import SaeCapture, save_sae_capture
@@ -26,7 +28,10 @@ def main() -> None:
 
     saved = 0
     for raw, timestamp in frames:
-        commit = parse_sae_commit(raw)
+        packet = WlanFrameParser.parse_80211_frame(raw, 0)
+        if not isinstance(packet, AuthPacket):
+            continue
+        commit = parse_sae_commit(packet)
         if commit is None:
             continue
         bssid = mac_to_str(commit.sender)
@@ -36,11 +41,11 @@ def main() -> None:
         result = save_sae_capture(SaeCapture(
             bssid=bssid, ssid=ap.ssid, ssid_bytes=ap.ssid_bytes,
             client_mac=mac_to_str(commit.receiver),
-            status=commit.status, group=commit.group, captured_at=int(timestamp),
+            status=commit.method, group=commit.group, captured_at=int(timestamp),
             scalar=commit.scalar,
             element_x=commit.element_x, element_y=commit.element_y))
         saved += 1
-        print(f"[{'+' if result.was_new else '='}] status {commit.status} {ap.ssid} "
+        print(f"[{'+' if result.was_new else '='}] status {commit.method} {ap.ssid} "
               f"{bssid} -> {result.path.name}")
     print(f"[*] {saved} AP commit(s) from {path.name}")
 

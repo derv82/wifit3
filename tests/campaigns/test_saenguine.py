@@ -12,6 +12,7 @@ from wifit3.campaigns.saenguine import SaeCommitCampaign, SaeCommitFail
 from wifit3.chips.driver import FakeMacSupport
 from wifit3.dot11.parser import WlanFrameParser
 from wifit3.dot11.rsn import AKM_PSK, AKM_SAE
+from wifit3.dot11.sae import PweMethod
 from wifit3.models import AccessPoint
 from wifit3.wlan.array import WlanArray
 
@@ -155,7 +156,7 @@ async def test_a_hunting_and_pecking_commit_is_kept_and_the_session_is_torn_down
 
     assert campaign.commit_key is not None
     assert campaign.fail_reason is None
-    assert target.sae_commits[campaign.commit_key].status == 0
+    assert target.sae_commits[campaign.commit_key].method == PweMethod.HUNT_AND_PECK
     assert len(_commits_sent(simulated_ap)) == 1        # no hash-to-element fallback needed
     assert len(_deauths(simulated_ap)) == 3
 
@@ -168,7 +169,7 @@ async def test_silence_on_hunting_and_pecking_falls_back_to_hash_to_element():
 
     assert campaign.commit_key is not None
     assert campaign.fail_reason is None
-    assert target.sae_commits[campaign.commit_key].status == 126
+    assert target.sae_commits[campaign.commit_key].method == PweMethod.HASH_TO_ELEMENT
     statuses = [struct.unpack_from("<H", f, 28)[0] for f in _commits_sent(simulated_ap)]
     assert statuses == [0, 126]
 

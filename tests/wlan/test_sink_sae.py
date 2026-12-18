@@ -3,7 +3,7 @@ import struct
 
 from wifit3.dot11.mac import mac_header, str_to_mac
 from wifit3.dot11.parser import WlanFrameParser
-from wifit3.dot11.sae import AUTH_SAE, AUTH_TR_SEQ_SAE_COMMIT, GROUP_P256
+from wifit3.dot11.sae import AUTH_SAE, AUTH_TR_SEQ_SAE_COMMIT, GROUP_P256, PweMethod
 from wifit3.wlan.sink import WlanSink
 
 from tests.frames import pkt
@@ -42,7 +42,7 @@ def test_an_ap_commit_is_kept_keyed_by_its_scalar():
     ap = sink.access_points[BSSID]
     assert list(ap.sae_commits) == [f"{0x1234:064x}"]
     commit = ap.sae_commits[f"{0x1234:064x}"]
-    assert commit.status == 126 and commit.group == GROUP_P256
+    assert commit.method == PweMethod.HASH_TO_ELEMENT and commit.group == GROUP_P256
     assert commit.sender == str_to_mac(BSSID) and commit.receiver == str_to_mac(STATION)
 
 
@@ -58,7 +58,7 @@ def test_a_hunting_and_pecking_commit_is_kept_too():
     sink = WlanSink()
     sink.update(_beacon(), CARD)
     _feed(sink, _commit_frame(BSSID, STATION, 0x4321, status=0))
-    assert sink.access_points[BSSID].sae_commits[f"{0x4321:064x}"].status == 0
+    assert sink.access_points[BSSID].sae_commits[f"{0x4321:064x}"].method == PweMethod.HUNT_AND_PECK
 
 
 def test_a_stations_own_commit_is_ignored():

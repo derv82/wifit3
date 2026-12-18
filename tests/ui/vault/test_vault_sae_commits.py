@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 from wifit3.crack.sae import derive_pwe_hunting_and_pecking
 from wifit3.dot11.mac import str_to_mac
-from wifit3.dot11.sae import SaeCommit
+from wifit3.dot11.sae import PweMethod, SaeCommit
 from wifit3.models import AccessPoint, CaptureType
 from wifit3.persist.ap_state import PasswordStatus, SaeCommitFile, load_ap_state
 from wifit3.persist.config import Config
@@ -25,11 +25,11 @@ _CLIENT = "11:22:33:44:55:66"
 _SCALAR = 0x1122334455667788991122334455667788991122334455667788991122334455
 
 
-def _ap_with_commit(status: int = 126) -> AccessPoint:
+def _ap_with_commit(method: PweMethod = PweMethod.HASH_TO_ELEMENT) -> AccessPoint:
     ap = AccessPoint(bssid=_BSSID, ssid="example", channel=6, chipset="MediaTek")
     ap.ssid_bytes = b"example"
     ap.sae_commits[f"{_SCALAR:064x}"] = SaeCommit(
-        sender=str_to_mac(_BSSID), receiver=str_to_mac(_CLIENT), status=status, group=19,
+        sender=str_to_mac(_BSSID), receiver=str_to_mac(_CLIENT), method=method, group=19,
         scalar=_SCALAR, element_x=0xaa, element_y=0xbb)
     return ap
 
@@ -45,7 +45,7 @@ def _commit_file(status: int = 126, pwe_recovered: bool = False,
 def _vault_with_hunting_and_pecking_commit(passphrase: str) -> Vault:
     """A saved H&P Commit whose stored PWE is the one ``passphrase`` derives."""
     vault = Vault()
-    result = vault.save_sae_commit(_ap_with_commit(status=0), f"{_SCALAR:064x}")
+    result = vault.save_sae_commit(_ap_with_commit(method=PweMethod.HUNT_AND_PECK), f"{_SCALAR:064x}")
     capture = read_sae_capture(result.path)
     capture.pwe_x, capture.pwe_y = derive_pwe_hunting_and_pecking(
         passphrase.encode(), str_to_mac(_BSSID), str_to_mac(_CLIENT))
