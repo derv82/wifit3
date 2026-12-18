@@ -358,6 +358,8 @@ class WpsRegistrar:
                 self.log(f"[WPS] <- M3 (id {p.eap_id}); -> M4 (revealing R-S1, testing first half)")
 
             elif mt == M.WPS_M5:
+                if authkey is None:
+                    return _out(PinResult.PROTO_ERROR, detail="M5 before keys")
                 # First half accepted. Reveal R-S2 in M6 to test the second half.
                 m6 = M.build_m6(nonce_e, r_s2, authkey, keywrapkey, p.raw_wsc_attrs,
                                 self.wsc_2_0)
@@ -366,6 +368,8 @@ class WpsRegistrar:
                 self.log(f"[WPS] <- M5 (id {p.eap_id}) -> first half CORRECT; -> M6 (testing second half)")
 
             elif mt == M.WPS_M7:
+                if authkey is None:
+                    return _out(PinResult.PROTO_ERROR, detail="M7 before keys")
                 ssid, psk = self._extract_psk(p, keywrapkey)
                 self.log(f"[WPS] <- M7 (id {p.eap_id}) -> SUCCESS; PSK={psk!r}")
                 # Tear the session down politely (best-effort).

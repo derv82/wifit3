@@ -217,6 +217,8 @@ class WpsEnrollee:
 
                 elif mt == M.WPS_M6:
                     phase("← M6")
+                    if authkey is None:
+                        return AttemptOutcome(PinResult.PROTO_ERROR, "<PBC>", detail="M6 before keys")
                     m7 = M.build_m7_enrollee(nonce_r, e_s2, authkey, keywrapkey, p.raw_wsc_attrs)
                     phase("→ M7")
                     await self._send_1x(M.eap_wsc_response(p.eap_id, M.WSC_MSG, m7))
@@ -224,6 +226,8 @@ class WpsEnrollee:
 
                 elif mt == M.WPS_M8:
                     phase("← M8")
+                    if authkey is None:
+                        return AttemptOutcome(PinResult.PROTO_ERROR, "<PBC>", detail="M8 before keys")
                     creds = M.extract_m8_credentials(p.attrs.get(M.ATTR_ENCR_SETTINGS, b""), keywrapkey)
                     phase("→ WSC_DONE")
                     await self._send_1x(M.eap_wsc_response(p.eap_id, M.WSC_DONE,

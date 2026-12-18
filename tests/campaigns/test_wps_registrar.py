@@ -323,3 +323,14 @@ async def test_eap_failure_before_m1_is_an_active_refusal():
     assert out.result is PinResult.PROTO_ERROR
     assert out.refused
     assert out.detail == "EAP-FAIL before PIN answer"
+
+
+@pytest.mark.parametrize("msg_type", [M.WPS_M5, M.WPS_M7])
+async def test_an_m5_or_m7_before_m1_is_a_protocol_error(msg_type):
+    a, b = asyncio.Queue(), asyncio.Queue()
+    ap = FakeEnrollee(_QueueTransport(b, a), "12345670", "x", "y")
+    b.put_nowait(ap._req_wsc(1, M.tlv_u8(M.ATTR_VERSION, 0x10) + M.tlv_u8(M.ATTR_MSG_TYPE, msg_type)))
+    reg = WpsRegistrar(_QueueTransport(a, b), BSSID, STA, channel=CHANNEL, wsc_2_0=WSC_2_0,
+                       msg_timeout=0.2, eapol_start_timeout=0.2, overall_timeout=1.0)
+    out = await asyncio.wait_for(reg.try_pin("12345670"), timeout=2.0)
+    assert out.result is PinResult.PROTO_ERROR
