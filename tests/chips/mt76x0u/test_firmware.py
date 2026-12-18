@@ -235,11 +235,11 @@ def test_ivb_request_that_fails_every_retry_is_a_firmware_error(monkeypatch):
 def test_chunk_msg_len_is_unpadded_and_the_bulk_is_4_plus_roundup_len_plus_4_with_1000_ms_timeout(sleeps):
     """mt76x02_usb_mcu.c:223-239: MSG_LEN = len; DMA_LEN and data_len use roundup(len, 4)."""
     t = FakeTransport({})
-    FirmwareUploader(t)._upload_section(b"" * 6, 0x40, "ILM", 0.0, 1.0)
+    FirmwareUploader(t)._upload_section(b"\x11" * 6, 0x40, "ILM", 0.0, 1.0)
     frame, timeout_ms = t.bulk_frames[0]
     assert len(frame) == 4 + 8 + 4
     assert struct.unpack_from("<I", frame)[0] & 0xFFFF == 6
-    assert frame[4:14] == b"" * 6 + bytes(4)
+    assert frame[4:14] == b"\x11" * 6 + bytes(4)
     assert ("single_wr", MT_FCE_DMA_LEN, 8 << 16) in t.ops
     assert timeout_ms == 1000
 

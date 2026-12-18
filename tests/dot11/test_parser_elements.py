@@ -222,7 +222,7 @@ def test_ecsa_wins_over_csa_in_either_order(elements):
     assert packet.elements.channel_switch == ChannelSwitchAnnouncement(new_channel=36, count=3)
 
 
-@pytest.mark.parametrize("elements", [b"", element(37, b""), element(60, b"s$")])
+@pytest.mark.parametrize("elements", [b"", element(37, b"\x01\x0b"), element(60, b"\x01s$")])
 def test_no_or_truncated_switch_elements_give_no_channel_switch(elements):
     assert parse_beacon(elements).elements.channel_switch is None
 

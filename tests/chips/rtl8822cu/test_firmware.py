@@ -129,7 +129,7 @@ def test_h2c_busy_box_returns_false_without_writing_the_box():
     transport = RecordingTransport({firmware.REG_HMETFR: 0x01})
     h2c_state = firmware.H2cState()
 
-    assert firmware.fill_h2c_cmd(transport, h2c_state, 0x42, b"") is False
+    assert firmware.fill_h2c_cmd(transport, h2c_state, 0x42, b"\x01") is False
 
     assert transport.box_writes() == []
     assert h2c_state.box_num == 0
@@ -138,7 +138,7 @@ def test_h2c_busy_box_returns_false_without_writing_the_box():
 def test_h2c_busy_box_reads_hmetfr_101_times_then_once_more_for_the_warning():
     transport = RecordingTransport({firmware.REG_HMETFR: 0x01})
 
-    firmware.fill_h2c_cmd(transport, firmware.H2cState(), 0x42, b"")
+    firmware.fill_h2c_cmd(transport, firmware.H2cState(), 0x42, b"\x01")
 
     assert transport.log == [("r", firmware.REG_HMETFR, 0x01)] * 102
 

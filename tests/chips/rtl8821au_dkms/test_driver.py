@@ -135,7 +135,7 @@ async def test_close_releases_usb_when_hal_deinit_fails():
 
 def _rx_buf(nframes: int) -> bytes:
     """nframes NORMAL_RX packets: 24-B desc (pkt_len=28), 24-B MPDU + 4-B FCS, padded to 8."""
-    packet = struct.pack("<I", 28) + bytes(20) + b"" + bytes(27) + bytes(4)
+    packet = struct.pack("<I", 28) + bytes(20) + b"\x08" + bytes(27) + bytes(4)
     return packet * nframes
 
 
