@@ -13,6 +13,7 @@ from wifit3.crack.sae_recovery import SaeTarget, passphrase_matches, sae_target
 from wifit3.crack.wpa_psk import RAW_PMK_RE, psk_matches
 from wifit3.dot11.eapol import LLC_SNAP_EAPOL, MIC_LEN, MIC_OFFSET
 from wifit3.dot11.rsn import RSN_OUI
+from wifit3.dot11.sae import PweMethod
 from wifit3.models import AP_RECOVERED_CAPTURE_TYPES, PSK_CAPTURE_TYPES, CaptureType, PersistedCapture
 from wifit3.persist.common import safe_ssid
 from wifit3.persist.exhaustion import (ExhaustedWordlist, read_exhausted_wordlists,
@@ -105,7 +106,7 @@ class SaeCommitFile:
     """One captures/*_sae.json: what the Vault lists and files an SAE Crack job under."""
     capture: PersistedCapture
     capture_id: str             # what its exhaustion is recorded under, as a hashline id is
-    status: int                 # 0 = hunting-and-pecking, 126 = hash-to-element
+    method: PweMethod
     client_mac: str
     pwe_recovered: bool         # the 2^32 state search already ran and its PWE is stored
     state_search_failed: bool   # it ran and found nothing: this AP's PRNG is not the broken one
@@ -395,7 +396,7 @@ def _sae_commits(captures: list[PersistedCapture]) -> tuple[SaeCommitFile, ...]:
         if commit is None:
             continue
         files.append(SaeCommitFile(capture=capture, capture_id=sae_capture_id(commit),
-                                   status=commit.status,
+                                   method=commit.method,
                                    client_mac=commit.client_mac,
                                    pwe_recovered=commit.pwe_x is not None,
                                    state_search_failed=state_search_failed(commit),

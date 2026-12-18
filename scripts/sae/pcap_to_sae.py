@@ -41,11 +41,11 @@ def main() -> None:
         result = save_sae_capture(SaeCapture(
             bssid=bssid, ssid=ap.ssid, ssid_bytes=ap.ssid_bytes,
             client_mac=mac_to_str(commit.receiver),
-            status=commit.method, group=commit.group, captured_at=int(timestamp),
+            method=commit.method, group=commit.group, captured_at=int(timestamp),
             scalar=commit.scalar,
             element_x=commit.element_x, element_y=commit.element_y))
         saved += 1
-        print(f"[{'+' if result.was_new else '='}] status {commit.method} {ap.ssid} "
+        print(f"[{'+' if result.was_new else '='}] {commit.method.name} {ap.ssid} "
               f"{bssid} -> {result.path.name}")
     print(f"[*] {saved} AP commit(s) from {path.name}")
 

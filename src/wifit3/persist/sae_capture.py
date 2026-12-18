@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
-from wifit3.dot11.sae import GROUP_P256
+from wifit3.dot11.sae import GROUP_P256, PweMethod
 from wifit3.persist.common import bssid_to_colon
 from wifit3.persist.config import Config
 from wifit3.persist.save import SaveResult, existing_captures, fresh_path
@@ -19,12 +19,13 @@ _HEX_LENGTH = 64
 @dataclass
 class SaeCapture:
     """One AP SAE Commit and the PWE it yields. The recovery fields stay None until the state
-    search fills them in; status 0 is hunting-and-pecking, 126 is hash-to-element."""
+    search fills them in. ``method`` is stored under the JSON key "status", the Commit field it
+    comes from."""
     bssid: str
     ssid: Optional[str]
     ssid_bytes: Optional[bytes]
     client_mac: str
-    status: int
+    method: PweMethod
     group: int
     captured_at: int
     scalar: int
@@ -52,7 +53,7 @@ def write_sae_capture(capture: SaeCapture, path: Path) -> None:
         "ssid": capture.ssid,
         "ssid_bytes": None if capture.ssid_bytes is None else capture.ssid_bytes.hex(),
         "client_mac": capture.client_mac,
-        "status": capture.status,
+        "status": int(capture.method),
         "group": capture.group,
         "captured_at": capture.captured_at,
         "scalar": f"{capture.scalar:0{_HEX_LENGTH}x}",
@@ -79,7 +80,7 @@ def read_sae_capture(path: Path) -> Optional[SaeCapture]:
             ssid=document.get("ssid"),
             ssid_bytes=None if stored_ssid_bytes is None else bytes.fromhex(stored_ssid_bytes),
             client_mac=document["client_mac"],
-            status=int(document["status"]),
+            method=PweMethod(int(document["status"])),
             group=int(document.get("group", GROUP_P256)),
             captured_at=int(document.get("captured_at", 0)),
             scalar=int(document["scalar"], 16),

@@ -10,6 +10,7 @@ from wifit3.crack import handshake as wpa
 from wifit3.models import AccessPoint, Handshake, HandshakeMessage
 from wifit3.persist.config import Config
 from wifit3.dot11.mac import mac_to_str
+from wifit3.dot11.sae import PweMethod
 from wifit3.persist.save import SaveResult
 from wifit3.persist.vault import HashlineSaveResult, Vault
 from wifit3.wlan.array import WlanArray
@@ -59,7 +60,7 @@ class PmkidCaptured(ApEvent):
 @dataclass(frozen=True)
 class SaeCommitCaptured(ApEvent):
     client_mac: str
-    status: int                  # 0 = hunting-and-pecking, 126 = hash-to-element
+    method: PweMethod
     scalar_hex: str
     save_result: Optional[SaveResult] = None    # None when not saved (no SSID yet)
 
@@ -310,7 +311,7 @@ class SaeCommitDetector:
             if client_mac not in forged_macs:
                 events.append(SaeCommitCaptured(
                     bssid=ap.bssid, ssid=ap.ssid, channel=ap.channel, client_mac=client_mac,
-                    status=commit.method, scalar_hex=scalar_hex))
+                    method=commit.method, scalar_hex=scalar_hex))
         return events
 
 

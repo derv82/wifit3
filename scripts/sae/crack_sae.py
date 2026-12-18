@@ -31,11 +31,11 @@ def main() -> None:
     capture = read_sae_capture(path)
     if capture is None:
         sys.exit(f"[-] {path.name} is not a readable SAE capture")
-    if capture.status == PweMethod.HASH_TO_ELEMENT:
+    if capture.method == PweMethod.HASH_TO_ELEMENT:
         algorithm = "hash-to-element"
     else:
         algorithm = "hunting-and-pecking"
-    print(f"[*] {capture.ssid} {capture.bssid} status {capture.status} ({algorithm})")
+    print(f"[*] {capture.ssid} {capture.bssid} {capture.method.name} ({algorithm})")
 
     if capture.mask is None:
         started = time.monotonic()

@@ -1,15 +1,11 @@
-"""Eliciting one AP SAE Commit: hunting-and-pecking first, hash-to-element as the fallback.
-
-The AP's reply reaches the campaign the long way round -- the driver's RX callback feeds the sink,
-which parses the Commit into ``ap.sae_commits``; the campaign only reads the raw frames to see the
-statuses the sink discards (anti-clogging token, group unsupported).
-"""
+"""SAEnguine against a simulated AP that answers each Commit from a list of replies."""
 import enum
 import struct
 from typing import Optional
 
-from wifit3.campaigns.saenguine import SaeCommitCampaign, SaeCommitFail
+from wifit3.campaigns.saenguine import SaeCommitCampaign
 from wifit3.chips.driver import FakeMacSupport
+from wifit3.dot11.mac import str_to_mac
 from wifit3.dot11.parser import WlanFrameParser
 from wifit3.dot11.rsn import AKM_PSK, AKM_SAE
 from wifit3.dot11.sae import PweMethod
@@ -40,13 +36,15 @@ def _target(akm_suites: tuple[int, ...] = (AKM_SAE,),
 
 
 class _SimulatedAp:
-    """Answers each Commit we send with the next entry of ``replies``."""
+    """Answers each Commit we send with the next entry of ``replies``; once they run out, stays
+    silent and stops the campaign."""
 
     def __init__(self, iface, replies: list[Reply]) -> None:
         self.sent: list[bytes] = []
         self.commits_received = 0
         self._sequence = 0
         self._replies = list(replies)
+        self.campaign: Optional[SaeCommitCampaign] = None
         self._deliver_rx = iface.driver.register_rx_callback.call_args.args[0]
         iface.driver.inject_frame.side_effect = self._inject
         iface.driver.inject_frame_slow_retry.side_effect = self._inject
@@ -82,7 +80,12 @@ class _SimulatedAp:
             return True
         self.commits_received += 1
         our_mac, bssid = bytes(frame[10:16]), bytes(frame[4:10])
-        reply = self._replies.pop(0) if self._replies else Reply.SILENCE
+        if self._replies:
+            reply = self._replies.pop(0)
+        else:
+            reply = Reply.SILENCE
+            if self.campaign is not None:
+                self.campaign.request_stop()
         raw = self._reply_frame(reply, our_mac, bssid)
         if raw is not None:
             self._deliver_rx(WlanFrameParser.parse_80211_frame(raw, -40))
@@ -100,12 +103,25 @@ def _array(target: AccessPoint, replies: list[Reply]) -> tuple[WlanArray, _Simul
     return array, simulated_ap
 
 
-def _campaign(array: WlanArray, target: AccessPoint) -> SaeCommitCampaign:
-    return SaeCommitCampaign(array, target, reply_timeout=0.05)
+def _campaign(array: WlanArray, target: AccessPoint, simulated_ap: _SimulatedAp) -> SaeCommitCampaign:
+    campaign = SaeCommitCampaign(array, target, reply_timeout=0)
+    simulated_ap.campaign = campaign
+    return campaign
+
+
+def _beacon(rates: bytes) -> bytes:
+    bssid = str_to_mac(_BSSID)
+    return (b"\x80\x00\x00\x00" + b"\xff" * 6 + bssid + bssid + b"\x00\x00"
+            + bytes(8) + b"\x64\x00" + b"\x11\x00" + b"\x00\x07TESTNET"
+            + bytes([1, len(rates)]) + rates)
 
 
 def _commits_sent(simulated_ap: _SimulatedAp) -> list[bytes]:
     return [f for f in simulated_ap.sent if f[0] == 0xB0]
+
+
+def _statuses_sent(simulated_ap: _SimulatedAp) -> list[int]:
+    return [struct.unpack_from("<H", f, 28)[0] for f in _commits_sent(simulated_ap)]
 
 
 def _deauths(simulated_ap: _SimulatedAp) -> list[bytes]:
@@ -131,18 +147,18 @@ def test_a_hidden_ap_is_ineligible_because_the_pwe_is_salted_with_the_ssid():
 async def test_a_non_mediatek_ap_is_refused_without_transmitting():
     target = _target(chipset="Broadcom")
     array, simulated_ap = _array(target, [])
-    campaign = _campaign(array, target)
+    campaign = _campaign(array, target, simulated_ap)
     await campaign._loop()
-    assert campaign.fail_reason is SaeCommitFail.NOT_MEDIATEK
+    assert campaign.commit_key is None
     assert simulated_ap.sent == []
 
 
 async def test_an_ap_without_an_sae_akm_is_refused_without_transmitting():
     target = _target(akm_suites=(AKM_PSK,))
     array, simulated_ap = _array(target, [])
-    campaign = _campaign(array, target)
+    campaign = _campaign(array, target, simulated_ap)
     await campaign._loop()
-    assert campaign.fail_reason is SaeCommitFail.NO_SAE_AKM
+    assert campaign.commit_key is None
     assert simulated_ap.sent == []
 
 
@@ -151,33 +167,51 @@ async def test_an_ap_without_an_sae_akm_is_refused_without_transmitting():
 async def test_a_hunting_and_pecking_commit_is_kept_and_the_session_is_torn_down():
     target = _target()
     array, simulated_ap = _array(target, [Reply.COMMIT_HUNTING])
-    campaign = _campaign(array, target)
+    campaign = _campaign(array, target, simulated_ap)
     await campaign._loop()
 
     assert campaign.commit_key is not None
-    assert campaign.fail_reason is None
+    assert campaign.refusal_status is None
     assert target.sae_commits[campaign.commit_key].method == PweMethod.HUNT_AND_PECK
-    assert len(_commits_sent(simulated_ap)) == 1        # no hash-to-element fallback needed
+    assert _statuses_sent(simulated_ap) == [PweMethod.HUNT_AND_PECK]
     assert len(_deauths(simulated_ap)) == 3
 
 
-async def test_silence_on_hunting_and_pecking_falls_back_to_hash_to_element():
+async def test_silence_resends_hunting_and_pecking():
     target = _target()
-    array, simulated_ap = _array(target, [Reply.SILENCE, Reply.COMMIT_HASH_TO_ELEMENT])
-    campaign = _campaign(array, target)
+    array, simulated_ap = _array(target, [Reply.SILENCE, Reply.SILENCE, Reply.COMMIT_HUNTING])
+    campaign = _campaign(array, target, simulated_ap)
     await campaign._loop()
 
     assert campaign.commit_key is not None
-    assert campaign.fail_reason is None
-    assert target.sae_commits[campaign.commit_key].method == PweMethod.HASH_TO_ELEMENT
-    statuses = [struct.unpack_from("<H", f, 28)[0] for f in _commits_sent(simulated_ap)]
-    assert statuses == [0, 126]
+    assert _statuses_sent(simulated_ap) == [PweMethod.HUNT_AND_PECK] * 3
 
 
-async def test_an_anti_clogging_token_is_sent_back_once():
+async def test_an_h2e_only_beacon_sends_hash_to_element():
+    target = _target()
+    target.last_beacon_frame = _beacon(bytes.fromhex("3048606cfb"))
+    array, simulated_ap = _array(target, [Reply.COMMIT_HASH_TO_ELEMENT])
+    campaign = _campaign(array, target, simulated_ap)
+    await campaign._loop()
+
+    assert target.sae_commits[campaign.commit_key or ""].method == PweMethod.HASH_TO_ELEMENT
+    assert _statuses_sent(simulated_ap) == [PweMethod.HASH_TO_ELEMENT]
+
+
+async def test_a_beacon_without_the_h2e_only_selector_sends_hunting_and_pecking():
+    target = _target()
+    target.last_beacon_frame = _beacon(bytes.fromhex("0c183060"))
+    array, simulated_ap = _array(target, [Reply.COMMIT_HUNTING])
+    campaign = _campaign(array, target, simulated_ap)
+    await campaign._loop()
+
+    assert _statuses_sent(simulated_ap) == [PweMethod.HUNT_AND_PECK]
+
+
+async def test_an_anti_clogging_token_is_sent_back():
     target = _target()
     array, simulated_ap = _array(target, [Reply.TOKEN_REQUIRED, Reply.COMMIT_HUNTING])
-    campaign = _campaign(array, target)
+    campaign = _campaign(array, target, simulated_ap)
     await campaign._loop()
 
     assert campaign.commit_key is not None
@@ -187,41 +221,35 @@ async def test_an_anti_clogging_token_is_sent_back_once():
     assert len(sent[1]) == len(sent[0]) + 4
 
 
-async def test_a_token_the_ap_keeps_refusing_gives_up_after_one_resend():
-    target = _target()
-    array, simulated_ap = _array(target, [Reply.TOKEN_REQUIRED, Reply.TOKEN_REQUIRED,
-                                          Reply.TOKEN_REQUIRED, Reply.TOKEN_REQUIRED])
-    campaign = _campaign(array, target)
-    await campaign._loop()
-
-    assert campaign.commit_key is None
-    assert campaign.fail_reason is SaeCommitFail.TOKEN_REFUSED
-    assert len(_commits_sent(simulated_ap)) == 4        # two per status, not an endless retry
-
-
-async def test_an_ap_without_group_19_is_not_asked_a_second_time():
+async def test_a_group_19_refusal_stops_with_its_status():
     target = _target()
     array, simulated_ap = _array(target, [Reply.GROUP_UNSUPPORTED])
-    campaign = _campaign(array, target)
+    campaign = _campaign(array, target, simulated_ap)
     await campaign._loop()
 
     assert campaign.commit_key is None
-    assert campaign.fail_reason is SaeCommitFail.NO_GROUP_19
-    assert len(_commits_sent(simulated_ap)) == 1        # no hash-to-element fallback
+    assert campaign.refusal_status == 77
+    assert len(_commits_sent(simulated_ap)) == 1
 
 
-async def test_a_refused_commit_reports_rejected():
+async def test_a_refused_commit_stops_with_its_status():
     target = _target()
-    array, _ = _array(target, [Reply.REFUSED, Reply.REFUSED])
-    campaign = _campaign(array, target)
+    array, simulated_ap = _array(target, [Reply.REFUSED])
+    campaign = _campaign(array, target, simulated_ap)
     await campaign._loop()
-    assert campaign.fail_reason is SaeCommitFail.REJECTED
+
+    assert campaign.refusal_status == 1
+    assert len(_commits_sent(simulated_ap)) == 1
+    assert len(_deauths(simulated_ap)) == 3
 
 
-async def test_a_silent_ap_reports_no_response():
+async def test_a_silent_ap_is_asked_until_stop():
     target = _target()
-    array, simulated_ap = _array(target, [])
-    campaign = _campaign(array, target)
+    array, simulated_ap = _array(target, [Reply.SILENCE, Reply.SILENCE])
+    campaign = _campaign(array, target, simulated_ap)
     await campaign._loop()
-    assert campaign.fail_reason is SaeCommitFail.NO_RESPONSE
-    assert len(_commits_sent(simulated_ap)) == 2        # one per status
+
+    assert campaign.commit_key is None
+    assert campaign.refusal_status is None
+    assert len(_commits_sent(simulated_ap)) == 3        # the third finds no reply left and stops
+    assert len(_deauths(simulated_ap)) == 3

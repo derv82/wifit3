@@ -12,7 +12,7 @@ from wifit3.persist.sae_capture import SaeCapture
 
 @dataclass(frozen=True)
 class SaeTarget:
-    status: int
+    method: PweMethod
     ssid_bytes: bytes
     mac_a: bytes
     mac_b: bytes
@@ -38,16 +38,16 @@ def sae_target(capture: SaeCapture) -> Optional[SaeTarget]:
     if capture.pwe_x is None or capture.pwe_y is None or capture.ssid_bytes is None:
         return None
     mac_a, mac_b = str_to_mac(capture.bssid), str_to_mac(capture.client_mac)
-    if capture.status != PweMethod.HASH_TO_ELEMENT:
-        return SaeTarget(capture.status, capture.ssid_bytes, mac_a, mac_b, pwe_x=capture.pwe_x)
+    if capture.method != PweMethod.HASH_TO_ELEMENT:
+        return SaeTarget(capture.method, capture.ssid_bytes, mac_a, mac_b, pwe_x=capture.pwe_x)
     pt = sae.pt_from_pwe((capture.pwe_x, capture.pwe_y), mac_a, mac_b)
     if pt is None:
         return None
-    return SaeTarget(capture.status, capture.ssid_bytes, mac_a, mac_b, pt=pt)
+    return SaeTarget(capture.method, capture.ssid_bytes, mac_a, mac_b, pt=pt)
 
 
 def passphrase_matches(target: SaeTarget, passphrase: bytes) -> bool:
-    if target.status == PweMethod.HASH_TO_ELEMENT:
+    if target.method == PweMethod.HASH_TO_ELEMENT:
         return sae.derive_pt(passphrase, target.ssid_bytes) == target.pt
     if target.pwe_x is None:
         raise ValueError("hunting-and-pecking SAE target has no PWE x")

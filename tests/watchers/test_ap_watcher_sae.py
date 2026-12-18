@@ -36,7 +36,7 @@ def test_a_mediatek_commit_is_reported_once():
     detector = SaeCommitDetector()
     ap = _mediatek_ap()
     events = detector.poll(ap, frozenset())
-    assert [(e.status, e.scalar_hex, e.client_mac) for e in events] == [(126, _SCALAR_HEX, _CLIENT)]
+    assert [(e.method, e.scalar_hex, e.client_mac) for e in events] == [(PweMethod.HASH_TO_ELEMENT, _SCALAR_HEX, _CLIENT)]
     assert events[0].channel == 6 and events[0].ssid == "example"
     assert detector.poll(ap, frozenset()) == []
 
@@ -69,7 +69,7 @@ def test_saving_a_commit_writes_the_file_and_indexes_it():
     assert result.path.name.endswith(SAE_SUFFIX)
     capture = read_sae_capture(result.path)
     assert capture is not None
-    assert capture.scalar == _SCALAR and capture.status == 126
+    assert capture.scalar == _SCALAR and capture.method == PweMethod.HASH_TO_ELEMENT
     assert capture.client_mac == _CLIENT and capture.ssid_bytes == b"example"
     assert capture.mask is None                     # the state search has not run yet
     assert [c.type for c in vault.persisted(_BSSID)] == [CaptureType.SAE]

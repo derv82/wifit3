@@ -1,5 +1,6 @@
 from pathlib import Path
 
+from wifit3.dot11.sae import PweMethod
 from wifit3.persist.config import Config
 from wifit3.persist.sae_capture import (
     SAE_SUFFIX,
@@ -18,7 +19,7 @@ _ELEMENT_Y = 0xdeadbeef00000000000000000000000000000000000000000000000000000001
 
 def _capture(**overrides) -> SaeCapture:
     fields = dict(bssid=_BSSID, ssid="example", ssid_bytes=b"example", client_mac=_CLIENT,
-                  status=126, group=19, captured_at=1765900000,
+                  method=PweMethod.HASH_TO_ELEMENT, group=19, captured_at=1765900000,
                   scalar=_SCALAR, element_x=_ELEMENT_X, element_y=_ELEMENT_Y)
     fields.update(overrides)
     return SaeCapture(**fields)

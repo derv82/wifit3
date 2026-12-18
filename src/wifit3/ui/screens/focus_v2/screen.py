@@ -51,6 +51,7 @@ from wifit3.campaigns.verify import VERIFY_CAMPAIGNS
 from wifit3.campaigns.verify.campaign import VerifyCampaign, VerifyOutcome
 from wifit3.campaigns.wps.registrar import PinResult
 from wifit3.crack.handshake import handshake_uncrackable_label
+from wifit3.dot11 import status_description
 from wifit3.dot11.chan import is_dfs_channel
 from wifit3.dot11.pmf import PmfPosture
 from wifit3.errors import SetChannelError
@@ -1334,7 +1335,10 @@ class FocusViewV2(Screen):
         elif camp.stopped:
             self._log(treelog.leaf_fail("[bright_red bold]Stopped[/]"))
         else:
-            reason = camp.fail_reason.value if camp.fail_reason is not None else "no reply"
+            if camp.refusal_status is not None:
+                reason = status_description(camp.refusal_status)
+            else:
+                reason = "not a MediaTek SAE AP"
             self._log(treelog.leaf_fail(f"[bright_red bold]No SAE Commit[/] [dim]({reason})[/dim]"))
 
     # ----- Deauth ------------------------------------------------------------

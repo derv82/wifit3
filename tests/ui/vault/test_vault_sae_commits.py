@@ -38,7 +38,7 @@ def _commit_file(status: int = 126, pwe_recovered: bool = False,
                  state_search_failed: bool = False) -> SaeCommitFile:
     return SaeCommitFile(
         capture=SimpleNamespace(timestamp=1765900000, path="x_sae.json"),
-        capture_id="0" * 16, status=status, client_mac=_CLIENT, pwe_recovered=pwe_recovered,
+        capture_id="0" * 16, method=PweMethod(status), client_mac=_CLIENT, pwe_recovered=pwe_recovered,
         state_search_failed=state_search_failed, target=None)
 
 
@@ -60,7 +60,7 @@ def test_ap_state_carries_the_saved_commits():
     state = load_ap_state(_BSSID, vault.persisted(_BSSID))
     assert len(state.sae_commits) == 1
     commit = state.sae_commits[0]
-    assert commit.status == 126 and commit.client_mac == _CLIENT
+    assert commit.method == PweMethod.HASH_TO_ELEMENT and commit.client_mac == _CLIENT
     assert commit.pwe_recovered is False
     assert commit.capture.path == str(result.path)
     assert commit.capture.type == CaptureType.SAE
