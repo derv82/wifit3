@@ -10,6 +10,8 @@ import logging
 import time
 from dataclasses import dataclass, field
 
+from wifit3.chips.log_trace import TRACE
+
 from .firmware import H2cState, fill_h2c_cmd
 from .kfree import PowerTrimState, config_new_kfree
 from .tssi import tssi_dck
@@ -391,7 +393,7 @@ def _dack_restore(t: RTL8822CUTransport, dack: DackState) -> None:
     if not dack.dack_en:
         return
     failures = []
-    logger.trace("RTL8822CU restoring saved DACK calibration")
+    logger.log(TRACE, "RTL8822CU restoring saved DACK calibration")
     temp1 = get_bb_reg(t, 0x1860, MASKDWORD)
     temp2 = get_bb_reg(t, 0x4160, MASKDWORD)
     temp3 = get_bb_reg(t, 0x09B4, MASKDWORD)

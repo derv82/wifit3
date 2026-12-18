@@ -28,6 +28,7 @@ import struct
 
 import usb.core
 
+from wifit3.chips.log_trace import TRACE
 from wifit3.errors import is_device_gone
 
 from .constants import MT_EP_IN_CMD_RESP, MT_EP_OUT_INBAND_CMD
@@ -134,7 +135,7 @@ class McuChannel:
                 logger.error("MCU CMD cmd=%d short write %d/%d",
                              cmd, written, len(frame))
                 return False
-            logger.trace("MCU CMD cmd=%d seq=%d sent %d bytes", cmd, seq, len(frame))
+            logger.log(TRACE, "MCU CMD cmd=%d seq=%d sent %d bytes", cmd, seq, len(frame))
 
             if not wait_resp:
                 return True

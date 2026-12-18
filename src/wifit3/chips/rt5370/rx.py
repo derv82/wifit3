@@ -176,13 +176,13 @@ def read_rx_burst(dev: usb.core.Device, ep: int, *, timeout_ms: int = 100) -> by
         data = bytes(dev.read(ep, C.AGGREGATION_SIZE + C.RXINFO_DESC_SIZE + C.RXWI_DESC_SIZE_4WORDS,
                               timeout_ms))
         if logger.isEnabledFor(TRACE):
-            logger.trace("RX bulk-IN <%dB>", len(data))
+            logger.log(TRACE, "RX bulk-IN <%dB>", len(data))
         return data
     except usb.core.USBError as e:
         err = getattr(e, "errno", None)
         if (isinstance(e, usb.core.USBTimeoutError) or err in (110, 10060)
                 or "timeout" in str(e).lower()):
             if logger.isEnabledFor(TRACE):
-                logger.trace("RX bulk-IN timeout")
+                logger.log(TRACE, "RX bulk-IN timeout")
             return None
         raise

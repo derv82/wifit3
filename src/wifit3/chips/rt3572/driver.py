@@ -33,6 +33,7 @@ import usb.core
 import usb.util
 
 from wifit3.chips.driver import DeviceID, Driver, FakeMacSupport, ProgressCallback
+from wifit3.chips.log_trace import TRACE
 from wifit3.errors import BringUpError, SetChannelError, is_device_gone
 
 from .constants import (
@@ -525,8 +526,8 @@ class RT3572Driver(Driver):
                 raise usb.core.USBError("device not present", errno=errno.ENODEV) from e
             logger.debug("rt3572 inject_frame USBError: %s", e)
             return
-        logger.trace("inject_frame: ch=%d len=%d phymode=%d bulk-OUT accepted %d bytes",
-                     self.current_channel, len(frame_bytes), phymode, sent)
+        logger.log(TRACE, "inject_frame: ch=%d len=%d phymode=%d bulk-OUT accepted %d bytes",
+                          self.current_channel, len(frame_bytes), phymode, sent)
 
     async def _enable_rx_acks(self) -> None:
         """No-op: the Ralink monitor RX filter (RX_FILTER_CFG DROP_ACK + DROP_NOT_TO_ME clear)

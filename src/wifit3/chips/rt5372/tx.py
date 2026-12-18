@@ -137,7 +137,7 @@ def send_frame(dev: usb.core.Device, ep: int, frame: bytes, qid: int, entry_idx:
     """Build and bulk-OUT one frame on ``ep`` (rt2x00usb_kick_tx_entry, rt2x00usb.c:296-339)."""
     payload = build_frame(frame, qid, entry_idx, use_no_ack=use_no_ack)
     if logger.isEnabledFor(log_trace.TRACE):
-        logger.trace("bulk-OUT EP 0x%02x (%dB): %s", ep, len(payload), payload.hex())
+        logger.log(log_trace.TRACE, "bulk-OUT EP 0x%02x (%dB): %s", ep, len(payload), payload.hex())
     # The URB has no timeout (rt2x00usb.c:324-330); wifit3 can't hang, so a write the chip never drains
     # times out after 1000 ms and the frame is dropped
     return dev.write(ep, payload, 1000)

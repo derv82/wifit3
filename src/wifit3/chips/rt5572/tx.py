@@ -227,7 +227,7 @@ def inject_frame(
     payload = prefix + frame + (b"\x00" * pad_len) + b"\x00\x00\x00\x00"
 
     if logger.isEnabledFor(log_trace.TRACE):
-        logger.trace("bulk-OUT EP 0x%02x (%dB): %s", ep, len(payload), payload.hex())
+        logger.log(log_trace.TRACE, "bulk-OUT EP 0x%02x (%dB): %s", ep, len(payload), payload.hex())
     # The URB has no timeout (rt2x00usb.c:325-330); wifit3 can't hang, so a write the chip never drains
     # times out after 1000 ms and the frame is dropped
     sent = dev.write(ep, payload, 1000)

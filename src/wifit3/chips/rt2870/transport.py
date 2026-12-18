@@ -58,15 +58,15 @@ def _trace_xfer(request, requesttype, value, index, data, result) -> None:
 
     caller = _trace_caller()
     if request in (C.USB_MULTI_READ, C.USB_SINGLE_READ):
-        logger.trace("[%-20s] R   0x%04x %s", caller, index, _u32(result))
+        logger.log(TRACE, "[%-20s] R   0x%04x %s", caller, index, _u32(result))
     elif request in (C.USB_MULTI_WRITE, C.USB_SINGLE_WRITE):
-        logger.trace("[%-20s] W   0x%04x %s", caller, index,
-                     _u32(data) if not isinstance(data, int) else "")
+        logger.log(TRACE, "[%-20s] W   0x%04x %s", caller, index,
+                          _u32(data) if not isinstance(data, int) else "")
     elif request == C.USB_DEVICE_MODE:
-        logger.trace("[%-20s] DEV val=0x%04x idx=0x%04x %s", caller, value, index,
-                     "(in)" if requesttype & 0x80 else "(out)")
+        logger.log(TRACE, "[%-20s] DEV val=0x%04x idx=0x%04x %s", caller, value, index,
+                          "(in)" if requesttype & 0x80 else "(out)")
     elif request == C.USB_EEPROM_READ:
-        logger.trace("[%-20s] EEPROM <%dB>", caller, len(bytes(result)))
+        logger.log(TRACE, "[%-20s] EEPROM <%dB>", caller, len(bytes(result)))
 
 
 def rt2x00usb_find_endpoints(dev: usb.core.Device) -> tuple[int, list[int]]:

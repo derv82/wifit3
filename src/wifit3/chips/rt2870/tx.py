@@ -129,7 +129,7 @@ def rt2x00usb_kick_tx_entry(dev: usb.core.Device, usb_endpoint: int, skb: bytes)
     length = rt2800usb_get_tx_data_len(len(skb))
     skb = skb + bytes(length - len(skb))          # skb_padto
     if logger.isEnabledFor(log_trace.TRACE):
-        logger.trace("bulk-OUT EP 0x%02x (%dB): %s", usb_endpoint, length, skb.hex())
+        logger.log(log_trace.TRACE, "bulk-OUT EP 0x%02x (%dB): %s", usb_endpoint, length, skb.hex())
     dev.write(usb_endpoint, skb, 1000)
 
 

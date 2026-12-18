@@ -6,6 +6,7 @@ import struct
 
 import usb.core
 
+from wifit3.chips.log_trace import TRACE
 from wifit3.errors import is_device_gone
 
 from .constants import (
@@ -159,8 +160,8 @@ def inject_80211_frame(
     """Send `frame` on the endpoint select_out_ep picks; returns the packet length, TXError on USB failure."""
     pkt = build_inject_packet(frame, request_ack=request_ack, wcid=wcid, rate=rate)
     ep = transport.out_ep[select_out_ep(frame)]
-    logger.trace("inject_80211_frame: %d-byte 802.11 frame -> %d-byte bulk-OUT",
-                 len(frame), len(pkt))
+    logger.log(TRACE, "inject_80211_frame: %d-byte 802.11 frame -> %d-byte bulk-OUT",
+                      len(frame), len(pkt))
     try:
         transport.bulk_out(ep, pkt, timeout_ms=timeout_ms)
     except Exception as e:
