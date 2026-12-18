@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Optional
 
 from wifit3.dot11.mac import str_to_mac
 from wifit3.dot11.sae import PweMethod, SaeCommit
@@ -21,10 +22,8 @@ _SCALAR = 0x1122334455667788991122334455667788991122334455667788991122334455
 _SCALAR_HEX = f"{_SCALAR:064x}"
 
 
-def _mediatek_ap(**overrides) -> AccessPoint:
-    fields = dict(bssid=_BSSID, ssid="example", channel=6, chipset="MediaTek")
-    fields.update(overrides)
-    ap = AccessPoint(**fields)
+def _mediatek_ap(ssid: Optional[str] = "example", chipset: Optional[str] = "MediaTek") -> AccessPoint:
+    ap = AccessPoint(bssid=_BSSID, ssid=ssid, channel=6, chipset=chipset)
     ap.ssid_bytes = b"example"
     ap.sae_commits[_SCALAR_HEX] = SaeCommit(
         sender=str_to_mac(_BSSID), receiver=str_to_mac(_CLIENT),

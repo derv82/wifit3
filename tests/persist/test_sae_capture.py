@@ -1,4 +1,5 @@
 from pathlib import Path
+from typing import Optional
 
 from wifit3.dot11.sae import PweMethod
 from wifit3.persist.config import Config
@@ -17,12 +18,14 @@ _ELEMENT_X = 0x00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff
 _ELEMENT_Y = 0xdeadbeef00000000000000000000000000000000000000000000000000000001
 
 
-def _capture(**overrides) -> SaeCapture:
-    fields = dict(bssid=_BSSID, ssid="example", ssid_bytes=b"example", client_mac=_CLIENT,
-                  method=PweMethod.HASH_TO_ELEMENT, group=19, captured_at=1765900000,
-                  scalar=_SCALAR, element_x=_ELEMENT_X, element_y=_ELEMENT_Y)
-    fields.update(overrides)
-    return SaeCapture(**fields)
+def _capture(ssid: Optional[str] = "example", ssid_bytes: Optional[bytes] = b"example",
+             captured_at: int = 1765900000, scalar: int = _SCALAR,
+             lfsr_state: Optional[int] = None, mask: Optional[int] = None,
+             pwe_x: Optional[int] = None, pwe_y: Optional[int] = None) -> SaeCapture:
+    return SaeCapture(bssid=_BSSID, ssid=ssid, ssid_bytes=ssid_bytes, client_mac=_CLIENT,
+                      method=PweMethod.HASH_TO_ELEMENT, group=19, captured_at=captured_at,
+                      scalar=scalar, element_x=_ELEMENT_X, element_y=_ELEMENT_Y,
+                      lfsr_state=lfsr_state, mask=mask, pwe_x=pwe_x, pwe_y=pwe_y)
 
 
 def test_sae_capture_round_trips_without_a_recovery_layer(tmp_path: Path):
