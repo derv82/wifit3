@@ -43,6 +43,7 @@ def iter_information_elements(data: bytes, start: int = 0) -> Iterator[tuple[int
 SUPPORTED_RATES = bytes([0x82, 0x84, 0x8B, 0x96, 0x0C, 0x12, 0x18, 0x24])
 EXT_SUPPORTED_RATES = bytes([0x30, 0x48, 0x60, 0x6C])
 SUPPORTED_RATES_5GHZ = bytes([0x8C, 0x12, 0x98, 0x24, 0xB0, 0x48, 0x60, 0x6C])
+SAE_H2E_ONLY = 0x80 | 123  # BSS membership selector for SAE H2E only; 0x80 is the selector bit.
 
 _RSN_HEAD = bytes.fromhex("30140100000fac")                  # version 1, group cipher OUI
 _RSN_TAIL = bytes.fromhex("0100000fac040100000fac020000")    # CCMP pairwise, PSK AKM, PMF off
@@ -229,6 +230,7 @@ class Elements:
     wpa3: bool
     transition_mode: bool
     channel_switch: Optional[ChannelSwitchAnnouncement] = None
+    sae_h2e_only: bool = False
 
     @property
     def pairwise_cipher(self) -> Optional[str]:
@@ -289,6 +291,7 @@ def parse_elements(elements: bytes, privacy: bool) -> Elements:
     channel_ht: Optional[int] = None
     channel_vht: Optional[int] = None
     channel_switch: Optional[ChannelSwitchAnnouncement] = None
+    sae_h2e_only = False
 
     # Per 802.11 the SSID IE is mandatory and FIRST. A later tag_id=0 is a malformed
     # frame or the walker straying into trailing bytes (unstripped metadata, padding),
@@ -304,6 +307,9 @@ def parse_elements(elements: bytes, privacy: bool) -> Elements:
             elif len(tag_data) <= 32:
                 ssid = ssid_text(tag_data)
                 ssid_bytes = tag_data
+        elif tag_id in (1, 50): # Supported Rates, Extended Supported Rates
+            if SAE_H2E_ONLY in tag_data:
+                sae_h2e_only = True
         elif tag_id == 3: # DS Parameter Set (Channel)
             if len(tag_data) == 1:
                 channel_ds = tag_data[0]
@@ -407,6 +413,7 @@ def parse_elements(elements: bytes, privacy: bool) -> Elements:
         wpa3=has_wpa3,
         transition_mode=transition_mode,
         channel_switch=channel_switch,
+        sae_h2e_only=sae_h2e_only,
     )
 
 

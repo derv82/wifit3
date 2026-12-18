@@ -225,3 +225,16 @@ def test_ecsa_wins_over_csa_in_either_order(elements):
 @pytest.mark.parametrize("elements", [b"", element(37, b""), element(60, b"s$")])
 def test_no_or_truncated_switch_elements_give_no_channel_switch(elements):
     assert parse_beacon(elements).elements.channel_switch is None
+
+
+# ---- SAE H2E only -------------------------------------------------------------------------
+
+@pytest.mark.parametrize("element_id", [1, 50])
+def test_the_h2e_only_selector_in_either_rates_element_sets_sae_h2e_only(element_id):
+    packet = parse_beacon(element(element_id, bytes.fromhex("3048606cfb")))   # hostapd sae_pwe=1
+    assert packet.elements.sae_h2e_only
+
+
+def test_rates_without_the_selector_leave_sae_h2e_only_unset():
+    packet = parse_beacon(element(50, bytes.fromhex("0c183060")))            # MT3000, both methods
+    assert not packet.elements.sae_h2e_only
