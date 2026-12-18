@@ -20,6 +20,7 @@ from wifit3.chips.driver import DeviceID, Driver, FakeMacSupport, ProgressCallba
 from wifit3.errors import BringUpError, SetChannelError
 from wifit3.dot11.chan import is_dfs_channel
 from wifit3.dot11.mac import mac_to_str
+from wifit3.dot11.packet import Packet
 from wifit3.dot11.parser import WlanFrameParser
 
 from .chan import mt76x2u_phy_channel_calibrate, set_channel_20mhz
@@ -117,7 +118,7 @@ class MT76x2UDriver(Driver):
         self.id_entry = id_entry
         self.transport = MT76x2UTransport(dev)
         self.mcu = McuChannel(self.transport)
-        self._rx_callback: Optional[Callable[[dict], None]] = None
+        self._rx_callback: Optional[Callable[[Packet], None]] = None
         self._on_lost: Optional[Callable[[Exception], None]] = None
         self._rx_drainer: Optional[RxDrainer] = None
         self.mac_address: Optional[str] = None
@@ -161,7 +162,7 @@ class MT76x2UDriver(Driver):
         self._stat_work: Optional[asyncio.Task] = None   # dev->usb.stat_work; running = MT76_READING_STATS
 
     # ---- Discovery / public state ----------------------------------------
-    def register_rx_callback(self, cb: Callable[[dict], None]) -> None:
+    def register_rx_callback(self, cb: Callable[[Packet], None]) -> None:
         self._rx_callback = cb
 
     def register_disconnect_callback(self, cb: Callable[[Exception], None]) -> None:

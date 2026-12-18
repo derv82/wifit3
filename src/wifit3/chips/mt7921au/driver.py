@@ -15,6 +15,7 @@ from .firmware import MT7921AUFirmwareLoader
 from .constants import *
 from wifit3.chips.driver import DeviceID, Driver, FakeMacSupport, ProgressCallback
 from wifit3.errors import BringUpError, SetChannelError, is_device_gone
+from wifit3.dot11.packet import Packet
 from wifit3.dot11.parser import WlanFrameParser
 
 logger = logging.getLogger(__name__)
@@ -59,7 +60,7 @@ class MT7921AUDriver(Driver):
         self.transport = MT7921AUTransport(dev)
         self.firmware = MT7921AUFirmwareLoader(self.transport, Path(__file__).parent / "assets")
         self.parser = WlanFrameParser()
-        self._rx_callback: Optional[Callable[[dict], None]] = None
+        self._rx_callback: Optional[Callable[[Packet], None]] = None
         self._init_state: Optional[chip_init.InitState] = None
         self._channel = self.SUPPORTED_CHANNELS[0]
         self._tx_lock = asyncio.Lock()   # FIFO: concurrent injects reach the bulk-OUT in call order
@@ -79,8 +80,8 @@ class MT7921AUDriver(Driver):
         # it (see tx.stamp_seq_ctrl). Touched on the event loop only (no lock).
         self._tx_seqno: int = 0
 
-    def register_rx_callback(self, callback: Callable[[dict], None]):
-        self._rx_callback = callback
+    def register_rx_callback(self, cb: Callable[[Packet], None]):
+        self._rx_callback = cb
 
     def register_disconnect_callback(self, cb: Callable[[Exception], None]) -> None:
         """Sink for a terminal RX-reader failure (unplug). The transport owns the reader, so

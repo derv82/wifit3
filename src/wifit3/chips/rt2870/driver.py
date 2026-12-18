@@ -20,6 +20,7 @@ import usb.core
 import usb.util
 
 from wifit3.chips.driver import DeviceID, Driver, FakeMacSupport, ProgressCallback
+from wifit3.dot11.packet import Packet
 from wifit3.dot11.parser import WlanFrameParser
 from wifit3.errors import BringUpError, SetChannelError, is_device_gone
 
@@ -62,7 +63,7 @@ class RT2870Driver(Driver):
         self._tx_usb_endpoint: list[int] = [0] * (C.QID_AC_BK + 1)   # queue->usb_endpoint by TX qid
         self._q_index: list[int] = [0] * (C.QID_AC_BK + 1)   # queue->index[Q_INDEX] by TX qid
         self._tx_seq: int = 0
-        self._rx_cb: Optional[Callable[[dict], None]] = None
+        self._rx_cb: Optional[Callable[[Packet], None]] = None
         self._on_lost: Optional[Callable[[Exception], None]] = None
         self._reader: Optional[RxReaderThread] = None
         self._tx_lock = [threading.Lock() for _ in range(C.QID_AC_BK + 1)]   # queue->tx_lock by TX qid
@@ -75,7 +76,7 @@ class RT2870Driver(Driver):
     def from_usb_device(cls, dev: usb.core.Device, id_entry: DeviceID) -> "RT2870Driver":
         return cls(RT2870Transport(dev))
 
-    def register_rx_callback(self, cb: Callable[[dict], None]) -> None:
+    def register_rx_callback(self, cb: Callable[[Packet], None]) -> None:
         self._rx_cb = cb
 
     def register_disconnect_callback(self, cb: Callable[[Exception], None]) -> None:

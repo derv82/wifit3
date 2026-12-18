@@ -33,6 +33,7 @@ import usb.util
 
 from wifit3.chips.driver import DeviceID, Driver, FakeMacSupport, ProgressCallback
 from wifit3.errors import BringUpError, SetChannelError, is_device_gone
+from wifit3.dot11.packet import Packet
 from wifit3.dot11.parser import WlanFrameParser
 
 from . import monitor
@@ -221,7 +222,7 @@ class RT2500USBDriver(Driver):
         super().__init__()          # base owns the ACK tally (_ack_detect_on / _our_tx_macs / _ack_counts)
         self.dev = dev
         self.transport = RT2500USBTransport(dev)
-        self._rx_callback: Optional[Callable[[dict], None]] = None
+        self._rx_callback: Optional[Callable[[Packet], None]] = None
         self._on_lost: Optional[Callable[[Exception], None]] = None
         self._rx_reader: Optional[RxReaderThread] = None
         self._rx_usb_endpoint = 0
@@ -253,7 +254,7 @@ class RT2500USBDriver(Driver):
         self._io_lock = asyncio.Lock()
         self._hw_lock = threading.Lock()
 
-    def register_rx_callback(self, cb: Callable[[dict], None]) -> None:
+    def register_rx_callback(self, cb: Callable[[Packet], None]) -> None:
         self._rx_callback = cb
 
     def register_disconnect_callback(self, cb: Callable[[Exception], None]) -> None:

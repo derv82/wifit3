@@ -49,6 +49,7 @@ from .constants import (
     TXWI_PHYMODE_CCK,
     TXWI_PHYMODE_OFDM,
 )
+from wifit3.dot11.packet import Packet
 from wifit3.dot11.parser import WlanFrameParser
 
 from .bbp import init_bbp, prepare_bbp
@@ -94,7 +95,7 @@ class RT3572Driver(Driver):
         super().__init__()          # base owns the ACK tally (_ack_detect_on / _our_tx_macs / _ack_counts)
         self.dev = dev
         self.transport = RT3572Transport(dev)
-        self._rx_callback: Optional[Callable[[dict], None]] = None
+        self._rx_callback: Optional[Callable[[Packet], None]] = None
         self._on_lost: Optional[Callable[[Exception], None]] = None
         self._rx_reader: Optional[RxReaderThread] = None
         self._rx_usb_endpoint = 0
@@ -118,7 +119,7 @@ class RT3572Driver(Driver):
         self._tx_seq: int = 0            # running 802.11 seq stamped into injected frames
         self._q_index: list[int] = [0] * (QID_AC_BK + 1)   # queue->index[Q_INDEX] by TX qid
 
-    def register_rx_callback(self, cb: Callable[[dict], None]) -> None:
+    def register_rx_callback(self, cb: Callable[[Packet], None]) -> None:
         self._rx_callback = cb
 
     def register_disconnect_callback(self, cb: Callable[[Exception], None]) -> None:

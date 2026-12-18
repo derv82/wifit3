@@ -13,6 +13,7 @@ from .firmware import MT7925AUFirmwareLoader
 # ruff: noqa: F403, F405
 from .constants import *
 from wifit3.chips.driver import DeviceID, Driver, FakeMacSupport, ProgressCallback
+from wifit3.dot11.packet import Packet
 from wifit3.dot11.parser import WlanFrameParser
 from wifit3.errors import BringUpError, SetChannelError, is_device_gone
 
@@ -42,7 +43,7 @@ class MT7925AUDriver(Driver):
         self.transport = MT7925AUTransport(dev)
         self.firmware = MT7925AUFirmwareLoader(self.transport, Path(__file__).parent / "assets")
         self.parser = WlanFrameParser()
-        self._rx_callback: Optional[Callable[[dict], None]] = None
+        self._rx_callback: Optional[Callable[[Packet], None]] = None
         self._channel = self.SUPPORTED_CHANNELS[0]
         self.is_warm: bool = False
         self.mac_address: Optional[str] = None
@@ -52,8 +53,8 @@ class MT7925AUDriver(Driver):
         # The monitor link's TX wcid (mt7925/main.c:390: MT792x_WTBL_RESERVED - vif idx 0).
         self._tx_wcid: int = MT792x_WTBL_RESERVED
 
-    def register_rx_callback(self, callback: Callable[[dict], None]):
-        self._rx_callback = callback
+    def register_rx_callback(self, cb: Callable[[Packet], None]):
+        self._rx_callback = cb
 
     def register_disconnect_callback(self, cb: Callable[[Exception], None]) -> None:
         self.transport._on_fatal = cb

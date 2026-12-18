@@ -37,6 +37,7 @@ import usb.util
 from wifit3.chips.driver import DeviceID, Driver, FakeMacSupport, ProgressCallback
 from wifit3.errors import BringUpError, BringUpPermissionsError, SetChannelError, is_device_gone
 
+from wifit3.dot11.packet import Packet
 from wifit3.dot11.parser import WlanFrameParser
 
 from .chan import config_channel as _config_channel
@@ -96,7 +97,7 @@ class RTL8187Driver(Driver):
         # id->driver_info == DEVICE_RTL8187B (dev.c:1452); probe can still find B silicon on an L ID.
         self.is_rtl8187b_id = is_rtl8187b_id
         self.transport = RTL8187Transport(dev)
-        self._rx_callback: Optional[Callable[[dict], None]] = None
+        self._rx_callback: Optional[Callable[[Packet], None]] = None
         self._on_lost: Optional[Callable[[Exception], None]] = None
         self._rx_reader: Optional[RxReaderThread] = None
         self._tx_status_reader: Optional[RxReaderThread] = None
@@ -119,7 +120,7 @@ class RTL8187Driver(Driver):
         self.chip_variant: Optional[ChipVariant] = None
 
     # ---- discovery hook ---------------------------------------------------
-    def register_rx_callback(self, cb: Callable[[dict], None]) -> None:
+    def register_rx_callback(self, cb: Callable[[Packet], None]) -> None:
         self._rx_callback = cb
 
     def register_disconnect_callback(self, cb: Callable[[Exception], None]) -> None:

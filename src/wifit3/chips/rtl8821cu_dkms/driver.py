@@ -26,6 +26,7 @@ from wifit3.chips.rx_reader import RxReaderThread
 from wifit3.chips.driver import DeviceID, Driver, FakeMacSupport, ProgressCallback
 from wifit3.errors import BringUpError, SetChannelError
 from wifit3.dot11.mac import mac_to_str
+from wifit3.dot11.packet import Packet
 from wifit3.dot11.parser import WlanFrameParser
 
 from . import bringup, chan, efuse, led, mac, phy, tx, watchdog
@@ -63,7 +64,7 @@ class Rtl8821cuDkmsDriver(Driver):
         self.mac_address: Optional[str] = None
         self.is_warm: bool = False
         self.info = None                # EfuseInfo from cold_bringup; set_channel/inject need it
-        self._rx_cb: Optional[Callable[[dict], None]] = None
+        self._rx_cb: Optional[Callable[[Packet], None]] = None
         self._on_lost: Optional[Callable[[Exception], None]] = None
         self._reader: Optional[RxReaderThread] = None
         self._wifi_intf: Optional[int] = None       # claimed vendor (WiFi) interface number
@@ -76,7 +77,7 @@ class Rtl8821cuDkmsDriver(Driver):
     def from_usb_device(cls, dev: usb.core.Device, id_entry: DeviceID) -> "Rtl8821cuDkmsDriver":
         return cls(dev)
 
-    def register_rx_callback(self, cb: Callable[[dict], None]) -> None:
+    def register_rx_callback(self, cb: Callable[[Packet], None]) -> None:
         self._rx_cb = cb
 
     def register_disconnect_callback(self, cb: Callable[[Exception], None]) -> None:

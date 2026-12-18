@@ -28,6 +28,7 @@ from wifit3.chips.rx_reader import RxReaderThread
 from wifit3.chips.driver import DeviceID, Driver, FakeMacSupport, ProgressCallback
 from wifit3.device.backend import usb_backend
 from wifit3.errors import BringUpError, SetChannelError, is_device_gone
+from wifit3.dot11.packet import Packet
 from wifit3.dot11.parser import WlanFrameParser
 
 from . import bringup, chan as chanmod, constants as C, firmware, htc, reg as R, rx_decode, tx
@@ -55,7 +56,7 @@ class AR9271V2Driver(Driver):
         self.wmi = None                                  # WMI channel, set by cold_bringup
         self.hw = None                                   # AthHw, set by cold_bringup
         self.endpoints: dict = {}                        # HTC service -> endpoint id
-        self._rx_callback: Optional[Callable[[dict], None]] = None
+        self._rx_callback: Optional[Callable[[Packet], None]] = None
         self._on_lost: Optional[Callable[[Exception], None]] = None
         self._reader: Optional[RxReaderThread] = None
         self._cleanup_timer: threading.Thread | None = None
@@ -142,7 +143,7 @@ class AR9271V2Driver(Driver):
             if self.cleanup_timer_armed:
                 self.htc_tx.cleanup_timer()
 
-    def register_rx_callback(self, cb: Callable[[dict], None]) -> None:
+    def register_rx_callback(self, cb: Callable[[Packet], None]) -> None:
         self._rx_callback = cb
 
     def register_disconnect_callback(self, cb: Callable[[Exception], None]) -> None:

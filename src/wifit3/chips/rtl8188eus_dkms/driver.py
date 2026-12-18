@@ -27,6 +27,7 @@ import usb.util
 
 from wifit3.chips.driver import DeviceID, Driver, FakeMacSupport, ProgressCallback
 from wifit3.errors import BringUpError, SetChannelError
+from wifit3.dot11.packet import Packet
 from wifit3.dot11.parser import WlanFrameParser
 
 from ..rx_reader import RxReaderThread
@@ -70,7 +71,7 @@ class Rtl8188eusDkmsDriver(Driver):
         self._pt_state: Optional[powertrack.PowerTrackState] = None   # set in connect
         self._watchdog_state: Optional[dig.WatchdogState] = None     # set in connect
         self._rf_chnl: int = 0            # RfRegChnlVal[A], stateful across set_channel
-        self._rx_cb: Optional[Callable[[dict], None]] = None
+        self._rx_cb: Optional[Callable[[Packet], None]] = None
         self._on_lost: Optional[Callable[[Exception], None]] = None
         self._reader: Optional[RxReaderThread] = None
         self._dig_task: Optional["asyncio.Task"] = None
@@ -82,7 +83,7 @@ class Rtl8188eusDkmsDriver(Driver):
     def from_usb_device(cls, dev: usb.core.Device, id_entry: DeviceID) -> "Rtl8188eusDkmsDriver":
         return cls(Rtl8188eusTransport(dev))
 
-    def register_rx_callback(self, cb: Callable[[dict], None]) -> None:
+    def register_rx_callback(self, cb: Callable[[Packet], None]) -> None:
         self._rx_cb = cb
 
     def register_disconnect_callback(self, cb: Callable[[Exception], None]) -> None:

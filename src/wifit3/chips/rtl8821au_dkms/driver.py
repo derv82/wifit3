@@ -30,6 +30,7 @@ import usb.util
 
 from wifit3.chips.driver import DeviceID, Driver, FakeMacSupport, ProgressCallback
 from wifit3.errors import SetChannelError
+from wifit3.dot11.packet import Packet
 from wifit3.dot11.parser import WlanFrameParser
 
 from . import bb, chan, dig, efuse, firmware, led, mac, monitor, phy_cond, rf, txpower
@@ -101,7 +102,7 @@ class Rtl8821auDkmsDriver(Driver):
         self.dm_ra_table = dig.ra_table()
         self.rf_table = dig._hal_rf_()
         self.rf_calibrate_info = dig.dm_rf_calibration_struct()
-        self._rx_cb: Optional[Callable[[dict], None]] = None
+        self._rx_cb: Optional[Callable[[Packet], None]] = None
         self._on_lost: Optional[Callable[[Exception], None]] = None
         self._rx_thread: Optional[threading.Thread] = None
         self.free_recv_queue = threading.Semaphore(NR_RECVFRAME)
@@ -115,7 +116,7 @@ class Rtl8821auDkmsDriver(Driver):
     def from_usb_device(cls, dev: usb.core.Device, id_entry: DeviceID) -> "Rtl8821auDkmsDriver":
         return cls(RTL8821AUDkmsTransport(dev))
 
-    def register_rx_callback(self, cb: Callable[[dict], None]) -> None:
+    def register_rx_callback(self, cb: Callable[[Packet], None]) -> None:
         self._rx_cb = cb
 
     def register_disconnect_callback(self, cb: Callable[[Exception], None]) -> None:

@@ -29,6 +29,7 @@ import usb.util
 
 from wifit3.chips.driver import DeviceID, Driver, FakeMacSupport, ProgressCallback
 from wifit3.errors import BringUpError, SetChannelError
+from wifit3.dot11.packet import Packet
 from wifit3.dot11.parser import WlanFrameParser
 
 from ..rtl88xxau_base.transport import Rtl88xxauTransport
@@ -62,7 +63,7 @@ class Rtl8812auDkmsDriver(Driver):
         # Runtime 2-path DIG/AGC watchdog. Toggleable so a fixed-channel A/B can isolate
         # the watchdog's effect on RX breadth.
         self.enable_dig: bool = True
-        self._rx_cb: Optional[Callable[[dict], None]] = None
+        self._rx_cb: Optional[Callable[[Packet], None]] = None
         self._on_lost: Optional[Callable[[Exception], None]] = None
         self._reader: Optional[RxReaderThread] = None
         self._dig_task: Optional[asyncio.Task] = None
@@ -75,7 +76,7 @@ class Rtl8812auDkmsDriver(Driver):
         # bulk_out_ep 0x02 = the 8812's 3-out-EP MGMT queue (TX rides this at M6).
         return cls(Rtl88xxauTransport(dev, bulk_out_ep=_BULK_OUT_EP_TX))
 
-    def register_rx_callback(self, cb: Callable[[dict], None]) -> None:
+    def register_rx_callback(self, cb: Callable[[Packet], None]) -> None:
         self._rx_cb = cb
 
     def register_disconnect_callback(self, cb: Callable[[Exception], None]) -> None:
