@@ -333,10 +333,10 @@ def read_handshakes(bssid: str, ssid: Optional[str], paths: Iterable[Path]) -> l
     if beacon is None:
         return []
     decloak_reveal_frame: Optional[bytes] = None
-    if beacon.ssid is not None:
+    if beacon.ssid is not None and beacon.ssid_bytes is not None:
         ssid = beacon.ssid
         ssid_bytes = beacon.ssid_bytes
-    elif reveal_packet is not None:
+    elif reveal_packet is not None and reveal_packet.ssid is not None and reveal_packet.ssid_bytes is not None:
         ssid = reveal_packet.ssid
         ssid_bytes = reveal_packet.ssid_bytes
         decloak_reveal_frame = reveal_packet.raw

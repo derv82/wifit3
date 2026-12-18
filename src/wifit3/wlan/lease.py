@@ -5,7 +5,7 @@ import logging
 from typing import TYPE_CHECKING, Optional
 
 from wifit3.chips.driver import FakeMacSupport
-from wifit3.dot11.mac import random_client_mac, str_to_mac
+from wifit3.dot11.mac import mac_to_str, random_client_mac, str_to_mac
 from wifit3.wlan.interface import WlanInterface
 
 if TYPE_CHECKING:
@@ -44,7 +44,7 @@ class Lease:
     async def _enter_active_monitor(self, mac: str | bytes | None) -> None:
         assumed = await self.iface.set_fake_mac(mac, self._bssid)
         self._in_active_monitor = assumed is not None
-        self._active_monitor_mac = assumed or self.iface.mac_address or random_client_mac()
+        self._active_monitor_mac = assumed or self.iface.mac_address or mac_to_str(random_client_mac())
         if self._register_mac:
             self._active_monitor_mac = self._array.register_own_mac(self._active_monitor_mac)
 

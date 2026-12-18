@@ -17,7 +17,7 @@ if TYPE_CHECKING:
 
 class ProgressCallback(Protocol):
     """A ``(percentage, message)`` sink for bring-up progress; percentage is 0..1."""
-    def __call__(self, percentage: float, message: str) -> None: ...
+    def __call__(self, percentage: float, message: str, /) -> None: ...
 
 
 class FakeMacSupport(enum.Enum):
@@ -94,7 +94,7 @@ class Driver(ABC):
         ...
 
     @abstractmethod
-    def register_disconnect_callback(self, cb: Callable[[], None]) -> None:
+    def register_disconnect_callback(self, cb: Callable[[Exception], None]) -> None:
         """Register a sink called when the RX reader hits a terminal failure."""
         ...
 

@@ -321,7 +321,7 @@ class JobManager:
         """SSIDs of the job's lines the key cracks; else the first line's SSID, then the capture's
         (hashcat's nonce-error-correction cracks lines ``psk_matches`` rejects)."""
         lines = [line for _, line in read_hc22000(job.hashlines_path)]
-        cracked = list(dict.fromkeys(line.ssid for line in lines if wpa_psk.psk_matches(key, line)))
+        cracked: list[Optional[str]] = list(dict.fromkeys(line.ssid for line in lines if wpa_psk.psk_matches(key, line)))
         return cracked or [next((line.ssid for line in lines if line.ssid), cap.ssid)]
 
     def stop_job(self, job_id: str) -> bool:

@@ -87,7 +87,8 @@ def read_meta(path: Path) -> dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
-def update_meta(ssid: Optional[str], bssid: str, ssid_bytes: Optional[bytes] = None, **fields: Any) -> Path:
+def update_meta(ssid: Optional[str], bssid: str, ssid_bytes: Optional[bytes] = None, /,
+                **fields: Any) -> Path:
     """Merge ``fields`` into the AP's .meta (a None value removes that key)."""
     path = meta_path(ssid, bssid)
     with _meta_lock:

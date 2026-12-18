@@ -374,7 +374,10 @@ class Vault:
             indexed = {c.path for c in self.persisted(ap.bssid)}
             for path in written:
                 if str(path) not in indexed:
-                    epoch = int(LEGACY_CAPTURE_RE.match(path.name).group("epoch"))
+                    match = LEGACY_CAPTURE_RE.match(path.name)
+                    if match is None:
+                        raise ValueError(f"{path.name} is not a wifit3 capture file name")
+                    epoch = int(match.group("epoch"))
                     self._index.setdefault(ap.bssid, []).insert(0, PersistedCapture(
                         type=CaptureType.HS, timestamp=epoch, path=str(path), bssid=ap.bssid,
                         ssid=safe_ssid(ap.ssid)))
@@ -398,7 +401,10 @@ class Vault:
             scalar=commit.scalar, element_x=commit.element_x, element_y=commit.element_y))
         update_meta(ap.ssid, ap.bssid, ap.ssid_bytes)
         if result.was_new:
-            epoch = int(LEGACY_CAPTURE_RE.match(result.path.name).group("epoch"))
+            match = LEGACY_CAPTURE_RE.match(result.path.name)
+            if match is None:
+                raise ValueError(f"{result.path.name} is not a wifit3 capture file name")
+            epoch = int(match.group("epoch"))
             capture = PersistedCapture(
                 type=CaptureType.SAE, timestamp=epoch, path=str(result.path), bssid=ap.bssid,
                 ssid=ap.ssid, ssid_bytes=ap.ssid_bytes)
@@ -413,7 +419,7 @@ class Vault:
             return
         tool = self.manager.tools.get(ToolName.SAE_CPU_CRACK)
         config = tool.auto_crack_config() if tool is not None else None
-        if config is None:
+        if tool is None or config is None:
             return
         state = self.ap_state(ap.bssid)
         if state.status is PasswordStatus.CURRENT:

@@ -51,7 +51,7 @@ class WlanArray:
         self._stray_beacon_releases: Dict[str, asyncio.TimerHandle] = {}
         self._evil_twin_bssids: Set[str] = set()          # our own twin APs; hidden from the scanner
         self._leased: Set[WlanInterface] = set()
-        self._disconnect_callbacks: List[Callable[[Exception, int], None]] = []
+        self._disconnect_callbacks: List[Callable[[Optional[Exception], int], None]] = []
         self._name_counter = 0
         # Hop state: the channel partition is computed only in start_hopping; every membership change
         # while hopping re-invokes it so the SPREAD tracks the live pool. Nothing outside drives it.
@@ -186,7 +186,7 @@ class WlanArray:
     def unmark_leased(self, iface: WlanInterface) -> None:
         self._leased.discard(iface)
 
-    def register_disconnect_callback(self, cb: Callable[[Exception, int], None]) -> None:
+    def register_disconnect_callback(self, cb: Callable[[Optional[Exception], int], None]) -> None:
         """Subscribe to member loss: cb(exc, remaining_card_count)."""
         if cb not in self._disconnect_callbacks:
             self._disconnect_callbacks.append(cb)

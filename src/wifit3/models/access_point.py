@@ -72,7 +72,7 @@ class AccessPoint:
     # The NUL count of a hidden beacon's SSID element; None when unknown (no NULs, or not hidden).
     hidden_ssid_len: Optional[int] = None
     channel: int = 1
-    encryption: Optional[str] = "Unknown"
+    encryption: str = "Unknown"
     # Structured security fields from the RSN IE; `encryption` (above) is the airodump-style string.
     akms: List[str] = field(default_factory=list)
     # AKM suite numbers (00-0F-AC:N) from the RSN IE; vendor-OUI AKMs appear only in `akms`.

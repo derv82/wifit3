@@ -155,6 +155,9 @@ class CaptureImport(Hc22000Import):
         """Copy a WEP key or WPS PIN file in under its own name; keep a WPA or WPS PBC PSK for save_psks."""
         filename = PurePosixPath(name).name
         match = LEGACY_CAPTURE_RE.match(filename)
+        if match is None:
+            self.problems.append((name, "not a wifit3 key file name"))
+            return
         text = data.decode("utf-8", errors="replace")
         ssid = body_ssid(text, match.group("ssid"))
         bssid = bssid_to_colon(match.group("bssid"))
@@ -256,16 +259,24 @@ class CaptureImport(Hc22000Import):
             for hs in crackable:
                 for anonce, pair in pairs_by_client[hs.client_mac].items():
                     hashline = hc22000_line(ap.ssid_bytes, hs, pair)
-                    self.add_hashline(hashline, parse_hc22000(hashline), int(pair.mic_frame.timestamp))
+                    entry = parse_hc22000(hashline)
+                    if entry is None:
+                        self.problems.append((name, f"unparseable hashline {hashline}"))
+                    else:
+                        self.add_hashline(hashline, entry, int(pair.mic_frame.timestamp))
                     handshake = FourWayHandshake.from_pair(hs, pair, ap.ssid or "", ap.ssid_bytes,
                                                            ap.decloak_reveal_frame)
                     key = (ap.bssid, hs.client_mac, anonce)
                     if key not in self.four_ways or len(handshake.messages) > len(self.four_ways[key].messages):
                         self.four_ways[key] = handshake
                 pmkid = pmkid_hashline(ap.ssid_bytes, hs)
-                if pmkid is not None:
+                if pmkid is not None and hs.pmkid is not None:
                     date = min((m.timestamp for m in hs.messages if hs.pmkid in m.raw), default=ap.last_seen)
-                    self.add_hashline(pmkid, parse_hc22000(pmkid), int(date))
+                    entry = parse_hc22000(pmkid)
+                    if entry is None:
+                        self.problems.append((name, f"unparseable hashline {pmkid}"))
+                    else:
+                        self.add_hashline(pmkid, entry, int(date))
         if not found:
             self.problems.append((name, "no handshakes or PMKIDs found"))
         if ssid_missing:

@@ -160,7 +160,7 @@ def _guid(text: str) -> _GUID:
 
 
 def _multi_sz(buf: ctypes.Array) -> List[str]:
-    return [s for s in buf[:].split("\0") if s]
+    return [s for s in ctypes.wstring_at(buf, len(buf)).split("\0") if s]
 
 
 def _storage_interface_paths(vid: int, pid: int) -> List[str]:

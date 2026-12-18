@@ -169,6 +169,8 @@ class HashcatTool(CrackerTool[HashcatQueue]):
 
     def _start_wordlist(self, job: JobState, queue: HashcatQueue) -> None:
         """Run hashcat against the queue's current wordlist, appending to the job's log."""
+        if job.log_path is None:
+            raise ValueError(f"hashcat job {job.job_id} has no log path")
         hashcat_exe = str(job.config.get("hashcat_exe"))
         self._drop_dead_pidfile(hashcat_exe)
         cmd = [

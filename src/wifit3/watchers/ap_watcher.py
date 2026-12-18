@@ -109,7 +109,7 @@ class ApWatcher:
         self._vault = vault
         self._array: Optional[WlanArray] = None
         self._detector = CaptureEventDetector()
-        self._captures_waiting_for_ssid: Dict[str, List[HandshakeCaptured | PmkidCaptured]] = {}
+        self._captures_waiting_for_ssid: Dict[str, List[HandshakeCaptured | PmkidCaptured | SaeCommitCaptured]] = {}
 
     def poll(self, array: WlanArray) -> List[ApEvent]:
         if array is not self._array:

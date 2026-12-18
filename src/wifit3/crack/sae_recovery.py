@@ -49,5 +49,7 @@ def sae_target(capture: SaeCapture) -> Optional[SaeTarget]:
 def passphrase_matches(target: SaeTarget, passphrase: bytes) -> bool:
     if target.status == STATUS_SAE_HASH_TO_ELEMENT:
         return sae.derive_pt(passphrase, target.ssid_bytes) == target.pt
+    if target.pwe_x is None:
+        raise ValueError("hunting-and-pecking SAE target has no PWE x")
     return sae.hunting_and_pecking_matches_x(passphrase, target.mac_a, target.mac_b,
                                              target.pwe_x)

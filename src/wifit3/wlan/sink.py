@@ -14,7 +14,7 @@ import threading
 import time
 from typing import Dict, List, Optional, Set
 
-from wifit3.chips.log_trace import TRACE   # registers Logger.trace + the level name
+from wifit3.chips.log_trace import TRACE   # registers the level name
 from wifit3.models import AccessPoint, Client, Handshake, HandshakeMessage, IdSource
 from wifit3.text import displayable_ssid
 from wifit3.dot11.eapol import AES_128_CMAC, HMAC_SHA1_AES, KEY_DESCRIPTOR_VERSION_MASK
@@ -120,7 +120,7 @@ class WlanSink:
                            "deauth", "disassoc")
             or frame_type.startswith("mgmt_")
         ) and logger.isEnabledFor(TRACE):
-            logger.trace("%s", _fmt_frame("RXFRAME", frame_type, pkt.source, pkt.dest, bssid))
+            logger.log(TRACE, "%s", _fmt_frame("RXFRAME", frame_type, pkt.source, pkt.dest, bssid))
 
         if isinstance(pkt, ProbeReqPacket) and pkt.ssid:
             self.probed_ssids.add(pkt.ssid)
@@ -225,8 +225,8 @@ class WlanSink:
             self._record_ap_signal(ap, card_id, rssi)
             self._recompute_siblings_for(bssid)
             if ssid:
-                logger.trace('[RXFRAME] %-9s New AP on Ch %s: %s ("%s")',
-                             "beacon", channel, bssid, ssid)
+                logger.log(TRACE, '[RXFRAME] %-9s New AP on Ch %s: %s ("%s")',
+                                  "beacon", channel, bssid, ssid)
         else:
             ap = self.access_points[bssid]
             old_channel = ap.channel
@@ -679,8 +679,8 @@ class WlanSink:
             if parsed is None:
                 return
             if logger.isEnabledFor(TRACE):
-                logger.trace("%s", _fmt_frame("TXFRAME", parsed.type,
-                                              parsed.source, parsed.dest, parsed.bssid))
+                logger.log(TRACE, "%s", _fmt_frame("TXFRAME", parsed.type,
+                                                   parsed.source, parsed.dest, parsed.bssid))
             bssid = parsed.bssid
             if bssid and bssid not in ("Unknown", "ff:ff:ff:ff:ff:ff"):
                 self.packet_stats.record_tx(bssid, parsed.type == "deauth")

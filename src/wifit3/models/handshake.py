@@ -40,6 +40,8 @@ class HandshakeMessage:
     def from_packet(cls, packet: EapolPacket, akm: Optional[int], timestamp: float) -> "HandshakeMessage":
         """``packet`` as a stored message; ``akm`` is the negotiated AKM (the frame's own RSN IE, else
         the client's association). The caller checks ``packet.replay_counter`` is set."""
+        if packet.replay_counter is None:
+            raise ValueError("EAPOL frame has no replay counter")
         return cls(
             raw=packet.raw,
             msg_num=packet.msg_num,

@@ -492,7 +492,7 @@ class WifiteApp(App):
             self._device_timer.stop()
         self.push_screen(FatalErrorModal(err))
 
-    def notify_device_lost(self, exc: Exception, remaining: int) -> None:
+    def notify_device_lost(self, exc: Optional[Exception], remaining: int) -> None:
         """A pooled card vanished mid-run (the array re-emits this with the surviving card count).
 
         Arrives on the event-loop thread via the RX reader's ``call_soon_threadsafe`` hop, which
@@ -501,7 +501,7 @@ class WifiteApp(App):
         app's message queue via ``call_later``; that callback runs in-context."""
         self.call_later(self._show_device_lost, exc, remaining)
 
-    def _show_device_lost(self, exc: Exception, remaining: int) -> None:
+    def _show_device_lost(self, exc: Optional[Exception], remaining: int) -> None:
         # Survivors remain: keep running, just toast how many are left.
         if remaining > 0:
             self.notify(f"A wireless card was lost. {remaining} still active.",

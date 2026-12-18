@@ -7,7 +7,7 @@ from typing import List, Optional, Callable, Any
 
 import usb.core
 
-from wifit3.chips.driver import Driver, FakeMacSupport
+from wifit3.chips.driver import Driver, FakeMacSupport, ProgressCallback
 from wifit3.chips.products import ProductName
 from wifit3.errors import (
     BringUpError, BringUpPermissionsError, is_device_gone, is_permission_error,
@@ -63,7 +63,7 @@ class WlanInterface:
         if self._rx_callbacks:
             self._fire_rx_callbacks(pkt)
 
-    async def connect(self, progress_cb: Optional[Callable[[float, str], None]] = None) -> bool:
+    async def connect(self, progress_cb: Optional[ProgressCallback] = None) -> bool:
         """Initializes the underlying hardware handshake. A failure that is really the card being
         unopenable for a fixable access reason (Windows not WinUSB-bound, Linux EACCES/EBUSY) is
         re-raised as BringUpPermissionsError so the caller can offer the one-time setup."""
@@ -212,7 +212,7 @@ class WlanInterface:
         """Channels the active driver can tune to (delegates to the driver)."""
         return self.driver.SUPPORTED_CHANNELS
 
-    async def start_hopping(self, channels: List[int] = None, interval: float = 0.5):
+    async def start_hopping(self, channels: Optional[List[int]] = None, interval: float = 0.5):
         """Spawn the hop task across ``channels``. Called again while already hopping, it replaces the
         running hop (the array re-spreads this way when a card is added or removed), not a no-op."""
         async with self._hop_lock:

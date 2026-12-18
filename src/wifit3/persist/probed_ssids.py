@@ -45,18 +45,18 @@ class ProbedSsidFile:
         if len(probed_ssids) == self._last_count:
             return
         self._last_count = len(probed_ssids)
-        self._write(sorted(probed_ssids - self._saved))
+        self._write(path, sorted(probed_ssids - self._saved))
 
-    def _write(self, ssids: Iterable[str]) -> None:
+    def _write(self, path: Path, ssids: Iterable[str]) -> None:
         unsaved = [s for s in ssids if "\n" not in s and "\r" not in s]
         if not unsaved:
             return
         try:
-            self._loaded_path.parent.mkdir(parents=True, exist_ok=True)
-            with self._loaded_path.open("a", encoding="utf-8", newline="\n") as f:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("a", encoding="utf-8", newline="\n") as f:
                 f.writelines(s + "\n" for s in unsaved)
         except OSError as e:
-            self._fail(self._loaded_path, e)
+            self._fail(path, e)
             return
         self._saved.update(unsaved)
 
