@@ -1,3 +1,5 @@
+from typing import TYPE_CHECKING
+
 from rich.markup import escape
 from textual.app import ComposeResult
 from textual.containers import Vertical, Horizontal
@@ -7,6 +9,9 @@ from textual.widgets import Label, Button, ProgressBar
 from wifit3.models.jobs import JobAction, JobState, ToolStatus
 from wifit3.persist.ap_state import PasswordStatus
 from wifit3.ui.colors import KEY_CHIP_STYLE
+
+if TYPE_CHECKING:
+    from wifit3.ui.app import WifiteApp
 
 # One colour per status; black text on a solid fill reads as a badge.
 _JOB_NAME_W = 25
@@ -88,6 +93,8 @@ class JobSkipButton(Button):
 
 class JobRow(Horizontal):
     """One job on a single line: name, progress bar, status badge, detail, skip + action buttons."""
+
+    app: "WifiteApp"
 
     def __init__(self, job: JobState, compact_name: bool = False):
         super().__init__(classes="job-row")
@@ -176,6 +183,8 @@ class JobTrackerPane(Widget):
     """Active-job list inside the Vault drawer. Rows are updated in place so a progress
     tick never tears the list down and rebuilds it (which was the source of the flicker)."""
 
+    app: "WifiteApp"
+
 
     DEFAULT_CSS = """
     JobTrackerPane {
@@ -206,8 +215,6 @@ class JobTrackerPane(Widget):
         self._rows: dict[str, JobRow] = {}
         self._jobs: list[JobState] = []
         self._layout_inputs: tuple = ()
-        if not hasattr(self.app, "active_jobs"):
-            return
         self.watch(self.app, "active_jobs", self._sync)
 
     def on_resize(self) -> None:

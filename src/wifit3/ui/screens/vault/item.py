@@ -3,7 +3,7 @@ from __future__ import annotations
 import os
 import tempfile
 from pathlib import Path
-from typing import Optional
+from typing import TYPE_CHECKING, Optional
 
 from rich.markup import escape
 from textual import on
@@ -34,6 +34,9 @@ from wifit3.ui.screens.vault.key_row import KEY_KINDS, KeyRow, key_text
 from wifit3.ui.screens.vault.rows import date_text
 from wifit3.ui.vault.tools_ui import UI_TOOLS
 from wifit3.vault.tools.base import VaultTool
+
+if TYPE_CHECKING:
+    from wifit3.ui.app import WifiteApp
 
 
 _STATUS_COLOR = {
@@ -112,6 +115,8 @@ class _SsidLine(Horizontal):
 
 class _ApStatePanel(VerticalGroup):
     """One AP's status, SSIDs, keys and uncracked hashlines."""
+
+    app: "WifiteApp"
 
     SCOPED_CSS = False
     DEFAULT_CSS = f"""
@@ -445,6 +450,8 @@ class _ApStatePanel(VerticalGroup):
 
 
 class VaultItemView(Vertical):
+    app: "WifiteApp"
+
     DEFAULT_CSS = """
     VaultItemView {
         width: 1fr;

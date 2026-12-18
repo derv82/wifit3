@@ -1,6 +1,8 @@
 """Blocking-error modals: fatal (unrecoverable) and recoverable (adapter lost)."""
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 from textual import on
 from textual.app import ComposeResult
 from textual.containers import Horizontal, Vertical, VerticalScroll
@@ -8,6 +10,9 @@ from textual.screen import ModalScreen
 from textual.widgets import Button, Collapsible, Label, Static
 
 from wifit3.errors import WifiteDeviceLostError, WifiteFatalError
+
+if TYPE_CHECKING:
+    from wifit3.ui.app import WifiteApp
 
 
 class FatalErrorModal(ModalScreen[None]):
@@ -62,6 +67,8 @@ class FatalErrorModal(ModalScreen[None]):
 
 class RecoverableErrorModal(ModalScreen[None]):
     """A recoverable failure (adapter lost mid-run): orange, offers Back to Splash."""
+
+    app: "WifiteApp"
 
     # No bindings: force an explicit choice (Escape must not dismiss).
     BINDINGS = []

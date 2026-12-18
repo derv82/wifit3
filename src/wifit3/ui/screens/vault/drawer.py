@@ -1,6 +1,6 @@
 import asyncio
 from pathlib import Path
-from typing import Optional
+from typing import TYPE_CHECKING, Optional
 
 from rich.markup import escape
 from textual.app import ComposeResult
@@ -25,6 +25,9 @@ from wifit3.ui.screens.vault.modals.confirm import ConfirmModal
 from wifit3.ui.screens.vault.modals.import_results import ImportResultsModal, import_summary
 from wifit3.ui.modals.nickname import NicknameModal
 
+if TYPE_CHECKING:
+    from wifit3.ui.app import WifiteApp
+
 
 def _ap_contents_text(captures: list[PersistedCapture], state: ApState) -> str:
     capture_count = len({c.path for c in captures if c.type in (CaptureType.HS, CaptureType.PMKID)})
@@ -36,6 +39,8 @@ def _ap_contents_text(captures: list[PersistedCapture], state: ApState) -> str:
 
 class VaultDrawer(ModalScreen):
     """The Vault drawer overlay."""
+
+    app: "WifiteApp"
 
     _SELECTION_DELAY = 0.1
 

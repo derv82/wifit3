@@ -1,3 +1,5 @@
+from typing import TYPE_CHECKING
+
 from textual import events
 from textual.app import ComposeResult
 from textual.widget import Widget
@@ -5,8 +7,13 @@ from textual.widgets import Label
 
 from wifit3.models.jobs import ToolStatus
 
+if TYPE_CHECKING:
+    from wifit3.ui.app import WifiteApp
+
 class GlobalJobTracker(Widget):
     """Sits above the footer and shows running jobs."""
+
+    app: "WifiteApp"
 
     DEFAULT_CSS = """
     GlobalJobTracker {
@@ -38,7 +45,7 @@ class GlobalJobTracker(Widget):
         """Called automatically when self.app.active_jobs or vault_open is updated."""
         try:
             label = self.query_one("#job-tracker-label", Label)
-            jobs = getattr(self.app, "active_jobs", [])
+            jobs = self.app.active_jobs
             vault_open = getattr(self.app, "vault_open", False)
         except Exception:
             return

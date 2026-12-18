@@ -69,6 +69,7 @@ def device_scan_summary(members) -> Optional[str]:
 
 class _ChannelReadout(HeaderClock):
     """Header right slot: the live hopped channel(s), polled from the pool, not a clock."""
+    app: "WifiteApp"
     DEFAULT_CSS = "_ChannelReadout { width: auto; }"
     # layout=True so a change re-sizes this auto-width slot; a plain repaint
     # leaves it 0-wide until the next resize.

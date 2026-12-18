@@ -1,5 +1,5 @@
 """Ctrl+P preferences modal."""
-from typing import Callable
+from typing import TYPE_CHECKING, Callable
 
 from rich.padding import Padding
 from rich.style import Style
@@ -19,6 +19,9 @@ from wifit3.persist.config import Config
 from wifit3.ui.path_picker import PathInput
 from wifit3.ui.vault.tools_ui import UI_TOOLS
 from wifit3.vault.tools.base import VaultTool
+
+if TYPE_CHECKING:
+    from wifit3.ui.app import WifiteApp
 
 
 class ThemeSetting(VerticalGroup):
@@ -91,6 +94,8 @@ class CapturesDirSetting(VerticalGroup):
 
 
 class AutoCrackSetting(VerticalGroup):
+    app: "WifiteApp"
+
     DEFAULT_CSS = """
     AutoCrackSetting { border: round $primary }
     AutoCrackSetting Horizontal { height: auto }
@@ -164,6 +169,8 @@ class SaveFooter(Horizontal):
 
 
 class PreferencesModal(ModalScreen):
+    app: "WifiteApp"
+
     BINDINGS = [Binding("escape", "cancel", "Cancel")]
 
     DEFAULT_CSS = """

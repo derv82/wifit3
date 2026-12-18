@@ -1,4 +1,4 @@
-from typing import Optional
+from typing import TYPE_CHECKING, Optional
 
 from textual import on
 from textual.app import ComposeResult
@@ -9,9 +9,14 @@ from textual.widgets import Button, Input, Label
 
 from wifit3.persist.config import Config
 
+if TYPE_CHECKING:
+    from wifit3.ui.app import WifiteApp
+
 
 class NicknameModal(ModalScreen[bool]):
     """Edit an AP's nickname in Config ("" clears it); dismisses with whether it saved."""
+
+    app: "WifiteApp"
 
     BINDINGS = [Binding("escape", "cancel", "Cancel")]
 
