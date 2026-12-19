@@ -15,7 +15,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Callable, Dict, Iterable, List, Optional
 
 from wifit3.crack.hc22000_format import Hc22000Line
-from wifit3.dot11.mac import mac_to_str
 from wifit3.crack.wpa_psk import psk_matches, psk_verdict
 from wifit3.id.ssid import strip_suffix
 from wifit3.models import WPS_CAPTURE_TYPES, CaptureType, PersistedCapture, ToolName
@@ -388,40 +387,34 @@ class Vault:
     def save_pmkid(self, ap: "AccessPoint", client_mac: str) -> Optional[HashlineSaveResult]:
         return self._save_hashlines(ap, CaptureType.PMKID, lambda: save.save_pmkid(ap, client_mac))
 
-    def save_sae_commit(self, ap: "AccessPoint", scalar_hex: str) -> Optional[SaveResult]:
-        """Write ``ap.sae_commits[scalar_hex]`` to captures/, without the PWE: recovering that
-        costs a 2^32 state search, which the cracker runs and stores back into the same file."""
-        commit = ap.sae_commits.get(scalar_hex)
-        if commit is None or not ap.ssid:
+    def save_sae_commit(self, capture: SaeCapture) -> Optional[SaveResult]:
+        """Write ``capture`` and its PWE to captures/; None when its AP's SSID is unknown."""
+        if not capture.ssid:
             return None
-        result = save_sae_capture(SaeCapture(
-            bssid=ap.bssid, ssid=ap.ssid, ssid_bytes=ap.ssid_bytes,
-            client_mac=mac_to_str(commit.receiver), method=commit.method,
-            group=commit.group, captured_at=int(time.time()),
-            scalar=commit.scalar, element_x=commit.element_x, element_y=commit.element_y))
-        update_meta(ap.ssid, ap.bssid, ap.ssid_bytes)
+        result = save_sae_capture(capture)
+        update_meta(capture.ssid, capture.bssid, capture.ssid_bytes)
         if result.was_new:
             match = LEGACY_CAPTURE_RE.match(result.path.name)
             if match is None:
                 raise ValueError(f"{result.path.name} is not a wifit3 capture file name")
             epoch = int(match.group("epoch"))
-            capture = PersistedCapture(
-                type=CaptureType.SAE, timestamp=epoch, path=str(result.path), bssid=ap.bssid,
-                ssid=ap.ssid, ssid_bytes=ap.ssid_bytes)
-            self._insert_capture(capture)
-            self._auto_crack_sae(ap, capture)
+            persisted = PersistedCapture(
+                type=CaptureType.SAE, timestamp=epoch, path=str(result.path), bssid=capture.bssid,
+                ssid=capture.ssid, ssid_bytes=capture.ssid_bytes)
+            self._insert_capture(persisted)
+            self._auto_crack_sae(persisted)
         return result
 
-    def _auto_crack_sae(self, ap: "AccessPoint", capture: PersistedCapture) -> None:
+    def _auto_crack_sae(self, capture: PersistedCapture) -> None:
         """SAE Crack a new Commit when auto-crack is on, whichever tool it names: no other tool
-        reads a Commit, and the search it starts is this AP's only path to a passphrase."""
+        reads a Commit."""
         if not Config.auto_crack:
             return
         tool = self.manager.tools.get(ToolName.SAE_CPU_CRACK)
         config = tool.auto_crack_config() if tool is not None else None
         if tool is None or config is None:
             return
-        state = self.ap_state(ap.bssid)
+        state = self.ap_state(capture.bssid)
         if state.status is PasswordStatus.CURRENT:
             return      # don't auto-crack known networks
         if not crosses_sae_auto_crack_threshold(state.sae_commits):

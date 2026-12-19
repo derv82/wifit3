@@ -1,12 +1,14 @@
 """A recovered SAE Commit as a dictionary target: PT for hash-to-element, PWE.x for
 hunting-and-pecking."""
+import time
 from dataclasses import dataclass
 from typing import Optional
 
 from wifit3.crack import sae
-from wifit3.crack.state_search import rand_and_mask, scalar_of
-from wifit3.dot11.mac import str_to_mac
+from wifit3.crack.state_search import rand_and_mask, recover_state, scalar_of
+from wifit3.dot11.mac import mac_to_str, str_to_mac
 from wifit3.dot11.sae import PweMethod
+from wifit3.models import AccessPoint
 from wifit3.persist.sae_capture import SaeCapture
 
 
@@ -31,6 +33,21 @@ def store_recovered_state(capture: SaeCapture, state: int) -> bool:
     capture.lfsr_state, capture.mask = state, mask
     capture.pwe_x, capture.pwe_y = pwe
     return True
+
+
+def recover_sae_capture(ap: AccessPoint, scalar_hex: str) -> Optional[SaeCapture]:
+    """``ap``'s Commit ``scalar_hex`` with its PWE, or None when no RandomByte state yields its scalar.
+    Up to ~2 s of pure Python."""
+    commit = ap.sae_commits[scalar_hex]
+    capture = SaeCapture(
+        bssid=ap.bssid, ssid=ap.ssid, ssid_bytes=ap.ssid_bytes,
+        client_mac=mac_to_str(commit.receiver), method=commit.method,
+        group=commit.group, captured_at=int(time.time()),
+        scalar=commit.scalar, element_x=commit.element_x, element_y=commit.element_y)
+    state = recover_state(capture.scalar)
+    if state is None or not store_recovered_state(capture, state):
+        return None
+    return capture
 
 
 def sae_target(capture: SaeCapture) -> Optional[SaeTarget]:

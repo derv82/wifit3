@@ -7,6 +7,7 @@ from dataclasses import dataclass, replace
 from typing import AbstractSet, Dict, Iterable, List, NamedTuple, Optional, Set
 
 from wifit3.crack import handshake as wpa
+from wifit3.crack.sae_recovery import recover_sae_capture
 from wifit3.models import AccessPoint, Handshake, HandshakeMessage
 from wifit3.persist.config import Config
 from wifit3.dot11.mac import mac_to_str
@@ -138,7 +139,10 @@ class ApWatcher:
         if isinstance(event, HandshakeCaptured):
             return replace(event, save_result=self._vault.save_handshake(ap, event.client_mac))
         if isinstance(event, SaeCommitCaptured):
-            return replace(event, save_result=self._vault.save_sae_commit(ap, event.scalar_hex))
+            capture = recover_sae_capture(ap, event.scalar_hex)
+            if capture is None:
+                return event
+            return replace(event, save_result=self._vault.save_sae_commit(capture))
         return replace(event, save_result=self._vault.save_pmkid(ap, event.client_mac))
 
 

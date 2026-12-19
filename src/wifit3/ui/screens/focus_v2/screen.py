@@ -51,6 +51,7 @@ from wifit3.campaigns.verify import VERIFY_CAMPAIGNS
 from wifit3.campaigns.verify.campaign import VerifyCampaign, VerifyOutcome
 from wifit3.campaigns.wps.registrar import PinResult
 from wifit3.crack.handshake import handshake_uncrackable_label
+from wifit3.crack.sae_recovery import recover_sae_capture
 from wifit3.dot11 import status_description
 from wifit3.dot11.chan import is_dfs_channel
 from wifit3.dot11.pmf import PmfPosture
@@ -1325,7 +1326,11 @@ class FocusViewV2(Screen):
     def _finish_saenguine(self, camp) -> None:
         """Save the Commit we elicited: the detector skips our forged MAC, so nothing else will."""
         if camp.commit_key is not None:
-            result = self.app.vault.save_sae_commit(camp.ap, camp.commit_key)
+            capture = recover_sae_capture(camp.ap, camp.commit_key)
+            if capture is None:
+                result = None
+            else:
+                result = self.app.vault.save_sae_commit(capture)
             hint = _save_line(result) if result is not None else None
             self._log(treelog.leaf(treelog.on_green("SAE Commit captured")
                                    + (f" [dim]{hint}[/dim]" if hint else "")))
