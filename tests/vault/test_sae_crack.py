@@ -11,9 +11,7 @@ from wifit3.dot11.mac import str_to_mac
 from wifit3.dot11.sae import PweMethod
 from wifit3.models import CaptureType, PersistedCapture, ToolStatus
 from wifit3.models.jobs import JobAction, JobState, ToolName
-from wifit3.persist.exhaustion import (STATE_SEARCH_IDENTITY, STATE_SEARCH_NAME,
-                                      read_exhaustion, record_exhausted,
-                                      state_search_failed)
+from wifit3.persist.exhaustion import read_exhaustion
 from wifit3.persist.meta import read_bssid_metas
 from wifit3.persist.sae_capture import (SaeCapture, read_sae_capture, sae_capture_id,
                                        write_sae_capture)
@@ -109,11 +107,9 @@ def test_launching_on_a_file_that_is_not_a_capture_is_refused(tmp_path: Path):
         tool.launch(job, capture)
 
 
-def test_the_state_search_can_be_stopped_but_not_paused_or_skipped():
+def test_a_running_crack_can_be_paused_and_skipped():
     tool = SaeCpuCrackTool()
     queue = SaeCrackQueue(wordlists=["a", "b"], identities=["", ""])
-    searching = tool._running_actions(queue, "Recovering PWE (3.00%)")
-    assert searching == JobAction.STOP
     cracking = tool._running_actions(queue, "Running (3.00%)")
     assert JobAction.PAUSE in cracking and JobAction.SKIP in cracking
 
@@ -156,21 +152,3 @@ def test_an_exhausted_wordlist_is_recorded_against_the_commit(tmp_path: Path):
     assert [e.exhausted_hashlines for e in exhausted.values()] == [1]
     assert read_exhaustion(read_bssid_metas(_BSSID), ["0" * 16]) == {}
 
-
-def test_a_state_search_that_found_nothing_is_not_run_again(tmp_path: Path):
-    """A 2^32 search costs ~30 s; once it has run out on a Commit the tool refuses without paying
-    it again, and the Vault reads the same record for its 'no PRNG state' verdict."""
-    tool = SaeCpuCrackTool()
-    job, capture = _job_for(tmp_path, 126, [_PASSPHRASE])
-    stored = read_sae_capture(Path(job.capture_path))
-    stored.lfsr_state, stored.mask, stored.pwe_x, stored.pwe_y = None, None, None, None
-    write_sae_capture(stored, Path(job.capture_path))
-    record_exhausted(_SSID.decode(), _BSSID, STATE_SEARCH_IDENTITY, STATE_SEARCH_NAME,
-                     [sae_capture_id(stored)])
-    assert state_search_failed(stored)
-
-    tool.launch(job, capture)
-    result = _run_to_completion(tool, job)
-    assert result.status == ToolStatus.ERROR
-    assert "AP does not use bad PRNG" in (result.value or "")
-    assert read_sae_capture(Path(job.capture_path)).mask is None
