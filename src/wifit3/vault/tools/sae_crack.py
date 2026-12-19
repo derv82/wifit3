@@ -12,7 +12,7 @@ from wifit3.crack.passwords import (DEFAULT_PASSWORDS_PATH, all_ssid_variants, e
                                     read_passwords, ssid_passwords)
 from wifit3.crack.sae_recovery import (SaeTarget, passphrase_matches, sae_target,
                                        store_recovered_state)
-from wifit3.crack.state_search import recover_state, worker_processes
+from wifit3.crack.state_search import recover_state
 from wifit3.models import CaptureType, PersistedCapture, ToolCapability, ToolResult, ToolStatus
 from wifit3.persist.config import Config
 from wifit3.models.jobs import JobAction, JobState, ToolName
@@ -41,7 +41,6 @@ class _SaeRun:
     capture_path: str
     wordlist: Optional[Path]           # None while trying the SSID passwords
     ssid_passwords: list[str]
-    processes: int
     search_percent: float = 0.0
     search_done: bool = False
     passwords_tried: int = 0
@@ -123,7 +122,6 @@ class SaeCpuCrackTool(CrackerTool[SaeCrackQueue]):
         run = _SaeRun(capture_path=job.capture_path,
                       wordlist=Path(queue.current) if queue.current else None,
                       ssid_passwords=self._ssid_passwords_for(job, queue),
-                      processes=job.config.get("processes") or worker_processes(),
                       passwords_tried=queue.passwords_tried,
                       passwords_total=queue.passwords_total)
         if not paused:
@@ -167,15 +165,11 @@ class SaeCpuCrackTool(CrackerTool[SaeCrackQueue]):
             run.error = f"Not a readable SAE capture: {path.name}"
             return None
 
-        def note_search(done: int, total: int) -> None:
-            run.search_percent = done / total * 100
-
         if capture.mask is None:
             if state_search_failed(capture):
                 run.error = NO_STATE_ERROR
                 return None
-            state = recover_state(capture.scalar, run.processes, note_search,
-                                  run.stop_requested.is_set)
+            state = recover_state(capture.scalar)
             if run.stop_requested.is_set():
                 return None
             if state is None or not store_recovered_state(capture, state):
