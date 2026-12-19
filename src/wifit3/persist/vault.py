@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Callable, Dict, Iterable, List, Optional
 
 from wifit3.crack.hc22000_format import Hc22000Line
-from wifit3.crack.sae_recovery import passphrase_matches, store_recovered_state
+from wifit3.crack.sae_recovery import passphrase_matches, sae_target, store_recovered_state
 from wifit3.crack.state_search import recover_state
 from wifit3.crack.wpa_psk import RAW_PMK_RE, psk_matches, psk_verdict
 from wifit3.id.ssid import strip_suffix
@@ -412,6 +412,15 @@ class Vault:
                 type=CaptureType.SAE, timestamp=epoch, path=str(result.path), bssid=capture.bssid,
                 ssid=capture.ssid, ssid_bytes=capture.ssid_bytes)
             self._insert_capture(persisted)
+            own_psks = {key.value for key in self.ap_state(capture.bssid).keys}
+            related_psks = {key.value for other, _ in self._related_aps(capture.bssid, capture.ssid)
+                            for key in self.ap_state(other).keys
+                            if key.type == CaptureType.WPA_PSK and not RAW_PMK_RE.fullmatch(key.value)}
+            target = sae_target(capture)
+            for psk in related_psks - own_psks:
+                if target is not None and passphrase_matches(target, psk.encode()):
+                    self.save_wpa_psk(capture.ssid, capture.bssid, psk)
+                    break
             self._auto_crack_sae(persisted)
         return result
 

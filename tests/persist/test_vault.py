@@ -1012,18 +1012,35 @@ def test_propagate_saves_on_a_related_ap_whose_key_is_not_current_when_it_cracks
     assert psk in {key.value for key in v.ap_state(bssid).keys}
 
 
-def test_propagate_saves_on_a_related_ap_whose_sae_commit_it_cracks(tmp_path):
-    psk, bssid, client = "correct horse", "02:00:00:00:00:10", "02:00:00:00:00:11"
-    _write_pmkid_line(tmp_path, "HomeNet", "aa:bb:cc:dd:ee:01", derive_pmk(psk, b"HomeNet"))
+def _hunting_and_pecking_commit(bssid: str, ssid: str, psk: str) -> SaeCapture:
+    """A Commit saved with the PWE ``psk`` derives."""
+    client = "02:00:00:00:00:11"
     pwe_x, pwe_y = derive_pwe_hunting_and_pecking(psk.encode(), str_to_mac(bssid), str_to_mac(client))
+    return SaeCapture(bssid=bssid, ssid=ssid, ssid_bytes=ssid.encode(), client_mac=client,
+                      method=PweMethod.HUNT_AND_PECK, group=19, captured_at=1765900000,
+                      scalar=1, element_x=2, element_y=3, lfsr_state=10, mask=7, pwe_x=pwe_x, pwe_y=pwe_y)
+
+
+def test_propagate_saves_on_a_related_ap_whose_sae_commit_it_cracks(tmp_path):
+    psk, bssid = "correct horse", "02:00:00:00:00:10"
+    _write_pmkid_line(tmp_path, "HomeNet", "aa:bb:cc:dd:ee:01", derive_pmk(psk, b"HomeNet"))
     v = Vault()
-    v.save_sae_commit(SaeCapture(bssid=bssid, ssid="HomeNet_5G", ssid_bytes=b"HomeNet_5G", client_mac=client,
-                                 method=PweMethod.HUNT_AND_PECK, group=19, captured_at=1765900000,
-                                 scalar=1, element_x=2, element_y=3, lfsr_state=10, mask=7,
-                                 pwe_x=pwe_x, pwe_y=pwe_y))
+    v.save_sae_commit(_hunting_and_pecking_commit(bssid, "HomeNet_5G", psk))
 
     assert v.propagate_verified_psk("aa:bb:cc:dd:ee:01", "HomeNet", psk).result(timeout=10) == [bssid]
     assert v.known_psk(AccessPoint(bssid=bssid)) == psk
+
+
+def test_a_new_sae_commit_takes_a_related_aps_psk_and_is_not_auto_cracked(tmp_path, mocker):
+    psk, bssid = "correct horse", "02:00:00:00:00:10"
+    _write_wpa_psk(tmp_path, "aa-bb-cc-dd-ee-01", ssid="HomeNet", psk=psk)
+    v = Vault()
+    mocker.patch.object(v.manager, "submit_job")
+
+    v.save_sae_commit(_hunting_and_pecking_commit(bssid, "HomeNet_5G", psk))
+
+    assert v.known_psk(AccessPoint(bssid=bssid)) == psk
+    v.manager.submit_job.assert_not_called()
 
 
 def test_delete_ap_removes_the_meta_of_a_loaded_capture_with_a_real_ssid(tmp_path):
