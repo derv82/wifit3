@@ -12,7 +12,7 @@ from wifit3.persist.sae_capture import SaeCapture, sae_capture_id
 
 SSID_VARIANTS_IDENTITY = f"ssid-variants:v{SSID_VARIANTS_VERSION}"
 SSID_VARIANTS_NAME = "SSID variants"
-STATE_SEARCH_IDENTITY = "sae_state_search:v1"    # the 2^32 PRNG state search, not a wordlist
+STATE_SEARCH_IDENTITY = "sae_state_search:v1"    # a Commit with no PWE to recover, not a wordlist
 STATE_SEARCH_NAME = "PRNG state search"
 EXHAUSTED_KEY = "exhausted"
 WORDLISTS_KEY = "wordlists"
@@ -130,7 +130,7 @@ def read_exhaustion(metas: list[dict], capture_ids: Iterable[str]) -> dict[str, 
 
 def read_exhausted_wordlists(metas: list[dict],
                              capture_ids: Iterable[str]) -> dict[str, frozenset[ExhaustedWordlist]]:
-    """Per hashline or Commit id, the wordlists that ran out on it; ids with none are left out. The 2^32
+    """Per hashline or Commit id, the wordlists that ran out on it; ids with none are left out. The PRNG
     state search is not a wordlist."""
     exhausted, names = _merged_records(metas)
     wanted = set(capture_ids)
@@ -146,6 +146,6 @@ def read_exhausted_wordlists(metas: list[dict],
 
 
 def state_search_failed(capture: SaeCapture) -> bool:
-    """True when a 2^32 state search already ran out on this Commit, so a second one is wasted."""
+    """True when no PWE could be recovered from this Commit: its AP is not vulnerable."""
     exhausted, _ = _merged_records(read_bssid_metas(capture.bssid))
     return sae_capture_id(capture) in exhausted.get(STATE_SEARCH_IDENTITY, {})

@@ -90,7 +90,7 @@ def crosses_auto_crack_threshold(before: List[Hc22000Line], after: List[Hc22000L
 
 
 def crosses_sae_auto_crack_threshold(sae_commits: Iterable[SaeCommitFile]) -> bool:
-    """True on the AP's first Commit only: a later one costs another 2^32 state search to learn the same
+    """True on the AP's first Commit only: a later one runs the same wordlists for the same
     passphrase, and the user can still start that by hand."""
     return len(list(sae_commits)) == 1
 

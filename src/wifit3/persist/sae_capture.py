@@ -1,5 +1,5 @@
 """An SAE Commit under captures/ as JSON: the captured frame, plus the LFSR state, mask and PWE
-once the 2^32 state search has recovered them."""
+recovered from it."""
 from __future__ import annotations
 
 import json
