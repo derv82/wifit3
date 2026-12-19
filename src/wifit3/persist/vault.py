@@ -15,6 +15,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Callable, Dict, Iterable, List, Optional
 
 from wifit3.crack.hc22000_format import Hc22000Line
+from wifit3.crack.sae_recovery import store_recovered_state
+from wifit3.crack.state_search import recover_state
 from wifit3.crack.wpa_psk import psk_matches, psk_verdict
 from wifit3.id.ssid import strip_suffix
 from wifit3.models import WPS_CAPTURE_TYPES, CaptureType, PersistedCapture, ToolName
@@ -26,7 +28,9 @@ from wifit3.persist.common import LEGACY_CAPTURE_RE, bssid_to_dashed, safe_ssid,
 from wifit3.persist.config import Config
 from wifit3.persist.meta import clear_meta_paths_cache, meta_path, read_meta, update_meta, update_meta_file
 from wifit3.persist.pcap import FourWayHandshake, HandshakePcaps, read_handshakes
-from wifit3.persist.sae_capture import SaeCapture, save_sae_capture
+from wifit3.persist.exhaustion import STATE_SEARCH_IDENTITY, STATE_SEARCH_NAME, record_exhausted
+from wifit3.persist.sae_capture import (SaeCapture, read_sae_capture, sae_capture_id, save_sae_capture,
+                                       write_sae_capture)
 from wifit3.persist.save import SaveResult
 from wifit3.text import displayable_ssid
 from wifit3.vault.manager import JobManager
@@ -573,6 +577,24 @@ class Vault:
         return None
 
     # ----- filesystem ops (the screen goes through these, never touches disk) -----
+
+    def recover_sae_pwe(self, capture: PersistedCapture) -> bool:
+        """Recover and store the PWE of an old SAE capture saved without one, or record that its AP is
+        not vulnerable; True when the PWE was recovered."""
+        path = Path(capture.path)
+        sae_capture = read_sae_capture(path)
+        if sae_capture is None:
+            raise ValueError(f"Not a readable SAE capture: {path.name}")
+        state = recover_state(sae_capture.scalar)
+        if state is not None and store_recovered_state(sae_capture, state):
+            write_sae_capture(sae_capture, path)
+            recovered = True
+        else:
+            record_exhausted(sae_capture.ssid, sae_capture.bssid, STATE_SEARCH_IDENTITY, STATE_SEARCH_NAME,
+                             [sae_capture_id(sae_capture)])
+            recovered = False
+        self.notify_changed(capture.bssid)
+        return recovered
 
     def delete_ap(self, bssid: str) -> None:
         """Delete every file of the AP in captures/ (each SSID's captures and .meta, the WPS

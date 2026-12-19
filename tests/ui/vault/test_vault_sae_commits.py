@@ -83,12 +83,12 @@ def test_an_unreadable_commit_file_is_skipped():
 
 def test_a_row_names_the_algorithm_and_the_pwe_state():
     hash_to_element = sae_commit_prompt(_commit_file(126), show_client=True, exhausted_count="", exhausted_width=0).plain
-    assert "H2E" in hash_to_element and "needs PRNG seed" in hash_to_element
+    assert "H2E" in hash_to_element and "maybe crackable?" in hash_to_element
     assert "55:66" in hash_to_element
     hunting = sae_commit_prompt(_commit_file(0, pwe_recovered=True), show_client=True, exhausted_count="", exhausted_width=0).plain
-    assert "H&P" in hunting and "PWE ready" in hunting
+    assert "H&P" in hunting and "crackable" in hunting and "maybe" not in hunting
     searched = sae_commit_prompt(_commit_file(126, state_search_failed=True), show_client=True, exhausted_count="", exhausted_width=0).plain
-    assert "no PRNG state" in searched
+    assert "uncrackable" in searched
 
 
 def test_a_commits_exhaustion_record_stays_out_of_the_hashline_lists():
@@ -141,13 +141,13 @@ def test_a_commits_exhausted_wordlists_are_counted_but_not_its_state_search():
     state = load_ap_state(_BSSID, vault.persisted(_BSSID))
     assert exhausted_count_text([capture_id], state.exhausted_wordlists) == "1 wordlist exhausted"
     tooltip = exhausted_tooltip(pwe_tooltip(state.sae_commits[0]), [capture_id], state.exhausted_wordlists)
-    assert "no PRNG state" in tooltip and "rockyou.txt" in tooltip
+    assert "not crackable" in tooltip and "rockyou.txt" in tooltip
 
 
 def test_the_section_is_hidden_without_commits():
     panel = SimpleNamespace(_sae_section=SimpleNamespace(display=None),
                             _sae_count_label=SimpleNamespace(update=lambda _: None),
-                            _sae_list=SaeCommitList(classes="uncracked"))
+                            _sae_list=SaeCommitList(classes="uncracked"), _show_sae_buttons=lambda: None)
     _ApStatePanel._show_sae_commits(panel, SimpleNamespace(sae_commits=(_commit_file(),), uncracked_sae_commits=(),
                                                            exhausted_wordlists={}))
     assert panel._sae_section.display is False
