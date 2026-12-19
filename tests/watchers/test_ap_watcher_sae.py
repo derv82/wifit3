@@ -1,15 +1,18 @@
 """SaeCommitDetector and the Vault write it drives."""
 from __future__ import annotations
 
-from pathlib import Path
+from dataclasses import replace
 from typing import Optional
 
+from wifit3.crack import sae
+from wifit3.crack.sae_recovery import store_recovered_state
+from wifit3.crack.state_search import rand_and_mask, scalar_of
 from wifit3.dot11.mac import str_to_mac
 from wifit3.dot11.sae import PweMethod, SaeCommit
 from wifit3.models import AccessPoint, CaptureType, ToolName
 from wifit3.persist.capture_history import load_capture_index
 from wifit3.persist.config import Config
-from wifit3.persist.sae_capture import SAE_SUFFIX, read_sae_capture
+from wifit3.persist.sae_capture import SAE_SUFFIX, SaeCapture, read_sae_capture
 from wifit3.persist.vault import Vault
 from wifit3.watchers.ap_watcher import (
     ApWatcher, CaptureEventDetector, SaeCommitCaptured, SaeCommitDetector,
@@ -18,7 +21,11 @@ from wifit3.wlan.array import WlanArray
 
 _BSSID = "aa:bb:cc:dd:ee:ff"
 _CLIENT = "11:22:33:44:55:66"
-_SCALAR = 0x1122334455667788991122334455667788991122334455667788991122334455
+_STATE = 0x1E1BB039
+_RAND, _MASK = rand_and_mask(_STATE)
+_PWE = sae.derive_pwe_from_pt(sae.derive_pt(b"password", b"example"), str_to_mac(_BSSID), str_to_mac(_CLIENT))
+_ELEMENT_X, _ELEMENT_Y = sae.point_negate(sae.point_multiply(_MASK, _PWE))
+_SCALAR = scalar_of(_RAND, _MASK)
 _SCALAR_HEX = f"{_SCALAR:064x}"
 
 
@@ -26,9 +33,17 @@ def _mediatek_ap(ssid: Optional[str] = "example", chipset: Optional[str] = "Medi
     ap = AccessPoint(bssid=_BSSID, ssid=ssid, channel=6, chipset=chipset)
     ap.ssid_bytes = b"example"
     ap.sae_commits[_SCALAR_HEX] = SaeCommit(
-        sender=str_to_mac(_BSSID), receiver=str_to_mac(_CLIENT),
-        method=PweMethod.HASH_TO_ELEMENT, group=19, scalar=_SCALAR, element_x=0xaa, element_y=0xbb)
+        sender=str_to_mac(_BSSID), receiver=str_to_mac(_CLIENT), method=PweMethod.HASH_TO_ELEMENT,
+        group=19, scalar=_SCALAR, element_x=_ELEMENT_X, element_y=_ELEMENT_Y)
     return ap
+
+
+def _sae_capture() -> SaeCapture:
+    capture = SaeCapture(bssid=_BSSID, ssid="example", ssid_bytes=b"example", client_mac=_CLIENT,
+                         method=PweMethod.HASH_TO_ELEMENT, group=19, captured_at=1765900000,
+                         scalar=_SCALAR, element_x=_ELEMENT_X, element_y=_ELEMENT_Y)
+    assert store_recovered_state(capture, _STATE)
+    return capture
 
 
 def test_a_mediatek_commit_is_reported_once():
@@ -62,40 +77,28 @@ def test_our_own_elicited_commit_is_marked_reported_but_not_announced():
 
 def test_saving_a_commit_writes_the_file_and_indexes_it():
     vault = Vault()
-    ap = _mediatek_ap()
-    result = vault.save_sae_commit(ap, _SCALAR_HEX)
-    assert result is not None and result.was_new
+    result = vault.save_sae_commit(_sae_capture())
+    assert result.was_new
     assert result.path.name.endswith(SAE_SUFFIX)
     capture = read_sae_capture(result.path)
     assert capture is not None
     assert capture.scalar == _SCALAR and capture.method == PweMethod.HASH_TO_ELEMENT
     assert capture.client_mac == _CLIENT and capture.ssid_bytes == b"example"
-    assert capture.mask is None                     # the state search has not run yet
+    assert (capture.pwe_x, capture.pwe_y) == _PWE
     assert [c.type for c in vault.persisted(_BSSID)] == [CaptureType.SAE]
 
 
 def test_saving_the_same_commit_twice_does_not_index_it_twice():
     vault = Vault()
-    ap = _mediatek_ap()
-    vault.save_sae_commit(ap, _SCALAR_HEX)
-    again = vault.save_sae_commit(ap, _SCALAR_HEX)
-    assert again is not None and not again.was_new
+    vault.save_sae_commit(_sae_capture())
+    again = vault.save_sae_commit(_sae_capture())
+    assert not again.was_new
     assert len(vault.persisted(_BSSID)) == 1
-
-
-def test_a_commit_is_not_saved_without_an_ssid():
-    vault = Vault()
-    assert vault.save_sae_commit(_mediatek_ap(ssid=None), _SCALAR_HEX) is None
-    assert list(Path(Config.captures_dir).glob(f"*{SAE_SUFFIX}")) == []
-
-
-def test_an_unknown_scalar_is_not_saved():
-    assert Vault().save_sae_commit(_mediatek_ap(), "00") is None
 
 
 def test_a_saved_commit_is_found_by_the_capture_index():
     vault = Vault()
-    vault.save_sae_commit(_mediatek_ap(), _SCALAR_HEX)
+    vault.save_sae_commit(_sae_capture())
     captures = load_capture_index()[_BSSID]
     assert [c.type for c in captures] == [CaptureType.SAE]
     assert captures[0].ssid == "example" and captures[0].ssid_bytes == b"example"
@@ -115,13 +118,15 @@ def test_the_watcher_saves_a_commit_and_reports_it_once():
     reported = [e for e in watcher.poll(array) if isinstance(e, SaeCommitCaptured)]
     assert len(reported) == 1
     assert reported[0].save_result is not None and reported[0].save_result.was_new
-    assert read_sae_capture(reported[0].save_result.path) is not None
+    capture = read_sae_capture(reported[0].save_result.path)
+    assert capture is not None and (capture.pwe_x, capture.pwe_y) == _PWE
     assert [e for e in watcher.poll(array) if isinstance(e, SaeCommitCaptured)] == []
 
 
 def test_the_watcher_reports_an_unsaved_commit_while_the_ap_is_hidden():
     array = WlanArray()
     ap = _mediatek_ap(ssid=None)
+    ap.ssid_bytes = None
     array.access_points[ap.bssid] = ap
     reported = [e for e in ApWatcher(Vault()).poll(array) if isinstance(e, SaeCommitCaptured)]
     assert len(reported) == 1 and reported[0].save_result is None
@@ -130,7 +135,7 @@ def test_the_watcher_reports_an_unsaved_commit_while_the_ap_is_hidden():
 def test_a_new_commit_is_auto_cracked(mocker):
     vault = Vault()
     mocker.patch.object(vault.manager, "submit_job")
-    vault.save_sae_commit(_mediatek_ap(), _SCALAR_HEX)
+    vault.save_sae_commit(_sae_capture())
     tool_name, capture, config = vault.manager.submit_job.call_args.args
     assert tool_name is ToolName.SAE_CPU_CRACK and capture.type is CaptureType.SAE
     assert config["default_passwords"] and config["ap_ssid_passwords"]
@@ -141,28 +146,21 @@ def test_a_commit_is_not_auto_cracked_when_auto_crack_is_off(mocker, monkeypatch
     monkeypatch.setattr(Config, "auto_crack", None)
     vault = Vault()
     mocker.patch.object(vault.manager, "submit_job")
-    vault.save_sae_commit(_mediatek_ap(), _SCALAR_HEX)
+    vault.save_sae_commit(_sae_capture())
     vault.manager.submit_job.assert_not_called()
 
 
 def test_re_saving_a_commit_does_not_auto_crack_it_again(mocker):
     vault = Vault()
-    vault.save_sae_commit(_mediatek_ap(), _SCALAR_HEX)
+    vault.save_sae_commit(_sae_capture())
     mocker.patch.object(vault.manager, "submit_job")
-    vault.save_sae_commit(_mediatek_ap(), _SCALAR_HEX)
+    vault.save_sae_commit(_sae_capture())
     vault.manager.submit_job.assert_not_called()
 
 
 def test_only_an_aps_first_commit_is_auto_cracked(mocker):
-    """A later Commit costs another 2^32 state search for the same passphrase; the user starts that."""
     vault = Vault()
-    vault.save_sae_commit(_mediatek_ap(), _SCALAR_HEX)
+    vault.save_sae_commit(_sae_capture())
     mocker.patch.object(vault.manager, "submit_job")
-    ap = _mediatek_ap()
-    second = f"{_SCALAR + 1:064x}"
-    ap.sae_commits[second] = SaeCommit(
-        sender=str_to_mac(_BSSID), receiver=str_to_mac(_CLIENT),
-        method=PweMethod.HASH_TO_ELEMENT, group=19, scalar=_SCALAR + 1, element_x=0xaa, element_y=0xbb)
-
-    assert vault.save_sae_commit(ap, second).was_new
+    assert vault.save_sae_commit(replace(_sae_capture(), scalar=_SCALAR + 1)).was_new
     vault.manager.submit_job.assert_not_called()

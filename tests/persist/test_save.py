@@ -129,13 +129,6 @@ class TestSaveHandshake:
 
         assert again is not None and again.was_new is False
 
-    def test_hidden_ssid_returns_none(self, tmp_path):
-        ap = _ap_with_hs(ssid="")
-        # Pydantic rejects empty string into Optional[str]; set after construction.
-        ap.ssid = None
-        assert save_handshake(ap, "11:22:33:44:55:66") is None
-        assert list(tmp_path.iterdir()) == []
-
     def test_no_valid_pair_returns_none(self, tmp_path):
         ap = _ap_with_hs(with_pair=False)
         assert save_handshake(ap, "11:22:33:44:55:66") is None
@@ -199,12 +192,6 @@ class TestSavePmkid:
     def test_no_pmkid_returns_none(self, tmp_path):
         ap = _ap_with_hs(with_pair=False)
         assert save_pmkid(ap, "11:22:33:44:55:66") is None
-
-    def test_hidden_ssid_returns_none(self, tmp_path):
-        ap = _ap_with_hs(pmkid=b"\x66" * 16, with_pair=False)
-        ap.ssid = None
-        assert save_pmkid(ap, "11:22:33:44:55:66") is None
-
 
 # ---- write_wep_key ---------------------------------------------------------
 

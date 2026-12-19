@@ -9,6 +9,7 @@ import secrets
 from typing import Optional
 
 from wifit3.crack import sae
+from wifit3.crack.sae_recovery import recover_sae_capture
 from wifit3.dot11 import build_deauth, mac_to_str, random_client_mac, status_description, str_to_mac
 from wifit3.dot11.deauth import REASON_DEAUTH_LEAVING
 from wifit3.dot11.packet import AuthPacket, BeaconPacket, Packet
@@ -18,6 +19,7 @@ from wifit3.dot11.sae import (AUTH_SAE, AUTH_TR_SEQ_SAE_COMMIT, GROUP_P256,
                               anti_clogging_token, build_sae_commit, parse_sae_commit)
 from wifit3.models import AccessPoint
 from wifit3.models.access_point import is_mediatek_sae
+from wifit3.persist.sae_capture import SaeCapture
 from wifit3.wlan.array import WlanArray
 from wifit3.wlan.interface import WlanInterface
 
@@ -55,6 +57,7 @@ class SaeCommitCampaign(Campaign):
         self.bssid_bytes = str_to_mac(ap.bssid)
         self.station_mac: Optional[bytes] = None
         self.commit_key: Optional[str] = None       # ap.sae_commits key of the Commit we elicited
+        self.capture: Optional[SaeCapture] = None   # that Commit with its PWE; None when not crackable
         self.refusal_status: Optional[int] = None   # the status code the AP refused our Commit with
         self._reply: Optional[asyncio.Future[AuthPacket]] = None
 
@@ -67,8 +70,6 @@ class SaeCommitCampaign(Campaign):
         return "● SAEnguine"
 
     def status_headlines(self, vault) -> list[str]:
-        if self.commit_key is not None:
-            return [treelog.on_green("✓ SAE Commit captured"), "[dim]saved to captures/[/dim]"]
         if self.refusal_status is not None:
             return ["[bold red]● No SAE Commit[/bold red]",
                     f"[dim]{status_description(self.refusal_status)}[/dim]"]
@@ -76,6 +77,17 @@ class SaeCommitCampaign(Campaign):
             return ["[bold cyan]● Eliciting an SAE Commit[/bold cyan]"]
         return ["[bold cyan]● Eliciting an SAE Commit[/bold cyan]",
                 f"[dim]as {self.client_mac}[/dim]"]
+
+    def recover_pwe(self) -> None:
+        """Set ``capture`` to the elicited Commit with its PWE, or None when no weak PRNG state
+        yields its scalar."""
+        if self.commit_key is None:
+            return
+        self.capture = recover_sae_capture(self.ap, self.commit_key)
+        if self.capture is None:
+            self.log(treelog.branch("[bold orange1]No crackable hash[/bold orange1] [dim](PWE)[/dim] in AP's Commit"))
+        else:
+            self.log(treelog.branch("[bold green]Recovered crackable hash[/bold green] [dim](PWE)[/dim] from AP's Commit"))
 
     # ---- Driver -------------------------------------------------------------
 
@@ -125,8 +137,11 @@ class SaeCommitCampaign(Campaign):
         async with lease as iface:
             self.station_mac = lease.active_monitor_mac or random_client_mac()
             iface.register_rx_callback(self._on_frame)
-            self.log(treelog.branch(f"Commit [dim bold]({method.name}, "
-                                    f"as {self.client_mac})[/dim bold]"))
+            if method == PweMethod.HASH_TO_ELEMENT:
+                method_name = "hash-to-element"
+            else:
+                method_name = "hunting-and-pecking"
+            self.log(treelog.branch(f"Sending Auth ([cyan]{method_name}[/cyan] Commit)…"))
             try:
                 token = b""
                 while not self.stopped:

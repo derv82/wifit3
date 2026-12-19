@@ -200,7 +200,7 @@ class HcFiles:
 def save_handshake(ap: AccessPoint, client_mac: str) -> Optional[SaveResult]:
     """Save (unless deduped) 4-way handshake for ap.handshakes[client_mac]"""
     if not ap.ssid or ap.ssid_bytes is None:
-        return None
+        raise ValueError("Cannot save a handshake when the SSID is hidden")
     hs = ap.handshakes.get(client_mac)
     if hs is None:
         return None
@@ -238,7 +238,7 @@ def save_handshake(ap: AccessPoint, client_mac: str) -> Optional[SaveResult]:
 def save_pmkid(ap: AccessPoint, client_mac: str) -> Optional[SaveResult]:
     """Save (unless deduped) PMKID for ap.handshakes[client_mac]"""
     if not ap.ssid or ap.ssid_bytes is None:
-        return None
+        raise ValueError("Cannot save a PMKID when the SSID is hidden")
     hs = ap.handshakes.get(client_mac)
     if hs is None:
         return None

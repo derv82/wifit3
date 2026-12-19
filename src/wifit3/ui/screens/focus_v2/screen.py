@@ -936,10 +936,14 @@ class FocusViewV2(Screen):
             ssid = ev.ssid
             if self._target_ap is not None:
                 ssid = self._target_ap.ssid_displayable
-            self._log(treelog.on_green(f"✓ SAE Commit Captured: {escape(ssid or '')}"))
+            ssid_markup = f"[bold cyan]{escape(ssid or ev.bssid)}[/bold cyan]"
             result = ev.save_result
             if result is not None:
+                self._log(treelog.on_green("✓ Crackable SAE Commit captured") + f" for {ssid_markup}")
                 self._log(treelog.leaf(_save_line(result)))
+            elif ev.ssid:
+                self._log(f"[bold]SAE Commit[/bold] from {ssid_markup} " + treelog.on_red("Not crackable"))
+                self._log(treelog.leaf("[dim](not vulnerable to [italic]SAEnguine[/italic])[/dim]"))
 
     def on_wifite_app_auto_crack_started(self, message: "WifiteApp.AutoCrackStarted") -> None:
         ap = self._target_ap
@@ -1236,7 +1240,7 @@ class FocusViewV2(Screen):
             self._log(treelog.branch("SSID revealed while the dialog was open"))
             self.refresh_buttons()
             return
-        self._log(f"Starting [bold]Decloak[/bold] campaign with {treelog.on_cyan(escape(ap.bssid))}")
+        self._log(f"Starting [bold]Decloak[/bold] campaign with [bold cyan]{escape(ap.bssid)}[/bold cyan]")
         started = self._controls.start(DecloakCampaign, array, ap, chosen, log=self._log)
         if started is None:
             self._log(treelog.leaf(treelog.on_red("Device busy") + " [dim](in use by another campaign)[/dim]"))
@@ -1253,7 +1257,7 @@ class FocusViewV2(Screen):
         if not ap or not array:
             self._log("[red]✗ No target / interface. Aborting decloak.[/red]")
             return
-        self._log(f"Starting [bold]Decloak[/bold] campaign with {treelog.on_cyan(escape(ap.bssid))}")
+        self._log(f"Starting [bold]Decloak[/bold] campaign with [bold cyan]{escape(ap.bssid)}[/bold cyan]")
         started = self._controls.start(KnownDecloakCampaign, array, ap, log=self._log)
         if started is None:
             self._log(treelog.leaf(treelog.on_red("Device busy") + " [dim](in use by another campaign)[/dim]"))
@@ -1319,27 +1323,32 @@ class FocusViewV2(Screen):
         if not ap or not array:
             self._log("[red]✗ No target / interface. Aborting SAEnguine.[/red]")
             return
-        self._log(treelog.header("[bold]Harvesting SAE Commit[/bold] via [italic]SAEnguine[/italic] [dim](may have crackable PRNG)[/dim]"))
+        self._log(f"[bold]Harvesting SAE Commit[/bold] from [bold cyan]{escape(ap.ssid_displayable or ap.bssid)}[/bold cyan]")
+        self._log(treelog.branch("[italic][bold]SAEnguine:[/bold] vulnerable APs use weak PRNG[/italic]"))
         self._controls.start(SaeCommitCampaign, array, ap, log=self._log)
 
     def _finish_saenguine(self, camp) -> None:
         """Save the Commit we elicited: the detector skips our forged MAC, so nothing else will."""
-        if camp.commit_key is not None:
-            result = self.app.vault.save_sae_commit(camp.ap, camp.commit_key)
-            hint = _save_line(result) if result is not None else None
-            self._log(treelog.leaf(treelog.on_green("SAE Commit captured")
-                                   + (f" [dim]{hint}[/dim]" if hint else "")))
-            name = camp.ap.ssid_displayable or camp.ap.bssid
-            self.notify(f"[bold]{escape(name)}[/bold] on channel [bold]{camp.ap.channel}[/bold]",
-                        title="SAE Commit captured", timeout=6)
+        name = escape(camp.ap.ssid_displayable or camp.ap.bssid)
+        camp.recover_pwe()
+        if camp.capture is not None:
+            result = self.app.vault.save_sae_commit(camp.capture)
+            self._log(treelog.branch(treelog.on_green("✓ Crackable SAE Commit")))
+            self._log(treelog.leaf(_save_line(result)))
+            self.notify(f"[bold]{name}[/bold] on channel [bold]{camp.ap.channel}[/bold]",
+                        title="Crackable SAE Commit captured", timeout=6)
+        elif camp.commit_key is not None:
+            self._log(treelog.leaf(treelog.on_red("Not crackable") + " [dim](not vulnerable to SAEnguine)[/dim]"))
+            self.notify(f"[bold]{name}[/bold]: not vulnerable to SAEnguine",
+                        title="SAE Commit not crackable", severity="warning", timeout=6)
         elif camp.stopped:
-            self._log(treelog.leaf_fail("[bright_red bold]Stopped[/]"))
+            self._log(treelog.leaf("[bright_red bold]Stopped[/]"))
         else:
             if camp.refusal_status is not None:
                 reason = status_description(camp.refusal_status)
             else:
                 reason = "not a MediaTek SAE AP"
-            self._log(treelog.leaf_fail(f"[bright_red bold]No SAE Commit[/] [dim]({reason})[/dim]"))
+            self._log(treelog.leaf(f"[bright_red bold]No SAE Commit[/] [dim]({reason})[/dim]"))
 
     # ----- Deauth ------------------------------------------------------------
 
@@ -1358,7 +1367,7 @@ class FocusViewV2(Screen):
             self._log("[red]✗ No target / interface. Aborting Deauth.[/red]")
             return
         self._log(f"Starting [bold]AutoDeauth[/bold] campaign with "
-                  f"{treelog.on_cyan(escape(ap.ssid_displayable or ap.bssid))}")
+                  f"[bold cyan]{escape(ap.ssid_displayable or ap.bssid)}[/bold cyan]")
         self._controls.start(DeauthCampaign, array, ap, log=self._log)
 
     def _finish_deauth(self, camp) -> None:
@@ -1407,7 +1416,7 @@ class FocusViewV2(Screen):
             return
         if started is None:
             return
-        self._log(f"Starting [bold]EvilTwin[/bold] campaign on {treelog.on_cyan(escape(ap.ssid_displayable or ap.bssid))} "
+        self._log(f"Starting [bold]EvilTwin[/bold] campaign on [bold cyan]{escape(ap.ssid_displayable or ap.bssid)}[/bold cyan] "
                   f"[dim]({escape(ap.bssid)} on ch {ap.channel})[/dim]")
         if started.same_bssid:
             self._log(treelog.branch(f"Twin on channel {evil_input.twin_channel} with same BSSID"))
@@ -1451,7 +1460,7 @@ class FocusViewV2(Screen):
             self._log("[red]✗ No target / interface. Cannot Generate IVs.[/red]")
             return
         self._log(f"Starting [bold]ARP Replay[/bold] campaign on "
-                  f"{treelog.on_cyan(escape(ap.ssid_displayable or ap.bssid))}")
+                  f"[bold cyan]{escape(ap.ssid_displayable or ap.bssid)}[/bold cyan]")
         try:
             self._controls.start(WepCampaign, array, ap, log=self._log)
         except Exception as exc:
@@ -1489,7 +1498,7 @@ class FocusViewV2(Screen):
     def _launch_wps_pin(self, ap, array) -> None:
         try:
             name = escape(ap.ssid_displayable or ap.bssid)
-            self._log(f"Starting [bold]WPS PIN[/bold] campaign on {treelog.on_cyan(name)}")
+            self._log(f"Starting [bold]WPS PIN[/bold] campaign on [bold cyan]{name}[/bold cyan]")
             self._controls.start(WpsCampaign, array, ap,
                                  log=lambda m: self._log(treelog.branch(m)))
         except Exception as exc:
@@ -1527,7 +1536,7 @@ class FocusViewV2(Screen):
         if not array:
             return
         self._log(f"Starting [bold]WPS PBC[/bold] campaign with "
-                  f"{treelog.on_cyan(escape(ap.ssid_displayable or ap.bssid))} [dim](push-button window open)[/dim]")
+                  f"[bold cyan]{escape(ap.ssid_displayable or ap.bssid)}[/bold cyan] [dim](push-button window open)[/dim]")
         self._controls.start(WpsPbcCampaign, array, ap, log=self._log)
 
     def _finish_pbc(self, camp) -> None:

@@ -413,7 +413,7 @@ class ScannerView(Screen):
         ap_label = escape(ssid or ev.bssid)
         if isinstance(ev, HandshakeCaptured):
             msg = (
-                f"Captured [bold green]HANDSHAKE[/] [dim]({ev.messages_label})[/] on "
+                f"Captured [bold green]Handshake[/] [dim]({ev.messages_label})[/] on "
                 f"[bold cyan]{ap_label}[/] from [bold]{escape(ev.client_mac)}[/]"
             )
         elif isinstance(ev, UncrackableHandshakeSeen):
@@ -426,8 +426,10 @@ class ScannerView(Screen):
                 f"Captured [bold green]PMKID[/] on [bold cyan]{ap_label}[/] from [bold]{escape(ev.client_mac)}[/]"
             )
         elif isinstance(ev, SaeCommitCaptured):
+            if ev.save_result is None:
+                return  # not crackable, or held until the SSID is known
             msg = (
-                f"Captured [bold green]SAE COMMIT[/] on [bold cyan]{ap_label}[/] to [bold]{escape(ev.client_mac)}[/]"
+                f"Captured [bold green]crackable SAE Commit[/] on [bold cyan]{ap_label}[/] to [bold]{escape(ev.client_mac)}[/]"
             )
         elif isinstance(ev, PbcWindowOpened):
             if ap is not None:

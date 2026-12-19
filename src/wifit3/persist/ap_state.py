@@ -108,8 +108,7 @@ class SaeCommitFile:
     capture_id: str             # what its exhaustion is recorded under, as a hashline id is
     method: PweMethod
     client_mac: str
-    pwe_recovered: bool         # the 2^32 state search already ran and its PWE is stored
-    state_search_failed: bool   # it ran and found nothing: this AP's PRNG is not the broken one
+    state_search_failed: bool   # no PWE could be recovered: this AP's PRNG is not the broken one
     target: Optional[SaeTarget]  # what a PSK is checked against; None until the PWE is stored
 
 
@@ -398,7 +397,6 @@ def _sae_commits(captures: list[PersistedCapture]) -> tuple[SaeCommitFile, ...]:
         files.append(SaeCommitFile(capture=capture, capture_id=sae_capture_id(commit),
                                    method=commit.method,
                                    client_mac=commit.client_mac,
-                                   pwe_recovered=commit.pwe_x is not None,
                                    state_search_failed=state_search_failed(commit),
                                    target=sae_target(commit)))
     return tuple(files)

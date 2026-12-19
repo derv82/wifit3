@@ -192,6 +192,19 @@ disagree isn't blamed on the test card.
 
 Reuse `beacon_trend.py`'s recorder and per-AP table rather than copying them.
 
+### CPU Crack / SAE Crack: very large wordlists (byte position + seek)
+
+Both tools count the whole wordlist before the first password (`sum(1 for _ in ...)`), and a resumed
+job skips the passwords already tried with `islice`. Neither checks Pause or Stop, so on a 3.7 GB list
+(320M passwords) both ignore Pause/Stop for ~60 s while a core runs at 100%.
+
+- Progress from the file's byte position over its size (no count).
+- Resume by seeking to the saved byte offset of the next line (no skip). The offset is valid only
+  while `wordlist_identity` (size + mtime) is unchanged; otherwise start over.
+- Encoding: read bytes, split on `\n`, decode each line (UTF-8, `errors="ignore"`, as `read_passwords`
+  does now). `0x0A` never occurs inside a UTF-8 multi-byte sequence, so a line offset is always a
+  clean boundary. UTF-16 lists are unsupported today too.
+
 ------------
 
 ## Undecided

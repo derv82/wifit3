@@ -1,16 +1,18 @@
 """The Vault's UNCRACKED SAE COMMITS section, and a PSK checked against a Commit: what ApState carries and how a row and a launch behave."""
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Optional
 
 from wifit3.crack.sae import derive_pwe_hunting_and_pecking
+from wifit3.crack.sae_recovery import SaeTarget
 from wifit3.dot11.mac import str_to_mac
-from wifit3.dot11.sae import PweMethod, SaeCommit
-from wifit3.models import AccessPoint, CaptureType
+from wifit3.dot11.sae import PweMethod
+from wifit3.models import CaptureType
 from wifit3.persist.ap_state import PasswordStatus, SaeCommitFile, load_ap_state
 from wifit3.persist.config import Config
 from wifit3.persist.exhaustion import (STATE_SEARCH_IDENTITY, STATE_SEARCH_NAME,
                                       record_exhausted, wordlist_identity)
-from wifit3.persist.sae_capture import read_sae_capture, sae_capture_id, write_sae_capture
+from wifit3.persist.sae_capture import SaeCapture, read_sae_capture, sae_capture_id, write_sae_capture
 from wifit3.persist.vault import Vault
 from wifit3.ui.screens.vault.item import _ApStatePanel
 from wifit3.ui.screens.vault.hashlines import exhausted_count_text, exhausted_tooltip
@@ -25,27 +27,25 @@ _CLIENT = "11:22:33:44:55:66"
 _SCALAR = 0x1122334455667788991122334455667788991122334455667788991122334455
 
 
-def _ap_with_commit(method: PweMethod = PweMethod.HASH_TO_ELEMENT) -> AccessPoint:
-    ap = AccessPoint(bssid=_BSSID, ssid="example", channel=6, chipset="MediaTek")
-    ap.ssid_bytes = b"example"
-    ap.sae_commits[f"{_SCALAR:064x}"] = SaeCommit(
-        sender=str_to_mac(_BSSID), receiver=str_to_mac(_CLIENT), method=method, group=19,
-        scalar=_SCALAR, element_x=0xaa, element_y=0xbb)
-    return ap
+def _capture(method: PweMethod = PweMethod.HASH_TO_ELEMENT) -> SaeCapture:
+    """A Commit saved without its PWE, as wifit3 did before the PWE was recovered at save time."""
+    return SaeCapture(bssid=_BSSID, ssid="example", ssid_bytes=b"example", client_mac=_CLIENT,
+                      method=method, group=19, captured_at=1765900000,
+                      scalar=_SCALAR, element_x=0xaa, element_y=0xbb)
 
 
-def _commit_file(status: int = 126, pwe_recovered: bool = False,
+def _commit_file(status: int = 126, target: Optional[SaeTarget] = None,
                  state_search_failed: bool = False) -> SaeCommitFile:
     return SaeCommitFile(
         capture=SimpleNamespace(timestamp=1765900000, path="x_sae.json"),
-        capture_id="0" * 16, method=PweMethod(status), client_mac=_CLIENT, pwe_recovered=pwe_recovered,
-        state_search_failed=state_search_failed, target=None)
+        capture_id="0" * 16, method=PweMethod(status), client_mac=_CLIENT,
+        state_search_failed=state_search_failed, target=target)
 
 
 def _vault_with_hunting_and_pecking_commit(passphrase: str) -> Vault:
     """A saved H&P Commit whose stored PWE is the one ``passphrase`` derives."""
     vault = Vault()
-    result = vault.save_sae_commit(_ap_with_commit(method=PweMethod.HUNT_AND_PECK), f"{_SCALAR:064x}")
+    result = vault.save_sae_commit(_capture(method=PweMethod.HUNT_AND_PECK))
     capture = read_sae_capture(result.path)
     capture.pwe_x, capture.pwe_y = derive_pwe_hunting_and_pecking(
         passphrase.encode(), str_to_mac(_BSSID), str_to_mac(_CLIENT))
@@ -56,48 +56,49 @@ def _vault_with_hunting_and_pecking_commit(passphrase: str) -> Vault:
 
 def test_ap_state_carries_the_saved_commits():
     vault = Vault()
-    result = vault.save_sae_commit(_ap_with_commit(), f"{_SCALAR:064x}")
+    result = vault.save_sae_commit(_capture())
     state = load_ap_state(_BSSID, vault.persisted(_BSSID))
     assert len(state.sae_commits) == 1
     commit = state.sae_commits[0]
     assert commit.method == PweMethod.HASH_TO_ELEMENT and commit.client_mac == _CLIENT
-    assert commit.pwe_recovered is False
+    assert commit.target is None
     assert commit.capture.path == str(result.path)
     assert commit.capture.type == CaptureType.SAE
 
 
 def test_ap_state_reports_a_commit_whose_pwe_is_stored():
     vault = Vault()
-    result = vault.save_sae_commit(_ap_with_commit(), f"{_SCALAR:064x}")
+    result = vault.save_sae_commit(_capture(method=PweMethod.HUNT_AND_PECK))
     capture = read_sae_capture(result.path)
     capture.mask, capture.pwe_x, capture.pwe_y, capture.lfsr_state = 7, 8, 9, 10
     write_sae_capture(capture, result.path)
     state = load_ap_state(_BSSID, vault.persisted(_BSSID))
-    assert state.sae_commits[0].pwe_recovered is True
+    assert state.sae_commits[0].target is not None
 
 
 def test_an_unreadable_commit_file_is_skipped():
     vault = Vault()
-    result = vault.save_sae_commit(_ap_with_commit(), f"{_SCALAR:064x}")
+    result = vault.save_sae_commit(_capture())
     Path(result.path).write_text("{}", encoding="utf-8")
     assert load_ap_state(_BSSID, vault.persisted(_BSSID)).sae_commits == ()
 
 
 def test_a_row_names_the_algorithm_and_the_pwe_state():
     hash_to_element = sae_commit_prompt(_commit_file(126), show_client=True, exhausted_count="", exhausted_width=0).plain
-    assert "H2E" in hash_to_element and "needs PRNG seed" in hash_to_element
+    assert "H2E" in hash_to_element and "maybe crackable?" in hash_to_element
     assert "55:66" in hash_to_element
-    hunting = sae_commit_prompt(_commit_file(0, pwe_recovered=True), show_client=True, exhausted_count="", exhausted_width=0).plain
-    assert "H&P" in hunting and "PWE ready" in hunting
+    target = SaeTarget(PweMethod.HUNT_AND_PECK, b"example", b"", b"", pwe_x=8)
+    hunting = sae_commit_prompt(_commit_file(0, target=target), show_client=True, exhausted_count="", exhausted_width=0).plain
+    assert "H&P" in hunting and "crackable" in hunting and "maybe" not in hunting
     searched = sae_commit_prompt(_commit_file(126, state_search_failed=True), show_client=True, exhausted_count="", exhausted_width=0).plain
-    assert "no PRNG state" in searched
+    assert "uncrackable" in searched
 
 
 def test_a_commits_exhaustion_record_stays_out_of_the_hashline_lists():
     """The Vault's hashline widgets look exhaustion up by hashline id, so a Commit's record in the
     same .meta table is never theirs to render."""
     vault = Vault()
-    vault.save_sae_commit(_ap_with_commit(), f"{_SCALAR:064x}")
+    vault.save_sae_commit(_capture())
     commit = read_sae_capture(Path(vault.persisted(_BSSID)[0].path))
     record_exhausted("example", _BSSID, STATE_SEARCH_IDENTITY, STATE_SEARCH_NAME,
                      [sae_capture_id(commit)])
@@ -126,7 +127,7 @@ def test_a_psk_that_does_not_derive_a_commits_pwe_is_stale():
 
 def test_a_commit_without_its_pwe_leaves_a_psk_not_verified():
     vault = Vault()
-    vault.save_sae_commit(_ap_with_commit(), f"{_SCALAR:064x}")
+    vault.save_sae_commit(_capture())
     vault.save_wpa_psk("example", _BSSID, "password", manual=True, ssid_bytes=b"example")
     state = load_ap_state(_BSSID, vault.persisted(_BSSID))
     assert state.status is PasswordStatus.NOT_VERIFIED
@@ -135,7 +136,7 @@ def test_a_commit_without_its_pwe_leaves_a_psk_not_verified():
 
 def test_a_commits_exhausted_wordlists_are_counted_but_not_its_state_search():
     vault = Vault()
-    vault.save_sae_commit(_ap_with_commit(), f"{_SCALAR:064x}")
+    vault.save_sae_commit(_capture())
     capture_id = sae_capture_id(read_sae_capture(Path(vault.persisted(_BSSID)[0].path)))
     record_exhausted("example", _BSSID, "9:100", "rockyou.txt", [capture_id])
     record_exhausted("example", _BSSID, STATE_SEARCH_IDENTITY, STATE_SEARCH_NAME, [capture_id])
@@ -143,13 +144,13 @@ def test_a_commits_exhausted_wordlists_are_counted_but_not_its_state_search():
     state = load_ap_state(_BSSID, vault.persisted(_BSSID))
     assert exhausted_count_text([capture_id], state.exhausted_wordlists) == "1 wordlist exhausted"
     tooltip = exhausted_tooltip(pwe_tooltip(state.sae_commits[0]), [capture_id], state.exhausted_wordlists)
-    assert "no PRNG state" in tooltip and "rockyou.txt" in tooltip
+    assert "not crackable" in tooltip and "rockyou.txt" in tooltip
 
 
 def test_the_section_is_hidden_without_commits():
     panel = SimpleNamespace(_sae_section=SimpleNamespace(display=None),
                             _sae_count_label=SimpleNamespace(update=lambda _: None),
-                            _sae_list=SaeCommitList(classes="uncracked"))
+                            _sae_list=SaeCommitList(classes="uncracked"), _show_sae_buttons=lambda: None)
     _ApStatePanel._show_sae_commits(panel, SimpleNamespace(sae_commits=(_commit_file(),), uncracked_sae_commits=(),
                                                            exhausted_wordlists={}))
     assert panel._sae_section.display is False

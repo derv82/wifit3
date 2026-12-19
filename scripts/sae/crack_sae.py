@@ -7,24 +7,15 @@ from pathlib import Path
 
 from wifit3.crack.passwords import read_passwords
 from wifit3.crack.sae_recovery import passphrase_matches, sae_target, store_recovered_state
-from wifit3.crack.state_search import recover_state, worker_processes
+from wifit3.crack.state_search import recover_state
 from wifit3.dot11.sae import PweMethod
 from wifit3.persist.sae_capture import read_sae_capture, write_sae_capture
-
-
-def _report_search(done: int, total: int) -> None:
-    """Redraw only when the whole-number percentage moves, on stderr so a redirect keeps the
-    cracked passphrase alone on stdout."""
-    percent = done * 100 // total
-    if percent != (done - 1) * 100 // total:
-        print(f"\r[*] state search {percent}%", end="", file=sys.stderr, flush=True)
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("capture", help="a captures/*_sae.json file")
     parser.add_argument("wordlist")
-    parser.add_argument("--processes", type=int, default=worker_processes())
     args = parser.parse_args()
 
     path = Path(args.capture)
@@ -39,8 +30,7 @@ def main() -> None:
 
     if capture.mask is None:
         started = time.monotonic()
-        state = recover_state(capture.scalar, args.processes, _report_search)
-        print(file=sys.stderr)
+        state = recover_state(capture.scalar)
         if state is None or not store_recovered_state(capture, state):
             sys.exit(f"[-] no LFSR state for this commit "
                      f"after {time.monotonic() - started:.1f} s")
