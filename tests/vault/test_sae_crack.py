@@ -81,7 +81,7 @@ def test_it_is_registered_with_the_job_manager():
 
 
 @pytest.mark.parametrize("status", [126, 0])
-def test_a_stored_pwe_cracks_without_searching(tmp_path: Path, status: int):
+def test_a_stored_pwe_cracks(tmp_path: Path, status: int):
     tool = SaeCpuCrackTool()
     job, capture = _job_for(tmp_path, status, ["letmein11", "hunter222", _PASSPHRASE, "nope1234"])
     tool.launch(job, capture)
@@ -97,6 +97,18 @@ def test_an_exhausted_wordlist_reports_not_found(tmp_path: Path):
     result = _run_to_completion(tool, job)
     assert result.status == ToolStatus.FAILURE
     assert result.keys == ()
+
+
+def test_an_old_capture_without_a_pwe_ends_with_an_error(tmp_path: Path):
+    tool = SaeCpuCrackTool()
+    job, capture = _job_for(tmp_path, 126, ["password"])
+    stored = read_sae_capture(Path(job.capture_path))
+    stored.lfsr_state = stored.mask = stored.pwe_x = stored.pwe_y = None
+    write_sae_capture(stored, Path(job.capture_path))
+    tool.launch(job, capture)
+    result = _run_to_completion(tool, job)
+    assert result.status == ToolStatus.ERROR
+    assert result.value == "Commit may not be crackable: click check in the Vault"
 
 
 def test_launching_on_a_file_that_is_not_a_capture_is_refused(tmp_path: Path):

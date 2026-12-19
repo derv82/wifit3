@@ -5,7 +5,6 @@ from rich.text import Text
 from wifit3.models.jobs import JobState, ToolStatus
 from wifit3.persist.ap_state import PasswordStatus
 from wifit3.ui.capture_log import job_finished_markup, short_sta
-from wifit3.vault.tools.sae_crack import NO_STATE_ERROR
 
 
 def test_short_sta_trims_to_last_three_octets():
@@ -32,11 +31,6 @@ def test_a_stale_success_says_stale():
 def test_a_failure_names_what_was_exhausted():
     line = job_finished_markup(_job(ToolStatus.FAILURE, "3 wordlists"), "CPU Crack", None, "MyAP")
     assert Text.from_markup(line).plain == "CPU Crack exhausted 3 wordlists for MyAP  Key not in wordlist "
-
-
-def test_an_sae_commit_without_bad_prng_is_not_crackable():
-    line = job_finished_markup(_job(ToolStatus.ERROR, NO_STATE_ERROR), "SAE Crack", None, "MyAP")
-    assert Text.from_markup(line).plain == f"SAE Crack on MyAP  ✗ Capture not crackable  {NO_STATE_ERROR}"
 
 
 def test_an_error_without_an_ap_shows_the_message():

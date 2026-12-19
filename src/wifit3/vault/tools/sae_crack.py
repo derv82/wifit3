@@ -1,5 +1,5 @@
-"""The built-in SAE cracker: try passphrases against the PWE stored with an AP's Commit, recovering it
-first for an old capture saved without one. H2E compares a candidate's PT, H&P compares PWE.x."""
+"""The built-in SAE cracker: try passphrases against the PWE stored with an AP's Commit. H2E compares
+a candidate's PT, H&P compares PWE.x."""
 import logging
 import threading
 from dataclasses import dataclass, field, replace
@@ -10,21 +10,15 @@ from typing import Any, Dict, Iterator, Optional, Sequence
 from wifit3.crack.hc22000_format import Hc22000Line
 from wifit3.crack.passwords import (DEFAULT_PASSWORDS_PATH, all_ssid_variants, expand_wordlists,
                                     read_passwords, ssid_passwords)
-from wifit3.crack.sae_recovery import (SaeTarget, passphrase_matches, sae_target,
-                                       store_recovered_state)
-from wifit3.crack.state_search import recover_state
+from wifit3.crack.sae_recovery import passphrase_matches, sae_target
 from wifit3.models import CaptureType, PersistedCapture, ToolCapability, ToolResult, ToolStatus
 from wifit3.persist.config import Config
 from wifit3.models.jobs import JobAction, JobState, ToolName
 from wifit3.persist.exhaustion import SSID_VARIANTS_IDENTITY, wordlist_identity
-from wifit3.persist.sae_capture import (SaeCapture, read_sae_capture, sae_capture_id,
-                                       write_sae_capture)
+from wifit3.persist.sae_capture import SaeCapture, read_sae_capture, sae_capture_id
 from wifit3.vault.tools.cracker import CrackerTool, SsidPasswordsQueue
 
 logger = logging.getLogger(__name__)
-
-NO_STATE_ERROR = "AP does not use bad PRNG"
-
 
 @dataclass
 class SaeCrackQueue(SsidPasswordsQueue):
@@ -133,8 +127,14 @@ class SaeCpuCrackTool(CrackerTool[SaeCrackQueue]):
             run.unpaused.wait()
             if run.stop_requested.is_set():
                 return
-            target = self._recovered_target(run)
+            path = Path(run.capture_path)
+            capture = read_sae_capture(path)
+            if capture is None:
+                run.error = f"Not a readable SAE capture: {path.name}"
+                return
+            target = sae_target(capture)
             if target is None:
+                run.error = "Commit may not be crackable: click check in the Vault"
                 return
             if not run.passwords_total:
                 run.passwords_total = sum(1 for _ in self._passwords(run))
@@ -150,27 +150,6 @@ class SaeCpuCrackTool(CrackerTool[SaeCrackQueue]):
         except Exception as exc:
             logger.exception(f"sae_crack failed on {run.wordlist}")
             run.error = str(exc)
-
-    def _recovered_target(self, run: _SaeRun) -> Optional[SaeTarget]:
-        """The capture's dictionary target, recovering the PWE when an old file carries none and
-        storing it back so a later job starts at the wordlist."""
-        path = Path(run.capture_path)
-        capture = read_sae_capture(path)
-        if capture is None:
-            run.error = f"Not a readable SAE capture: {path.name}"
-            return None
-
-        if capture.mask is None:
-            state = recover_state(capture.scalar)
-            if state is None or not store_recovered_state(capture, state):
-                run.error = NO_STATE_ERROR
-                return None
-            write_sae_capture(capture, path)
-            logger.info(f"sae_crack recovered state 0x{state:08x} for {path.name}")
-        target = sae_target(capture)
-        if target is None:
-            run.error = "The capture has no SSID to build a target from"
-        return target
 
     @staticmethod
     def _ssid_passwords_for(job: JobState, queue: SaeCrackQueue) -> list[str]:
