@@ -14,14 +14,18 @@ from pathlib import Path
 import pytest
 
 from wifit3.crack import wpa_psk
+from wifit3.crack.sae import derive_pwe_hunting_and_pecking
 from wifit3.crack.hc22000_format import Hc22000Line
 from wifit3.dot11.eapol import LLC_SNAP_EAPOL, NONCE_LEN, data_header, eapol_key
+from wifit3.dot11.mac import str_to_mac
+from wifit3.dot11.sae import PweMethod
 from wifit3.dot11.wpa import KCK_LEN, derive_pmk, derive_ptk, eapol_mic_hmac_md5
 from wifit3.models import AccessPoint, CaptureType, Handshake, HandshakeMessage, ToolName
 from wifit3.persist.config import Config, ConfigError
 from wifit3.persist.ap_state import PasswordStatus
 from wifit3.persist.meta import meta_path, read_meta, update_meta
 from wifit3.persist.pcap import write_pcap
+from wifit3.persist.sae_capture import SaeCapture
 from wifit3.persist.vault import Vault, crosses_auto_crack_threshold
 from tests.hashline_dates import write_hashline_dates
 from tests.persist.test_pcap import _beacon, _m1_m2
@@ -1006,6 +1010,20 @@ def test_propagate_saves_on_a_related_ap_whose_key_is_not_current_when_it_cracks
 
     assert v.propagate_verified_psk("aa:bb:cc:dd:ee:01", "HomeNet", psk).result(timeout=10) == [bssid]
     assert psk in {key.value for key in v.ap_state(bssid).keys}
+
+
+def test_propagate_saves_on_a_related_ap_whose_sae_commit_it_cracks(tmp_path):
+    psk, bssid, client = "correct horse", "02:00:00:00:00:10", "02:00:00:00:00:11"
+    _write_pmkid_line(tmp_path, "HomeNet", "aa:bb:cc:dd:ee:01", derive_pmk(psk, b"HomeNet"))
+    pwe_x, pwe_y = derive_pwe_hunting_and_pecking(psk.encode(), str_to_mac(bssid), str_to_mac(client))
+    v = Vault()
+    v.save_sae_commit(SaeCapture(bssid=bssid, ssid="HomeNet_5G", ssid_bytes=b"HomeNet_5G", client_mac=client,
+                                 method=PweMethod.HUNT_AND_PECK, group=19, captured_at=1765900000,
+                                 scalar=1, element_x=2, element_y=3, lfsr_state=10, mask=7,
+                                 pwe_x=pwe_x, pwe_y=pwe_y))
+
+    assert v.propagate_verified_psk("aa:bb:cc:dd:ee:01", "HomeNet", psk).result(timeout=10) == [bssid]
+    assert v.known_psk(AccessPoint(bssid=bssid)) == psk
 
 
 def test_delete_ap_removes_the_meta_of_a_loaded_capture_with_a_real_ssid(tmp_path):

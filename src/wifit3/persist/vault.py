@@ -15,9 +15,9 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Callable, Dict, Iterable, List, Optional
 
 from wifit3.crack.hc22000_format import Hc22000Line
-from wifit3.crack.sae_recovery import store_recovered_state
+from wifit3.crack.sae_recovery import passphrase_matches, store_recovered_state
 from wifit3.crack.state_search import recover_state
-from wifit3.crack.wpa_psk import psk_matches, psk_verdict
+from wifit3.crack.wpa_psk import RAW_PMK_RE, psk_matches, psk_verdict
 from wifit3.id.ssid import strip_suffix
 from wifit3.models import WPS_CAPTURE_TYPES, CaptureType, PersistedCapture, ToolName
 from wifit3.persist import ap_state, save
@@ -330,9 +330,15 @@ class Vault:
     def _propagate_verified_psk(self, source_bssid: str, source_ssid: Optional[str], psk: str) -> List[str]:
         matched: List[str] = []
         for bssid, ssid in self._related_aps(source_bssid, source_ssid):
-            if psk in {key.value for key in self.ap_state(bssid).keys}:
+            state = self.ap_state(bssid)
+            if psk in {key.value for key in state.keys}:
                 continue
-            if any(psk_matches(psk, line) for _, line in read_hashlines(bssid, self.persisted(bssid)).values()):
+            matches_hashline = any(psk_matches(psk, line)
+                                   for _, line in read_hashlines(bssid, self.persisted(bssid)).values())
+            matches_commit = (not RAW_PMK_RE.fullmatch(psk)
+                              and any(c.target is not None and passphrase_matches(c.target, psk.encode())
+                                      for c in state.sae_commits))
+            if matches_hashline or matches_commit:
                 self.save_wpa_psk(ssid, bssid, psk)
                 matched.append(bssid)
         return matched
