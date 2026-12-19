@@ -1240,7 +1240,7 @@ class FocusViewV2(Screen):
             self._log(treelog.branch("SSID revealed while the dialog was open"))
             self.refresh_buttons()
             return
-        self._log(f"Starting [bold]Decloak[/bold] campaign with {treelog.on_cyan(escape(ap.bssid))}")
+        self._log(f"Starting [bold]Decloak[/bold] campaign with [bold cyan]{escape(ap.bssid)}[/bold cyan]")
         started = self._controls.start(DecloakCampaign, array, ap, chosen, log=self._log)
         if started is None:
             self._log(treelog.leaf(treelog.on_red("Device busy") + " [dim](in use by another campaign)[/dim]"))
@@ -1257,7 +1257,7 @@ class FocusViewV2(Screen):
         if not ap or not array:
             self._log("[red]✗ No target / interface. Aborting decloak.[/red]")
             return
-        self._log(f"Starting [bold]Decloak[/bold] campaign with {treelog.on_cyan(escape(ap.bssid))}")
+        self._log(f"Starting [bold]Decloak[/bold] campaign with [bold cyan]{escape(ap.bssid)}[/bold cyan]")
         started = self._controls.start(KnownDecloakCampaign, array, ap, log=self._log)
         if started is None:
             self._log(treelog.leaf(treelog.on_red("Device busy") + " [dim](in use by another campaign)[/dim]"))
@@ -1367,7 +1367,7 @@ class FocusViewV2(Screen):
             self._log("[red]✗ No target / interface. Aborting Deauth.[/red]")
             return
         self._log(f"Starting [bold]AutoDeauth[/bold] campaign with "
-                  f"{treelog.on_cyan(escape(ap.ssid_displayable or ap.bssid))}")
+                  f"[bold cyan]{escape(ap.ssid_displayable or ap.bssid)}[/bold cyan]")
         self._controls.start(DeauthCampaign, array, ap, log=self._log)
 
     def _finish_deauth(self, camp) -> None:
@@ -1416,7 +1416,7 @@ class FocusViewV2(Screen):
             return
         if started is None:
             return
-        self._log(f"Starting [bold]EvilTwin[/bold] campaign on {treelog.on_cyan(escape(ap.ssid_displayable or ap.bssid))} "
+        self._log(f"Starting [bold]EvilTwin[/bold] campaign on [bold cyan]{escape(ap.ssid_displayable or ap.bssid)}[/bold cyan] "
                   f"[dim]({escape(ap.bssid)} on ch {ap.channel})[/dim]")
         if started.same_bssid:
             self._log(treelog.branch(f"Twin on channel {evil_input.twin_channel} with same BSSID"))
@@ -1460,7 +1460,7 @@ class FocusViewV2(Screen):
             self._log("[red]✗ No target / interface. Cannot Generate IVs.[/red]")
             return
         self._log(f"Starting [bold]ARP Replay[/bold] campaign on "
-                  f"{treelog.on_cyan(escape(ap.ssid_displayable or ap.bssid))}")
+                  f"[bold cyan]{escape(ap.ssid_displayable or ap.bssid)}[/bold cyan]")
         try:
             self._controls.start(WepCampaign, array, ap, log=self._log)
         except Exception as exc:
@@ -1498,7 +1498,7 @@ class FocusViewV2(Screen):
     def _launch_wps_pin(self, ap, array) -> None:
         try:
             name = escape(ap.ssid_displayable or ap.bssid)
-            self._log(f"Starting [bold]WPS PIN[/bold] campaign on {treelog.on_cyan(name)}")
+            self._log(f"Starting [bold]WPS PIN[/bold] campaign on [bold cyan]{name}[/bold cyan]")
             self._controls.start(WpsCampaign, array, ap,
                                  log=lambda m: self._log(treelog.branch(m)))
         except Exception as exc:
@@ -1536,7 +1536,7 @@ class FocusViewV2(Screen):
         if not array:
             return
         self._log(f"Starting [bold]WPS PBC[/bold] campaign with "
-                  f"{treelog.on_cyan(escape(ap.ssid_displayable or ap.bssid))} [dim](push-button window open)[/dim]")
+                  f"[bold cyan]{escape(ap.ssid_displayable or ap.bssid)}[/bold cyan] [dim](push-button window open)[/dim]")
         self._controls.start(WpsPbcCampaign, array, ap, log=self._log)
 
     def _finish_pbc(self, camp) -> None:
