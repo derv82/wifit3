@@ -25,7 +25,7 @@ def sae_commits_count_markup(count: int, total: int) -> str:
 def pwe_column(commit: SaeCommitFile) -> tuple[str, str]:
     """The verdict column's (text, style): the PWE is stored, an old capture saved without it has not
     been checked yet, or its check (or the old state search) found no PWE."""
-    if commit.pwe_recovered:
+    if commit.target is not None:
         return "crackable", "$text-success"
     if commit.state_search_failed:
         return "uncrackable", "$text-error"
@@ -33,7 +33,7 @@ def pwe_column(commit: SaeCommitFile) -> tuple[str, str]:
 
 
 def pwe_tooltip(commit: SaeCommitFile) -> str:
-    if commit.pwe_recovered:
+    if commit.target is not None:
         return CRACKABLE_TOOLTIP
     if commit.state_search_failed:
         return UNCRACKABLE_TOOLTIP

@@ -376,14 +376,14 @@ class _ApStatePanel(VerticalGroup):
     def _show_sae_buttons(self) -> None:
         """SAE Crack only for a crackable highlighted Commit; check only for an old one not yet checked."""
         commit = self._sae_list.highlighted_commit()
-        crackable = commit is not None and commit.pwe_recovered
+        crackable = commit is not None and commit.target is not None
         for button in self._sae_buttons:
             button.disabled = not crackable
             if commit is not None and not crackable:
                 button.tooltip = pwe_tooltip(commit)
             else:
                 button.tooltip = None
-        self._check_button.display = (commit is not None and not commit.pwe_recovered
+        self._check_button.display = (commit is not None and commit.target is None
                                       and not commit.state_search_failed)
 
     def _show_selected_count(self, selected: list[Hc22000Line]) -> None:
