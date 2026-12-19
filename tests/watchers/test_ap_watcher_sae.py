@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from pathlib import Path
 from typing import Optional
 
 from wifit3.crack import sae
@@ -39,8 +38,8 @@ def _mediatek_ap(ssid: Optional[str] = "example", chipset: Optional[str] = "Medi
     return ap
 
 
-def _sae_capture(ssid: Optional[str] = "example") -> SaeCapture:
-    capture = SaeCapture(bssid=_BSSID, ssid=ssid, ssid_bytes=b"example", client_mac=_CLIENT,
+def _sae_capture() -> SaeCapture:
+    capture = SaeCapture(bssid=_BSSID, ssid="example", ssid_bytes=b"example", client_mac=_CLIENT,
                          method=PweMethod.HASH_TO_ELEMENT, group=19, captured_at=1765900000,
                          scalar=_SCALAR, element_x=_ELEMENT_X, element_y=_ELEMENT_Y)
     assert store_recovered_state(capture, _STATE)
@@ -79,7 +78,7 @@ def test_our_own_elicited_commit_is_marked_reported_but_not_announced():
 def test_saving_a_commit_writes_the_file_and_indexes_it():
     vault = Vault()
     result = vault.save_sae_commit(_sae_capture())
-    assert result is not None and result.was_new
+    assert result.was_new
     assert result.path.name.endswith(SAE_SUFFIX)
     capture = read_sae_capture(result.path)
     assert capture is not None
@@ -93,14 +92,8 @@ def test_saving_the_same_commit_twice_does_not_index_it_twice():
     vault = Vault()
     vault.save_sae_commit(_sae_capture())
     again = vault.save_sae_commit(_sae_capture())
-    assert again is not None and not again.was_new
+    assert not again.was_new
     assert len(vault.persisted(_BSSID)) == 1
-
-
-def test_a_commit_is_not_saved_without_an_ssid():
-    vault = Vault()
-    assert vault.save_sae_commit(_sae_capture(ssid=None)) is None
-    assert list(Path(Config.captures_dir).glob(f"*{SAE_SUFFIX}")) == []
 
 
 def test_a_saved_commit_is_found_by_the_capture_index():
@@ -133,6 +126,7 @@ def test_the_watcher_saves_a_commit_and_reports_it_once():
 def test_the_watcher_reports_an_unsaved_commit_while_the_ap_is_hidden():
     array = WlanArray()
     ap = _mediatek_ap(ssid=None)
+    ap.ssid_bytes = None
     array.access_points[ap.bssid] = ap
     reported = [e for e in ApWatcher(Vault()).poll(array) if isinstance(e, SaeCommitCaptured)]
     assert len(reported) == 1 and reported[0].save_result is None

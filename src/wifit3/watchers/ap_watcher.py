@@ -63,7 +63,7 @@ class SaeCommitCaptured(ApEvent):
     client_mac: str
     method: PweMethod
     scalar_hex: str
-    save_result: Optional[SaveResult] = None    # None when not saved (no SSID yet)
+    save_result: Optional[SaveResult] = None    # None when not saved (no SSID yet, or no PWE)
 
 
 @dataclass(frozen=True)
@@ -125,9 +125,10 @@ class ApWatcher:
                 continue
             for event in self._detector.poll(ap, array.forged_macs):
                 if isinstance(event, (HandshakeCaptured, PmkidCaptured, SaeCommitCaptured)):
-                    event = self._saved(ap, event)
-                    if event.save_result is None and ap.is_hidden:
+                    if ap.is_hidden:
                         self._captures_waiting_for_ssid.setdefault(ap.bssid, []).append(event)
+                    else:
+                        event = self._saved(ap, event)
                 events.append(event)
             if not ap.is_hidden and ap.bssid in self._captures_waiting_for_ssid:
                 for event in self._captures_waiting_for_ssid.pop(ap.bssid):

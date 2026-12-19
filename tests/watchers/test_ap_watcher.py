@@ -354,6 +354,7 @@ def test_watcher_reports_an_unsaved_handshake_while_the_ap_is_hidden(monkeypatch
     monkeypatch.setattr(Config, "auto_crack", None)
     array, ap = _array_with_handshake()
     ap.ssid = None
+    ap.ssid_bytes = None
 
     handshakes = _handshakes(ApWatcher(Vault()).poll(array))
     assert len(handshakes) == 1 and handshakes[0].save_result is None

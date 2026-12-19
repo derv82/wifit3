@@ -387,10 +387,10 @@ class Vault:
     def save_pmkid(self, ap: "AccessPoint", client_mac: str) -> Optional[HashlineSaveResult]:
         return self._save_hashlines(ap, CaptureType.PMKID, lambda: save.save_pmkid(ap, client_mac))
 
-    def save_sae_commit(self, capture: SaeCapture) -> Optional[SaveResult]:
-        """Write ``capture`` and its PWE to captures/; None when its AP's SSID is unknown."""
-        if not capture.ssid:
-            return None
+    def save_sae_commit(self, capture: SaeCapture) -> SaveResult:
+        """Write ``capture`` and its PWE to captures/."""
+        if not capture.ssid or capture.ssid_bytes is None:
+            raise ValueError("Cannot save an SAE Commit when the SSID is hidden")
         result = save_sae_capture(capture)
         update_meta(capture.ssid, capture.bssid, capture.ssid_bytes)
         if result.was_new:
