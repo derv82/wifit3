@@ -6,6 +6,7 @@ from wifit3.persist.config import Config
 from wifit3.persist.sae_capture import (
     SAE_SUFFIX,
     SaeCapture,
+    hc50000_line,
     read_sae_capture,
     save_sae_capture,
     write_sae_capture,
@@ -19,11 +20,12 @@ _ELEMENT_Y = 0xdeadbeef00000000000000000000000000000000000000000000000000000001
 
 
 def _capture(ssid: Optional[str] = "example", ssid_bytes: Optional[bytes] = b"example",
+             method: PweMethod = PweMethod.HASH_TO_ELEMENT,
              captured_at: int = 1765900000, scalar: int = _SCALAR,
              lfsr_state: Optional[int] = None, mask: Optional[int] = None,
              pwe_x: Optional[int] = None, pwe_y: Optional[int] = None) -> SaeCapture:
     return SaeCapture(bssid=_BSSID, ssid=ssid, ssid_bytes=ssid_bytes, client_mac=_CLIENT,
-                      method=PweMethod.HASH_TO_ELEMENT, group=19, captured_at=captured_at,
+                      method=method, group=19, captured_at=captured_at,
                       scalar=scalar, element_x=_ELEMENT_X, element_y=_ELEMENT_Y,
                       lfsr_state=lfsr_state, mask=mask, pwe_x=pwe_x, pwe_y=pwe_y)
 
@@ -39,6 +41,18 @@ def test_sae_capture_round_trips_a_recovered_pwe(tmp_path: Path):
     recovered = _capture(lfsr_state=0x1e1bb039, mask=_SCALAR, pwe_x=_ELEMENT_X, pwe_y=_ELEMENT_Y)
     write_sae_capture(recovered, path)
     assert read_sae_capture(path) == recovered
+
+
+def test_hc50000_line_of_a_recovered_hunting_and_pecking_capture():
+    capture = _capture(method=PweMethod.HUNT_AND_PECK, pwe_x=_ELEMENT_X, pwe_y=_ELEMENT_Y)
+    assert hc50000_line(capture) == (
+        "SAE*01*00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff"
+        "*020000000001*020000000002*6578616d706c65")
+
+
+def test_a_hash_to_element_capture_has_no_hc50000_line():
+    capture = _capture(method=PweMethod.HASH_TO_ELEMENT, pwe_x=_ELEMENT_X, pwe_y=_ELEMENT_Y)
+    assert hc50000_line(capture) is None
 
 
 def test_sae_capture_keeps_an_ssid_that_is_not_utf8(tmp_path: Path):
