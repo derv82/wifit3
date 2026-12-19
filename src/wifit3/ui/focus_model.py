@@ -339,16 +339,24 @@ def status_headlines(ap: AccessPoint, array: WlanArray, vault: Vault) -> list[st
         return ["[dim]● OWE (Enhanced Open): Diffie-Hellman key, nothing to crack[/dim]"]
 
     unsupported = bool(ap.akm_suites) and psk_capture_supported(ap) is False
+    mediatek_sae = is_mediatek_sae(ap) and unsupported
 
     # 4. Recovered credentials, when idle: WEP key / PSK (WPS- or handshake-derived).
     state = vault.ap_state(ap.bssid)
+    crackable_sae_commits = [c for c in state.sae_commits if c.target is not None]
     wep_badge = _wep_badge(ap.wep_key, state)
     if wep_badge:
         return [wep_badge, "[dim]● Listening for WEP IVs[/dim]"]
     psk_badge = _psk_badge(vault.known_psk(ap), state)
     if psk_badge:
-        tail = ("[dim]● Not yet supported: no crack path for this AKM[/dim]"
-                if unsupported else "[dim]● Listening for handshake + PMKID[/dim]")
+        if mediatek_sae and crackable_sae_commits:
+            tail = f"[dim]● Crackable SAE Commit ×{len(crackable_sae_commits)}[/dim]"
+        elif mediatek_sae:
+            tail = "[dim]● Listening for an SAE Commit[/dim]"
+        elif unsupported:
+            tail = "[dim]● Not yet supported: no crack path for this AKM[/dim]"
+        else:
+            tail = "[dim]● Listening for handshake + PMKID[/dim]"
         return [psk_badge, tail]
 
     if Config.is_silenced(ap.bssid):
@@ -363,12 +371,14 @@ def status_headlines(ap: AccessPoint, array: WlanArray, vault: Vault) -> list[st
                     f"[dim]{n_ivs:,} captured · press Replay to generate more[/dim]"]
         return ["[green]● Listening for WEP IVs[/green]"]
 
-    if is_mediatek_sae(ap) and unsupported:
-        if ap.sae_commits:
-            return [treelog.on_green("✓ Captured") + f" SAE Commit ×{len(ap.sae_commits)}",
+    if mediatek_sae:
+        if crackable_sae_commits:
+            return [treelog.on_green("✓ Crackable SAE Commit") + f" ×{len(crackable_sae_commits)}",
                     f"[dim]saved to {Config.captures_dir}[/dim]"]
+        if ap.sae_commits and not ap.is_hidden:
+            return [treelog.on_red("SAE Commit not crackable"), "[dim]not vulnerable to SAEnguine[/dim]"]
         return ["[green]● Listening for an SAE Commit[/green]",
-                "[dim]passive: press SAEnguine to elicit one[/dim]"]
+                "[dim]passive: press [italic]SAEnguine[/italic] to harvest[/dim]"]
 
     if ap.wpa3 and not ap.transition_mode and SAE_AKM_SUITES.intersection(ap.akm_suites):
         return ["[dim]● WPA3/SAE: passive capture not applicable[/dim]"]

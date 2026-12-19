@@ -936,10 +936,14 @@ class FocusViewV2(Screen):
             ssid = ev.ssid
             if self._target_ap is not None:
                 ssid = self._target_ap.ssid_displayable
-            self._log(treelog.on_green(f"✓ SAE Commit Captured: {escape(ssid or '')}"))
+            ssid_markup = f"[bold cyan]{escape(ssid or ev.bssid)}[/bold cyan]"
             result = ev.save_result
             if result is not None:
+                self._log(treelog.on_green("✓ Crackable SAE Commit captured") + f" for {ssid_markup}")
                 self._log(treelog.leaf(_save_line(result)))
+            elif ev.ssid:
+                self._log(f"[bold]SAE Commit[/bold] from {ssid_markup} " + treelog.on_red("Not crackable"))
+                self._log(treelog.leaf("[dim](not vulnerable to [italic]SAEnguine[/italic])[/dim]"))
 
     def on_wifite_app_auto_crack_started(self, message: "WifiteApp.AutoCrackStarted") -> None:
         ap = self._target_ap
@@ -1319,7 +1323,8 @@ class FocusViewV2(Screen):
         if not ap or not array:
             self._log("[red]✗ No target / interface. Aborting SAEnguine.[/red]")
             return
-        self._log(treelog.header("[bold]Harvesting SAE Commit[/bold] via [italic]SAEnguine[/italic] [dim](may have crackable PRNG)[/dim]"))
+        self._log(f"[bold]Harvesting SAE Commit[/bold] from [bold cyan]{escape(ap.ssid_displayable or ap.bssid)}[/bold cyan]")
+        self._log(treelog.branch("[italic][bold]SAEnguine:[/bold] vulnerable APs use weak PRNG[/italic]"))
         self._controls.start(SaeCommitCampaign, array, ap, log=self._log)
 
     def _finish_saenguine(self, camp) -> None:
@@ -1328,22 +1333,22 @@ class FocusViewV2(Screen):
         camp.recover_pwe()
         if camp.capture is not None:
             result = self.app.vault.save_sae_commit(camp.capture)
-            self._log(treelog.leaf_ok(treelog.on_green("Crackable SAE Commit captured") + f" {_save_line(result)}"))
+            self._log(treelog.branch(treelog.on_green("✓ Crackable SAE Commit")))
+            self._log(treelog.leaf(_save_line(result)))
             self.notify(f"[bold]{name}[/bold] on channel [bold]{camp.ap.channel}[/bold]",
                         title="Crackable SAE Commit captured", timeout=6)
         elif camp.commit_key is not None:
-            self._log(treelog.leaf_fail(treelog.on_orange("SAE Commit not crackable")
-                                        + " [dim bold](not vulnerable to SAEnguine)[/dim bold]"))
+            self._log(treelog.leaf(treelog.on_red("Not crackable") + " [dim](not vulnerable to SAEnguine)[/dim]"))
             self.notify(f"[bold]{name}[/bold]: not vulnerable to SAEnguine",
                         title="SAE Commit not crackable", severity="warning", timeout=6)
         elif camp.stopped:
-            self._log(treelog.leaf_fail("[bright_red bold]Stopped[/]"))
+            self._log(treelog.leaf("[bright_red bold]Stopped[/]"))
         else:
             if camp.refusal_status is not None:
                 reason = status_description(camp.refusal_status)
             else:
                 reason = "not a MediaTek SAE AP"
-            self._log(treelog.leaf_fail(f"[bright_red bold]No SAE Commit[/] [dim]({reason})[/dim]"))
+            self._log(treelog.leaf(f"[bright_red bold]No SAE Commit[/] [dim]({reason})[/dim]"))
 
     # ----- Deauth ------------------------------------------------------------
 

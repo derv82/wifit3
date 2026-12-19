@@ -51,7 +51,9 @@ class Toasts:
             self._show_capture(event.bssid, ShownCaptureRank.AUTHORIZED, "PMKID captured (M1)",
                                f"{name} {location}")
         elif isinstance(event, SaeCommitCaptured):
-            self._app.notify(f"{name} {location}", title="SAE Commit captured", timeout=TOAST_TIMEOUT_S)
+            if event.save_result is not None:
+                self._app.notify(f"{name} {location}", title="Crackable SAE Commit captured",
+                                 timeout=TOAST_TIMEOUT_S)
         elif isinstance(event, WepKeyRecovered):
             self._app.notify(f"{name}: {escape(wep_key_hex_and_ascii(event.key_hex))}",
                              title="WEP key recovered", timeout=TOAST_TIMEOUT_S)

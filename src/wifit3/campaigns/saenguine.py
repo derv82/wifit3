@@ -85,9 +85,9 @@ class SaeCommitCampaign(Campaign):
             return
         self.capture = recover_sae_capture(self.ap, self.commit_key)
         if self.capture is None:
-            self.log(treelog.branch("[bold orange1]Failed to recover PWE[/] from AP's Commit"))
+            self.log(treelog.branch("[bold orange1]No crackable hash[/bold orange1] [dim](PWE)[/dim] in AP's Commit"))
         else:
-            self.log(treelog.branch_ok("[bold green]Recovered PWE[/] [dim](Password Element)[/dim] via weak PRNG"))
+            self.log(treelog.branch("[bold green]Recovered crackable hash[/bold green] [dim](PWE)[/dim] from AP's Commit"))
 
     # ---- Driver -------------------------------------------------------------
 
@@ -137,8 +137,11 @@ class SaeCommitCampaign(Campaign):
         async with lease as iface:
             self.station_mac = lease.active_monitor_mac or random_client_mac()
             iface.register_rx_callback(self._on_frame)
-            self.log(treelog.branch(f"Sent Commit [dim bold]({method.name}, "
-                                    f"as {self.client_mac})[/dim bold]"))
+            if method == PweMethod.HASH_TO_ELEMENT:
+                method_name = "hash-to-element"
+            else:
+                method_name = "hunting-and-pecking"
+            self.log(treelog.branch(f"Sending Auth ([cyan]{method_name}[/cyan] Commit)…"))
             try:
                 token = b""
                 while not self.stopped:
