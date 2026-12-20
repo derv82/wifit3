@@ -1,6 +1,6 @@
-"""EXPERIMENTAL: not ready for use until hashcat has an SAE mode. 50000 is a placeholder mode number.
+"""Needs hashcat mode 49800 (https://github.com/hashcat/hashcat/pull/5215). hashcat v8.1.0 and older don't have it.
 
-Write a hashcat line for each PWE derived from an AP's SAE Commit in a pcap, to the pcap's .hc50000.
+Write a hashcat line for each PWE derived from an AP's SAE Commit in a pcap, to the pcap's .hc49800.
 The state search recovers the PWE only when the AP's PRNG is MediaTek's RandomByte() (SAEnguine).
 The SSID comes from the capture's own beacons.
 
@@ -17,7 +17,7 @@ from wifit3.dot11.packet import AuthPacket
 from wifit3.dot11.parser import WlanFrameParser
 from wifit3.dot11.sae import GROUP_P256, PweMethod, parse_sae_commit, sae_commit_group
 from wifit3.persist.pcap import read_access_points, read_pcap
-from wifit3.persist.sae_capture import SaeCapture, hc50000_line
+from wifit3.persist.sae_capture import SaeCapture, hc49800_line
 
 
 def main() -> None:
@@ -27,8 +27,8 @@ def main() -> None:
     parser.add_argument("pcap")
     parser.add_argument("--bssid", help="only this AP's commits")
     args = parser.parse_args()
-    print("[!] EXPERIMENTAL: not ready for use until hashcat has an SAE mode."
-          " 50000 is a placeholder mode number.")
+    print("[!] Needs hashcat mode 49800 (https://github.com/hashcat/hashcat/pull/5215)."
+          " hashcat v8.1.0 and older don't have it.")
 
     path = Path(args.pcap)
     if not path.is_file():
@@ -44,7 +44,7 @@ def main() -> None:
         wanted = args.bssid.lower().replace("-", ":")
         if wanted not in access_points:
             sys.exit(f"[-] {path.name}: no beacon from {args.bssid} (write it as aa:bb:cc:dd:ee:ff)")
-    hashcat_path = path.with_suffix(".hc50000")
+    hashcat_path = path.with_suffix(".hc49800")
     written_lines: set[str] = set()
     if hashcat_path.exists():
         try:
@@ -95,7 +95,7 @@ def main() -> None:
             print(f"[-] {ap_name}: PRNG is not RandomByte(), no PWE")
             continue
         derived_pwes += 1
-        hashcat_line = hc50000_line(capture)
+        hashcat_line = hc49800_line(capture)
         if hashcat_line is None:
             print(f"[-] {ap_name}: hidden SSID that nothing in the pcap reveals; the hashcat line needs it")
             continue
@@ -116,7 +116,7 @@ def main() -> None:
     print(f"...hash-to-element (H2E):        {hash_to_element_commits:>4}  (not supported)")
     print(f"...hunting-and-pecking (H&P):    {hunting_and_pecking_commits:>4}")
     print(f"...and RandomByte() PRNG:        {derived_pwes:>4}")
-    print(f"\n{lines_written} .hc50000 lines written")
+    print(f"\n{lines_written} .hc49800 lines written")
 
 
 if __name__ == "__main__":

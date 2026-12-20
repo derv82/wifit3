@@ -1,7 +1,7 @@
 # pcap2hashcat.py
 
-> **Experimental.** hashcat has no SAE mode yet, so it can't read these lines. 50000 is a
-> placeholder mode number.
+> Needs hashcat mode 49800 (https://github.com/hashcat/hashcat/pull/5215). hashcat v8.1.0 and older
+> don't have it.
 
 Writes a hashcat line for each PWE derived from a WPA3-SAE Commit via bad PRNG (`RandomByte()`) in
 the given .pcap file.
@@ -18,7 +18,7 @@ uv run python scripts/sae/pcap2hashcat.py /path/to/capture.pcap
 ```
 
 - Run it from the `wifit3` directory. Give the pcap's full path, or a path from that directory.
-- Hashlines are appended to `capture.hc50000` in the same directory as the .pcap file.
+- Hashlines are appended to `capture.hc49800` in the same directory as the .pcap file.
 - One hashline per AP and client pair: the PWE depends only on the password and the two MACs, so
   every Commit between the same pair gives the same line.
 - Use `--bssid <mac>` to only consider frames from that BSSID.
@@ -43,7 +43,7 @@ Authentication frames from APs:    13
 ...hunting-and-pecking (H&P):       3
 ...and RandomByte() PRNG:           1
 
-1 .hc50000 lines written
+1 .hc49800 lines written
 ```
 
 | Row | Counts |
@@ -64,7 +64,7 @@ Each skipped Commit prints a `[-]` line:
 | `hash-to-element (H2E) Commit, not supported` | The AP derives its PWE with H2E. |
 | `PRNG is not RandomByte(), no PWE` | The AP's random numbers are not from `RandomByte()`. |
 | `hidden SSID that nothing in the pcap reveals` | Capture a probe response or association request too. |
-| `[=] already in capture.hc50000` | An earlier run wrote this line. |
+| `[=] already in capture.hc49800` | An earlier run wrote this line. |
 
 ## Terms
 

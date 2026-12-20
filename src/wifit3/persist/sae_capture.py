@@ -47,7 +47,7 @@ def _optional_int(value: Optional[str]) -> Optional[int]:
     return None if value is None else int(value, 16)
 
 
-def hc50000_line(capture: SaeCapture) -> Optional[str]:
+def hc49800_line(capture: SaeCapture) -> Optional[str]:
     """The SAE*01 hashcat line of a recovered hunting-and-pecking group-19 PWE, else None."""
     if (capture.pwe_x is None or capture.ssid_bytes is None
             or capture.method == PweMethod.HASH_TO_ELEMENT or capture.group != GROUP_P256):
