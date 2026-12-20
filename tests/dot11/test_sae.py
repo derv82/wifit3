@@ -4,7 +4,7 @@ import struct
 from wifit3.dot11.packet import AuthPacket
 from wifit3.dot11.parser import WlanFrameParser
 from wifit3.dot11.sae import (GROUP_P256, PweMethod, SaeCommit, anti_clogging_token,
-                              build_sae_commit, parse_sae_commit)
+                              build_sae_commit, parse_sae_commit, sae_commit_group)
 
 _STATION = bytes.fromhex("02aabbccddee")
 _BSSID = bytes.fromhex("020000000001")
@@ -50,6 +50,12 @@ def test_parse_rejects_another_group():
     frame = bytearray(build_sae_commit(_COMMIT))
     frame[30:32] = struct.pack("<H", 20)
     assert parse_sae_commit(_auth_packet(bytes(frame))) is None
+
+
+def test_sae_commit_group_names_another_group():
+    frame = bytearray(build_sae_commit(_COMMIT))
+    frame[30:32] = struct.pack("<H", 20)
+    assert sae_commit_group(_auth_packet(bytes(frame))) == 20
 
 
 def test_parse_rejects_a_confirm():

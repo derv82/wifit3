@@ -37,17 +37,24 @@ class SaeCommit:
     element_y: int
 
 
+def sae_commit_group(pkt: AuthPacket) -> Optional[int]:
+    """The group of an SAE Commit whose status is a PWE method, else None."""
+    if len(pkt.raw) < _FIELDS_OFFSET + _GROUP_LENGTH:
+        return None
+    if pkt.algorithm != AUTH_SAE or pkt.transaction_sequence != AUTH_TR_SEQ_SAE_COMMIT:
+        return None
+    if pkt.status not in (PweMethod.HUNT_AND_PECK, PweMethod.HASH_TO_ELEMENT):
+        return None
+    return struct.unpack_from("<H", pkt.raw, _FIELDS_OFFSET)[0]
+
+
 def parse_sae_commit(pkt: AuthPacket) -> Optional[SaeCommit]:
     """The group-19 Commit in an Authentication frame without an anti-clogging token, else None.
     The AP's Commit never carries a token."""
     raw = pkt.raw
     if len(raw) < _FIELDS_OFFSET + _GROUP_LENGTH + 3 * _P256_LENGTH:
         return None
-    if pkt.algorithm != AUTH_SAE or pkt.transaction_sequence != AUTH_TR_SEQ_SAE_COMMIT:
-        return None
-    if pkt.status not in (PweMethod.HUNT_AND_PECK, PweMethod.HASH_TO_ELEMENT):
-        return None
-    group = struct.unpack_from("<H", raw, _FIELDS_OFFSET)[0]
+    group = sae_commit_group(pkt)
     if group != GROUP_P256:
         return None
     start = _FIELDS_OFFSET + _GROUP_LENGTH
