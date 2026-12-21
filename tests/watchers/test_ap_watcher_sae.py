@@ -5,10 +5,10 @@ from dataclasses import replace
 from typing import Optional
 
 from wifit3.crack import sae
-from wifit3.crack.sae_recovery import store_recovered_state
+from wifit3.crack.sae_recovery import recover_sae_capture, store_recovered_state
 from wifit3.crack.state_search import rand_and_mask, scalar_of
 from wifit3.dot11.mac import str_to_mac
-from wifit3.dot11.sae import SaeCommitStatus, SaeCommit
+from wifit3.dot11.sae import SaeCommitStatus, SaeCommit, SaeGroup
 from wifit3.models import AccessPoint, CaptureType, ToolName
 from wifit3.persist.capture_history import load_capture_index
 from wifit3.persist.config import Config
@@ -44,6 +44,12 @@ def _sae_capture() -> SaeCapture:
                          scalar=_SCALAR, element_x=_ELEMENT_X, element_y=_ELEMENT_Y)
     assert store_recovered_state(capture, _STATE)
     return capture
+
+
+def test_a_commit_in_another_group_is_not_recovered():
+    ap = _mediatek_ap()
+    ap.sae_commits[_SCALAR_HEX] = replace(ap.sae_commits[_SCALAR_HEX], group=SaeGroup.P384)
+    assert recover_sae_capture(ap, _SCALAR_HEX) is None
 
 
 def test_a_mediatek_commit_is_reported_once():

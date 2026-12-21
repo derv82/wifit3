@@ -22,10 +22,12 @@ def main() -> None:
     capture = read_sae_capture(path)
     if capture is None:
         sys.exit(f"[-] {path.name} is not a readable SAE capture")
-    if capture.method == SaeCommitStatus.HASH_TO_ELEMENT:
+    if capture.method == SaeCommitStatus.HUNT_AND_PECK:
+        algorithm = "hunting-and-pecking"
+    elif capture.method == SaeCommitStatus.HASH_TO_ELEMENT:
         algorithm = "hash-to-element"
     else:
-        algorithm = "hunting-and-pecking"
+        algorithm = "hash-to-element with SAE-PK"
     print(f"[*] {capture.ssid} {capture.bssid} {capture.method.name} ({algorithm})")
 
     if capture.mask is None:

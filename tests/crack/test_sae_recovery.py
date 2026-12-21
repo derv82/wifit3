@@ -61,6 +61,16 @@ def test_a_hunting_and_pecking_commit_recovers_its_pwe_and_cracks():
     assert not passphrase_matches(target, b"wrong")
 
 
+def test_a_public_key_commit_cracks_like_hash_to_element():
+    pt = sae.derive_pt(_PASSPHRASE, _SSID)
+    capture = _commit_for(sae.derive_pwe_from_pt(pt, _MAC_A, _MAC_B), _STATE, 127)
+    assert store_recovered_state(capture, _STATE)
+    target = sae_target(capture)
+    assert target is not None
+    assert passphrase_matches(target, _PASSPHRASE)
+    assert not passphrase_matches(target, b"wrong")
+
+
 def test_the_recovered_pwe_is_the_aps_own_pwe():
     capture = _hunting_capture()
     store_recovered_state(capture, _STATE)

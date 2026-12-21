@@ -69,18 +69,20 @@ def main() -> None:
             continue                      # a station's frame, or another AP's
         ap_name = f"{ap.ssid or '(hidden SSID)'} {ap.bssid}"
         authentication_frames += 1
-        commit = parse_sae_commit(packet)
-        if commit is None:
-            group = sae_commit_group(packet)
-            if group is not None and group != SaeGroup.P256 and ap.bssid not in other_group_bssids:
+        group = sae_commit_group(packet)
+        if group is not None and group != SaeGroup.P256:
+            if ap.bssid not in other_group_bssids:
                 other_group_bssids.add(ap.bssid)
                 print(f"[-] {ap_name}: group {group} SAE Commit, only group 19 (P-256) is supported")
+            continue
+        commit = parse_sae_commit(packet)
+        if commit is None:
             continue
         if commit.scalar in searched_scalars:
             continue                      # a retransmission
         searched_scalars.add(commit.scalar)
         sae_commits += 1
-        if commit.method == SaeCommitStatus.HASH_TO_ELEMENT:
+        if commit.method != SaeCommitStatus.HUNT_AND_PECK:
             hash_to_element_commits += 1
             print(f"[-] {ap_name}: hash-to-element (H2E) Commit, not supported")
             continue

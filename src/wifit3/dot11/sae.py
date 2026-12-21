@@ -80,36 +80,28 @@ def sae_commit_group(pkt: AuthPacket) -> Optional[int]:
         return None
     if pkt.algorithm != AUTH_SAE or pkt.transaction_sequence != AUTH_TR_SEQ_SAE_COMMIT:
         return None
-    if pkt.status not in (SaeCommitStatus.HUNT_AND_PECK, SaeCommitStatus.HASH_TO_ELEMENT):
+    if pkt.status not in tuple(SaeCommitStatus):
         return None
     return struct.unpack_from("<H", pkt.raw, _FIELDS_OFFSET)[0]
 
 
-def sae_commit_status(pkt: AuthPacket) -> Optional[SaeCommitStatus]:
-    """The status of an SAE Commit in a known group that carries a whole scalar and element, else None."""
-    group = sae_commit_group(pkt)
-    if group not in tuple(SaeGroup):
-        return None
-    if len(pkt.raw) < _FIELDS_OFFSET + _GROUP_LENGTH + 3 * SaeGroup(group).prime_length:
-        return None
-    return SaeCommitStatus(pkt.status)
-
-
 def parse_sae_commit(pkt: AuthPacket) -> Optional[SaeCommit]:
-    """The group-19 Commit in an Authentication frame without an anti-clogging token, else None.
-    The AP's Commit never carries a token."""
-    raw = pkt.raw
-    length = SaeGroup.P256.prime_length
-    if len(raw) < _FIELDS_OFFSET + _GROUP_LENGTH + 3 * length:
+    """The Commit in a known group in an Authentication frame without an anti-clogging token, else
+    None. The AP's Commit never carries a token."""
+    group_number = sae_commit_group(pkt)
+    if group_number not in tuple(SaeGroup):
         return None
-    if sae_commit_group(pkt) != SaeGroup.P256:
+    group = SaeGroup(group_number)
+    length = group.prime_length
+    raw = pkt.raw
+    if len(raw) < _FIELDS_OFFSET + _GROUP_LENGTH + 3 * length:
         return None
     start = _FIELDS_OFFSET + _GROUP_LENGTH
     scalar, element_x, element_y = (
         int.from_bytes(raw[start + i * length:start + (i + 1) * length], "big")
         for i in range(3))
     return SaeCommit(sender=raw[10:16], receiver=raw[4:10], method=SaeCommitStatus(pkt.status),
-                     group=SaeGroup.P256, scalar=scalar, element_x=element_x, element_y=element_y)
+                     group=group, scalar=scalar, element_x=element_x, element_y=element_y)
 
 
 def build_sae_commit(commit: SaeCommit, token: bytes = b"") -> bytes:

@@ -1,6 +1,8 @@
 from pathlib import Path
 from typing import Optional
 
+import pytest
+
 from wifit3.dot11.sae import SaeCommitStatus
 from wifit3.persist.config import Config
 from wifit3.persist.sae_capture import (
@@ -50,8 +52,10 @@ def test_hc49800_line_of_a_recovered_hunting_and_pecking_capture():
         "*020000000001*020000000002*6578616d706c65")
 
 
-def test_a_hash_to_element_capture_has_no_hc49800_line():
-    capture = _capture(method=SaeCommitStatus.HASH_TO_ELEMENT, pwe_x=_ELEMENT_X, pwe_y=_ELEMENT_Y)
+@pytest.mark.parametrize("method", [SaeCommitStatus.HASH_TO_ELEMENT,
+                                    SaeCommitStatus.HASH_TO_ELEMENT_PUBLIC_KEY])
+def test_a_hash_to_element_capture_has_no_hc49800_line(method):
+    capture = _capture(method=method, pwe_x=_ELEMENT_X, pwe_y=_ELEMENT_Y)
     assert hc49800_line(capture) is None
 
 

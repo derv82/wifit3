@@ -50,7 +50,7 @@ def _optional_int(value: Optional[str]) -> Optional[int]:
 def hc49800_line(capture: SaeCapture) -> Optional[str]:
     """The SAE*01 hashcat line of a recovered hunting-and-pecking group-19 PWE, else None."""
     if (capture.pwe_x is None or capture.ssid_bytes is None
-            or capture.method == SaeCommitStatus.HASH_TO_ELEMENT or capture.group != SaeGroup.P256):
+            or capture.method != SaeCommitStatus.HUNT_AND_PECK or capture.group != SaeGroup.P256):
         return None
     return (f"SAE*01*{capture.pwe_x:0{_HEX_LENGTH}x}*{str_to_mac(capture.bssid).hex()}"
             f"*{str_to_mac(capture.client_mac).hex()}*{capture.ssid_bytes.hex()}")

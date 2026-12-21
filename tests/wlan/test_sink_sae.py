@@ -1,4 +1,4 @@
-"""The sink keeps an AP's own group-19 SAE Commits, keyed by scalar."""
+"""The sink keeps an AP's own SAE Commits, keyed by scalar."""
 import struct
 
 from wifit3.dot11.mac import mac_header, str_to_mac
@@ -20,12 +20,13 @@ def _beacon():
                 "rssi": -40, "ssid": "Test_SSID", "channel": 6, "encryption": "WPA3"})
 
 
-def _commit_frame(sender: str, receiver: str, scalar: int, status: int = 126) -> bytes:
+def _commit_frame(sender: str, receiver: str, scalar: int, status: int = 126,
+                  group: SaeGroup = SaeGroup.P256) -> bytes:
     """An Authentication frame in the AP's direction, so addr3 is the sender's BSSID."""
     sender_bytes, receiver_bytes = str_to_mac(sender), str_to_mac(receiver)
     header = mac_header(b"\xb0\x00", receiver_bytes, sender_bytes, str_to_mac(BSSID))
-    body = struct.pack("<HHHH", AUTH_SAE, AUTH_TR_SEQ_SAE_COMMIT, status, SaeGroup.P256)
-    return header + body + b"".join(value.to_bytes(32, "big")
+    body = struct.pack("<HHHH", AUTH_SAE, AUTH_TR_SEQ_SAE_COMMIT, status, group)
+    return header + body + b"".join(value.to_bytes(group.prime_length, "big")
                                     for value in (scalar, _ELEMENT_X, _ELEMENT_Y))
 
 
@@ -59,6 +60,13 @@ def test_a_hunting_and_pecking_commit_is_kept_too():
     sink.update(_beacon(), CARD)
     _feed(sink, _commit_frame(BSSID, STATION, 0x4321, status=0))
     assert sink.access_points[BSSID].sae_commits[f"{0x4321:064x}"].method == SaeCommitStatus.HUNT_AND_PECK
+
+
+def test_a_commit_in_another_group_is_kept_too():
+    sink = WlanSink()
+    sink.update(_beacon(), CARD)
+    _feed(sink, _commit_frame(BSSID, STATION, 0x5678, group=SaeGroup.P384))
+    assert sink.access_points[BSSID].sae_commits[f"{0x5678:064x}"].group == SaeGroup.P384
 
 
 def test_a_stations_own_commit_is_ignored():

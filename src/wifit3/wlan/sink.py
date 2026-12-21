@@ -377,7 +377,7 @@ class WlanSink:
         return True
 
     def _on_sae_auth_frame(self, pkt: Packet) -> None:
-        """Keep the AP's own group-19 SAE Commit: its scalar is the key, so a retransmit of the
+        """Keep the AP's own SAE Commit: its scalar is the key, so a retransmit of the
         same Commit collapses onto the one already stored."""
         if not isinstance(pkt, AuthPacket):
             return

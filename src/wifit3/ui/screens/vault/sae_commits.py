@@ -43,7 +43,12 @@ def pwe_tooltip(commit: SaeCommitFile) -> str:
 def sae_commit_prompt(commit: SaeCommitFile, show_client: bool, exhausted_count: str,
                       exhausted_width: int) -> Content:
     """One row: date, algorithm, client, whether the PWE has been recovered, wordlists exhausted."""
-    algorithm = "H2E" if commit.method == SaeCommitStatus.HASH_TO_ELEMENT else "H&P"
+    if commit.method == SaeCommitStatus.HUNT_AND_PECK:
+        algorithm = "H&P"
+    elif commit.method == SaeCommitStatus.HASH_TO_ELEMENT:
+        algorithm = "H2E"
+    else:
+        algorithm = "H2E+PK"
     trailing = []
     if exhausted_width:
         trailing.append((exhausted_count.ljust(exhausted_width), "italic $text-accent"))
