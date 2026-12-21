@@ -6,6 +6,8 @@ attack uses.
 """
 from __future__ import annotations
 
+import enum
+
 from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import List, Optional
@@ -214,6 +216,13 @@ class ChannelSwitchAnnouncement:
     count: int
 
 
+class SaePwe(enum.IntEnum):
+    """The PWE derivations an SAE AP's beacon advertises, numbered as hostapd's ``sae_pwe``."""
+    HUNT_AND_PECK_ONLY = 0
+    HASH_TO_ELEMENT_ONLY = 1
+    BOTH = 2
+
+
 @dataclass(frozen=True, slots=True)
 class Elements:
     """A frame's Information Elements, decoded."""
@@ -230,7 +239,8 @@ class Elements:
     wpa3: bool
     transition_mode: bool
     channel_switch: Optional[ChannelSwitchAnnouncement] = None
-    sae_h2e_only: bool = False
+    sae_pwe: SaePwe = SaePwe.HUNT_AND_PECK_ONLY
+
 
     @property
     def pairwise_cipher(self) -> Optional[str]:
@@ -291,7 +301,9 @@ def parse_elements(elements: bytes, privacy: bool) -> Elements:
     channel_ht: Optional[int] = None
     channel_vht: Optional[int] = None
     channel_switch: Optional[ChannelSwitchAnnouncement] = None
-    sae_h2e_only = False
+    sae_h2e_only_selector = False
+    rsnxe_bodies: List[bytes] = []
+
 
     # Per 802.11 the SSID IE is mandatory and FIRST. A later tag_id=0 is a malformed
     # frame or the walker straying into trailing bytes (unstripped metadata, padding),
@@ -309,7 +321,7 @@ def parse_elements(elements: bytes, privacy: bool) -> Elements:
                 ssid_bytes = tag_data
         elif tag_id in (1, 50): # Supported Rates, Extended Supported Rates
             if SAE_H2E_ONLY in tag_data:
-                sae_h2e_only = True
+                sae_h2e_only_selector = True
         elif tag_id == 3: # DS Parameter Set (Channel)
             if len(tag_data) == 1:
                 channel_ds = tag_data[0]
@@ -342,6 +354,8 @@ def parse_elements(elements: bytes, privacy: bool) -> Elements:
                 )
             elif rsn_element is None and rsn_element_raw is None:
                 rsn_element_raw = bytes(raw_elem)
+        elif tag_id == 244: # RSNXE (RSN Extension)
+            rsnxe_bodies.append(tag_data)
         elif tag_id == 221: # Vendor Specific
             if len(tag_data) >= 4:
                 oui = tag_data[:3]
@@ -370,6 +384,15 @@ def parse_elements(elements: bytes, privacy: bool) -> Elements:
         )
         has_wpa3 = has_wpa3 or wpa3_enterprise
         transition_mode = transition_mode or enterprise_transition
+
+    # An RSNXE is valid when bits 0-3 of its first octet hold its length minus 1; bit 5 = SAE H2E.
+    sae_pwe = SaePwe.HUNT_AND_PECK_ONLY
+    if sae_h2e_only_selector:
+        sae_pwe = SaePwe.HASH_TO_ELEMENT_ONLY
+    elif len(rsnxe_bodies) == 1:
+        rsnxe = rsnxe_bodies[0]
+        if rsnxe and len(rsnxe) == (rsnxe[0] & 0x0F) + 1 and rsnxe[0] & 0x20:
+            sae_pwe = SaePwe.BOTH
 
     # Channel preference: DS Param (tag 3, 2.4 GHz authoritative) → HT Op (tag 61, the
     # only cross-band source; 5 GHz often omits DS per 802.11-2020 9.4.2.3) → VHT Op
@@ -413,7 +436,7 @@ def parse_elements(elements: bytes, privacy: bool) -> Elements:
         wpa3=has_wpa3,
         transition_mode=transition_mode,
         channel_switch=channel_switch,
-        sae_h2e_only=sae_h2e_only,
+        sae_pwe=sae_pwe,
     )
 
 

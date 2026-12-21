@@ -12,6 +12,7 @@ from wifit3.crack import sae
 from wifit3.crack.sae_recovery import recover_sae_capture
 from wifit3.dot11 import build_deauth, mac_to_str, random_client_mac, status_description, str_to_mac
 from wifit3.dot11.deauth import REASON_DEAUTH_LEAVING
+from wifit3.dot11.ie import SaePwe
 from wifit3.dot11.packet import AuthPacket, BeaconPacket, Packet
 from wifit3.dot11.parser import WlanFrameParser
 from wifit3.dot11.sae import (AUTH_SAE, AUTH_TR_SEQ_SAE_COMMIT, SaeGroup,
@@ -130,7 +131,7 @@ class SaeCommitCampaign(Campaign):
         method = SaeCommitStatus.HUNT_AND_PECK
         if self.ap.last_beacon_frame is not None:
             beacon = WlanFrameParser.parse_80211_frame(self.ap.last_beacon_frame, 0)
-            if isinstance(beacon, BeaconPacket) and beacon.elements.sae_h2e_only:
+            if isinstance(beacon, BeaconPacket) and beacon.elements.sae_pwe == SaePwe.HASH_TO_ELEMENT_ONLY:
                 method = SaeCommitStatus.HASH_TO_ELEMENT
 
         lease = self.array.lease(channel=self.ap.channel, bssid=self.bssid_bytes)
