@@ -1,55 +1,46 @@
-"""RTL8822BU post-PHY calibration setup — the sequence after the BB/RF tables (op 9410+).
+"""RTL8822BU post-PHY-table init: config_phydm_trx_mode_8822b, then the odm_dm_init steps (phydm.c:1789)
+that touch the wire, from halrf_init's AAC check to phydm_psd_init. `bringup.cold_bringup` calls them in order.
 
-The vendor runs, in order: config_phydm_trx_mode (TX/RX path + RF mode), then IQK, LCK, the
-one-time DPK, and the phydm DM init (DIG/CCK-PD — the RX-detection seed). This module ports them
-gate-driven against the cold-boot capture (`verify_pcap.py`); `bringup.cold_bringup` chains them.
-
-config_phydm_trx_mode_8822b `[SRC] phydm_hal_api8822b.c:2449` sets the 2T2R path config for normal
-operation: both radios active (0xC08/0xE08 = 0x3231), the TX path (Nsts/1ss antenna map) and RX
+config_phydm_trx_mode_8822b `[SRC] phydm_hal_api8822b.c:2449` sets the path config: the 3-wire mode of each
+radio (0xC08/0xE08 = 0x3231 when the path is used), the TX path (Nsts/1ss antenna map) and RX
 path (MRC/antenna-weight) BB regs, an RF mode-table write+poll (RF 0xEF/0x33/0x3E/0x3F), then the
-igi-toggle + ccapar re-apply. On this card tx=rx=BB_PATH_AB and the 1ss/CCK path is A; central_ch
-is still 0 here, so ccapar takes col 1 (2.4G/2R) and phydm_rfe is a no-op (channel 0).
+igi-toggle + ccapar re-apply. central_ch is still 0 here, so ccapar takes the 2.4 GHz column and
+phydm_rfe is a no-op (channel 0).
 """
 from __future__ import annotations
 
-from . import chan, sipi
+import time
+
+from . import chan, dm_watchdog, sipi
+from .constants import RF_1T1R, RF_PATH_MAX, TXSCALE_TABLE_SIZE
+from .txpowertrack_tbl import tx_scaling_table_jaguar
 
 BB_PATH_A, BB_PATH_B, BB_PATH_AB = 1, 2, 3
+BB_PATH_AUTO = 0xFF
 RF_0xEF, RF_0x33, RF_0x3E, RF_0x3F = 0xEF, 0x33, 0x3E, 0x3F
 _FULL = sipi.RFREGOFFSETMASK          # 20-bit RF-register mask
 MASKDWORD = 0xFFFFFFFF                 # full 32-bit BB write (plain write32, no RMW)
 
-# Debug-port priorities [SRC] phydm_debug.h:317 (RELEASE=0 lowest .. PRI_3=3 highest).
-DBGPORT_RELEASE, DBGPORT_PRI_1, DBGPORT_PRI_3 = 0, 1, 3
-
 
 class DmState:
     """The parts of PHYDM's `struct dm_struct` whose register *writes* are computed from cached
-    values, so a correct replay must carry them between the functions that set and use them.
-    Seeded during the DM init (dig_init / init_cck_setting) and consumed by `dc_cancellation`:
+    values, so they must carry between the functions that set and use them.
+    The DIG table and cck_new_agc are `t.dm_dig_table` (dm_watchdog.DigState); dm->pre_dbg_priority is
+    `t.pre_dbg_priority`.
 
-    - cur_ig_value      `dig_t->cur_ig_value` — live IGI; the !=-guard in odm_write_dig.
-    - big_jump_step1    `dig_t->big_jump_step1` = (0x8C8[3:1] read once at dig_init); drives the
-                        0x8C8 big-jump write, which CANNOT be re-derived later (the write mutates
-                        those very bits), so it must be latched at dig_init.
-    - cck_new_agc       `dm->cck_new_agc` = 0xA9C[17]; gates the 0xA0C IGI-for-CCK write.
-    - pre_dbg_priority  `dm->pre_dbg_priority`; set_bb_dbg_port only fires when priority rises.
     - tx_queue_bitmap / ccktx_path  `api->...`; saved on stop_ic_trx SET, restored on REVERT.
     """
 
     def __init__(self) -> None:
-        self.cur_ig_value = 0
-        self.big_jump_step1 = 0
-        self.cck_new_agc = False
-        self.pre_dbg_priority = DBGPORT_RELEASE
         self.tx_queue_bitmap = 0
         self.ccktx_path = 0
 
 
 def aac_check(t) -> None:
-    """[SRC] aac_check_8822b (halrf_8822b.c:424) — one-off AAC check before LCK/DM init.
+    """[SRC] aac_check_8822b (halrf_8822b.c:425) — one-off AAC check, run by halrf_init (halrf.c:2235)
+    at the start of odm_dm_init.
 
-    RF_A 0xC9[7:3] out of [4,7] => RF_A 0xCA[19]=0 + 0xB2[18:14]=0x6 (the replay feeds 0xC9)."""
+    RF_A 0xC9[7:3] out of [4,7] => RF_A 0xCA[19]=0 + 0xB2[18:14]=0x6."""
     temp = sipi.read_rf_reg(t, sipi.RF_PATH_A, 0xC9, 0xF8)
     if temp < 4 or temp > 7:
         sipi.set_rf_reg(t, sipi.RF_PATH_A, 0xCA, 1 << 19, 0x0)
@@ -67,13 +58,13 @@ def rfe_init(t) -> None:
     sipi.set_bb_reg(t, 0x0974, (1 << 11) | (1 << 10), 0x3)
 
 
-def init_cck_setting(t, st: DmState) -> None:
+def init_cck_setting(t) -> None:
     """[SRC] phydm_init_cck_setting + phydm_config_cck_rx_antenna_init (2SS) — CCK RX setup.
 
-    cck_new_agc_chk reads 0xA9C[17] (8822b new-agc flag, latched in `st`); is_cck_high_power reads
-    CCK_RPT_FORMAT (0x804); both cache software flags (the replay feeds them). cck_lna_bit_num_chk
+    cck_new_agc_chk reads 0xA9C[17] (8822b new-agc flag, latched in t.dm_dig_table); is_cck_high_power reads
+    CCK_RPT_FORMAT (0x804); both cache software flags. cck_lna_bit_num_chk
     is a no-op on 8822b."""
-    st.cck_new_agc = bool(sipi.get_bb_reg(t, 0x0A9C, 1 << 17))   # phydm_cck_new_agc_chk
+    t.dm_dig_table.cck_new_agc = bool(sipi.get_bb_reg(t, 0x0A9C, 1 << 17))   # phydm_cck_new_agc_chk
     t.read32(0x0804)                                  # is_cck_high_power (CCK_RPT_FORMAT) — cached
     sipi.set_bb_reg(t, 0x0A00, 1 << 15, 0x0)          # disable ant diversity
     sipi.set_bb_reg(t, 0x0A70, 1 << 7, 0x0)           # concurrent CCA at LSB & USB
@@ -113,7 +104,7 @@ def init_soft_ml_setting(t, channel: int, rfe_type: int) -> None:
     _somlrxhp_setting(t, True, channel, rfe_type)     # dm->bsomlenabled = True (software)
 
 
-def common_info_self_init(t, st: DmState, rfe_type: int, channel: int = 1) -> None:
+def common_info_self_init(t, rfe_type: int, channel: int = 1) -> None:
     """[SRC] phydm_common_info_self_init (phydm.c:238) — DM self-init after phydm_rfe_init.
 
     Only three steps touch the wire: phydm_init_cck_setting (CCK RX setup), the BB_RX_PATH read
@@ -121,21 +112,25 @@ def common_info_self_init(t, st: DmState, rfe_type: int, channel: int = 1) -> No
     phydm_init_soft_ml_setting (SoML RxHP seed). The CE-gated debug-setting block and
     phydm_trx_antenna_setting_init (a no-op on 8822b — only 8192F/E/97F + 8812/8814A read regs
     there) emit nothing. `channel` is the cold default (2.4 GHz, ≤14)."""
-    init_cck_setting(t, st)                            # phydm_init_cck_setting
+    init_cck_setting(t)                                # phydm_init_cck_setting
     sipi.get_bb_reg(t, 0x0808, 0xF)                    # rf_path_rx_enable (BB_RX_PATH, cached)
     init_soft_ml_setting(t, channel, rfe_type)         # phydm_init_soft_ml_setting
 
 
-def dig_init(t, st: DmState) -> None:
-    """[SRC] phydm_dig_init (phydm_dig.c:1000) — DIG (RX IGI) seed.
-
-    Mostly software field-setup; the only wire reads are the current IGI (phydm_get_igi path-A,
-    0xC50[6:0]) into cur_ig_value, and the 8822b big-jump steps from 0x8C8[15:0]. Both are latched
-    in `st`: enable_adjust_big_jump=1 and big_jump_step1=0x8C8[3:1] feed phydm_set_big_jump_step
-    in odm_write_dig later (big_jump_lmt defaults to 0x64 / agc_table_idx 0)."""
-    st.cur_ig_value = sipi.get_bb_reg(t, 0x0C50, 0x7F)   # phydm_get_igi(path A) -> cur_ig_value
-    ret = sipi.get_bb_reg(t, 0x08C8, 0xFFFF)             # big_jump_step1/2/3 (RTL8822B)
-    st.big_jump_step1 = (ret & 0xE) >> 1
+def dig_init(t) -> None:
+    """[SRC] phydm_dig_init (phydm_dig.c:1000) — DIG (RX IGI) seed into t.dm_dig_table. The wire reads
+    are the IGI (0xC50[6:0]) and the big-jump steps (0x8C8[15:0]); only phydm_debug.c reads big_jump_step2/3."""
+    dig_t = t.dm_dig_table
+    dig_t.dig_max_of_min = dm_watchdog.DIG_MAX_OF_MIN_BALANCE_MODE
+    dig_t.cur_ig_value = sipi.get_bb_reg(t, 0x0C50, 0x7F)   # phydm_get_igi(dm, BB_PATH_A)
+    dig_t.fa_th = (250, 500, 750)
+    dig_t.rx_gain_range_max = dm_watchdog.DIG_MAX_BALANCE_MODE
+    dig_t.rx_gain_range_min = dig_t.cur_ig_value
+    ret_value = sipi.get_bb_reg(t, 0x08C8, 0xFFFF)          # MASKLWORD
+    dig_t.big_jump_step1 = (ret_value & 0xE) >> 1
+    for i in range(len(dig_t.big_jump_lmt)):
+        if dig_t.big_jump_lmt[i] == 0:
+            dig_t.big_jump_lmt[i] = 0x64                      # -10 dBm default
 
 
 def cck_pd_init(t) -> None:
@@ -145,34 +140,11 @@ def cck_pd_init(t) -> None:
 
 
 def env_monitor_init(t) -> None:
-    """[SRC] phydm_env_monitor_init (phydm_ccx.c:3447) — NHM + CLM environment-monitor seed.
-
-    phydm_ccx_hw_restart (11AC reg 0x994): disable NHM/CLM/FAHM then toggle BIT(8). phydm_nhm_init →
-    phydm_nhm_th_update_chk(NHM_BACKGROUND) derives 11 thresholds from the live IGI
-    (`th[i] = ((igi - CCA_CAP=14) << 1) + IGI_2_NHM_TH(2)*i`, IGI_2_NHM_TH(x)=x<<1) and
-    phydm_nhm_set_th_reg packs them into 0x998/0x99c/0x9a0[7:0]/0x994[31:16]. phydm_clm_init →
-    phydm_clm_setting(65535) writes the CLM period to 0x990[15:0]."""
-    sipi.set_bb_reg(t, 0x0994, 0x7, 0x0)              # ccx_hw_restart: disable NHM/CLM/FAHM
-    sipi.set_bb_reg(t, 0x0994, 1 << 8, 0x0)
-    sipi.set_bb_reg(t, 0x0994, 1 << 8, 0x1)
-    igi = sipi.get_bb_reg(t, 0x0C50, 0x7F)            # phydm_get_igi(path A)
-    th0 = (igi - 14) << 1
-    th = [(th0 + 4 * i) & 0xFF for i in range(11)]    # th_step 2 -> +IGI_2_NHM_TH(2*i) = +4*i
-    sipi.set_bb_reg(t, 0x0998, 0xFFFFFFFF, th[3] << 24 | th[2] << 16 | th[1] << 8 | th[0])
-    sipi.set_bb_reg(t, 0x099C, 0xFFFFFFFF, th[7] << 24 | th[6] << 16 | th[5] << 8 | th[4])
-    sipi.set_bb_reg(t, 0x09A0, 0xFF, th[8])
-    sipi.set_bb_reg(t, 0x0994, 0xFFFF0000, th[10] << 8 | th[9])
-    sipi.set_bb_reg(t, 0x0990, 0xFFFF, 65535)         # phydm_clm_setting period
-    # phydm_fahm_init: same IGI-derived thresholds (FAHM_BACKGROUND) -> 0x1c38/0x1c78/0x1c7c/0x1cb8
-    # (PHYDM_IC_AC packing), then count-OFDM-pkt enable 0x994[3].
-    fi = sipi.get_bb_reg(t, 0x0C50, 0x7F)
-    f0 = (fi - 14) << 1
-    f = [(f0 + 4 * i) & 0xFF for i in range(11)]
-    sipi.set_bb_reg(t, 0x1C38, 0xFFFFFF00, f[2] << 16 | f[1] << 8 | f[0])
-    sipi.set_bb_reg(t, 0x1C78, 0xFFFFFF00, f[5] << 16 | f[4] << 8 | f[3])
-    sipi.set_bb_reg(t, 0x1C7C, 0xFFFF0000, f[7] << 8 | f[6])
-    sipi.set_bb_reg(t, 0x1CB8, 0xFFFFFF00, f[10] << 16 | f[9] << 8 | f[8])
-    sipi.set_bb_reg(t, 0x0994, 1 << 3, 1)             # phydm_fahm_init: count OFDM pkt
+    """[SRC] phydm_env_monitor_init (phydm_ccx.c:3447-3467): NHM + CLM + FAHM; IFS_CLM is not built for 8822B."""
+    dm_watchdog.phydm_ccx_hw_restart(t)
+    dm_watchdog.phydm_nhm_init(t)
+    dm_watchdog.phydm_clm_init(t)
+    dm_watchdog.phydm_fahm_init(t)
 
 
 def adaptivity_init(t) -> None:
@@ -196,7 +168,8 @@ def ra_info_init(t) -> None:
     Caches rrsr_val_init (R 0x440); 8822b sets 0x4cc[31:24] = 0x4c8[23:16] - 1; phydm_arfr_table_init
     (RATEID_IDX_TYPE2) writes the 2.4G AC 2ss/1ss auto-rate-fallback tables to 0x494/0x498/0x4a4/
     0x4a8. phydm_rate_adaptive_mask_init is software."""
-    sipi.get_bb_reg(t, 0x0440, 0xFFFFFFFF)            # rrsr_val_init
+    t.rrsr_val_init = sipi.get_bb_reg(t, 0x0440, 0xFFFFFFFF)
+    t.dynamic_rrsr_en = False
     rv = sipi.get_bb_reg(t, 0x04C8, 0xFF0000)         # 0x4c8[23:16]
     sipi.set_bb_reg(t, 0x04CC, 0xFF000000, (rv - 1) & 0xFF)
     t.write32(0x0494, 0xFE01F015)                     # phydm_arfr_table_init
@@ -209,53 +182,64 @@ def cfo_tracking_init(t) -> None:
     """[SRC] phydm_cfo_tracking_init (phydm_cfotracking.c:367) — CFO-tracking seed.
 
     All software (crystal-cap caching) except the 8822b/8821c tail: crystal-cap is controlled
-    by WiFi, so `odm_set_mac_reg(R_0x10, 0x40, 1)` sets REG_SYS_SWR_CTRL1[6]. The replay reads
-    0x10 (a SYS reg ≤ 0xFF, so the 0x4E0 page-switch mirror applies — transport handles it)."""
+    by WiFi, so `odm_set_mac_reg(R_0x10, 0x40, 1)` sets REG_SYS_SWR_CTRL1[6]. 0x10 is ON-section
+    (≤ 0xFF), so its read and write each carry the transport's 0x4E0 page-switch mirror."""
     sipi.set_bb_reg(t, 0x0010, 0x40, 0x1)             # crystal cap control by WiFi
 
 
-def rf_init(t) -> None:
-    """[SRC] phydm_rf_init (halphyrf_ce.c:1152) — odm_txpowertracking_init + clear-state.
+def get_swing_index(t) -> int:
+    """get_swing_index (halrf_powertracking_ce.c:595-638), the jaguar arm."""
+    bb_swing = sipi.get_bb_reg(t, 0x0C1C, 0xFFE00000)
+    i = 0
+    while i < TXSCALE_TABLE_SIZE:
+        table_value = tx_scaling_table_jaguar[i]
+        if bb_swing == table_value:
+            break
+        i += 1
+    return i
 
-    odm_txpowertracking_thermal_meter_init calls get_swing_index, whose only 8822b wire op is the
-    OFDM bb-swing read 0xc1c[31:21] (compared against tx_scaling_table_jaguar in software);
-    get_cck_swing_index and odm_clear_txpowertracking_state are software-only on 8822b."""
-    sipi.get_bb_reg(t, 0x0C1C, 0xFFE00000)            # get_swing_index: default OFDM bb-swing
+
+def odm_txpowertracking_thermal_meter_init(t) -> None:
+    """odm_txpowertracking_thermal_meter_init (halrf_powertracking_ce.c:684-790), mp_mode 0. get_cck_swing_index
+    (:640-665) and get_txagc_default_index (:668-682) do no IO on the 8822B and return 0."""
+    cali_info = t.rf_calibrate_info
+    rf = t.rf_table
+    swing_idx = get_swing_index(t)
+    cali_info.is_txpowertracking = True
+    cali_info.tx_powercount = 0
+    cali_info.is_txpowertracking_init = False
+    cali_info.txpowertrack_control = True
+    cali_info.thermal_value = rf.eeprom_thermal
+    cali_info.thermal_value_iqk = rf.eeprom_thermal
+    cali_info.thermal_value_lck = rf.eeprom_thermal
+    if not cali_info.default_bb_swing_index_flag:
+        if swing_idx >= TXSCALE_TABLE_SIZE:
+            cali_info.default_ofdm_index = 24
+        else:
+            cali_info.default_ofdm_index = swing_idx
+        cali_info.default_txagc_index = 0
+        cali_info.default_cck_index = 24
+        cali_info.default_bb_swing_index_flag = True
+    cali_info.bb_swing_idx_cck_base = cali_info.default_cck_index
+    cali_info.CCK_index = cali_info.default_cck_index
+    for p in range(sipi.RF_PATH_A, RF_PATH_MAX):
+        cali_info.bb_swing_idx_ofdm_base[p] = cali_info.default_ofdm_index
+        cali_info.OFDM_index[p] = cali_info.default_ofdm_index
+        cali_info.delta_power_index[p] = 0
+        cali_info.delta_power_index_last[p] = 0
+        cali_info.power_index_offset[p] = 0
+    cali_info.modify_tx_agc_value_ofdm = 0
+    cali_info.modify_tx_agc_value_cck = 0
+    cali_info.tm_trigger = 0
+
+
+def rf_init(t) -> None:
+    """[SRC] phydm_rf_init (halphyrf_ce.c:1152-1167): odm_txpowertracking_init, then the clear-state."""
+    odm_txpowertracking_thermal_meter_init(t)          # odm_txpowertracking_init (halrf_powertracking_ce.c:588-593)
+    dm_watchdog.odm_clear_txpowertracking_state(t)
 
 
 # --- DC-cancellation BB primitives [SRC] phydm_api.c / phydm_debug.c / phydm_dig.c (11AC paths) ---
-
-def _bb_dbg_port_clock_en(t, enable: bool) -> None:
-    """[SRC] phydm_bb_dbg_port_clock_en — 11AC_2: gate the debug-port clock 0x198C[2:0]."""
-    sipi.set_bb_reg(t, 0x198C, 0x7, 0x7 if enable else 0x0)
-
-
-def _bb_dbg_port_header_sel(t, header_idx: int) -> None:
-    """[SRC] phydm_bb_dbg_port_header_sel — 11AC: debug-port header select 0x8F8[25:22]."""
-    sipi.set_bb_reg(t, 0x08F8, 0x3C00000, header_idx)
-
-
-def _set_bb_dbg_port(t, st: DmState, priority: int, debug_port: int) -> bool:
-    """[SRC] phydm_set_bb_dbg_port — only fires when priority rises; 11AC: clock-en + 0x8FC."""
-    if priority > st.pre_dbg_priority:
-        _bb_dbg_port_clock_en(t, True)
-        sipi.set_bb_reg(t, 0x08FC, MASKDWORD, debug_port)
-        st.pre_dbg_priority = priority
-        return True
-    return False
-
-
-def _release_bb_dbg_port(t, st: DmState) -> None:
-    """[SRC] phydm_release_bb_dbg_port — clock off + header 0 + drop priority."""
-    _bb_dbg_port_clock_en(t, False)
-    _bb_dbg_port_header_sel(t, 0)
-    st.pre_dbg_priority = DBGPORT_RELEASE
-
-
-def _get_bb_dbg_port_val(t) -> int:
-    """[SRC] phydm_get_bb_dbg_port_val — 11AC: read the debug port at 0xFA0."""
-    return t.read32(0x0FA0)
-
 
 def _stop_3_wire(t, revert: bool) -> None:
     """[SRC] phydm_stop_3_wire — 11AC: 0xC00/0xE00[3:0] = 7 (start) or 4 (stop)."""
@@ -283,17 +267,19 @@ def _dis_cck_trx(t, st: DmState, revert: bool) -> None:
 def _stop_ic_trx(t, st: DmState, revert: bool) -> bool:
     """[SRC] phydm_stop_ic_trx (11AC) — stop/restore MAC+BB TRX around a measurement.
 
-    SET: park the debug port at 0x0, poll it (0xFA0) until BB idle (PHYTXON BIT17 + CCA_all BIT3
-    clear; the replay feeds an already-idle value so the loop breaks on read 1), pause all TX
+    SET: park the debug port at 0x0, poll it (0xFA0, up to 100 reads 1 ms apart) until BB idle
+    (PHYTXON BIT17 + CCA_all BIT3 clear), pause all TX
     queues (0x520[23:16]=0xFF), kill OFDM RX CCA (0x838[1]) + the CCK block. REVERT undoes them."""
     if not revert:                                          # PHYDM_SET
-        _set_bb_dbg_port(t, st, DBGPORT_PRI_3, 0x0)
+        if not dm_watchdog.phydm_set_bb_dbg_port(t, dm_watchdog.DBGPORT_PRI_3, 0x0):
+            return False
         idle = False
         for _ in range(100):
-            if (_get_bb_dbg_port_val(t) & ((1 << 17) | (1 << 3))) == 0:
+            if (dm_watchdog.phydm_get_bb_dbg_port_val(t) & ((1 << 17) | (1 << 3))) == 0:
                 idle = True
                 break
-        _release_bb_dbg_port(t, st)
+            time.sleep(0.001)
+        dm_watchdog.phydm_release_bb_dbg_port(t)
         if not idle:
             return False
         st.tx_queue_bitmap = t.read8(0x0522)                # save TX-queue pause bitmap
@@ -307,38 +293,6 @@ def _stop_ic_trx(t, st: DmState, revert: bool) -> bool:
     return True
 
 
-def _set_big_jump_step(t, st: DmState, curr_igi: int) -> None:
-    """[SRC] phydm_set_big_jump_step (8822b) — pick the big-jump index for curr_igi and write
-    0x8C8[3:1]. step table + big_jump_lmt (0x64 default) are fixed; big_jump_step1 from dig_init."""
-    step1 = (24, 30, 40, 50, 60, 70, 80, 90)
-    big_jump_lmt = 0x64                                     # big_jump_lmt[agc_table_idx=0]
-    i = 0
-    while i <= st.big_jump_step1:                           # enable_adjust_big_jump=1 on 8822b
-        if (curr_igi + step1[i]) > big_jump_lmt:
-            if i != 0:
-                i -= 1
-            break
-        if i == st.big_jump_step1:
-            break
-        i += 1
-    sipi.set_bb_reg(t, 0x08C8, 0xE, i)
-
-
-def _odm_write_dig(t, st: DmState, new_igi: int) -> None:
-    """[SRC] odm_write_dig / phydm_write_dig_reg_c50 (8822b, no-link) — set IGI to new_igi.
-
-    No-link + edcca!=ADAPT, so the only paths are: big-jump step (0x8C8), the new-CCK-AGC IGI
-    0xA0C[13:8]=igi>>1 (when cck_new_agc), and the path-A/B IGI 0xC50/0xE50[6:0]."""
-    if st.cur_ig_value == new_igi:
-        return
-    _set_big_jump_step(t, st, new_igi)
-    if st.cck_new_agc:
-        sipi.set_bb_reg(t, 0x0A0C, 0x3F00, new_igi >> 1)
-    sipi.set_bb_reg(t, 0x0C50, 0x7F, new_igi)              # IGI path A
-    sipi.set_bb_reg(t, 0x0E50, 0x7F, new_igi)              # IGI path B
-    st.cur_ig_value = new_igi
-
-
 def _apply_dc_offset(t, reg_i: int, reg_q: int, reg_value32: int) -> None:
     """[SRC] phydm_dc_cancellation tail (8822b) — turn one path's measured debug-port word into
     the RX DC compensation: I = 0xFA0[19:10], Q = 0xFA0[9:0], negate, split across [29:26]/[15:10]."""
@@ -350,34 +304,33 @@ def _apply_dc_offset(t, reg_i: int, reg_q: int, reg_value32: int) -> None:
     sipi.set_bb_reg(t, reg_q, 0xFC00, 0x3F & offset_q)
 
 
-def dc_cancellation(t, st: DmState, rf_type: int = 2) -> None:
+def dc_cancellation(t, st: DmState) -> None:
     """[SRC] phydm_dc_cancellation (phydm.c:3496, 8822b 20 MHz) — measure + cancel RX DC offset.
 
     For each path (A, then B — 8822b breaks after B): stop TRX, force IGI 0x7E, stop 3-wire,
     park the debug port (0x200 path-A / 0x202 path-B), disable CCK DCNF (0xA78[15:8]=0), stop
     ck320, read the DC word from 0xFA0, then restore everything (IGI 0x20). Finally enable the
-    CCK-path DC comp (0xA9C[20]) and write the per-path I/Q offsets (0xC10/0xC14, 0xE10/0xE14).
-    The replay feeds the 0xFA0 words, so the offsets reproduce byte-for-byte."""
+    CCK-path DC comp (0xA9C[20]) and write the per-path I/Q offsets (0xC10/0xC14, 0xE10/0xE14)."""
     reg_value32 = [0, 0]
     for path in range(2):                                  # break after RF_PATH_B on 8822b
         if not _stop_ic_trx(t, st, revert=False):
             return
-        _odm_write_dig(t, st, 0x7E)
+        dm_watchdog.odm_write_dig(t, t.dm_dig_table, 0x7E)
         _stop_3_wire(t, revert=False)
-        if not _set_bb_dbg_port(t, st, DBGPORT_PRI_1, 0x200 if path == 0 else 0x202):
+        if not dm_watchdog.phydm_set_bb_dbg_port(t, dm_watchdog.DBGPORT_PRI_1, 0x200 if path == 0 else 0x202):
             return
-        _bb_dbg_port_header_sel(t, 0x0)
+        dm_watchdog.phydm_bb_dbg_port_header_sel(t, 0x0)
         sipi.set_bb_reg(t, 0x0A78, 0xFF00, 0x0)            # disable CCK DCNF
         _stop_ck320(t, True)
-        reg_value32[path] = _get_bb_dbg_port_val(t)        # the measured DC word
+        reg_value32[path] = dm_watchdog.phydm_get_bb_dbg_port_val(t)   # the measured DC word
         _stop_ck320(t, False)
-        _release_bb_dbg_port(t, st)
+        dm_watchdog.phydm_release_bb_dbg_port(t)
         _stop_3_wire(t, revert=True)
-        _odm_write_dig(t, st, 0x20)
+        dm_watchdog.odm_write_dig(t, t.dm_dig_table, 0x20)
         _stop_ic_trx(t, st, revert=True)
     sipi.set_bb_reg(t, 0x0A9C, 1 << 20, 0x1)              # DC comp to CCK data path
     _apply_dc_offset(t, 0x0C10, 0x0C14, reg_value32[0])    # path A
-    if rf_type > 0:                                        # > RF_1T1R
+    if t.rf_type > RF_1T1R:                                # dm->rf_type
         _apply_dc_offset(t, 0x0E10, 0x0E14, reg_value32[1])  # path B
 
 
@@ -391,8 +344,8 @@ _TXA_COMP = {0xF6: (True, 3), 0xF4: (True, 2), 0xF2: (True, 1),
 
 def _set_txa_cali_value(t, path: int, offset: int, efuse_value: int) -> None:
     """[SRC] _set_tx_a_cali_value (phydm_rtl8822b.c) — one TxA-bias offset: drive RF 0x18 to the
-    fixed sweep value, read RF 0x61, and (only for an F2..F9 efuse byte) write the corrected bias
-    to RF 0x30. On this card the PG byte is 0xF0 ("do nothing"), so it stops after the 0x61 read."""
+    fixed sweep value, read RF 0x61, and (only for efuse byte 0xF2-0xF7 or 0xF9) write the corrected
+    bias to RF 0x30."""
     sipi.set_rf_reg(t, path, 0x18, _FULL, _TXA_18[offset])
     modi = sipi.read_rf_reg(t, path, 0x61, _FULL)
     comp = _TXA_COMP.get(efuse_value)
@@ -415,13 +368,11 @@ def _txa_bias_cali_path(t, path: int, efuse_value: int) -> None:
     sipi.set_rf_reg(t, path, 0xEF, _FULL, 0x0)
 
 
-def tx_current_calibration(t, efuse0x3d7: int, efuse0x3d8: int, rf_type: int = 2) -> None:
+def tx_current_calibration(t, efuse0x3d7: int, efuse0x3d8: int) -> None:
     """[SRC] phydm_txcurrentcalibration (phydm_rtl8822b.c:240, 8822b) — 5G TxA-bias current cal.
 
     Save RF 0x18 (both paths), and unless PG efuse 0x3D7 is blank (0xFF) run the per-path TxA-bias
-    sweep keyed by efuse 0x3D7 (path A) / 0x3D8 (path B), then restore RF 0x18. The replay feeds
-    the RF 0x61 reads; on this card 0x3D7/0x3D8 are 0xF0, so the sweep only programs RF 0x18 and
-    reads RF 0x61 (no RF 0x30 correction)."""
+    sweep keyed by efuse 0x3D7 (path A) / 0x3D8 (path B), then restore RF 0x18."""
     orig_a = sipi.read_rf_reg(t, sipi.RF_PATH_A, 0x18, _FULL)
     orig_b = sipi.read_rf_reg(t, sipi.RF_PATH_B, 0x18, _FULL)
     if efuse0x3d7 == 0xFF:                                  # no PG -> no TxA cali
@@ -436,8 +387,8 @@ def _set_pa_bias_to_rf(t, path: int, tx_pa_bias: int) -> None:
     """[SRC] phydm_set_pa_bias_to_rf_8822b — fold the PG PA-bias into RF 0x3f[12:9].
 
     Read RF 0x51/0x52, reassemble the current 0x3f bias field from their bits, add the signed PG
-    offset (clamp 0..7), then write it back through the RF 0x3f LUT (0xef[10] enable, the 0x33
-    bank-index 0/1/2/3 sweep each followed by 0x3f). The replay feeds the 0x51/0x52 reads."""
+    offset (clamp 0..7), then write it back through the RF 0x3f LUT (0xef[10] enable, RF 0x33 set
+    to 0, then bit0, bit1 and bits[1:0] set, i.e. banks 0/1/3/3, each followed by 0x3f)."""
     rf51 = sipi.read_rf_reg(t, path, 0x51, _FULL)
     rf52 = sipi.read_rf_reg(t, path, 0x52, _FULL)
     rf3f = (((rf52 & 0xE0000) >> 17)
@@ -531,28 +482,40 @@ def _config_rx_path(t, rx_path: int) -> None:
 
 def config_trx_mode(t, central_ch: int = 0, tx_path: int = BB_PATH_AB,
                     rx_path: int = BB_PATH_AB, sel_1ss: int = BB_PATH_A,
-                    rfe_type: int = 3, cut: int = 3) -> None:
+                    rfe_type: int = 3, cut: int = 3) -> bool:
     """[SRC] config_phydm_trx_mode_8822b — 2T2R path/mode config after the BB/RF tables.
     `rfe_type`/`cut` pick the FEM CCA table + eFEM 0x83c gate in the trailing ccapar (reference
-    rfe 3 / D-cut -> iFEM-RFE, no 0x83c)."""
+    rfe 3 / D-cut -> iFEM-RFE, no 0x83c). False when the RF mode table write fails 100 times."""
     sipi.set_bb_reg(t, 0x0C08, 0xFFFF, 0x3231 if (tx_path | rx_path) & BB_PATH_A else 0x1111)
     sipi.set_bb_reg(t, 0x0E08, 0xFFFF, 0x3231 if (tx_path | rx_path) & BB_PATH_B else 0x1111)
+    if tx_path in (BB_PATH_A, BB_PATH_B):                    # CONFIG_PATH_DIVERSITY
+        sel_1ss = tx_path
     _config_tx_path(t, tx_path, sel_1ss, sel_1ss)
     _config_rx_path(t, rx_path)
-    # RF mode-table write + poll until RF_A 0x33 reads back 0x00001 (replay feeds the read).
+    # RF mode-table write + poll until RF_A 0x33 reads back 0x00001.
     for _ in range(100):
         sipi.set_rf_reg(t, sipi.RF_PATH_A, RF_0xEF, _FULL, 0x80000)
         sipi.set_rf_reg(t, sipi.RF_PATH_A, RF_0x33, _FULL, 0x00001)
         if sipi.read_rf_reg(t, sipi.RF_PATH_A, RF_0x33, _FULL) == 0x00001:
             break
-    # Normal mode (not MP/antenna-test): the path-A 3-wire mode-table tail.
-    sipi.set_rf_reg(t, sipi.RF_PATH_A, RF_0xEF, _FULL, 0x80000)
-    sipi.set_rf_reg(t, sipi.RF_PATH_A, RF_0x33, _FULL, 0x00001)
-    sipi.set_rf_reg(t, sipi.RF_PATH_A, RF_0x3E, _FULL, 0x00034)
-    sipi.set_rf_reg(t, sipi.RF_PATH_A, RF_0x3F, _FULL, 0x4080C)
-    sipi.set_rf_reg(t, sipi.RF_PATH_A, RF_0xEF, _FULL, 0x00000)
+    else:
+        return False
+    # mp_mode, antenna_test (MP only) and normal_rx_path (no ODM_CMNINFO_NORMAL_RX_PATH_CHANGE caller) are 0.
+    if sel_1ss == BB_PATH_B or sel_1ss == BB_PATH_AUTO:
+        sipi.set_rf_reg(t, sipi.RF_PATH_A, RF_0xEF, _FULL, 0x80000)
+        sipi.set_rf_reg(t, sipi.RF_PATH_A, RF_0x33, _FULL, 0x00001)
+        sipi.set_rf_reg(t, sipi.RF_PATH_A, RF_0x3E, _FULL, 0x00034)
+        sipi.set_rf_reg(t, sipi.RF_PATH_A, RF_0x3F, _FULL, 0x4080E)
+        sipi.set_rf_reg(t, sipi.RF_PATH_A, RF_0xEF, _FULL, 0x00000)
+    else:
+        sipi.set_rf_reg(t, sipi.RF_PATH_A, RF_0xEF, _FULL, 0x80000)
+        sipi.set_rf_reg(t, sipi.RF_PATH_A, RF_0x33, _FULL, 0x00001)
+        sipi.set_rf_reg(t, sipi.RF_PATH_A, RF_0x3E, _FULL, 0x00034)
+        sipi.set_rf_reg(t, sipi.RF_PATH_A, RF_0x3F, _FULL, 0x4080C)
+        sipi.set_rf_reg(t, sipi.RF_PATH_A, RF_0xEF, _FULL, 0x00000)
     sipi.set_rf_reg(t, sipi.RF_PATH_A, RF_0xEF, _FULL, 0x00000)
     chan._igi_toggle(t)                                       # let RF enter RX mode
     chan._ccapar_by_rfe(t, central_ch, True, rfe_type, cut,   # central_ch 0 -> col 1 (2.4G/2R)
                         ant_2r=(rx_path == BB_PATH_AB))
-    # phydm_rfe_8822b(central_ch): channel 0 -> returns without writing.
+    chan._rfe_pinmux(t, central_ch, rfe_type, cut)
+    return True

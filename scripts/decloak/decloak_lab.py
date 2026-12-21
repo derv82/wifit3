@@ -33,7 +33,7 @@ sys.path.insert(0, str(_HERE.parent.parent / "src"))
 sys.path.insert(0, str(_HERE.parent))
 
 from dev import select_device
-from wifit3.campaigns.auth_assoc import Association, AssocState, build_client_leaving
+from wifit3.wlan.station import Association, AssocState, build_client_leaving
 from wifit3.device.manager import wlan_ifaces, wlan_close
 from wifit3.dot11 import mac_to_str, str_to_mac
 from wifit3.dot11.mac import BROADCAST_MAC, random_client_mac
@@ -174,7 +174,7 @@ async def claim_names(iface, ap: AccessPoint, args, our_mac: bytes) -> int:
     """Authenticate once, then claim a fresh sentinel SSID and --ssid in turn, --probes
     times. An AP that accepts the sentinel accepts anything, so its verdict on --ssid
     means nothing; one that refuses the sentinel and accepts --ssid has named itself."""
-    association = Association(iface, args.bssid, "", args.channel, our_mac=our_mac,
+    association = Association(iface, args.bssid, b"", ap, our_mac=our_mac,
                               auth_timeout=AUTH_TIMEOUT_S, assoc_timeout=ASSOC_TIMEOUT_S,
                               assoc_trailer_ies=ap.rsn_ie or b"",
                               privacy=bool(ap.rsn_ie))
@@ -268,56 +268,51 @@ def report(probes: list[Probe], prober: ProberCounts, sniffed: Optional[SnifferC
 
 
 async def run(array: WlanArray, iface, sniffer, args) -> int:
-    if not await iface.set_channel(args.channel):
-        print(f"[-] set_channel({args.channel}) failed")
-        return 1
+    await iface.set_channel(args.channel)
     ap = await find_target(array, args)
     if ap is None:
         return 1
     our_mac = random_client_mac()
     prober = None
     sniffed = None
-    async with array.claim(iface):
+    if args.active_monitor:
+        assumed = await iface.set_fake_mac(our_mac, args.bssid)
+        if assumed is None:
+            print(f"[-] no active monitor on this card ({iface.driver.FAKE_MAC.value})")
+            return 1
+        our_mac = str_to_mac(assumed)
+    array.register_forged_mac(our_mac)
+    prober = ProberCounts(args.bssid.lower(), our_mac)
+    iface.register_rx_callback(prober)
+    if sniffer is not None:
+        await sniffer.set_channel(args.channel)
+        sniffed = SnifferCounts(our_mac, str_to_mac(args.bssid))
+        sniffer.register_rx_callback(sniffed)
+        # enable_rx_acks clears _our_tx_macs, so register our MAC after arming.
+        await sniffer.enable_rx_acks()
+        sniffer.driver._our_tx_macs.add(our_mac)
+    method = "assoc" if args.assoc else ("broadcast" if args.broadcast else "directed")
+    monitor = "active-monitor" if args.active_monitor else "plain-monitor"
+    print(f"[*] CH{args.channel} {method} {monitor}: {args.probes}x {args.ssid!r} "
+          f"at {args.bssid.lower()} as {mac_to_str(our_mac)}")
+    if args.assoc and not args.active_monitor:
+        print("[!] assoc without --active-monitor: the AP's Auth Resp goes unACKed, "
+              "so authentication will not complete")
+    await iface.enable_rx_acks()
+    try:
+        if args.assoc:
+            rc = await claim_names(iface, ap, args, our_mac)
+            return rc
+        probes = await sweep(iface, sniffer, prober, sniffed, args, our_mac)
+    finally:
+        await iface.disable_rx_acks()
+        iface.unregister_rx_callback(prober)
         if args.active_monitor:
-            assumed = await iface.set_fake_mac(our_mac, args.bssid)
-            if assumed is None:
-                print(f"[-] no active monitor on this card ({iface.driver.FAKE_MAC.value})")
-                return 1
-            our_mac = str_to_mac(assumed)
-        array.register_forged_mac(our_mac)
-        prober = ProberCounts(args.bssid.lower(), our_mac)
-        iface.register_rx_callback(prober)
+            await iface.clear_fake_mac()
         if sniffer is not None:
-            if not await sniffer.set_channel(args.channel):
-                print(f"[-] sniffer set_channel({args.channel}) failed")
-                return 1
-            sniffed = SnifferCounts(our_mac, str_to_mac(args.bssid))
-            sniffer.register_rx_callback(sniffed)
-            # enable_rx_acks clears _our_tx_macs, so register our MAC after arming.
-            await sniffer.enable_rx_acks()
-            sniffer.driver._our_tx_macs.add(our_mac)
-        method = "assoc" if args.assoc else ("broadcast" if args.broadcast else "directed")
-        monitor = "active-monitor" if args.active_monitor else "plain-monitor"
-        print(f"[*] CH{args.channel} {method} {monitor}: {args.probes}x {args.ssid!r} "
-              f"at {args.bssid.lower()} as {mac_to_str(our_mac)}")
-        if args.assoc and not args.active_monitor:
-            print("[!] assoc without --active-monitor: the AP's Auth Resp goes unACKed, "
-                  "so authentication will not complete")
-        await iface.enable_rx_acks()
-        try:
-            if args.assoc:
-                rc = await claim_names(iface, ap, args, our_mac)
-                return rc
-            probes = await sweep(iface, sniffer, prober, sniffed, args, our_mac)
-        finally:
-            await iface.disable_rx_acks()
-            iface.unregister_rx_callback(prober)
-            if args.active_monitor:
-                await iface.clear_fake_mac()
-            if sniffer is not None:
-                await sniffer.disable_rx_acks()
-                sniffer.unregister_rx_callback(sniffed)
-            array.unregister_own_mac(our_mac)
+            await sniffer.disable_rx_acks()
+            sniffer.unregister_rx_callback(sniffed)
+        array.unregister_own_mac(our_mac)
     report(probes, prober, sniffed, ap, args)
     return 0
 

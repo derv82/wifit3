@@ -16,7 +16,7 @@ from textual.widgets import Label
 
 import wifit3.device.manager as manager
 from wifit3.chips.driver import DeviceID
-from wifit3.chips.rt2800usb.driver import RT2800USBDriver
+from wifit3.chips.rt3572.driver import RT3572Driver
 from wifit3.chips.rtl8187.driver import RTL8187Driver
 from wifit3.device.manager import DeviceManager, Status
 from wifit3.errors import BringUpError
@@ -37,11 +37,11 @@ async def test_driver_init_io_failure_becomes_bringuperror(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_rt2800usb_init_io_failure_becomes_bringuperror(monkeypatch):
+async def test_rt3572_init_io_failure_becomes_bringuperror(monkeypatch):
     """Second driver, same contract: the swallow-to-BringUpError conversion is a
     fleet-wide change, so lock one of the converted drivers (rt2800usb wraps its whole
     connect body): a USB fault on the claim must raise, not return False."""
-    driver = RT2800USBDriver(Mock())
+    driver = RT3572Driver(Mock())
     monkeypatch.setattr(driver, "_claim",
                         Mock(side_effect=usb.core.USBError("simulated claim failure")))
 
@@ -80,7 +80,7 @@ async def test_disconnect_during_bringup_becomes_failed_result(monkeypatch):
 
     dm = DeviceManager(SimpleNamespace(array=None, notify_device_lost=lambda *a: None),
                        setup=_NoSetup(), prompter=_Prompter())
-    res = await dm.bringup(DeviceID(0x0BDA, 0x8187, "RTL8187L", product_name="test"))
+    res = await dm.bringup(DeviceID(0x0BDA, 0x8187, "RTL8187L"))
 
     assert res.status is Status.FAILED
     assert "disconnected during bring-up" in res.message
@@ -95,7 +95,7 @@ async def test_io_error_during_bringup_becomes_failed_result(monkeypatch):
 
     dm = DeviceManager(SimpleNamespace(array=None, notify_device_lost=lambda *a: None),
                        setup=_NoSetup(), prompter=_Prompter())
-    res = await dm.bringup(DeviceID(0x0BDA, 0x8187, "RTL8187L", product_name="test"))
+    res = await dm.bringup(DeviceID(0x0BDA, 0x8187, "RTL8187L"))
 
     assert res.status is Status.FAILED
     assert "disconnected during bring-up" in res.message
@@ -119,7 +119,7 @@ async def test_splash_surfaces_driver_bringup_failure(monkeypatch):
         name="rtl8187", description="RTL8187L (test)", vid=0x0BDA, pid=0x8187,
         dev=None, connect=driver.connect, close=AsyncMock())
     monkeypatch.setattr(manager, "wlan_iface", lambda device_id, name="wlan0": iface)
-    dev = DeviceID(0x0BDA, 0x8187, "RTL8187L", product_name="test")
+    dev = DeviceID(0x0BDA, 0x8187, "RTL8187L")
 
     app = WifiteApp()
     async with app.run_test() as pilot:

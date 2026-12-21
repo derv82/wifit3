@@ -17,17 +17,20 @@ L2PAD fix, below). 5 GHz frame injection is HW-confirmed (2026-07-08), TSSI acti
 The driver is written to run on any card in `USB_IDS_MT76X2U`, not just the Alfa `0e8d:7612`.
 MediaTek stores per-chip calibration + config in EEPROM/eFuse; nearly all of it is **values**
 consumed by computation (already card-agnostic): TX-power tables (`eeprom.read_rate_power` /
-`read_power_info`), RX LNA/high-gain offsets (`read_rx_high_gain_2g/5g`), XTAL trim
+`read_power_info`), RX gain fields (`read_rx_gain`, `read_rx_high_gain_2g/5g`), XTAL trim
 (`mac._compute_xtal_trim` + `NIC_CONF_2.XTAL_OPTION` switch), and the RSSI/temp fields. The
 EEPROM-derived **branches** are all already runtime-gated with every case ported:
 
-- **chainmask** (`NIC_CONF_0` rx_path/tx_path) → `phy_set_rxpath` / `phy_set_txdac` / `mcu_set_channel`.
+- **chainmask** is fixed `0x202` (`mt76x02_init_device`, mt76x02_util.c:193; USB has no set_antenna) → `phy_set_rxpath` / `phy_set_txdac` / `mcu_set_channel`.
 - **ext-PA** per band (`mt76x02_ext_pa_enabled` = `!NIC_CONF_0.pa_int`) → `driver._ext_pa_for`, both
   branches in `phy_set_txpower_regs` / `phy_configure_tx_delay` / `tssi_compensate` / TSSI-init flag.
 - **ext-LNA** per band (`mt76x2_has_ext_lna` = `NIC_CONF_1.lna_ext`) → `phy_set_gain_val` /
   `update_channel_gain` (both `has_ext_lna` branches).
 - **TSSI** (`NIC_CONF_1.tx_alc_en` gated by `temp_tx_alc`) → `driver._tssi_enabled`.
 - **bt_rcal_valid** (`EE_BT_RCAL_RESULT` != 0xff) → gates `MCU_CAL_R`.
+- **board_type** (`NIC_CONF_0`, `mt76x02_eeprom_parse_hw_cap`) → the instance's `SUPPORTED_CHANNELS`
+  holds only the board's bands, and bring-up tunes the first of them, as `mt76_register_device`
+  registers only those sbands ([SRC] mt76x02_eeprom.c:72-88, mac80211.c:757-767).
 
 The one genuine reference-hardcoded discriminator was the **chip strap**
 `is_mt7612 = (ASIC_VERSION >> 16) == 0x7612` — a WiFi-only die vs a WiFi+BT combo (0x7662/0x7632,
@@ -49,20 +52,6 @@ per-card variance is overwhelmingly *values*; the only true init-gating branches
 grep-points are the map. Temp-compensation (`mt76x2_get_temp_comp`) is **PCI-only** — never called
 on the USB `usb_phy.c` path, so it is not a gap for the USB drivers.
 
-### Residual gaps (documented, not board-discriminators)
-
-- **`mcu_init_gain` gain hardcoded to 0** (`chan.set_channel_20mhz` → `phy.mcu_init_gain`). The
-  kernel passes `dev->cal.rx.mcu_gain` from `mt76x2_read_rx_gain` (`mt76x02_get_rx_gain`:
-  LNA_GAIN + RSSI_OFFSET fields). wifit3 ports only the `high_gain` half of `read_rx_gain`; the
-  `mcu_gain` / `rssi_offset` / `lna_gain` values are unported and default to 0. This is a value
-  simplification affecting **all** cards identically (incl. the reference), not a hardcoded-to-
-  reference branch, so it is out of scope for cross-card generalization — but re-porting it would
-  improve RX sensitivity on every card.
-- **`board_type` / band capability not enforced** (`mt76x02_eeprom_parse_hw_cap`). `SUPPORTED_CHANNELS`
-  statically advertises both bands. Every claimed ID is a dual-band 2T2R MT7612U/MT7662U, so no
-  single-band strap exists to gate against; a hypothetical 2GHz-only board would simply get empty RX
-  on 5 GHz rather than a clean skip.
-
 ## Gotchas
 
 **Remove the L2 alignment pad BEFORE trimming to MPDU_LEN.** mt76x02 sets `MT_RXINFO_L2PAD` and
@@ -73,8 +62,8 @@ order. Windowing to MPDU_LEN first drops the last 2 body bytes — it clipped EA
 (uncrackable handshake) and shrank WEP ARP from 70→68 B (flaky replay). Beacons/mgmt are unaffected
 (24-byte header, no L2PAD), which is why scanning always looked healthy.
 
-**TSSI is ON by default** (`driver.py::_tssi_enabled` trusts the EEPROM flag, matching the kernel);
-`WIFIT3_MT76X2U_TSSI=0` is a kill switch. It was gated OFF for a while on a suspicion that the periodic
+**TSSI follows the EEPROM** (`driver.py::_tssi_enabled` = `mt76x2_tssi_enabled`, eeprom.h:75-81, no
+override, as the kernel). It was gated OFF for a while on a suspicion that the periodic
 `tssi_compensate` path zeroed TX power (the flagged `tssi_slope=127` read "near max"). That was a false
 alarm: the EEPROM feeds sane, kernel-faithful slopes/offsets — the 2.4 GHz slope 127 sits right in the
 5 GHz 122–132 cluster, offsets are in range, `target_power` is 34/29 (non-zero) — and the `phy.py` port
@@ -91,49 +80,69 @@ OUT); no mass-storage stage. Verified on Linux 2026-07-08 (descriptor + dmesg: i
 with `mt76x2u` binding immediately on every replug). The USB-mass-storage ("DISK") enumeration is a
 *different*, ZeroCD-shimmed knockoff variant that first appears as Realtek `0bda:1a2b` then mode-switches
 to `0e8d:7612` — on Linux it auto-detaches to the MediaTek PID immediately; on Windows the WinUSB/Zadig
-bind does the switch. `transport.assert_expected_endpoints()` is the guard for *that* variant: it fails
-fast if the wireless EPs are missing (device caught mid-switch). On the Alfa the EPs are always present,
+bind does the switch. `transport.set_endpoints()` is the guard for *that* variant: it fails
+fast without 2 bulk-IN + 6 bulk-OUT endpoints (device caught mid-switch). On the Alfa the EPs are always present,
 so the mode-switch-across-power-cycles question is a non-issue for it.
 
 **Channel switches need no settle delay.** An earlier note suspected the vendor stack's ~2 s breathing
 room might be a real firmware constraint; a 30-min soak hopping all 22 channels at 0.5 s dwell
 (2026-07-08) held frame rate steady with no degradation, so the driver re-tunes with no extra wait.
 
-**Don't reorder `mac_start` ahead of the channel tune to match the pcap.** The Linux cold-boot
-capture emits `mac_start` before the first tune; copying that order runs RX-DMA through the
-`SWITCH_CHANNEL` MCU commands and wedges the MT7612U MCU on Windows+WinUSB (cmd=31 timeouts
-escalating to a LOAD_CR cmd=2 wedge) within 2-3 cold boots. Bisect-confirmed: `ca6b3d41` ran 10/10
-clean, `364e6272` hit cmd=31 on boot 1. The pcap is Linux's wire: a reference for register
-*semantics*, not for host-DMA *ordering*. Tune first, then `mac_start`.
+**`mac_start` runs before the first tune, as in the C** (`mt76x2u_start`, usb_main.c:14). An older
+port ran it after the tune because `mac_start` first wedged the MCU on WinUSB (cmd=31 timeouts). The
+cause was the missing `mt76x2_mac_stop(dev, false)` / `mt76x2_mac_resume` around each tune
+(usb_main.c:40-45); with that ported (4f9db255) the C's order works.
 
-**20 MHz primary only, by design.** `set_channel_20mhz` hardcodes `bw=0` / `ch_group_index=0`; we
+**20 MHz primary only, by design.** `set_channel_20mhz` hardcodes `bw=0` / `bw_index=0` (the
+kernel's `ch_group_index` is 0 at 20 MHz, so it is not ported); we
 deliberately skip the kernel's 40/80 MHz path. This is the project-wide posture, not a capture gap —
 everything wifit3 acts on (beacons, auth/assoc, EAPOL, WEP IVs, all legacy-rate attacks) rides the
 20 MHz primary; 40/80 MHz only carries HT data payloads wifit3 never needs.
+
+## Deviations from the C
+
+- **No cal tick while scanning.** `_mt76x2u_phy_calibrate` returns when the last tune was
+  `set_channel(scan=True)`; the C's (usb_phy.c:42-58) also runs during a scan. A tick on a freshly tuned
+  channel runs a full channel calibration under `_cal_lock`, and the next hop waits behind it.
+- **`close()` is the C's disconnect path** (`mt76x2u_disconnect`, mt76x2/usb.c:98-100): the device is
+  marked removed first, so `mac_stop` and every vendor request after it skip the USB I/O. The MAC is not
+  stopped on quit; the next `connect()` resets and cold-inits it.
+- **TX power: EEPROM cap, no regulatory limit.** `phy.channel_txpower_conf` uses only the EEPROM cap;
+  `mt76x2_init_txpower` (mt76x2/init.c:200) also caps at the regdomain's `max_reg_power`. On the
+  reference card ch 1 gets `txpower_conf` 40, where the C under a 20 dBm regdomain gets 34.
+- **RX filter ACK bit kept set.** `mt76x02_configure_filter` (mt76x02_util.c:204) clears
+  `MT_RX_FILTR_CFG_ACK` under `FIF_CONTROL`; wifit3 keeps it set (ACKs dropped) until `_enable_rx_acks`
+  clears it.
+- **Control-frame header length 10.** `rx.ieee80211_hdrlen` returns 10 for every control frame, where
+  net/wireless/util.c:463-466 gives 16 except for ACK/CTS. TX header pad and RX L2PAD both use it, so an
+  injected RTS gets a 2-byte pad the C does not add.
 
 ## Orientation
 
 Two-stage firmware lives in `firmware.py`: a ROM patch (`mt7662_rom_patch.bin` → `0x00090000`) then
 main FW split into ILM (`0x00080000`) and DLM (`0x00110000`, or `0x00110800` on rev ≥ E3 — this card
 is E4). Chunks upload over the bulk-OUT MCU path on EP 0x08, with the dst address split across two
-no-payload control transfers per `mt76u_single_wr`. We ship header-stripped bodies (the
-linux-firmware headers never appear on the wire) and skip the header-read step.
+no-payload control transfers per `mt76u_single_wr`. We ship the linux-firmware `mt7662.bin` and
+`mt7662_rom_patch.bin` unmodified and parse their headers as `mt76x2/usb_mcu.c` does.
 
 Register access is one vendor control transfer each, with two virtual-bus marker bits at the top of
 the address selecting bRequest: none → MULTI_READ/WRITE (MAC/BB/RF), `BIT(30)` → CFG bus, `BIT(31)`
 → EEPROM read. Encoding: `wValue = addr >> 16`, `wIndex = addr & 0xFFFF`, 4-byte LE payload.
 
-RX decode + monitor filtering: `mac.py::mac_start(monitor=True)` clears the `MT_RX_FILTR_CFG`
-unicast/BSSID drop bits so ToDS capture works. Endpoints are assigned positionally in descriptor
-order (`mt76u_set_endpoints`): in_ep `0x84`/`0x85`, out_ep `0x04`–`0x09`, with `0x08` the inband-cmd
-EP used for FW upload + MCU. Names match the kernel; grep `driver_sources/mt76-source-v6.18/` to
+RX decode + monitor filtering: `MT_RX_FILTR_CFG` follows the C's `dev->mt76.rxfilter` (`driver.rxfilter`):
+read after setaddr, written by `mac_start`, then `mt76x02_configure_filter` with mac80211's default monitor
+flags and the `CONF_CHANGE_MONITOR` PROMISC clear (ACK bit: see Deviations). Endpoints are assigned positionally in descriptor
+order (`transport.set_endpoints`, `mt76u_set_endpoints`): on the reference card in_ep `0x84`/`0x85`, out_ep
+`0x08`, `0x04`–`0x07`, `0x09`; out_ep[MT_EP_OUT_INBAND_CMD] carries FW upload + MCU. Names match the kernel; grep `driver_sources/mt76-source-v6.18/` to
 cross-reference.
 
 ## Scripts
 
-- `extract_mt7662_fw.py` — splits the bulk-OUT FW chunks out of the cold-boot pcap into `assets/`.
+- `extract_mt7662_fw.py` — splits the bulk-OUT FW chunks out of the cold-boot pcap (ILM, DLM, rom-patch body).
 - `scripts/rx/soak.py` — multi-channel RX soak / longrun stress (used for the 30-min dual-band run).
-- `verify_pcap.py` — offline cold-boot byte gate against `captures_mt76x2u/capture-1.pcap`.
+- `verify_pcap.py` — offline replay of `captures_mt76x2u_5g-injection/capture-1.pcap`: drives `_bringup()`,
+  then `set_channel()`, `_inject_frame()` and the cal / mac / TX-status work where the wire shows them,
+  with named waivers (USB enumeration, RX filter ACK bit, TX power EEPROM cap); CHECK D diffs each TX descriptor.
 
 ## Debug log
 
@@ -167,12 +176,14 @@ target-power reads (2G `0xF6>>8`, 5G `0xF8 & 0xFF` = `MT_EE_RF_2G_RX_HIGH_GAIN`)
 `mt76x2_phy_tssi_compensate` port match kernel v6.18. Flipped the default to trust the EEPROM (kernel
 behavior) with `=0` as a kill switch. HW-confirmed: deauth burst on CH149 landed with the compensate
 loop running `tssi=True`, no errors — TX not zeroed. Clears the last mt76x2u TSSI item in `BUGS.md`.
+Since b4fea066 there is no env switch: TSSI follows the EEPROM only.
 
 ### 2026-07-08 — 5 GHz TX confirmed on HW
 
 Live 5 GHz frame injection confirmed working on hardware (AWUS036ACM, `0e8d:7612`). Clears the last
 "5 GHz inject unverified" item in `BUGS.md`. TX power is plainly not zeroed in the default TSSI-off
 config; whether *re-enabling* TSSI zeroes it stays the open question (see Gotchas / the TSSI line).
+Answered by the TSSI entry above: TSSI on does not zero TX power.
 
 ### 2026-07-08 — replug default flipped; opt-out now explicit
 
@@ -180,6 +191,7 @@ config; whether *re-enabling* TSSI zeroes it stays the open question (see Gotcha
 chip sets `= False` **explicitly** — the 06-27 note's "does not set it" is superseded; the self-cold
 reasoning (`force_power_cycle`) stands. In this family only mt7921au is replug-required (`True`);
 mt76x0u and mt76x2u self-cold and opt out with `False`.
+Since 4f9db255 there is no `force_power_cycle`: `connect()` self-colds with `dev.reset()` + the C's cold init.
 
 ### 2026-06-27 — Linux bring-up validated; no replug gate needed
 

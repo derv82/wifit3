@@ -41,7 +41,7 @@ class _Looper(Campaign):
 
 async def test_start_claims_radio_then_stop_releases_it():
     c = _Looper()
-    assert c.run() is True
+    assert c.run(lambda _message: None) is True
     assert Campaign.active is c
     await asyncio.sleep(0.005)
     assert c.ran and c.loops > 0
@@ -52,12 +52,12 @@ async def test_start_claims_radio_then_stop_releases_it():
 
 async def test_mutex_refuses_a_second_campaign():
     a, b = _Looper(), _Looper()
-    assert a.run() is True
-    assert b.run() is False           # radio owned → no-op
+    assert a.run(lambda _message: None) is True
+    assert b.run(lambda _message: None) is False           # radio owned → no-op
     assert Campaign.active is a
     assert b._task is None and not b.ran
     await a.stop()
-    assert b.run() is True             # freed → now b may run
+    assert b.run(lambda _message: None) is True             # freed → now b may run
     await b.stop()
 
 
@@ -74,7 +74,7 @@ async def test_teardown_runs_on_natural_completion_without_stop():
             self.tore_down = True
 
     c = OneShot()
-    c.run()
+    c.run(lambda _message: None)
     await c._task
     assert c.tore_down                   # fired even though nobody called stop()
     assert Campaign.active is None       # radio released on its own
@@ -95,7 +95,7 @@ async def test_crash_in_run_is_contained_and_releases_radio(caplog):
             self.tore_down = True
 
     c = Boom()
-    c.run()
+    c.run(lambda _message: None)
     await c._task                        # does NOT raise: backstop swallows it
     assert c.tore_down                   # teardown still ran
     assert Campaign.active is None       # mutex released
@@ -113,39 +113,39 @@ async def test_crash_in_teardown_still_releases_radio(caplog):
             raise RuntimeError("teardown boom")
 
     c = BadTeardown(None, None)
-    c.run()
+    c.run(lambda _message: None)
     await c._task
     assert Campaign.active is None       # released despite teardown crash
     assert "crashed in teardown()" in caplog.text
 
 
-async def test_request_stop_frees_slot_synchronously_and_drains():
+async def test_request_stop_holds_slot_until_teardown_ends():
     c = _Looper()
-    c.run()
+    c.run(lambda _message: None)
     await asyncio.sleep(0.003)
     c.request_stop()
-    assert Campaign.active is None           # freed immediately, no await
+    assert Campaign.active is c
     assert c.stopped is True
-    await c._task                            # the task drains + tears down on its own
+    await c._task
     assert c.tore_down
+    assert Campaign.active is None
 
 
-async def test_draining_teardown_does_not_clobber_a_new_campaign():
+async def test_second_campaign_refused_while_first_drains():
     a = _Looper()
-    a.run()
+    a.run(lambda _message: None)
     await asyncio.sleep(0.003)
-    a.request_stop()                         # frees the slot; a is still draining
+    a.request_stop()
     b = _Looper()
-    assert b.run() is True                   # b claims the freed slot
-    assert Campaign.active is b
-    await a._task                            # a's teardown finally must NOT null b's slot
-    assert Campaign.active is b
+    assert b.run(lambda _message: None) is False
+    await a._task
+    assert b.run(lambda _message: None) is True
     await b.stop()
 
 
 async def test_stop_is_idempotent_after_completion():
     c = _Looper()
-    c.run()
+    c.run(lambda _message: None)
     await c.stop()
     await c.stop()                       # already done: must not raise
     assert c.done

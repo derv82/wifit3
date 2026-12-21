@@ -38,7 +38,7 @@ from wifit3.campaigns import treelog
 from wifit3.campaigns.campaign import Campaign
 from wifit3.campaigns.pmkid import PmkidHarvestAttack
 from wifit3.campaigns.wep import WepCampaign
-from wifit3.campaigns.deauth import DeauthCampaign
+from wifit3.campaigns.deauth import DeauthBroadcastOnce, DeauthCampaign, DeauthClientOnce
 from wifit3.campaigns.decloak import DecloakCampaign, DecloakInput, KnownDecloakCampaign
 from wifit3.campaigns.eviltwin import EvilTwinCampaign, EvilTwinInput
 from wifit3.campaigns.pbc import WpsPbcCampaign
@@ -46,26 +46,33 @@ from wifit3.campaigns.pin import (EMPTY_PIN_LABEL, WpsCampaign, load_run_state,
                                   run_progress_line)
 from wifit3.campaigns.probe import probe_ap
 from wifit3.campaigns.probe.broadcom_wps import WpsImplementation, probe_wps_implementation
+from wifit3.campaigns.saenguine import SaeCommitCampaign
 from wifit3.campaigns.verify import VERIFY_CAMPAIGNS
 from wifit3.campaigns.verify.campaign import VerifyCampaign, VerifyOutcome
 from wifit3.campaigns.wps.registrar import PinResult
 from wifit3.crack.handshake import handshake_uncrackable_label
+from wifit3.dot11 import status_description
 from wifit3.dot11.chan import is_dfs_channel
 from wifit3.dot11.pmf import PmfPosture
+from wifit3.errors import SetChannelError
 from wifit3.models import CREDENTIAL_NAMES, AccessPoint, IdSource
-from wifit3.models.access_point import eap_only, no_passphrase
-from wifit3.persist.ap_state import Key, PasswordStatus, epoch_sort_key
+from wifit3.models.access_point import eap_only, is_mediatek_sae, no_passphrase
+from wifit3.persist.ap_state import Key, epoch_sort_key
 from wifit3.persist.config import Config
 from wifit3.persist.save import SaveResult
 from wifit3.ui import focus_model as fm, pmkid_log
-from wifit3.ui.capture_log import DECLOAK_METHOD_LABELS, saved_psk_chip, short_sta
+from wifit3.ui.capture_log import (DECLOAK_METHOD_LABELS, auto_crack_started_markup, job_finished_markup,
+                                  saved_psk_badge, short_sta)
 from wifit3.ui.eapol_aggregate import EapolAggregator
 from wifit3.ui.encryption_format import psk_capture_supported, wep_key_hex_and_ascii
+from wifit3.ui.modals.nickname import NicknameModal
 from wifit3.ui.screens.focus_v2.eviltwin_modal import EvilTwinInputModal, _can_host
-from wifit3.ui.screens.vault_item import key_text
+from wifit3.ui.screens.vault.key_row import key_text
+from wifit3.ui.toasts import TOAST_TIMEOUT_S
 from wifit3.ui.vault.global_tracker import GlobalJobTracker
 from wifit3.watchers.ap_watcher import (
-    ApDecloaked, ApEvent, EapolFrameSeen, HandshakeCaptured, PmkidCaptured,
+    ApDecloaked, ApEvent, ChannelSwitchAnnounced, EapolFrameSeen, HandshakeCaptured, PmkidCaptured,
+    SaeCommitCaptured
 )
 
 from .campaign_controls import CampaignControls
@@ -105,6 +112,7 @@ _ATTACK_BUTTONS = [
     ("btn-decloak", "Decloak"), ("btn-known-decloak", "Decloak"),
     ("btn-gen-ivs", "ARP Replay"), ("btn-chop", "ChopChop"), ("btn-deauth", "AutoDeauth"),
     ("btn-pmkid", "PMKID"), ("btn-wps-pin", "WPS PIN"), ("btn-eviltwin", "EvilTwin"),
+    ("btn-saenguine", "SAEnguine"),
     ("btn-verify", "Verify"), ("btn-pbc", "Stop PBC"),
 ]
 
@@ -121,6 +129,9 @@ _BUTTON_TIPS = {
     "Stop EvilTwin": "Tear down the twin and return clients to the AP",
     "Verify": "Connect & verify the stored credential",
     "Verify ▾": "Connect & verify stored credentials",
+    "SAEnguine": "[bold]Extract SAE Commit[/] [dim](weak PRNG)[/]\n"
+                 "[dim]Certain MediaTek routers only.[/]\n\n"
+                 "[italic]Thanks MediaTek for the free Wi-Fi![/]"
 }
 
 
@@ -137,11 +148,11 @@ def _save_line(result: SaveResult) -> str:
     return f"[dim]{verb}: {escape(str(Path(Config.captures_dir) / short))}[/dim]"
 
 
-def _wep_key_chip(key_hex) -> str:
-    """Black-bold-on-cyan WEP key chip (bare hex for non-printable keys)."""
+def _wep_key_badge(key_hex) -> str:
+    """Black-bold-on-cyan WEP key badge (bare hex for non-printable keys)."""
     if not key_hex:
         return "[dim]?[/dim]"
-    return f"[black bold on cyan] {wep_key_hex_and_ascii(key_hex)} [/black bold on cyan]"
+    return treelog.on_cyan(wep_key_hex_and_ascii(key_hex))
 
 
 class FocusViewV2(Screen):
@@ -153,21 +164,20 @@ class FocusViewV2(Screen):
     ]
     VERTICAL_BREAKPOINTS = [(0, "-compact-height"), (32, "-short"), (36, "-tall")]
 
-    # Attack hotkeys come from the campaign registry
     BINDINGS = [
         Binding("escape", "go_back", "Back", show=True),
-        Binding("d", "deauth_all", "Deauth", show=True),
-        *[Binding(cls.hotkey[0], f"campaign('{cls.key}')", cls.hotkey[1], show=True)
-          for cls in fm.BUTTON_CAMPAIGNS if cls.hotkey],
+        Binding("r", "campaign('wep')", "Replay", show=True),
         Binding("c", "campaign('chop')", "ChopChop", show=True),
+        Binding("h", "campaign('decloak')", "Decloak", show=True),
+        Binding("p", "campaign('pmkid')", "PMKID", show=True),
+        Binding("d", "deauth_all", "Deauth", show=True),
+        Binding("D", "campaign('deauth')", "AutoDeauth", show=True),
+        Binding("i", "campaign('wps')", "WPS PIN", show=True),
         Binding("w", "wps_pbc_mode", "WPS PBC", show=True),
+        Binding("n", "set_nickname", "Nickname", show=True),
         Binding("s", "silence", "Silence", show=True),
         Binding("s", "unsilence", "unSilence", show=True),
-        Binding("q", "app.quit", "Quit", show=True),
     ]
-
-    _DEAUTH_SEL_ROUNDS = 10
-    _DEAUTH_BCAST_COUNT = 20
 
     CSS = """
     FocusViewV2 { layout: vertical; background: $surface; overflow: hidden; }
@@ -243,6 +253,7 @@ class FocusViewV2(Screen):
     }
     #ap-identity.identity-known { text-style: underline; color: $secondary; }
     #ap-identity:focus { text-style: bold reverse; }
+    TxDevicePicker:focus #card-chipset { background: $secondary; }
     #ap-probe {
         width: 4; height: 1; min-width: 0; border: none; margin: 0; padding: 0;
         background: transparent;
@@ -362,15 +373,7 @@ class FocusViewV2(Screen):
 
     async def _tune_to_target(self, array, ap: AccessPoint) -> None:
         await array.stop_hopping()
-        try:
-            ok = await array.set_channel(ap.channel, scan=False)
-        except Exception:
-            logger.exception("Focus v2 channel tune failed")
-            ok = False
-        if ok:
-            self._log(f"Tuned to [cyan]channel {ap.channel}[/cyan]")
-        else:
-            self._log(f"[yellow]Tried to tune to channel {ap.channel}[/yellow]")
+        await self._tune_array_to(array, ap.channel)
 
     async def _repin_to_target(self, array, target: AccessPoint) -> None:
         await array.stop_hopping()
@@ -378,8 +381,29 @@ class FocusViewV2(Screen):
         # Not while a campaign runs: it owns its cards' channels (EvilTwin's twin sits off-target).
         if self._any_campaign_active():
             return
-        ok = await array.set_channel(target.channel, scan=False)
-        logger.info("[FOCUS] re-pin: bssid=%s ch=%s -> %s", target.bssid, target.channel, ok)
+        needs_tune = False
+        for m in array.members:
+            if target.channel in m.supported_channels and m.current_channel != target.channel:
+                needs_tune = True
+        if needs_tune:
+            await self._tune_array_to(array, target.channel)
+
+    async def _tune_array_to(self, array, channel: int) -> None:
+        members_to_tune = []
+        for m in array.members:
+            if channel in m.supported_channels and m.current_channel != channel:
+                members_to_tune.append(m)
+        try:
+            await array.set_channel(channel, scan=False)
+        except SetChannelError:
+            self._log(f"[red]No device could tune to channel {channel}; go back to Scanner to retune[/red]")
+            return
+        failed = [m for m in members_to_tune if m.current_channel is None]
+        if failed:
+            names = ", ".join(m.chipset for m in failed)
+            self._log(f"[yellow]{names} failed to tune to channel {channel}[/yellow]")
+        else:
+            self._log(f"Tuned to [cyan]channel {channel}[/cyan]")
 
     def on_resize(self) -> None:
         self._distribute()
@@ -410,13 +434,16 @@ class FocusViewV2(Screen):
             return dict(essid="", bssid="", channel=0, power_dbm=-100, signal=None,
                         wps=False, has_m1=False, probing=False, probe_disabled=False,
                         identity="", identity_details=None)
-        if ap.ssid:
-            essid = fm.truncate_ssid(ap.ssid)
+        if ap.ssid_displayable:
+            essid = fm.truncate_ssid(ap.ssid_displayable)
         else:
             essid = "‹hidden›"
             guessid = self.app.guessid(ap)
             if guessid:
                 essid = f"{fm.truncate_ssid(guessid)}?"
+        nickname = Config.nickname(ap.bssid)
+        if nickname:
+            essid = fm.truncate_ssid(f"{nickname} ({essid})")
         rate, _ = fm.beacon_rate(ap, self._beacon_samples, time.time())
         return dict(essid=essid, bssid=ap.bssid, channel=ap.channel,
                     power_dbm=ap.signal, signal=rate,
@@ -461,15 +488,13 @@ class FocusViewV2(Screen):
 
     def _sync_card(self) -> None:
         """Refresh the card endpoint (picker + art) from the live pool, polled because WlanArray has
-        no arrival callback. The shown card is the TX card: the campaign's locked one, else
-        select_iface's pick for this target."""
+        no arrival callback. The shown card is the TX card: select_iface's pick for this target, the
+        same one lease() takes (the picker is locked while a campaign runs)."""
         array = self.app.array
         members = array.members if array else []
         active = Campaign.active
         ap = self.app.target_ap
-        if active is not None:
-            primary = active.iface
-        elif ap is not None and array is not None:
+        if ap is not None and array is not None:
             primary = array.select_iface(ap.channel)
         else:
             primary = None
@@ -498,10 +523,12 @@ class FocusViewV2(Screen):
             btn = self.query_one(f"#{cls.button_id}", Button)
             btn.display = cls.visible(ap)
             running = active is not None and active.key == cls.key and cls.stoppable
-            if running:
+            if running and active.stopped:
+                btn.label, btn.variant, btn.disabled, reason = "Stopping…", cls.run_variant, True, ""
+            elif running:
                 btn.label, btn.variant, btn.disabled, reason = cls.run_label, cls.run_variant, False, ""
             else:
-                reason = fm.campaign_blocked(cls, ap)
+                reason = fm.campaign_blocked(cls, ap, self.app.array)
                 btn.label, btn.variant = Content(cls.button_label(ap)), cls.idle_variant
                 btn.disabled = reason is not None
             if probing and not running:
@@ -514,7 +541,7 @@ class FocusViewV2(Screen):
     def _refresh_chop_button(self, ap, active, probing: bool) -> None:
         """ChopChop: a WEP sub-action, enabled only while the WEP campaign runs."""
         btn = self.query_one("#btn-chop", Button)
-        wep_running = active is not None and active.key == "wep"
+        wep_running = active is not None and active.key == "wep" and not active.stopped
         chopping = wep_running and getattr(active, "chop_active", False)
         btn.display = WepCampaign.visible(ap)
         btn.disabled = not wep_running or Config.is_silenced(ap.bssid) or probing
@@ -532,7 +559,7 @@ class FocusViewV2(Screen):
             btn.variant = "error"
             btn.label = "Stopping…" if stopping else "Stop PBC"
         elif ap.wps_pbc_active:
-            reason = fm.campaign_blocked(WpsPbcCampaign, ap)
+            reason = fm.campaign_blocked(WpsPbcCampaign, ap, self.app.array)
             btn.display = True
             btn.disabled = reason is not None or probing
             btn.variant = "primary"
@@ -560,7 +587,7 @@ class FocusViewV2(Screen):
         else:
             btn.label = "Verify ▾" if len(keys) > 1 else "Verify"
             btn.variant = "success"
-            reason = fm.campaign_blocked(VerifyCampaign, ap)
+            reason = fm.campaign_blocked(VerifyCampaign, ap, self.app.array)
             if probing:
                 reason = "Disabled while probing"
             btn.disabled = reason is not None or current is not None
@@ -604,11 +631,11 @@ class FocusViewV2(Screen):
         self._refresh_status_footer()  # dashboard footer (cleared by reconfigure)
 
         # Log initial "target acquired"
-        enc = fm.encryption_chip(ap)
+        enc = fm.format_encryption_markup(ap, detailed=False)
         guessid = self.app.guessid(ap)
-        if ap.ssid:
-            chip = f"[black bold on cyan] {escape(ap.ssid)} [/black bold on cyan]"
-            self._log(f"[bold]Target acquired:[/bold] {chip}")
+        if ap.ssid_displayable:
+            badge = treelog.on_cyan(escape(ap.ssid_displayable))
+            self._log(f"[bold]Target acquired:[/bold] {badge}")
         elif guessid:
             self._log("[bold]Target acquired:[/bold] "
                       f"[dim italic]cloaked network, likely {escape(guessid)}?[/dim italic]")
@@ -645,6 +672,8 @@ class FocusViewV2(Screen):
             self._log("[bold italic]Passively listening[/bold italic] for [bold]WEP IVs[/bold]")
         elif enc in ("OPEN", ""):
             pass
+        elif is_mediatek_sae(ap) and psk_capture_supported(ap) is False:
+            self._log("[bold italic]Passively listening[/bold italic] for an [bold]SAE Commit[/bold]")
         elif eap_only(ap):
             self._log("[dim]802.1X Enterprise: not yet supported[/dim]")
         elif ap.wpa3 and not ap.transition_mode:
@@ -677,12 +706,12 @@ class FocusViewV2(Screen):
             head = f"[bold cyan]{label}[/bold cyan] [dim]({n})[/dim]{pad}"
             dt = datetime.fromtimestamp(cap.timestamp)
             if label == "WEP Key":
-                self._log(line(f"{head}  {_wep_key_chip(cap.value)} "
+                self._log(line(f"{head}  {_wep_key_badge(cap.value)} "
                                f"[dim]{dt:%Y-%m-%d %H:%M}[/dim]"))
             elif label in ("WPS PIN", "WPS PBC"):
                 creds = []
                 if cap.value:
-                    creds.append(f"[black bold on cyan] {escape(cap.value)} [/black bold on cyan]")
+                    creds.append(treelog.on_cyan(escape(cap.value)))
                 if cap.pin is not None:
                     creds.append(f"[dim]PIN[/dim] {escape(cap.pin or EMPTY_PIN_LABEL)}")
                 joined = ("  ".join(creds) + "  ") if creds else ""
@@ -731,7 +760,7 @@ class FocusViewV2(Screen):
         self.query_one("#router", RouterEndpoint).update(**self._router_values())
         clients = self.query_one("#clients", ClientsList)
         clients.sync(self._client_list())
-        clients.set_deauth_enabled(not fm.deauth_blocked(ap))
+        clients.set_deauth_enabled(not fm.deauth_blocked(ap, self.app.array))
         self.refresh_buttons()
         self._balance_status()
         self._sync_bindings()
@@ -852,10 +881,23 @@ class FocusViewV2(Screen):
         elif isinstance(ev, HandshakeCaptured):
             result = ev.save_result
             hint = _save_line(result) if result is not None else None
-            chip = saved_psk_chip(result.matches_saved_psk) if result is not None else None
-            self._emit_lines(self._eapol_agg.on_handshake(ev, save_hint=hint, psk_chip=chip))
+            badge = saved_psk_badge(result.matches_saved_psk) if result is not None else None
+            self._emit_lines(self._eapol_agg.on_handshake(ev, save_hint=hint, psk_badge=badge))
+        elif isinstance(ev, ChannelSwitchAnnounced):
+            self._on_channel_switch_announced(ev)
         else:
             self._log_capture_event(ev)
+
+    def _on_channel_switch_announced(self, ev: ChannelSwitchAnnounced) -> None:
+        array = self.app.array
+        if array is None or isinstance(Campaign.active, (EvilTwinCampaign, DeauthCampaign)):
+            return    # both spoof CSA as the target
+        title = "Channel Switch Announcement"
+        name = f"[bold cyan]{escape(ev.ssid or ev.bssid)}[/bold cyan]"
+        switch = f"{name} ([cyan]channel {ev.channel}[/cyan] → [cyan]{ev.new_channel}[/cyan])"
+        self._log(f"[bold]{title}:[/bold] {switch}")
+        self.notify(switch, title=title, timeout=TOAST_TIMEOUT_S)
+        self.run_worker(self._tune_array_to(array, ev.new_channel), group="tune", exclusive=True)
 
     def _flush_eapol_bursts(self, ap) -> None:
         # Label real-but-uncrackable bursts.
@@ -874,36 +916,47 @@ class FocusViewV2(Screen):
     def _log_capture_event(self, ev: ApEvent) -> None:
         if isinstance(ev, PmkidCaptured):
             self._log(
-                f"[black bold on green] ✓ PMKID captured [/black bold on green] "
-                f"from [bold]{short_sta(ev.client_mac)}[/bold]"
+                treelog.on_green("✓ PMKID captured")
+                + f" from [bold]{short_sta(ev.client_mac)}[/bold]"
             )
             result = ev.save_result
             if result is not None:
-                chip = saved_psk_chip(result.matches_saved_psk)
-                if chip:
-                    self._log(treelog.branch(chip))
+                badge = saved_psk_badge(result.matches_saved_psk)
+                if badge:
+                    self._log(treelog.branch(badge))
                 self._log(treelog.leaf(_save_line(result)))
         elif isinstance(ev, ApDecloaked):
             method_label = DECLOAK_METHOD_LABELS.get(ev.method or "", ev.method or "?")
-            self._log(
-                f"[bold]Decloaked[/bold] [cyan]{escape(ev.bssid)}[/cyan] → "
-                f"[green]{escape(ev.ssid or '')}[/green] "
-                f"[dim]via {method_label}[/dim]"
-            )
+            ssid = ev.ssid
+            if self._target_ap is not None:
+                ssid = self._target_ap.ssid_displayable
+            self._log(treelog.on_green(f"✓ Decloaked: {escape(ssid or '')}")
+                      + f" [dim]{escape(ev.bssid)} (via {method_label})[/dim]")
+        elif isinstance(ev, SaeCommitCaptured):
+            ssid = ev.ssid
+            if self._target_ap is not None:
+                ssid = self._target_ap.ssid_displayable
+            ssid_markup = f"[bold cyan]{escape(ssid or ev.bssid)}[/bold cyan]"
+            result = ev.save_result
+            if result is not None:
+                self._log(treelog.on_green("✓ Crackable SAE Commit captured") + f" for {ssid_markup}")
+                self._log(treelog.leaf(_save_line(result)))
+            elif ev.ssid:
+                self._log(f"[bold]SAE Commit[/bold] from {ssid_markup} " + treelog.on_red("Not crackable"))
+                self._log(treelog.leaf("[dim](not vulnerable to [italic]SAEnguine[/italic])[/dim]"))
 
-    def on_wifite_app_job_cracked(self, message: "WifiteApp.JobCracked") -> None:
+    def on_wifite_app_auto_crack_started(self, message: "WifiteApp.AutoCrackStarted") -> None:
+        ap = self._target_ap
+        if ap is None or self.app.vault.manager.job_bssid(message.job) != ap.bssid:
+            return
+        self._log(auto_crack_started_markup(message.tool_label, ap.ssid_displayable or ap.bssid))
+
+    def on_wifite_app_job_finished(self, message: "WifiteApp.JobFinished") -> None:
         job = message.job
         if self._target_ap is None or self.app.vault.manager.job_bssid(job) != self._target_ap.bssid:
             return
-        status = self.app.vault.manager.key_status(job) or PasswordStatus.CURRENT
-        if status is PasswordStatus.CURRENT:
-            chip, label = "black bold on green", ""
-        else:
-            chip, label = "black bold on yellow", f" [bold yellow]{status.value}[/bold yellow]"
-        self._log(
-            f'[{chip}] ✓ PSK cracked [/{chip}] '
-            f'"{escape(job.key or "")}"{label} [dim](via {escape(job.display_name)})[/dim]'
-        )
+        psk_status = self.app.vault.manager.key_status(job)
+        self._log(job_finished_markup(job, message.tool_label, psk_status, None))
 
     def _log(self, markup: str) -> None:
         ts = time.strftime("%H:%M:%S")
@@ -920,7 +973,7 @@ class FocusViewV2(Screen):
         if bid == "back":
             await self.action_go_back()
         elif bid == "deauth-all":
-            self.run_worker(self._run_deauth_broadcast(), exclusive=True)
+            self._start_deauth_broadcast()
         elif bid == "btn-deauth":
             self._toggle_deauth()
         elif bid == "btn-pmkid":
@@ -933,6 +986,8 @@ class FocusViewV2(Screen):
             self._toggle_wps_pin()
         elif bid == "btn-eviltwin":
             self._toggle_eviltwin()
+        elif bid == "btn-saenguine":
+            self._toggle_saenguine()
         elif bid == "btn-gen-ivs":
             self._toggle_generate_ivs()
         elif bid == "btn-chop":
@@ -943,7 +998,8 @@ class FocusViewV2(Screen):
             self._verify_pressed(event.button)
 
     def on_client_widget_deauth_requested(self, event: ClientWidget.DeauthRequested) -> None:
-        self.run_worker(self._run_deauth_selected(event.mac), exclusive=True)
+        self.run_worker(DeauthClientOnce(self.app.array, self._target_ap, event.mac, log=self._log).run(),
+                        exclusive=True)
 
     def on_client_widget_fingerprint_clicked(self, event: ClientWidget.FingerprintClicked) -> None:
         self.app.push_screen(FingerprintModal(event.mac, event.fingerprint, offset=event.offset))
@@ -973,25 +1029,20 @@ class FocusViewV2(Screen):
         if not array:
             self._log(treelog.leaf_fail("no active interface"))
             return
-        iface = array.select_iface(ap.channel)
-        if iface is None:
-            self._log(treelog.leaf_fail(f"no interface can probe CH {ap.channel}"))
-            return
-        label = escape(ap.ssid or ap.bssid)
+        label = escape(ap.ssid_displayable or ap.bssid)
         self._log(treelog.header(
             f"[bold]Identity probe[/bold] on [cyan]{label}[/cyan] [dim](CH {ap.channel})[/dim]"
         ))
         try:
-            async with array.claim(iface):
-                self._log_wps_implementation(await probe_wps_implementation(iface, ap))
-                result = await probe_ap(iface, ap)
-                if result.ok:
-                    self._log(treelog.leaf_ok(f"probe matched: [bold]{escape(ap.identity.summary)}[/bold]"))
-                    self._log_identity_details(ap)
-                else:
-                    self._log(treelog.leaf_fail(
-                        f"identity probe failed [dim]({escape(result.detail or 'no detail')})[/dim]"
-                    ))
+            self._log_wps_implementation(await probe_wps_implementation(array, ap))
+            result = await probe_ap(array, ap)
+            if result.ok:
+                self._log(treelog.leaf_ok(f"probe matched: [bold]{escape(ap.identity.summary)}[/bold]"))
+                self._log_identity_details(ap)
+            else:
+                self._log(treelog.leaf_fail(
+                    f"identity probe failed [dim]({escape(result.detail or 'no detail')})[/dim]"
+                ))
         except asyncio.CancelledError:
             self._log(treelog.leaf_fail("identity probe cancelled"))
             raise
@@ -1010,7 +1061,7 @@ class FocusViewV2(Screen):
     def _log_wps_implementation(self, implementation: WpsImplementation) -> None:
         if implementation is WpsImplementation.BROADCOM_WPS_MONITOR:
             self._log(treelog.branch(
-                "[cyan bold]broadcom-wps:[/cyan bold] [black bold on green] may be vulnerable [/black bold on green]"
+                "[cyan bold]broadcom-wps:[/cyan bold] " + treelog.on_green("may be vulnerable")
             ))
             self._log(treelog.branch("runs Broadcom wps_monitor"))
             self._log(treelog.branch(
@@ -1057,11 +1108,11 @@ class FocusViewV2(Screen):
             active = Campaign.active
             if active is not None and active.key == key and cls.stoppable:
                 return True
-            return None if fm.campaign_blocked(cls, ap) is not None else True
+            return None if fm.campaign_blocked(cls, ap, self.app.array) is not None else True
         if action == "deauth_all":
             if ap is None:
                 return False
-            return None if fm.deauth_blocked(ap) else True
+            return None if fm.deauth_blocked(ap, self.app.array) else True
         if action == "silence":
             return False if (ap is not None and Config.is_silenced(ap.bssid)) else True
         if action == "unsilence":
@@ -1080,12 +1131,12 @@ class FocusViewV2(Screen):
             def _disabled(cls) -> bool:
                 if active is not None and active.key == cls.key and cls.stoppable:
                     return False
-                return fm.campaign_blocked(cls, ap) is not None
+                return fm.campaign_blocked(cls, ap, self.app.array) is not None
 
             btn_sig = tuple((cls.key, cls.visible(ap), True if probing else _disabled(cls))
                             for cls in fm.BUTTON_CAMPAIGNS)
             sig = (btn_sig,
-                   True if probing else fm.deauth_blocked(ap),
+                   True if probing else fm.deauth_blocked(ap, self.app.array),
                    Config.is_silenced(ap.bssid),
                    probing)
         if sig != self._binding_sig:
@@ -1101,7 +1152,7 @@ class FocusViewV2(Screen):
 
     def action_deauth_all(self) -> None:
         """'d': one-shot broadcast deauth, matching the client-panel button."""
-        self.run_worker(self._run_deauth_broadcast(), exclusive=True)
+        self._start_deauth_broadcast()
 
     def action_wps_pbc_mode(self) -> None:
         """'w': toggle the shared WPS PBC auto-invade."""
@@ -1123,6 +1174,11 @@ class FocusViewV2(Screen):
 
     def action_unsilence(self) -> None:
         self._toggle_silence()
+
+    def action_set_nickname(self) -> None:
+        if self._target_ap is None:
+            return
+        self.app.push_screen(NicknameModal(self._target_ap.ssid, self._target_ap.bssid))
 
     def _toggle_silence(self) -> None:
         """Flip the focused AP's silenced state (campaigns off, handshakes/PMKIDs ignored)."""
@@ -1147,52 +1203,9 @@ class FocusViewV2(Screen):
 
     # ----- deauth ------------------------------------------------------------
 
-    async def _run_deauth_broadcast(self) -> None:
-        """Worker: broadcast-deauth every station associated with the focused AP."""
-        ap = self._target_ap
-        array = self.app.array
-        card = array.select_iface(ap.channel) if (ap and array) else None
-        if not ap or card is None:
-            self._log("[red]✗ No target / no card on this channel. Aborting Broadcast.[/red]")
-            return
-        self._log("[bold]Broadcast de-auth: all clients[/bold]")
-        try:
-            sent = await card.deauth_broadcast(ap.bssid, count=self._DEAUTH_BCAST_COUNT)
-        except Exception as exc:
-            logger.exception("Broadcast deauth crashed")
-            self._log(treelog.leaf_fail(f"Broadcast failed: {escape(str(exc))}"))
-            return
-        # Broadcast frames are never ACKed: a neutral leaf (no green ✓).
-        self._log(treelog.leaf(f"sent {sent} de-auth frames [dim](AP→broadcast)[/dim]"))
-
-    async def _run_deauth_selected(self, mac: str) -> None:
-        """Worker: deauth a specific client (the inline ✕ that was clicked)."""
-        ap = self._target_ap
-        array = self.app.array
-        card = array.select_iface(ap.channel) if (ap and array) else None
-        if not ap or card is None:
-            self._log("[red]✗ No target / no card on this channel. Aborting Deauth.[/red]")
-            return
-        self._log(f"[bold]De-authenticating Client {escape(mac)}[/bold]")
-        try:
-            res = await card.deauth_client(ap.bssid, mac, rounds=self._DEAUTH_SEL_ROUNDS)
-        except Exception as exc:
-            logger.exception("Deauth %s crashed", mac)
-            self._log(treelog.leaf_fail(f"Deauth failed: {escape(str(exc))}"))
-            return
-        self._log(treelog.branch(
-            f"sent {res.total_sent} de-auth frames "
-            f"[dim](AP↔Client ×{res.client_sent})[/dim]"))
-        if not res.measured:  # card lacks TX-ACK detection, nothing to confirm
-            self._log(treelog.leaf("[dim]delivery not measured (no TX-ACK on this card)[/dim]"))
-            return
-        detail = f"[dim](client {res.client_acks}/{res.client_sent} · AP {res.ap_acks}/{res.ap_sent})[/dim]"
-        if res.total_acked:
-            self._log(treelog.leaf(
-                f"[bold][cyan]{res.total_acked}[/cyan]/{res.total_sent} de-auths ACK'd[/bold] {detail}"))
-        else:
-            self._log(treelog.leaf(
-                f"[bold][red]0[/red]/{res.total_sent} de-auths ACK'd[/bold] [dim](silent AP & client)[/dim]"))
+    def _start_deauth_broadcast(self) -> None:
+        self.run_worker(DeauthBroadcastOnce(self.app.array, self._target_ap, log=self._log).run(),
+                        exclusive=True)
 
     # ----- PMKID -------------------------------------------------------------
 
@@ -1224,14 +1237,13 @@ class FocusViewV2(Screen):
             self._log("[red]✗ No target / interface. Aborting decloak.[/red]")
             return
         if not ap.is_hidden:
-            self._log(treelog.branch("SSID was revealed while the dialog was open"))
+            self._log(treelog.branch("SSID revealed while the dialog was open"))
             self.refresh_buttons()
             return
-        self._log(treelog.header(f"Decloaking {escape(ap.bssid)}"))
-        started = self._controls.start(DecloakCampaign, array, ap, decloak_input=chosen,
-                                       log=lambda m: self._log(treelog.branch(m)))
+        self._log(f"Starting [bold]Decloak[/bold] campaign with [bold cyan]{escape(ap.bssid)}[/bold cyan]")
+        started = self._controls.start(DecloakCampaign, array, ap, chosen, log=self._log)
         if started is None:
-            self._log(treelog.branch("another campaign owns the radio"))
+            self._log(treelog.leaf(treelog.on_red("Device busy") + " [dim](in use by another campaign)[/dim]"))
         self.refresh_buttons()
 
     def _toggle_known_decloak(self) -> None:
@@ -1245,11 +1257,10 @@ class FocusViewV2(Screen):
         if not ap or not array:
             self._log("[red]✗ No target / interface. Aborting decloak.[/red]")
             return
-        self._log(treelog.header(f"Decloaking {escape(ap.bssid)}"))
-        started = self._controls.start(KnownDecloakCampaign, array, ap,
-                                       log=lambda m: self._log(treelog.branch(m)))
+        self._log(f"Starting [bold]Decloak[/bold] campaign with [bold cyan]{escape(ap.bssid)}[/bold cyan]")
+        started = self._controls.start(KnownDecloakCampaign, array, ap, log=self._log)
         if started is None:
-            self._log(treelog.branch("another campaign owns the radio"))
+            self._log(treelog.leaf(treelog.on_red("Device busy") + " [dim](in use by another campaign)[/dim]"))
         self.refresh_buttons()
 
     def _toggle_pmkid(self) -> None:
@@ -1266,36 +1277,78 @@ class FocusViewV2(Screen):
         if not ap or not array:
             self._log("[red]✗ No target / interface. Aborting PMKID harvest.[/red]")
             return
-        self._log(pmkid_log.header(escape(ap.ssid or ap.bssid)))
-        self._controls.start(PmkidHarvestAttack, array, ap,
-                             log=lambda m: self._log(treelog.branch(m)))
+        self._log(pmkid_log.header(escape(ap.ssid_displayable or ap.bssid)))
+        self._controls.start(PmkidHarvestAttack, array, ap, log=self._log)
 
     def _finish_decloak(self, camp) -> None:
+        """A reveal ends the run and the decloak event logs it; only a miss or a stop is logged here."""
         if camp.revealed:
-            self._log(treelog.leaf_ok(f"revealed [bold]{escape(camp.revealed)}[/bold]"))
             if Config.remember_decloak(camp.ap.bssid, camp.revealed):
                 self.app.persist_config()
+        elif camp.stopped:
+            self._log(treelog.leaf(treelog.on_red("Decloak stopped") + f" [dim]({camp.sent} guesses)[/dim]"))
         else:
-            self._log(treelog.leaf_fail(f"no match in {camp.sent} guesses"))
+            self._log(treelog.leaf(treelog.on_red("No match") + f" [dim]({camp.sent} guesses)[/dim]"))
 
     _finish_known_decloak = _finish_decloak
 
     def _finish_pmkid(self, camp) -> None:
         """Handle a completed harvest."""
         if camp.pmkid:
-            result = self.app.vault.save_pmkid(camp.target, camp.client_mac)
+            result = self.app.vault.save_pmkid(camp.ap, camp.client_mac)
             hint = _save_line(result) if result is not None else None
-            chip = saved_psk_chip(result.matches_saved_psk) if result is not None else None
-            self._emit_lines(pmkid_log.verdict_success(hint, chip))
+            badge = saved_psk_badge(result.matches_saved_psk) if result is not None else None
+            self._emit_lines(pmkid_log.verdict_success(hint, badge))
             # Detector skips forged MACs, so toast the active-harvest win here too.
-            name = camp.target.ssid or camp.target.bssid
-            body = (f"[bold]{escape(name)}[/bold] on channel [bold]{camp.target.channel}[/bold] "
-                    f"[dim bold](BSSID: {escape(camp.target.bssid)})[/dim bold]")
+            name = camp.ap.ssid_displayable or camp.ap.bssid
+            body = (f"[bold]{escape(name)}[/bold] on channel [bold]{camp.ap.channel}[/bold] "
+                    f"[dim bold](BSSID: {escape(camp.ap.bssid)})[/dim bold]")
             self.notify(body, title="PMKID captured (M1)", timeout=6)
         elif getattr(camp, "stopped", False):
             self._log(treelog.leaf_fail("[bright_red bold]Stopped harvest[/]"))
         else:
             self._emit_lines(pmkid_log.verdict_failure(camp.fail_reason))
+
+    def _toggle_saenguine(self) -> None:
+        cur = self._controls.current
+        if cur is not None and cur.key == "saenguine":
+            self._controls.request_stop()
+        else:
+            self._start_saenguine()
+        self.refresh_buttons()
+
+    def _start_saenguine(self) -> None:
+        ap = self._target_ap
+        array = self.app.array
+        if not ap or not array:
+            self._log("[red]✗ No target / interface. Aborting SAEnguine.[/red]")
+            return
+        self._log(f"[bold]Harvesting SAE Commit[/bold] from [bold cyan]{escape(ap.ssid_displayable or ap.bssid)}[/bold cyan]")
+        self._log(treelog.branch("[italic][bold]SAEnguine:[/bold] vulnerable APs use weak PRNG[/italic]"))
+        self._controls.start(SaeCommitCampaign, array, ap, log=self._log)
+
+    def _finish_saenguine(self, camp) -> None:
+        """Save the Commit we elicited: the detector skips our forged MAC, so nothing else will."""
+        name = escape(camp.ap.ssid_displayable or camp.ap.bssid)
+        camp.recover_pwe()
+        if camp.capture is not None:
+            result = self.app.vault.save_sae_commit(camp.capture)
+            self._log(treelog.branch(treelog.on_green("✓ Crackable SAE Commit")))
+            self._log(treelog.leaf(_save_line(result)))
+            self.notify(f"[bold]{name}[/bold] on channel [bold]{camp.ap.channel}[/bold]",
+                        title="Crackable SAE Commit captured", timeout=6)
+        elif camp.commit_key is not None:
+            self._log(treelog.leaf(treelog.on_red("Not crackable") + " [dim](not vulnerable to SAEnguine)[/dim]"))
+            self.notify(f"[bold]{name}[/bold]: not vulnerable to SAEnguine",
+                        title="SAE Commit not crackable", severity="warning", timeout=6)
+        elif camp.stopped:
+            self._log(treelog.leaf("[bright_red bold]Stopped[/]"))
+        else:
+            if camp.refusal_status is not None:
+                reason = status_description(camp.refusal_status)
+            else:
+                reason = "not a MediaTek SAE AP"
+            self._log(treelog.leaf(f"[bright_red bold]No SAE Commit[/] [dim]({reason})[/dim]"))
 
     # ----- Deauth ------------------------------------------------------------
 
@@ -1313,17 +1366,14 @@ class FocusViewV2(Screen):
         if not ap or not array:
             self._log("[red]✗ No target / interface. Aborting Deauth.[/red]")
             return
-        self._log(f"[bold]Deauth[/bold] of [bold]{escape(ap.ssid or ap.bssid)}[/bold]: "
-                  "forcing a re-handshake")
+        self._log(f"Starting [bold]AutoDeauth[/bold] campaign with "
+                  f"[bold cyan]{escape(ap.ssid_displayable or ap.bssid)}[/bold cyan]")
         self._controls.start(DeauthCampaign, array, ap, log=self._log)
 
     def _finish_deauth(self, camp) -> None:
-        """Reap a completed deauth run. A captured handshake is saved+toasted by the
-        always-on capture path (HandshakeCaptured); we only log the campaign's end."""
-        if camp.captured:
-            self._log("[bold green]✓ Deauth provoked a crackable handshake[/bold green]")
-        else:
-            self._log("[bright_red bold]Deauth stopped[/]")
+        """A capture ends the run and the capture path logs it; only a stop without one is logged here."""
+        if not camp.captured:
+            self._log(treelog.leaf(treelog.on_red("AutoDeauth stopped")))
 
     # ----- EvilTwin ----------------------------------------------------------
 
@@ -1339,14 +1389,14 @@ class FocusViewV2(Screen):
         ap = self._target_ap
         array = self.app.array
         if not ap or not array or not array.members:
-            self._log("[red]✗ No target / interface. Cannot start EvilTwin.[/red]")
+            self._log(treelog.on_red("Can't start EvilTwin") + " [dim](no target or interface)[/dim]")
             return
         # Every member here is FAKE_MAC=NONE/UNIMPLEMENTED, so the modal's host Select
         # would be built empty and raise EmptySelectError at compose. Guarding on members
         # alone left the button live but the campaign unstartable -- a crash, not a no-op.
         if not any(_can_host(m) for m in array.members):
-            self._log("[red]✗ No interface can spoof a MAC, so none can host the twin."
-                      " EvilTwin needs a SPOOFABLE or FIXED_MAC card.[/red]")
+            self._log(treelog.on_red("Can't start EvilTwin")
+                      + " [dim](no interface can spoof a MAC to host the twin)[/dim]")
             return
         self.app.push_screen(EvilTwinInputModal(ap, array.members), self._on_eviltwin_input)
 
@@ -1359,34 +1409,38 @@ class FocusViewV2(Screen):
         if not ap or not array:
             return
         try:
-            started = self._controls.start(EvilTwinCampaign, array, ap, evil_input=evil_input)
+            started = self._controls.start(EvilTwinCampaign, array, ap, evil_input, log=self._log)
         except Exception as exc:
             logger.exception("EvilTwin start failed")
-            self._log(f"[bold red]✗ EvilTwin failed to start:[/bold red] {escape(str(exc))}")
+            self._log(treelog.on_red("Can't start EvilTwin") + f" [dim]({escape(str(exc))})[/dim]")
             return
         if started is None:
             return
-        self._log(f"[bold cyan]EvilTwin[/bold cyan] of [bold cyan]"
-                  f"{escape(ap.ssid or ap.bssid)}[/bold cyan] active on ch {evil_input.twin_channel}"
-                  f" [dim]({evil_input.twin_bssid})[/dim]")
-        self._log(treelog.branch(f"[italic]punting clients[/italic] [dim]on[/dim] ch {ap.channel}"))
-        self._log(treelog.leaf("[dim]waiting for clients to auth…[/dim]"))
+        self._log(f"Starting [bold]EvilTwin[/bold] campaign on [bold cyan]{escape(ap.ssid_displayable or ap.bssid)}[/bold cyan] "
+                  f"[dim]({escape(ap.bssid)} on ch {ap.channel})[/dim]")
+        if started.same_bssid:
+            self._log(treelog.branch(f"Twin on channel {evil_input.twin_channel} with same BSSID"))
+        else:
+            self._log(treelog.branch(f"Twin on channel {evil_input.twin_channel} as {escape(evil_input.twin_bssid)}"))
         self.refresh_buttons()
 
     def _finish_eviltwin(self, camp) -> None:
         """Reap a finished EvilTwin (user-stopped, or captured and released the radio itself)."""
-        if camp.captured:
-            self._log("[bold green]✓ EvilTwin captured a crackable handshake[/bold green]")
-        else:
-            self._log("[bold red]EvilTwin stopped[/bold red]")
+        if camp.error is not None:
+            self._log(treelog.leaf(treelog.on_red("EvilTwin failed") + f" [dim]({escape(camp.error)})[/dim]"))
+        elif camp.captured and not camp.same_bssid:
+            # The capture path logs only the target's BSSID, so a twin on its own BSSID logs its capture here
+            self._log(treelog.branch(treelog.on_green("✓ Handshake captured (M1+M2)")))
+        elif not camp.captured:
+            self._log(treelog.leaf(treelog.on_red("EvilTwin stopped")))
         array = self.app.array
         twin = None if camp.same_bssid or not array else array.access_points.get(camp.twin_bssid)
         for client_mac in list(twin.handshakes) if twin else ():
             result = self.app.vault.save_handshake(twin, client_mac)
             if result is not None:
-                chip = saved_psk_chip(result.matches_saved_psk)
-                if chip:
-                    self._log(treelog.branch(chip))
+                badge = saved_psk_badge(result.matches_saved_psk)
+                if badge:
+                    self._log(treelog.branch(badge))
                 self._log(treelog.leaf(_save_line(result)))
 
     # ----- WEP: Generate IVs (Replay) + Chop ---------------------------------
@@ -1394,11 +1448,7 @@ class FocusViewV2(Screen):
     def _toggle_generate_ivs(self) -> None:
         cur = self._controls.current
         if cur is not None and cur.key == "wep":
-            if cur.recovered_key is None:
-                self._controls.request_stop()
-            else:
-                self._controls.stop()          # finished campaign lingering; clear then restart
-                self._start_generate_ivs()
+            self._controls.request_stop()
         else:
             self._start_generate_ivs()
         self.refresh_buttons()
@@ -1409,6 +1459,8 @@ class FocusViewV2(Screen):
         if not ap or not array:
             self._log("[red]✗ No target / interface. Cannot Generate IVs.[/red]")
             return
+        self._log(f"Starting [bold]ARP Replay[/bold] campaign on "
+                  f"[bold cyan]{escape(ap.ssid_displayable or ap.bssid)}[/bold cyan]")
         try:
             self._controls.start(WepCampaign, array, ap, log=self._log)
         except Exception as exc:
@@ -1417,19 +1469,18 @@ class FocusViewV2(Screen):
 
     def _finish_wep(self, camp) -> None:
         if camp.recovered_key is not None:
-            result = self.app.vault.save_wep_key(camp.target, camp.recovered_key)
+            result = self.app.vault.save_wep_key(camp.ap, camp.recovered_key)
             if result is not None:
                 self._log(treelog.leaf(_save_line(result)))
 
     def _toggle_chop(self) -> None:
         camp = self._controls.current
         if camp is None or camp.key != "wep":
-            self._log("[yellow]Start Replay first[/yellow] [dim](ChopChop "
-                      "manufactures an ARP seed for the replay engine)[/dim]")
+            self._log(treelog.on_orange("Start ARP Replay first") + " [dim](ChopChop feeds it an ARP)[/dim]")
             return
         if camp.chop_active:
             camp.stop_chop()
-            self._log("[cyan]→ Chop stopped[/cyan] [dim](back to ARP replay)[/dim]")
+            self._log(treelog.branch("[cyan bold]ChopChop[/]: stopped [dim](back to ARP replay)[/dim]"))
         else:
             camp.start_chop()
         self.refresh_buttons()
@@ -1441,27 +1492,13 @@ class FocusViewV2(Screen):
         if cur is not None and cur.key == "wps":
             self._controls.request_stop()
         else:
-            self._start_wps_pin()
+            self._launch_wps_pin(self._target_ap, self.app.array)
         self.refresh_buttons()
-
-    def _start_wps_pin(self) -> None:
-        ap = self._target_ap
-        array = self.app.array
-        if not ap or not array:
-            self._log("[red]✗ No target / pool. Cannot start WPS PIN.[/red]")
-            return
-        # Warn when the elected card can't HW-ACK a spoofed MAC (still runs PIN fine, just spammy).
-        card = array.select_iface(ap.channel)
-        if card is not None:
-            warning = card.active_monitor_warning()
-            if isinstance(warning, str):
-                self._log(warning)
-        self._launch_wps_pin(ap, array)
 
     def _launch_wps_pin(self, ap, array) -> None:
         try:
-            name = escape(ap.ssid or ap.bssid)
-            self._log(f"[bold]WPS PIN brute[/bold] started on [bold cyan]{name}[/bold cyan]")
+            name = escape(ap.ssid_displayable or ap.bssid)
+            self._log(f"Starting [bold]WPS PIN[/bold] campaign on [bold cyan]{name}[/bold cyan]")
             self._controls.start(WpsCampaign, array, ap,
                                  log=lambda m: self._log(treelog.branch(m)))
         except Exception as exc:
@@ -1470,33 +1507,27 @@ class FocusViewV2(Screen):
 
     def _finish_wps(self, camp) -> None:
         """Reap a finished WPS PIN sweep: log/save the found PIN, else the give-up reason."""
-        ssid = escape(camp.target.ssid or camp.bssid)
         if camp.state.found_pin is not None:
-            camp.target.wps_pin = camp.state.found_pin
-            camp.target.wps_pin_psk = camp.state.found_psk
+            camp.ap.wps_pin = camp.state.found_pin
+            camp.ap.wps_pin_psk = camp.state.found_psk
             displayed_pin = camp.state.found_pin or EMPTY_PIN_LABEL
-            self._log(treelog.branch_ok(
-                f"[black bold on cyan]  WPS PIN for {ssid}: "
-                f"{escape(displayed_pin)}  [/black bold on cyan]"))
             self._log(treelog.branch(
-                f"[black bold on green] Password for {ssid}: "
-                f"\"{escape(camp.state.found_psk or '')}\" [/black bold on green]"))
+                treelog.on_cyan(f"✓ WPS PIN: {escape(displayed_pin)}")))
+            self._log(treelog.branch(
+                treelog.on_green(f"✓ PSK: {escape(camp.state.found_psk or '')}")))
             try:
                 result = self.app.vault.save_wps_pin(
-                    camp.target, camp.state.found_pin, camp.state.found_psk)
+                    camp.ap, camp.state.found_pin, camp.state.found_psk)
                 if result is None:
-                    self._log(treelog.leaf("[dim](save failed)[/dim]"))
+                    self._log(treelog.leaf(treelog.on_red("Save failed")))
                 else:
                     self._log(treelog.leaf(_save_line(result)))
             except Exception:
-                self._log(treelog.leaf("[dim](save failed)[/dim]"))
+                self._log(treelog.leaf(treelog.on_red("Save failed")))
         elif getattr(camp, "fail_reason", None):
-            self._log(treelog.leaf_fail(
-                f"[bold red]giving up:[/bold red] [yellow]{escape(camp.fail_reason)}[/yellow]"))
+            self._log(treelog.leaf(treelog.on_red("Giving up") + f" [dim]({escape(camp.fail_reason)})[/dim]"))
         else:
-            self._log(treelog.leaf(
-                f"[yellow]WPS PIN stopped[/yellow] "
-                f"[dim]({camp.state.tested} tested, phase {camp.state.phase})[/dim]"))
+            self._log(treelog.leaf(treelog.on_red("WPS PIN stopped") + f" [dim]({camp.state.tested} tested)[/dim]"))
 
     # ----- WPS PBC auto-capture ----------------------------------------------
 
@@ -1504,44 +1535,39 @@ class FocusViewV2(Screen):
         array = self.app.array
         if not array:
             return
-        self._log("[bold cyan]WPS PushButton:[/bold cyan] [bold green]Window Open[/bold green] "
-                  "(auto-capturing PSK)")
-        self._controls.start(WpsPbcCampaign, array, ap,
-                             log=lambda m: self._log(treelog.branch(m)))
+        self._log(f"Starting [bold]WPS PBC[/bold] campaign with "
+                  f"[bold cyan]{escape(ap.ssid_displayable or ap.bssid)}[/bold cyan] [dim](push-button window open)[/dim]")
+        self._controls.start(WpsPbcCampaign, array, ap, log=self._log)
 
     def _finish_pbc(self, camp) -> None:
         """Handle a completed PBC attempt."""
-        ap = camp.target
+        ap = camp.ap
         if getattr(camp, "stopped", False):
-            self._log(treelog.leaf(
-                "[yellow]stopped[/yellow] [dim](radio freed; auto-invade resumes on "
-                "the next window)[/dim]"))
+            self._log(treelog.leaf(treelog.on_red("PBC stopped") + " [dim](resumes on the next window)[/dim]"))
             return
         if camp.error is not None:
-            self._log(treelog.leaf_fail(f"capture error: {escape(str(camp.error))}"))
+            self._log(treelog.leaf(treelog.on_red("PBC failed") + f" [dim]({escape(str(camp.error))})[/dim]"))
             return
         outcome = camp.outcome
         if outcome is None:
             return
         if outcome.result is PinResult.SUCCESS:
             ap.wps_pbc_psk = outcome.psk
-            name = escape(outcome.ssid or ap.ssid or ap.bssid)
-            password = (f"[black bold on green] Password for {name}: "
-                        f"\"{escape(outcome.psk)}\" [/black bold on green]")
+            password = treelog.on_green(f"✓ PSK: {escape(outcome.psk)}")
             try:
                 result = self.app.vault.save_wps_pbc(ap, outcome.psk)
             except Exception:
                 result = None
+            self._log(treelog.branch(password))
             if result is None:
-                self._log(treelog.branch(password))
-                self._log(treelog.leaf("[dim](save failed)[/dim]"))
+                self._log(treelog.leaf(treelog.on_red("Save failed")))
             else:
-                self._log(treelog.leaf(password))
+                self._log(treelog.leaf(_save_line(result)))
         else:
             self._pbc_retry_after = time.monotonic() + _PBC_RETRY_COOLDOWN_S
-            self._log(treelog.leaf_warn(
-                f"{outcome.result.value} [dim]({escape(outcome.detail)})[/dim], "
-                f"retrying in {_PBC_RETRY_COOLDOWN_S:.0f}s while the window's open"))
+            self._log(treelog.leaf(
+                treelog.on_orange(outcome.result.value.replace("_", " ").capitalize())
+                + f" [dim]{escape(outcome.detail)}, retrying in {_PBC_RETRY_COOLDOWN_S:.0f}s[/dim]"))
 
     def _toggle_pbc(self) -> None:
         cur = self._controls.current
@@ -1567,25 +1593,26 @@ class FocusViewV2(Screen):
         if key is None or ap is None or array is None:
             return
         campaign = VERIFY_CAMPAIGNS[key.type]
-        self._log(f"Verifying {CREDENTIAL_NAMES[key.type]} [cyan]{escape(key_text(key))}[/]...")
-        started = self._controls.start(campaign, array, ap, verify_value=key.value,
-                                       log=lambda m: self._log(treelog.branch(m)))
+        self._log(f"[bold]Verifying[/] {CREDENTIAL_NAMES[key.type]} [bold green]{escape(key_text(key))}[/] "
+                  f"on [bold cyan]{escape(ap.ssid_displayable or ap.bssid)}[/]")
+        started = self._controls.start(campaign, array, ap, key.value, log=self._log)
         if started is None:
-            self._log(treelog.leaf("another campaign owns the radio"))
+            self._log(treelog.leaf(treelog.on_red("Device busy") + " [dim](in use by another campaign)[/dim]"))
             return
         self._verify_key = key
         self.refresh_buttons()
 
     def _finish_verify(self, camp: VerifyCampaign) -> None:
         if camp.stopped or camp.outcome is None:
-            self._log(treelog.leaf("[yellow]Stopped[/yellow]"))
+            self._log(treelog.leaf(treelog.on_red("Verify stopped")))
             return
+        name = CREDENTIAL_NAMES[self._verify_key.type]
         if camp.outcome is VerifyOutcome.VERIFIED:
-            self._log(treelog.leaf("[green]Verified correct[/green]"))
+            self._log(treelog.leaf(treelog.on_green(f"✓ {name} verified")))
         elif camp.outcome is VerifyOutcome.REJECTED:
-            self._log(treelog.leaf("[red]Incorrect (stale)[/red]"))
+            self._log(treelog.leaf(treelog.on_red(f"{name} rejected") + " [dim](marked stale)[/dim]"))
         else:
-            self._log(treelog.leaf(f"[yellow]Error:[/yellow] {escape(camp.error or '')}"))
+            self._log(treelog.leaf(treelog.on_orange("Verify failed") + f" [dim]({escape(camp.error or '')})[/dim]"))
             return
         self.app.vault.record_live_verification(self._verify_key, correct=camp.outcome is VerifyOutcome.VERIFIED)
 

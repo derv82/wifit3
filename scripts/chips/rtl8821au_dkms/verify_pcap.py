@@ -1,165 +1,482 @@
-"""Acceptance gate: replay-diff the M1–M5 bring-up against the cold-boot capture.
+"""Verify the RTL8821AU port against its captures: drives _bringup(), set_channel(), inject_frame()
+and close() over one cursor; the first op the port does not reproduce is the divergence.
 
-Drives the port against `scripts/rtw88_pcap_replay.ReplayTransport`, which replays
-the chip's recorded reads and checks every write + FW page-write byte-for-byte. PASS
-= the port reproduces the capture's USB conversation — no hardware required.
-
-Coverage:
-  * M1–M4 contiguous from power-on (`card_enable_flow`) through the 2.4 GHz channel
-    tune, on one op stream (the per-rate TX-power sweep that follows M4 on the wire is
-    deferred and not emitted).
-  * M5 §1 post-tune tail + §2 InitHalDm, contiguous from frame 7609, with the live
-    8821a EDCCA PSD search (frames 7659–8605, reads PSD 0xFA0) skipped — that block is
-    verified live by the beacon count, not the differ.
-  * M5 §3 monitor opmode entry, verified out-of-line (anchored on the monitor RCR),
-    since wifit3 enters monitor directly and skips airmon's STA→monitor dance.
-
-Run: uv run python scripts/chips/rtl8821au_dkms/verify_pcap.py [capture-1|2|3]
+    uv run python scripts/porting/verify_pcap.py rtl8821au_dkms [capture-N | path/to/capture-N.pcap] [--verbose]
 """
 from __future__ import annotations
 
+import asyncio
+import bisect
+import enum
+import logging
+import re
 import sys
+import time
+from array import array
+from collections import Counter
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Callable, Optional
+
+import usb.core
 
 REPO = Path(__file__).resolve().parents[3]
-sys.path.insert(0, str(REPO / "src"))
 sys.path.insert(0, str(REPO / "scripts" / "porting"))
 
 import rtw88_pcap_replay as rp
-from wifit3.chips.rtl8821au_dkms import bb, chan, dig, efuse, firmware, mac, monitor, rf, txpower
+from pcap_slicer import parse_log
+
+from wifit3.chips.rtl8821au_dkms import dig
+from wifit3.chips.rtl8821au_dkms.driver import Rtl8821auDkmsDriver
+from wifit3.chips.rtl8821au_dkms.rx import iter_frames
+from wifit3.chips.rtl8821au_dkms.transport import RTL8821AUDkmsTransport
+from wifit3.dot11.parser import WlanFrameParser
 
 CAP_DIR = REPO / "driver_captures" / "captures_rtl8821au"
-DEV_ADDR = {"capture-1": 39}      # lsusb devnum; capture-2/3 TBD
-WINDOW = (2523, 9302)             # airmon-ng start phase (power-on + FW upload)
-START_ADDR = 0x0005               # first card_enable_flow access (CARDDIS_TO_CARDEMU)
-EFUSE_WINDOW = (60, 2520)         # probe phase (chip-version read -> efuse byte loop)
-EFUSE_START_ADDR = 0x00F0
+DEFAULT_CAPTURE = "capture-1"
 
-# M5 lives after the (deferred) TX-power sweep; replay it as its own op stream trimmed
-# to the first invalidate_cam_all (REG_CAMCMD 0x0670, frame 7609).
-M5_WINDOW = (7600, 8920)
-M5_START_ADDR = 0x0670
-# The live 8821a EDCCA PSD search (lna-disable -> dbg-port loop -> lna-enable -> resume
-# -> mac_edcca_state) spans frames 7659–8605 and reads live PSD — not byte-replayable.
-# Drop it from the contiguous stream so InitHalDm's deterministic head (through the NHM
-# env-monitor) is followed directly by its tail (the RX init-gain commit).
-EDCCA_SKIP = (7657, 8607)         # exclusive: removes frames 7659..8605
-M5_TAIL_END = 8643                # last §1b write (REG_USB_HRPWM); airmon's STA→monitor
-                                  # dance + the monitor block follow and are out-of-line
-
-_NOOP = lambda *a, **k: None      # replay needs no real settle delays  # noqa: E731
-
-
-def _read_efuse_params(pcap: Path, dev: int):
-    """Replay the probe-phase efuse read to recover the real chip params (crystal_cap
-    + the path-A TX-power base/diffs the M-TXPWR sweep consumes). The read itself is
-    checked byte-for-byte by verify_efuse_pcap.py."""
-    ops = rp.extract_ops(pcap, dev, EFUSE_WINDOW, start_addr=EFUSE_START_ADDR)
-    return efuse.read_chip_params(rp.ReplayTransport(ops))
-
-
-def _verify_m5_tail(pcap: Path, dev: int) -> tuple:
-    """Contiguous replay of M5 §1 + §2(minus the live EDCCA search) from frame 7609."""
-    full = rp.extract_ops(pcap, dev, M5_WINDOW, start_addr=M5_START_ADDR)
-    contiguous = [o for o in full
-                  if o["frame"] <= M5_TAIL_END
-                  and not (EDCCA_SKIP[0] < o["frame"] < EDCCA_SKIP[1])]
-    t = rp.ReplayTransport(contiguous)
-    mac.hal_init_misc_pre(t)                  # §1a: invalidate_cam_all + MISC11
-    dig.init_hal_dm(t, search_edcca=False)    # §2: InitHalDm, deterministic parts only
-    mac.hal_init_misc_post(t)                 # §1b: turn-on tail
-    if t.i != len(contiguous):
-        raise rp.Divergence(f"M5 tail: port emitted {t.i} of {len(contiguous)} ops")
-    n_edcca = sum(1 for o in full if EDCCA_SKIP[0] < o["frame"] < EDCCA_SKIP[1])
-    return len(contiguous), n_edcca, full
-
-
-def _verify_monitor_block(ops) -> tuple:
-    """Out-of-line diff of the M5 §3 monitor opmode entry.
-
-    wifit3 enters monitor directly and skips airmon's STA→monitor dance, so this block
-    is not contiguous with §1b on the wire. Anchor on the monitor RCR write
-    (REG_RCR = 0x9000382F) and replay enter_monitor against the 10-op block: the 3 ops
-    before it (Set_MSR read+write, RCR backup read), the write, and the 6 after it
-    (RXFLTMAP0/1/2 backup reads + accept-all writes).
-    """
-    k = next((i for i, o in enumerate(ops)
-              if o["kind"] == "W" and o["addr"] == monitor.REG_RCR
-              and o["value"] == monitor.RCR_MONITOR_VALUE), None)
-    if k is None:
-        raise rp.Divergence("monitor RCR write (0x608=0x9000382f) not found in capture")
-    block = ops[k - 3:k + 7]
-    t = rp.ReplayTransport(block)
-    monitor.enter_monitor(t)
-    if t.i != len(block):
-        raise rp.Divergence(f"monitor block: port emitted {t.i} of {len(block)} ops")
-    return block[0]["frame"], block[-1]["frame"], len(block)
+REG_LEDCFG2 = 0x004E            # hal_com_reg.h:75
+REG_GPIO_PIN_CTRL_2 = 0x0060    # hal_com_reg.h:81
+REG_TXDMA_STATUS = 0x0210       # hal_com_reg.h:175; the dynamic-check watchdog's first read
+REG_CCK_CHECK = 0x0454          # hal_com_reg.h:271; phy_SwBand8812's band-marker read opens every tune
+REG_RF_A_LSSI = 0x0C90          # path-A RF write port: (rf_reg << 20) | data
+REG_CR = 0x0100                 # hal_com_reg.h:117
+MSR = REG_CR + 2                # hal_com_reg.h:588
+REG_FWHW_TXQ_CTRL = 0x0420      # hal_com_reg.h:256
+REG_TBTT_PROHIBIT = 0x0540      # hal_com_reg.h:369
+REG_BCN_CTRL = 0x0550           # hal_com_reg.h:372
+REG_MACID = 0x0610              # hal_com_reg.h:419
+REG_INIRTS_RATE_SEL = 0x0480    # hal_com_reg.h:286
+REG_DUAL_TSF_RST = 0x0553       # hal_com_reg.h:375
+REG_RCR = 0x0608                # hal_com_reg.h:414
+REG_BSSID = 0x0618              # hal_com_reg.h:420
+REG_CAMCMD = 0x0670             # hal_com_reg.h:480
+REG_RXFLTMAP0 = 0x06A0          # hal_com_reg.h:493-495
+REG_RXFLTMAP1 = 0x06A2
+REG_RXFLTMAP2 = 0x06A4
+# hw_var_set_opmode(_HW_STATE_STATION_) on port0, rtl8812a_hal_init.c:3746, 3853-3889
+STA_OPMODE_OPS = (
+    *(("OUT", REG_MACID + k) for k in range(6)),                       # HW_VAR_MAC_ADDR
+    ("IN", REG_BCN_CTRL),                                              # rtw_iface_disable_tsf_update
+    ("IN", MSR), ("OUT", MSR),                                         # Set_MSR
+    ("IN", REG_FWHW_TXQ_CTRL + 2), ("OUT", REG_FWHW_TXQ_CTRL + 2),     # StopTxBeacon, hal_com.c:15968
+    ("OUT", REG_TBTT_PROHIBIT + 1), ("IN", REG_TBTT_PROHIBIT + 2), ("OUT", REG_TBTT_PROHIBIT + 2),
+    ("OUT", REG_BCN_CTRL))
+RF_CHNLBW = 0x18
+TXDESC_SIZE = 40
+BULK_IN_EP = 0x84
+LED_REGS = frozenset({REG_LEDCFG2, REG_GPIO_PIN_CTRL_2})
+# Registers in the R 0x210 ticks of all 6 captures that no tune, TX, airmon-ng stop or rmmod
+# touches after the session's first tick (ops grouped into 5 ms bursts).
+WATCHDOG_ONLY_REGS = frozenset({
+    0x210, 0x280, 0x288, 0x4CF, 0x830, 0x834, 0x8A4, 0x8F8, 0x8FC, 0x990, 0x994, 0x998, 0x99C,
+    0x9A0, 0x9A4, 0xA0A, 0xA2C, 0xA5C, 0xB04, 0xB58, 0xC50, 0xF04, 0xF08, 0xF0C, 0xF10, 0xF14,
+    0xF18, 0xF1C, 0xF48, 0xF54, 0xFA0, 0xFA4, 0xFA8, 0xFAC, 0xFB0, 0xFB4, 0xFBC, 0xFC0, 0xFC4,
+    0xFC8, 0xFCC, 0xFD0})
+# Registers of the vendor's monitor->STA switch at airmon-ng stop: leave-BSS resets (RXFLTMAP2, TSF,
+# BSSID, RCR, MSR, CAM clear, 0x480), hw_var_set_opmode's monitor-exit restore (rtl8812a_hal_init.c:
+# 3718-3734) and STA opmode (STA_OPMODE_OPS), then the vendor LED.
+AIRMON_STOP_REGS = frozenset({
+    REG_RXFLTMAP0, REG_RXFLTMAP1, REG_RXFLTMAP2, REG_DUAL_TSF_RST, REG_BCN_CTRL, REG_RCR, MSR,
+    REG_CAMCMD, REG_INIRTS_RATE_SEL, REG_FWHW_TXQ_CTRL + 2, REG_TBTT_PROHIBIT + 1, REG_TBTT_PROHIBIT + 2,
+    *(REG_BSSID + k for k in range(6)), *(REG_MACID + k for k in range(6))}) | LED_REGS
+# Tick registers other units also touch: RF access, 0x440, 0x808, 0xC1C (tunes), 0x608 (airmon-ng stop).
+WATCHDOG_SHARED_REGS = frozenset({0xC00, 0x8B0, 0xD04, 0xC90, 0x440, 0x808, 0xC1C, 0x608})
+WATCHDOG_TICK_REGS = WATCHDOG_ONLY_REGS | WATCHDOG_SHARED_REGS | LED_REGS
 
 
-def run(cap: str | None = None) -> int:
-    name = Path(cap or "capture-1").stem
-    pcap = CAP_DIR / f"{name}.pcap"
-    if name not in DEV_ADDR:
-        print(f"FAIL: unknown device address for {name}")
-        return 1
-    dev = DEV_ADDR[name]
-    fw = firmware.load_firmware_blob()
-    print(f"FW blob: {len(fw)} bytes (body {len(fw) - 32})")
+def _is_read(op: dict, addr: int) -> bool:
+    return op["dir"] == "IN" and op["wval"] == addr
 
-    p = _read_efuse_params(pcap, dev)
-    print(f"Efuse: crystal_cap=0x{p.crystal_cap:02x} bt_coexist={int(p.bt_coexist)} "
-          f"(TX-power base cck[0]=0x{p.tx_power.cck_base[0]:02x} "
-          f"bw40[0]=0x{p.tx_power.bw40_base[0]:02x})")
 
-    ops = rp.extract_ops(pcap, dev, WINDOW, start_addr=START_ADDR)
-    n_w = sum(1 for o in ops if o["kind"] == "W")
-    n_r = sum(1 for o in ops if o["kind"] == "R")
-    print(f"{len(ops)} ops in window from 0x{START_ADDR:04x} ({n_r} reads, {n_w} writes)")
+def _run_length(ops: list[dict], i: int, regs: frozenset[int]) -> int:
+    """Consecutive control ops from ops[i] whose register is in regs."""
+    n = 0
+    while i + n < len(ops) and ops[i + n]["dir"] != "BULK" and ops[i + n]["wval"] in regs:
+        n += 1
+    return n
 
-    t = rp.ReplayTransport(ops)
+
+def _tick_end(ops: list[dict], start: int) -> int:
+    """End of the vendor tick opened by the R 0x210 at ops[start]: its run of tick-register ops,
+    across the bulk-OUTs and LED ops TX interleaves, up to the next R 0x210."""
+    end = k = start + 1
+    while k < len(ops):
+        op = ops[k]
+        if op["dir"] != "BULK" and op["wval"] not in LED_REGS:
+            if op["wval"] not in WATCHDOG_TICK_REGS or _is_read(op, REG_TXDMA_STATUS):
+                break
+            end = k + 1
+        k += 1
+    return end
+
+
+def _sta_opmode_length(ops: list[dict], i: int) -> int:
+    window = [(op["dir"], op.get("wval")) for op in ops[i:i + len(STA_OPMODE_OPS)]]
+    return len(STA_OPMODE_OPS) if window == list(STA_OPMODE_OPS) else 0
+
+
+@dataclass(frozen=True)
+class Waiver:
+    name: str
+    reason: str
+    match: Callable[[list[dict], int], int]
+
+
+LED = Waiver(
+    "vendor SW LED",
+    "the vendor blinks the link LED from a timer (REG_LEDCFG2 / REG_GPIO_PIN_CTRL_2), anywhere in "
+    "the op stream; waived while the port's next op is not an LED op",
+    lambda ops, i: _run_length(ops, i, LED_REGS))
+STA_OPMODE = Waiver(
+    "STA opmode",
+    "rtw_hal_init_opmode on a STA-type iface (the STA->monitor dance), hal_intf.c:494-518; a "
+    "monitor-type iface returns at hal_intf.c:514",
+    _sta_opmode_length)
+AIRMON_STOP = Waiver(
+    "airmon-ng stop",
+    "the vendor's monitor->STA iface switch + LED (AIRMON_STOP_REGS) after the airmon-ng stop "
+    "step; the port has no STA mode, its session runs on to close() at rmmod",
+    lambda ops, i: _run_length(ops, i, AIRMON_STOP_REGS))
+WAIVERS = (LED, STA_OPMODE, AIRMON_STOP)
+TX_URB_WAIVER = ("aireplay-ng TX URBs",
+                 "bulk-OUT consumed and counted, not byte-compared: aireplay-ng picks the "
+                 "descriptor; TX is verified by the lab scripts")
+PORT_LED_WAIVER = ("port LED ops",
+                   "the port's own REG_LEDCFG2 / REG_GPIO_PIN_CTRL_2 ops that are not the cursor "
+                   "op pass without consuming one")
+
+
+class Step(enum.Enum):
+    BRINGUP = "new driver, driver._bringup()"
+    CLOSE = "driver.close()"
+    AIRMON_STOP = "no driver call; arms the AIRMON_STOP waiver"
+
+
+def session_steps(pcap: Path, ops: list[dict]) -> list[tuple[int, Step]]:
+    """(first op index, step) of each main.log phase that opens (plug-in, modprobe) or closes (rmmod)
+    a driver session, or leaves monitor mode (airmon-ng stop)."""
+    frame_numbers, epochs = rp.frame_epochs(pcap)
+    op_frames = [op["frame"] for op in ops]
+    steps: list[tuple[int, Step]] = []
+    for phase in parse_log(str(pcap.parent / f"{pcap.stem}_logs" / "main.log")):
+        cmd = phase["cmd"]
+        if cmd == "<hardware_plugin_and_initialization>" or re.search(r"\bmodprobe\b", cmd):
+            step = Step.BRINGUP
+        elif "airmon-ng stop" in cmd:
+            step = Step.AIRMON_STOP
+        elif re.search(r"\brmmod\b", cmd):
+            step = Step.CLOSE
+        else:
+            continue
+        k = bisect.bisect_left(epochs, phase["epoch"])
+        if k < len(frame_numbers):
+            steps.append((bisect.bisect_left(op_frames, frame_numbers[k]), step))
+    return steps
+
+
+class ReplayTransport(RTL8821AUDkmsTransport):
+    """The port's transport over the replay cursor; close() skips pyusb's host-side dispose."""
+
+    def __init__(self, cursor: ReplayCursor):
+        super().__init__(cursor)
+        self._in_ep = BULK_IN_EP      # skips the PyUSB descriptor walk; no wire bytes
+        self.RtOutPipe = [0x05, 0x06, 0x08, 0x09]  # both captured cards: bulk-IN 0x84, int-IN 0x87
+        self.HalUsbSetQueuePipeMapping8812AUsb(2, 4)
+
+    def close(self) -> None:
+        pass
+
+
+class ReplayCursor:
+    """A usb.core.Device stand-in over the capture's op stream. Reads return the card's recorded
+    values, writes must match byte-for-byte; WAIVERS absorb async ops at the cursor first."""
+
+    def __init__(self, ops: list[dict]):
+        self.ops = ops
+        self.i = 0
+        self.matched = 0
+        self.waived: dict[Waiver, list[int]] = {waiver: [] for waiver in WAIVERS}
+        self.tx_urbs = 0
+        self.port_led_ops = 0
+        self.passed_airmon_stop = False
+        self.tick: Optional[tuple[int, int]] = None
+
+    def drive_tick(self, driver: Rtl8821auDkmsDriver) -> None:
+        """Runs the port's tick op for op against the vendor tick opened by the R 0x210 at the cursor;
+        TX URBs and LED ops inside the tick go to their waivers."""
+        start = self.i
+        end = _tick_end(self.ops, start)
+        self.tick = (start, end)
+        tx_power = driver._tx_power if driver.current_channel <= 14 else driver._tx_power_5g
+        dig.rtw_dynamic_chk_wk_hdl(driver.transport, driver.false_alm_cnt, driver.dm_dig_table,
+                                   driver.dm_cckpd_table, driver.adaptivity, driver.dm_ccx_info,
+                                   driver.traffic_stat, driver.dm_ra_table, driver.rf_table,
+                                   driver.rf_calibrate_info, driver.current_channel, tx_power, driver.is_mp_chip)
+        while self.i < end:
+            if not self.skip_tick_op(self.ops[self.i]):
+                raise rp.Divergence(f"op#{self.i}: port tick ended, vendor tick has "
+                                    f"{rp.ReplayDevice._fmt(self.ops[self.i])}")
+            self.i += 1
+        self.tick = None
+
+    def skip_tick_op(self, op: dict) -> bool:
+        """Waives a TX URB or LED op inside a tick; False for any other op."""
+        if op["dir"] == "BULK":
+            self.tx_urbs += 1
+            return True
+        if op["wval"] in LED_REGS:
+            self.waived[LED].append(op["frame"])
+            return True
+        return False
+
+    def tick_op(self, is_in: bool, bRequest: int, wValue: int, wIndex: int, data_or_wLength):
+        """Matches a port tick op against the vendor tick's next op that is not a TX URB or LED op."""
+        payload = b"" if is_in else bytes(data_or_wLength)
+        start, end = self.tick
+        while self.i < end and self.skip_tick_op(self.ops[self.i]):
+            self.i += 1
+        want = f"{'IN' if is_in else 'OUT'} 0x{wValue:04x}" + ("" if is_in else f"={payload.hex()}")
+        if self.i >= end:
+            raise rp.Divergence(f"op#{start}-{end}: port tick issued {want} past the end of the vendor tick")
+        op = self.ops[self.i]
+        if op["dir"] != ("IN" if is_in else "OUT") or op["breq"] != bRequest or op["wval"] != wValue \
+                or op["widx"] != wIndex or (op["width"] != data_or_wLength if is_in else op["data"] != payload):
+            raise rp.Divergence(f"op#{self.i}: port tick issued {want}, capture has {rp.ReplayDevice._fmt(op)}")
+        self.i += 1
+        self.matched += 1
+        return op["data"] if is_in else len(payload)
+
+    def absorb(self, direction: Optional[str], addr: Optional[int]) -> None:
+        """Waive async ops at the cursor that the port's next op (direction, addr) does not match;
+        at a unit boundary (None, None), stops at a vendor tick's R 0x210."""
+        while self.i < len(self.ops):
+            op = self.ops[self.i]
+            if op["dir"] == direction and (direction == "BULK" or op["wval"] == addr):
+                return
+            if direction is None and _is_read(op, REG_TXDMA_STATUS):
+                return
+            span = 0
+            for waiver in WAIVERS:
+                if waiver is AIRMON_STOP and not self.passed_airmon_stop:
+                    continue
+                span = waiver.match(self.ops, self.i)
+                if span:
+                    self.waived[waiver].extend(o["frame"] for o in self.ops[self.i:self.i + span])
+                    self.i += span
+                    break
+            if not span:
+                return
+
+    def port_led_op(self, is_in: bool, bRequest: int, wValue: int, wIndex: int, data_or_wLength):
+        """Consumes the cursor op if it is this LED op; else passes without consuming, a read
+        returning the capture's last value for the register (zeros if none)."""
+        payload = b"" if is_in else bytes(data_or_wLength)
+        op = self.ops[self.i] if self.i < len(self.ops) else None
+        if op is not None and op["dir"] == ("IN" if is_in else "OUT") and op["breq"] == bRequest \
+                and op["wval"] == wValue and op["widx"] == wIndex \
+                and (op["width"] == data_or_wLength if is_in else op["data"] == payload):
+            self.i += 1
+            self.matched += 1
+            return op["data"] if is_in else len(payload)
+        self.port_led_ops += 1
+        if not is_in:
+            return len(payload)
+        for k in range(self.i - 1, -1, -1):
+            earlier = self.ops[k]
+            if earlier["dir"] != "BULK" and earlier["wval"] == wValue and len(earlier["data"]) == data_or_wLength:
+                return earlier["data"]
+        return bytes(data_or_wLength)
+
+    def ctrl_transfer(self, bmRequestType: int, bRequest: int, wValue: int, wIndex: int,
+                      data_or_wLength, timeout: Optional[int] = None):
+        is_in = bool(bmRequestType & 0x80)
+        if self.tick is not None:
+            return self.tick_op(is_in, bRequest, wValue, wIndex, data_or_wLength)
+        if wValue in LED_REGS:
+            return self.port_led_op(is_in, bRequest, wValue, wIndex, data_or_wLength)
+        self.absorb("IN" if is_in else "OUT", wValue)
+        if self.i >= len(self.ops):
+            raise rp.Divergence(f"op#{self.i}: port issued an op past the end of the capture")
+        op = self.ops[self.i]
+        self.i += 1
+        want = f"{'IN' if is_in else 'OUT'} 0x{wValue:04x}"
+        if op["dir"] == "BULK" or op["dir"] != ("IN" if is_in else "OUT") \
+                or op["breq"] != bRequest or op["wval"] != wValue or op["widx"] != wIndex:
+            raise rp.Divergence(f"op#{self.i - 1}: port issued {want}, capture has {rp.ReplayDevice._fmt(op)}")
+        if is_in:
+            if op["width"] != data_or_wLength:
+                raise rp.Divergence(f"op#{self.i - 1}: port reads {data_or_wLength}B, capture has "
+                                    f"{rp.ReplayDevice._fmt(op)}")
+            self.matched += 1
+            return op["data"]
+        payload = bytes(data_or_wLength) if data_or_wLength else b""
+        if payload != op["data"]:
+            raise rp.Divergence(f"op#{self.i - 1}: port wrote 0x{wValue:04x}={payload.hex()}, capture has "
+                                f"{rp.ReplayDevice._fmt(op)}")
+        self.matched += 1
+        return len(payload)
+
+    def write(self, endpoint: int, data, timeout: Optional[int] = None) -> int:
+        self.absorb("BULK", None)
+        if self.i >= len(self.ops) or self.ops[self.i]["dir"] != "BULK":
+            capture_op = rp.ReplayDevice._fmt(self.ops[self.i]) if self.i < len(self.ops) else "<end>"
+            raise rp.Divergence(f"op#{self.i}: port sent bulk-OUT {len(data)}B, capture has {capture_op}")
+        self.i += 1
+        self.tx_urbs += 1
+        return len(data)
+
+    def read(self, endpoint: int, size: int, timeout: Optional[int] = None) -> array:
+        """Bulk-IN is not replayed through the reader (validate_rx decodes it); idle like a quiet channel."""
+        time.sleep(0.01)
+        raise usb.core.USBError("replay bulk-IN idle (timeout)", errno=110)
+
+    def stack_trace(self, center: int, span: int = 8) -> str:
+        lines = []
+        for j in range(max(0, center - span), min(len(self.ops), center + span + 1)):
+            mark = ">>>" if j == center else "   "
+            lines.append(f"  {mark} op#{j:<6} {rp.ReplayDevice._fmt(self.ops[j])}")
+        return "\n".join(lines)
+
+
+def peek_hop_channel(ops: list[dict], start: int, end: int) -> Optional[int]:
+    """The channel a tune targets: the low byte of its last path-A RF 0x18 write before the next
+    tune opener (R 0x454 not followed by W 0x454, the band-bit RMW), bulk-OUT or ops[end]."""
+    channel = None
+    for k in range(start + 1, end):
+        op = ops[k]
+        if op["dir"] == "BULK":
+            break
+        band_bit_write = k + 1 < len(ops) and ops[k + 1]["dir"] == "OUT" and ops[k + 1]["wval"] == REG_CCK_CHECK
+        if _is_read(op, REG_CCK_CHECK) and not band_bit_write:
+            break
+        if op["dir"] == "OUT" and op["wval"] == REG_RF_A_LSSI and len(op["data"]) == 4:
+            value = int.from_bytes(op["data"], "little")
+            if (value >> 20) & 0xFF == RF_CHNLBW:
+                channel = value & 0xFF
+    return channel
+
+
+async def drive(cursor: ReplayCursor, steps: list[tuple[int, Step]], counts: Counter) -> None:
+    """Runs each session step once the cursor reaches its first op; in a session, a tune at the
+    cursor is set_channel() and a bulk-OUT URB inject_frame(). Stops at the first op it cannot place."""
+    driver: Optional[Rtl8821auDkmsDriver] = None
+    k = 0
     try:
-        ready = firmware.bring_up(t, fw, delay=_NOOP)   # M1
-        if not ready:
-            print("\nFAIL: bring_up did not reach FW-ready (WINTINI_RDY) against the capture")
-            return 1
-        m1_ops = t.i
-        mac.phy_mac_config(t)                           # M2: MAC_REG table
-        mac.mac_init_misc(t)                            # M2: queue/MISC + REG_CR
-        m2_ops = t.i
-        jp = efuse.build_jaguar_params(p)               # phy_cond walker inputs (board_type)
-        bb.phy_bb_config(t, crystal_cap=p.crystal_cap, params=jp)  # M3: BB PHY_REG + AGC + xtal
-        rf.phy_rf_config(t, jp)                         # M3: RadioA
-        m3_ops = t.i
-        chan.set_chnl_bw(t, 1, p.bb_swing_2g, p.ext_lna_2g)  # M4: band + channel + 20 MHz BW
-        m4_ops = t.i
-        txpower.set_tx_power(t, 1, p.tx_power)          # M-TXPWR: per-rate txagc (7485-7607)
-        mtxpwr_ops = t.i
+        while True:
+            if k < len(steps) and steps[k][0] <= cursor.i:
+                step = steps[k][1]
+                k += 1
+                if step is Step.BRINGUP:
+                    driver = Rtl8821auDkmsDriver(ReplayTransport(cursor))
+                    driver.enable_dig = False     # its 2 s clock is not the capture's; ticks run at the vendor's R 0x210
+                    cursor.passed_airmon_stop = False
+                    await driver._bringup()
+                    counts["_bringup"] += 1
+                elif step is Step.AIRMON_STOP:
+                    cursor.passed_airmon_stop = True
+                elif driver is not None:
+                    cursor.passed_airmon_stop = False
+                    await driver.close()
+                    driver = None
+                    counts["close"] += 1
+                continue
+            j = cursor.i
+            cursor.absorb(None, None)
+            if cursor.i != j:
+                continue
+            if j >= len(cursor.ops) or driver is None:
+                return
+            op = cursor.ops[j]
+            if _is_read(op, REG_TXDMA_STATUS):
+                cursor.drive_tick(driver)
+                counts["tick"] += 1
+            elif _is_read(op, REG_CCK_CHECK):
+                channel = peek_hop_channel(cursor.ops, j, steps[k][0] if k < len(steps) else len(cursor.ops))
+                if channel is None:
+                    return
+                await driver.set_channel(channel)
+                counts["set_channel"] += 1
+            elif op["dir"] == "BULK":
+                await driver.inject_frame(op["data"][TXDESC_SIZE:])
+                counts["inject_frame"] += 1
+            else:
+                return
+    finally:
+        if driver is not None and driver._rx_thread is not None:
+            driver.transport.drv_stopped = True
+            driver._rx_thread.join()
 
-        # M5: separate op stream (now contiguous with M4 via the TX-power block above).
-        m5_det, m5_skipped, m5_full = _verify_m5_tail(pcap, dev)
-        mon = _verify_monitor_block(m5_full)
-    except rp.Divergence as e:
-        print(f"\nFAIL (divergence): {e}")
+
+def validate_rx(bufs: list[bytes]) -> str:
+    frames = parsed = beacons = 0
+    bssids = set()
+    for buf in bufs:
+        for frame, rssi in iter_frames(buf, True):     # both captured cards: SYS_CFG RTL_ID clear
+            frames += 1
+            packet = WlanFrameParser.parse_80211_frame(frame, rssi)
+            if packet is not None:
+                parsed += 1
+                if packet.type == "beacon":
+                    beacons += 1
+                    bssids.add(packet.bssid)
+    return (f"RX decode: {len(bufs)} bulk-IN buffers -> {frames} frames, {parsed} parsed, "
+            f"{beacons} beacons from {len(bssids)} BSSIDs")
+
+
+def run(cap: Optional[str] = None, verbose: bool = False) -> int:
+    logging.getLogger("wifit3").setLevel(logging.CRITICAL)
+    if cap is not None and Path(cap).is_file():
+        pcap = Path(cap)
+    else:
+        pcap = CAP_DIR / f"{Path(cap or DEFAULT_CAPTURE).stem}.pcap"
+    main_log = pcap.parent / f"{pcap.stem}_logs" / "main.log"
+    if not pcap.exists() or not main_log.exists():
+        print(f"FAIL: missing {pcap} or {main_log}")
         return 1
+    dev = rp.find_card_device(pcap)
+    ops = rp.merge_ops_by_frame(rp.extract_ctrl_ops(pcap, dev), rp.extract_bulk_out_ops(pcap, dev))
+    steps = session_steps(pcap, ops)
+    print(f"verify_pcap rtl8821au_dkms {pcap.name} (dev {dev}): {len(ops)} driver ops, session steps "
+          + ", ".join(f"{step.name}@op#{j}" for j, step in steps))
 
-    print(f"\nPASS: reproduced {mtxpwr_ops} USB ops byte-for-byte through M4 + TX-power, then "
-          f"{m5_det} more through M5 S1+S2.")
-    print(f"      M1={m1_ops}  M2={m2_ops - m1_ops}  M3={m3_ops - m2_ops}  M4={m4_ops - m3_ops}  "
-          f"TXpwr={mtxpwr_ops - m4_ops}  M5(tail)={m5_det} ops.")
-    print(f"      M5 S1 post-tune tail (invalidate_cam_all + MISC11 + InitHalDm DIG/CCK-PD/NHM "
-          f"+ RX-gain + turn-on) byte-exact; {m5_skipped} live EDCCA-search ops "
-          f"(PSD 0xFA0, frames 7659-8605) skipped -- verified live by the beacon count.")
-    print(f"      M5 S3 monitor opmode entry verified byte-for-byte as a {mon[2]}-op block "
-          f"(Set_MSR(NOLINK) + RCR=0x9000382F accept-all + RXFLTMAP) at frames {mon[0]}-{mon[1]}; "
-          f"airmon's STA->monitor ops in between are intentionally not replayed.")
-    print(f"      {len(ops) - mtxpwr_ops} later ops remain in the window (the skipped EDCCA "
-          f"search, airmon's STA dance, and runtime channel hops).")
+    cursor = ReplayCursor(ops)
+    counts: Counter = Counter()
+    diverged: Optional[rp.Divergence] = None
+    try:
+        asyncio.run(drive(cursor, steps, counts))
+    except rp.Divergence as e:
+        diverged = e
+
+    pct = 100.0 * cursor.matched / len(ops)
+    print(f"byte-matched: {cursor.matched}/{len(ops)} = {pct:.2f}%  (_bringup x{counts['_bringup']}, "
+          f"set_channel x{counts['set_channel']}, inject_frame x{counts['inject_frame']}, close x{counts['close']}, "
+          f"tick x{counts['tick']})")
+    for waiver, frames in cursor.waived.items():
+        if frames:
+            print(f"  waived {len(frames)} ops: {waiver.name} [f{frames[0]}-f{frames[-1]}] -- {waiver.reason}")
+    print(f"  waived {cursor.tx_urbs} ops: {TX_URB_WAIVER[0]} -- {TX_URB_WAIVER[1]}")
+    print(f"  passed {cursor.port_led_ops}: {PORT_LED_WAIVER[0]} -- {PORT_LED_WAIVER[1]}")
+    print(validate_rx(rp.extract_bulk_in_ops(pcap, dev)))
+
+    if diverged is not None:
+        print(f"FAIL: {diverged}")
+        if verbose:
+            print(cursor.stack_trace(cursor.i - 1))
+        return 1
+    if cursor.i < len(ops):
+        print(f"INCOMPLETE: next unplaced op#{cursor.i} = {rp.ReplayDevice._fmt(ops[cursor.i])}")
+        if verbose:
+            print(cursor.stack_trace(cursor.i))
+        return 1
+    print(f"PASS: {pct:.2f}% byte-matched")
     return 0
 
 
 def main() -> int:
-    return run(sys.argv[1] if len(sys.argv) > 1 else None)
+    args = [a for a in sys.argv[1:] if not a.startswith("-")]
+    return run(args[0] if args else None, verbose="--verbose" in sys.argv)
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    raise SystemExit(main())

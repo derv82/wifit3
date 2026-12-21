@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 import asyncio
+import os
 from typing import TYPE_CHECKING, Optional
 
-from wifit3.campaigns.auth_assoc import Association, WlanTransport, build_client_leaving
+from wifit3.wlan.station import Association, WlanTransport, build_client_leaving
 from wifit3.campaigns.probe.base import BaseApProbe, ProbeResult
 from wifit3.dot11 import str_to_mac
 from wifit3.dot11.wsc import messages as M
@@ -13,7 +14,9 @@ from wifit3.models import IdSource
 
 if TYPE_CHECKING:
     from wifit3.models import AccessPoint
-    from wifit3.wlan.interface import WlanInterface
+    from wifit3.wlan.array import WlanArray
+
+NACK_REPLY_TIMEOUT = 0.5
 
 
 async def _trigger_m1(
@@ -58,6 +61,22 @@ async def _trigger_m1(
             last_send = now
             resends = 0
         elif parsed.wsc_msg_type == M.WPS_M1:
+            nonce_e = parsed.attrs.get(M.ATTR_ENROLLEE_NONCE, bytes(16))
+            nack = M.build_data_frame(bssid, our_mac, bssid, M.eap_wsc_response(
+                parsed.eap_id, M.WSC_NACK, M.build_wsc_nack(nonce_e, os.urandom(16))))
+            await transport.send_no_wait(nack)
+            nack_deadline = loop.time() + NACK_REPLY_TIMEOUT
+            while loop.time() < nack_deadline:
+                reply = await transport.recv(nack_deadline - loop.time())
+                if reply is None:
+                    break
+                reply_parsed = M.parse_rx_frame(reply)
+                if reply_parsed is None:
+                    continue
+                if reply_parsed.is_eap_failure:
+                    break
+                if reply_parsed.wsc_msg_type == M.WPS_M1:
+                    await transport.send_no_wait(nack)
             return parsed.attrs
     return None
 
@@ -69,21 +88,20 @@ class WpsM1Probe(BaseApProbe):
     def can_probe(self, ap: AccessPoint) -> bool:
         return bool(ap.wps)
 
-    async def probe(self, iface: WlanInterface, ap: AccessPoint) -> ProbeResult:
+    async def probe(self, array: WlanArray, ap: AccessPoint) -> ProbeResult:
         bssid_bytes = str_to_mac(ap.bssid.lower())
-        await iface.set_channel(ap.channel)
+        lease = array.lease(channel=ap.channel, bssid=bssid_bytes)
+        await lease.acquire()
         await asyncio.sleep(0.1)
-        fake_mac = await iface.set_fake_mac(None, bssid_bytes)
-        our_mac_str = fake_mac or (iface.mac_address if isinstance(iface.mac_address, str) else None)
-        if our_mac_str is None:
-            return ProbeResult(False, detail="active monitor unavailable")
-        our_mac = str_to_mac(our_mac_str)
+        iface = lease.iface
+        our_mac = lease.active_monitor_mac
 
         assoc = Association(
-            iface, ap.bssid.lower(), ap.ssid or "", ap.channel, our_mac=our_mac,
+            iface, ap.bssid.lower(), ap.ssid_bytes or b"", ap, our_mac=our_mac,
             assoc_trailer_ies=wps_assoc_ie(WPS_REQ_REGISTRAR, ap.wps_version == "2.0"),
             auth_timeout=0.6,
             assoc_timeout=0.8,
+            beacon_frame=ap.last_beacon_frame,
         )
         transport = WlanTransport(iface, bssid_bytes, our_mac)
         assoc.start()
@@ -99,7 +117,7 @@ class WpsM1Probe(BaseApProbe):
                 await iface.send_no_wait(build_client_leaving(bssid_bytes, our_mac))
             except Exception:
                 pass
-            await iface.clear_fake_mac()
+            await lease.release()
 
         if not attrs or not apply_wsc_identity(ap.identity, IdSource.WSC_M1, attrs):
             return ProbeResult(False, detail="no WPS M1 response")

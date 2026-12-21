@@ -1,4 +1,4 @@
-"""Which wordlists ran to the end against which hashlines, kept in the AP's .meta file."""
+"""Which wordlists ran to the end against which captures, kept in the AP's .meta file."""
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -7,12 +7,15 @@ from typing import Iterable, Optional
 from wifit3.crack.hc22000_format import hashline_id, read_hc22000
 from wifit3.crack.passwords import DEFAULT_PASSWORDS_PATH, SSID_VARIANTS_VERSION, expand_wordlists
 from wifit3.persist.config import Config
-from wifit3.persist.meta import meta_path, read_meta, update_meta
+from wifit3.persist.meta import meta_path, read_bssid_metas, read_meta, update_meta
+from wifit3.persist.sae_capture import SaeCapture, sae_capture_id
 
 SSID_VARIANTS_IDENTITY = f"ssid-variants:v{SSID_VARIANTS_VERSION}"
 SSID_VARIANTS_NAME = "SSID variants"
-_EXHAUSTED_KEY = "exhausted"
-_WORDLISTS_KEY = "wordlists"
+STATE_SEARCH_IDENTITY = "sae_state_search:v1"    # a Commit with no PWE to recover, not a wordlist
+STATE_SEARCH_NAME = "PRNG state search"
+EXHAUSTED_KEY = "exhausted"
+WORDLISTS_KEY = "wordlists"
 
 
 @dataclass(frozen=True)
@@ -42,7 +45,7 @@ def wordlist_identity(path: str | Path) -> str:
 
 
 def _exhausted(meta: dict) -> dict[str, dict[str, int]]:
-    stored = meta.get(_EXHAUSTED_KEY)
+    stored = meta.get(EXHAUSTED_KEY)
     if not isinstance(stored, dict):
         return {}
     return {identity: {hashline: epoch for hashline, epoch in recorded.items()
@@ -51,7 +54,7 @@ def _exhausted(meta: dict) -> dict[str, dict[str, int]]:
 
 
 def _wordlist_names(meta: dict) -> dict[str, list[str]]:
-    stored = meta.get(_WORDLISTS_KEY)
+    stored = meta.get(WORDLISTS_KEY)
     if not isinstance(stored, dict):
         return {}
     return {identity: [n for n in names if isinstance(n, str)]
@@ -59,23 +62,23 @@ def _wordlist_names(meta: dict) -> dict[str, list[str]]:
 
 
 def record_exhausted(ssid: Optional[str], bssid: str, identity: str, wordlist_name: str,
-                     hashline_ids: list[str]) -> None:
+                     capture_ids: list[str]) -> None:
     """Note in the AP's .meta that ``identity`` (named ``wordlist_name``) ran out on these
-    hashlines, now."""
-    if not hashline_ids:
+    captures, now."""
+    if not capture_ids:
         return
     meta = read_meta(meta_path(ssid, bssid))
     exhausted = _exhausted(meta)
     recorded = exhausted.setdefault(identity, {})
     now = int(time.time())
-    for hashline in hashline_ids:
-        recorded[hashline] = max(recorded.get(hashline, 0), now)
+    for capture_id in capture_ids:
+        recorded[capture_id] = max(recorded.get(capture_id, 0), now)
     names = _wordlist_names(meta)
     if wordlist_name and wordlist_name not in names.setdefault(identity, []):
         names[identity].append(wordlist_name)
     saved_ssid = meta.get("ssid")
     update_meta(saved_ssid if isinstance(saved_ssid, str) else ssid, bssid,
-                **{_EXHAUSTED_KEY: exhausted, _WORDLISTS_KEY: names})
+                **{EXHAUSTED_KEY: exhausted, WORDLISTS_KEY: names})
 
 
 def _configured_wordlist_names() -> dict[str, str]:
@@ -113,27 +116,36 @@ def _names_for(identities: Iterable[str], names: dict[str, list[str]]) -> dict[s
     return resolved
 
 
-def read_exhaustion(metas: list[dict], hashline_ids: Iterable[str]) -> dict[str, Exhaustion]:
-    """Per wordlist identity that ran out on any of these hashlines, from the AP's .meta files
+def read_exhaustion(metas: list[dict], capture_ids: Iterable[str]) -> dict[str, Exhaustion]:
+    """Per wordlist identity that ran out on any of these hashlines or Commits, from the AP's .meta files
     (every SSID's, see ``read_bssid_metas``)."""
     exhausted, names = _merged_records(metas)
-    wanted = list(dict.fromkeys(hashline_ids))
+    wanted = list(dict.fromkeys(capture_ids))
     epochs_by_identity = {identity: epochs for identity, recorded in exhausted.items()
-                          if (epochs := [recorded[hashline] for hashline in wanted if hashline in recorded])}
+                          if (epochs := [recorded[capture_id] for capture_id in wanted if capture_id in recorded])}
     resolved = _names_for(epochs_by_identity, names)
     return {identity: Exhaustion(identity, resolved[identity], len(epochs), len(wanted), max(epochs))
             for identity, epochs in epochs_by_identity.items()}
 
 
 def read_exhausted_wordlists(metas: list[dict],
-                             hashline_ids: Iterable[str]) -> dict[str, frozenset[ExhaustedWordlist]]:
-    """Per hashline id, the wordlists that ran out on it; hashlines with none are left out."""
+                             capture_ids: Iterable[str]) -> dict[str, frozenset[ExhaustedWordlist]]:
+    """Per hashline or Commit id, the wordlists that ran out on it; ids with none are left out. The PRNG
+    state search is not a wordlist."""
     exhausted, names = _merged_records(metas)
-    wanted = set(hashline_ids)
-    identities_by_hashline: dict[str, set[str]] = {}
+    wanted = set(capture_ids)
+    identities_by_capture: dict[str, set[str]] = {}
     for identity, recorded in exhausted.items():
-        for hashline in wanted.intersection(recorded):
-            identities_by_hashline.setdefault(hashline, set()).add(identity)
-    resolved = _names_for({i for ids in identities_by_hashline.values() for i in ids}, names)
-    return {hashline: frozenset(ExhaustedWordlist(identity, resolved[identity]) for identity in identities)
-            for hashline, identities in identities_by_hashline.items()}
+        if identity == STATE_SEARCH_IDENTITY:
+            continue
+        for capture_id in wanted.intersection(recorded):
+            identities_by_capture.setdefault(capture_id, set()).add(identity)
+    resolved = _names_for({i for ids in identities_by_capture.values() for i in ids}, names)
+    return {capture_id: frozenset(ExhaustedWordlist(identity, resolved[identity]) for identity in identities)
+            for capture_id, identities in identities_by_capture.items()}
+
+
+def state_search_failed(capture: SaeCapture) -> bool:
+    """True when no PWE could be recovered from this Commit: its AP is not vulnerable."""
+    exhausted, _ = _merged_records(read_bssid_metas(capture.bssid))
+    return sae_capture_id(capture) in exhausted.get(STATE_SEARCH_IDENTITY, {})

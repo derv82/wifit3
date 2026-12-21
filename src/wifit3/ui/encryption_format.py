@@ -6,6 +6,8 @@ from enum import Enum
 from typing import List, Optional
 
 from wifit3.crack.handshake import PSK_CAPTURE_AKMS
+from wifit3.dot11.ie import SaePwe
+from wifit3.dot11.sae import SaeCommitStatus
 from wifit3.models import AccessPoint
 from wifit3.models.access_point import eap_only
 
@@ -103,6 +105,22 @@ def _simplified_akms(akms: List[str]) -> str:
         # Fall back to whatever the parser gave us (unknown / vendor AKMs).
         return "/".join(akms) if akms else ""
     return "/".join(parts)
+
+
+def sae_commit_status_label(status: SaeCommitStatus) -> str:
+    if status == SaeCommitStatus.HUNT_AND_PECK:
+        return "H&P"
+    if status == SaeCommitStatus.HASH_TO_ELEMENT:
+        return "H2E"
+    return "H2E+PK"
+
+
+def sae_pwe_label(sae_pwe: SaePwe) -> str:
+    if sae_pwe == SaePwe.HUNT_AND_PECK_ONLY:
+        return "H&P"
+    if sae_pwe == SaePwe.HASH_TO_ELEMENT_ONLY:
+        return "H2E"
+    return "H&P+H2E"
 
 
 def _detail_markup(

@@ -15,8 +15,8 @@ logger = logging.getLogger(__name__)
 
 
 def capture_ssid_variants(capture_path: str) -> list[str]:
-    """``ssid_variants`` of every ESSID in the capture's hashlines, deduped."""
-    return all_ssid_variants(line.ssid for _, line in read_hc22000(capture_path))
+    """``all_ssid_variants`` of every ESSID and BSSID in the capture's hashlines."""
+    return all_ssid_variants((bytes.fromhex(line.essid), line.bssid) for _, line in read_hc22000(capture_path))
 
 
 @dataclass
@@ -27,7 +27,7 @@ class WordlistQueue:
     skipping_wordlist: bool = False
     ssid: str = ""                  # the capture's SSID and BSSID, naming its .meta
     bssid: str = ""
-    hashline_ids: list[str] = field(default_factory=list)      # the capture's, at launch
+    capture_ids: list[str] = field(default_factory=list)       # what this job cracks: hashlines, or an SAE Commit
     identities: list[str] = field(default_factory=list)        # per queue entry; "" records nothing
 
     @classmethod
@@ -66,6 +66,34 @@ class WordlistQueue:
         if self.entry_count > 1:
             return f"{self.current_name} ({self.index + 1}/{self.entry_count})"
         return self.current_name
+
+
+@dataclass
+class SsidPasswordsQueue(WordlistQueue):
+    """A queue whose entries are the wordlists plus one in-memory SSID-passwords entry, held at
+    ``ssid_passwords_index`` so the queue's position survives in ``job.tool_state``."""
+    ssid_passwords_index: Optional[int] = None
+
+    @property
+    def on_ssid_passwords(self) -> bool:
+        return self.index == self.ssid_passwords_index
+
+    @property
+    def entry_count(self) -> int:
+        return len(self.wordlists) + (0 if self.ssid_passwords_index is None else 1)
+
+    @property
+    def current(self) -> Optional[str]:
+        if self.on_ssid_passwords:
+            return None
+        wordlist_index = self.index
+        if self.ssid_passwords_index is not None and self.index > self.ssid_passwords_index:
+            wordlist_index -= 1
+        return self.wordlists[wordlist_index] if 0 <= wordlist_index < len(self.wordlists) else None
+
+    @property
+    def current_name(self) -> str:
+        return "SSID passwords" if self.on_ssid_passwords else super().current_name
 
 
 QueueT = TypeVar("QueueT", bound=WordlistQueue)
@@ -151,7 +179,7 @@ class CrackerTool(VaultTool, Generic[QueueT]):
         for identity in filter(None, queue.identities[queue.index:queue.index + 1]):
             name = SSID_VARIANTS_NAME if identity == SSID_VARIANTS_IDENTITY else queue.current_name
             try:
-                record_exhausted(queue.ssid or None, queue.bssid, identity, name, queue.hashline_ids)
+                record_exhausted(queue.ssid or None, queue.bssid, identity, name, queue.capture_ids)
             except OSError:
                 logger.warning(f"Could not record {identity} as exhausted", exc_info=True)
 

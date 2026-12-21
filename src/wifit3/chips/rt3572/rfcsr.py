@@ -1,0 +1,351 @@
+"""RFCSR (RF chip serial register) indirect access + RT3572 RF init.
+
+RF registers are accessed through RF_CSR_CFG at 0x0500 — same shape as
+the BBP protocol but different bit layout (REGNUM in bits[13:8],
+WRITE in bit 16, BUSY in bit 17, DATA in bits[7:0]).
+
+[SRC] rt2800lib.c:142-181 (rt2800_rfcsr_write)
+      rt2800lib.c:223-280 (rt2800_rfcsr_read)
+      rt2800lib.c:7385-7396 (rt2800_rf_init_calibration)
+      rt2800lib.c:7900-7956 (rt2800_init_rfcsr_3572)
+"""
+from __future__ import annotations
+
+import logging
+import time
+
+from dataclasses import dataclass
+
+from .bbp import bbp_read, bbp_write
+from .constants import (
+    BBP4_BANDWIDTH,
+    LDO_CFG0,
+    LDO_CFG0_BGSEL,
+    LDO_CFG0_LDO_CORE_VLEVEL,
+    OPT_14_CSR,
+    OPT_14_CSR_BIT0,
+    REGISTER_USB_BUSY_COUNT,
+    RF_CSR_CFG,
+    RF_CSR_CFG_BUSY,
+    RF_CSR_CFG_DATA,
+    RF_CSR_CFG_REGNUM,
+    RF_CSR_CFG_WRITE,
+    RFCSR6_R2,
+    RFCSR17_TX_LO1_EN,
+    RFCSR17_TXMIXER_GAIN,
+    RFCSR22_BASEBAND_LOOPBACK,
+    RFCSR31_RX_H20M,
+    RT_RT3572,
+)
+from .transport import RT3572Transport
+
+logger = logging.getLogger(__name__)
+
+
+# ----------------------------------------------------------------------
+# RF_CSR_CFG busy-wait — analogous to _wait_for_bbp.
+# ----------------------------------------------------------------------
+def _wait_for_rfcsr(t: RT3572Transport) -> int:
+    """Poll RF_CSR_CFG until BUSY clears.  Returns the final word, or
+    0xFFFFFFFF on timeout (matches kernel's "give up" pattern)."""
+    for _ in range(REGISTER_USB_BUSY_COUNT):
+        reg = t.read32_lock(RF_CSR_CFG)
+        if not (reg & RF_CSR_CFG_BUSY):
+            return reg
+    logger.error("Indirect register access failed: offset=0x%.08x, value=0x%.08x", RF_CSR_CFG, reg)
+    return 0xFFFFFFFF
+
+
+def rfcsr_write(t: RT3572Transport, word: int, value: int) -> None:
+    """Write a single RF register.  Mirrors rt2800_rfcsr_write (default
+    branch — RT6352/MT7620 uses a separate bit layout we don't need)."""
+    with t.csr_mutex:
+        reg = _wait_for_rfcsr(t)
+        if reg == 0xFFFFFFFF:
+            return
+        reg = 0
+        reg |= value & RF_CSR_CFG_DATA
+        reg |= (word << 8) & RF_CSR_CFG_REGNUM
+        reg |= RF_CSR_CFG_WRITE
+        reg |= RF_CSR_CFG_BUSY
+        t.write32_lock(RF_CSR_CFG, reg)
+
+
+def rfcsr_read(t: RT3572Transport, word: int) -> int:
+    """Read a single RF register.  Returns 0xFF on timeout."""
+    with t.csr_mutex:
+        reg = _wait_for_rfcsr(t)
+        if reg == 0xFFFFFFFF:
+            return 0xFF
+        reg = 0
+        reg |= (word << 8) & RF_CSR_CFG_REGNUM
+        # WRITE = 0 for read
+        reg |= RF_CSR_CFG_BUSY
+        t.write32_lock(RF_CSR_CFG, reg)
+
+        reg = _wait_for_rfcsr(t)
+        if reg == 0xFFFFFFFF:
+            return 0xFF
+        return reg & RF_CSR_CFG_DATA
+
+
+# ----------------------------------------------------------------------
+# rt2800_rf_init_calibration — toggle RFCSR.BIT(7) with a 1ms pause.
+# [SRC] rt2800lib.c:7385-7396
+# ----------------------------------------------------------------------
+def rf_init_calibration(t: RT3572Transport, rf_reg: int) -> None:
+    """Trigger a cal cycle on RFCSR[rf_reg] by setting + clearing bit 7."""
+    rfcsr = rfcsr_read(t, rf_reg)
+    rfcsr |= 0x80
+    rfcsr_write(t, rf_reg, rfcsr)
+    time.sleep(0.001)
+    rfcsr &= ~0x80
+    rfcsr_write(t, rf_reg, rfcsr & 0xFF)
+
+
+# ----------------------------------------------------------------------
+# rt2800_led_open_drain_enable — OPT_14_CSR bit 0 = 1.
+# [SRC] rt2800lib.c:7311-7318
+# ----------------------------------------------------------------------
+def led_open_drain_enable(t: RT3572Transport) -> None:
+    reg = t.read32(OPT_14_CSR)
+    reg |= OPT_14_CSR_BIT0
+    t.write32(OPT_14_CSR, reg & 0xFFFFFFFF)
+
+
+# ----------------------------------------------------------------------
+# RT3572 / RF3052 RF init.
+# ----------------------------------------------------------------------
+@dataclass(frozen=True)
+class RfFilterCal:
+    """drv_data's calibration_bw20/bw40 and bbp25/bbp26 from
+    rt2800_rx_filter_calibration (rt2800lib.c:7398-7442).
+    rt2800_config_channel_rf3052 writes them on every tune: RFCSR24/31
+    from calibration_bw20, BBP25/26 on 2.4 GHz.
+    """
+    calibration_bw20: int
+    calibration_bw40: int
+    bbp25: int
+    bbp26: int
+
+
+_RT3572_RFCSR_INIT_TABLE = (
+    # (rfcsr_index, value) — [SRC] rt2800lib.c:7907-7937
+    (0,  0x70), (1,  0x81), (2,  0xF1), (3,  0x02),
+    (4,  0x4C), (5,  0x05), (6,  0x4A), (7,  0xD8),
+    (9,  0xC3), (10, 0xF1), (11, 0xB9), (12, 0x70),
+    (13, 0x65), (14, 0xA0), (15, 0x53), (16, 0x4C),
+    (17, 0x23), (18, 0xAC), (19, 0x93), (20, 0xB3),
+    (21, 0xD0), (22, 0x00), (23, 0x3C), (24, 0x16),
+    (25, 0x15), (26, 0x85), (27, 0x00), (28, 0x00),
+    (29, 0x9B), (30, 0x09), (31, 0x10),
+)
+
+
+def _init_rx_filter(
+    t: RT3572Transport, *, bw40: bool, filter_target: int
+) -> int:
+    """Port of rt2800_init_rx_filter (rt2800lib.c:7320-7383).
+
+    Steps RFCSR24 up while passband - stopband (BBP55 readings) is at
+    most the target. Returns the final RFCSR24 value.
+    """
+    rfcsr24 = 0x27 if bw40 else 0x07
+    rfcsr_write(t, 24, rfcsr24)
+
+    bbp = bbp_read(t, 4)
+    bbp = (bbp & ~BBP4_BANDWIDTH) | ((2 * int(bw40) << 3) & BBP4_BANDWIDTH)
+    bbp_write(t, 4, bbp & 0xFF)
+
+    rfcsr = rfcsr_read(t, 31)
+    if bw40:
+        rfcsr |= RFCSR31_RX_H20M
+    else:
+        rfcsr &= ~RFCSR31_RX_H20M & 0xFF
+    rfcsr_write(t, 31, rfcsr)
+
+    rfcsr = rfcsr_read(t, 22)
+    rfcsr |= RFCSR22_BASEBAND_LOOPBACK
+    rfcsr_write(t, 22, rfcsr & 0xFF)
+
+    # Probe passband: write BBP24=0, repeatedly tap BBP25=0x90, read
+    # BBP55 until non-zero (kernel: "Set power & frequency of passband
+    # test tone").
+    bbp_write(t, 24, 0)
+    passband = 0
+    passband_samples: list[int] = []
+    for i in range(100):
+        bbp_write(t, 25, 0x90)
+        time.sleep(0.001)
+        passband = bbp_read(t, 55)
+        if i < 5 or i % 20 == 0:
+            passband_samples.append(passband)
+        if passband:
+            break
+    logger.debug(
+        "_init_rx_filter passband (bw40=%s) samples (first/sparse): %s, final=0x%02x",
+        bw40, [f"0x{x:02x}" for x in passband_samples], passband,
+    )
+
+    # Probe stopband: BBP24=0x06, walk RFCSR24 up while
+    # (passband - stopband) <= filter_target.
+    bbp_write(t, 24, 0x06)
+    overtuned = 0
+    stopband_samples: list[tuple[int, int]] = []  # (iter, stopband)
+    for i in range(100):
+        bbp_write(t, 25, 0x90)
+        time.sleep(0.001)
+        stopband = bbp_read(t, 55)
+        if i < 5 or i % 20 == 0:
+            stopband_samples.append((i, stopband))
+        if (passband - stopband) <= filter_target:
+            rfcsr24 = (rfcsr24 + 1) & 0xFF
+            if (passband - stopband) == filter_target:
+                overtuned += 1
+        else:
+            break
+        rfcsr_write(t, 24, rfcsr24)
+    logger.debug(
+        "_init_rx_filter stopband (bw40=%s) samples (iter, val): %s",
+        bw40, [(i, f"0x{x:02x}") for i, x in stopband_samples],
+    )
+
+    if overtuned:
+        rfcsr24 = (rfcsr24 - 1) & 0xFF
+    rfcsr_write(t, 24, rfcsr24)
+    logger.debug(
+        "_init_rx_filter(bw40=%s, tgt=0x%02x): passband=0x%02x "
+        "stopband=0x%02x rfcsr24=0x%02x overtuned=%d",
+        bw40, filter_target, passband, stopband, rfcsr24, overtuned,
+    )
+    return rfcsr24
+
+
+def _rx_filter_calibration_3572(t: RT3572Transport) -> RfFilterCal:
+    """Port of rt2800_rx_filter_calibration for RT3572 path.
+
+    Two _init_rx_filter passes (bw20 / bw40), then capture BBP25/26
+    for replay during channel switching, then restore the chip state
+    (BBP24 + RFCSR22 loopback off + BBP4 back to BW20).
+    [SRC] rt2800lib.c:7398-7442
+    """
+    # RT3572 path uses target 0x13 / 0x15 (not RT3070's 0x16 / 0x19).
+    bw20 = _init_rx_filter(t, bw40=False, filter_target=0x13)
+    bw40 = _init_rx_filter(t, bw40=True, filter_target=0x15)
+
+    # Save BBP25/26 — kernel: "for later use in channel switching (for 3052)"
+    bbp25 = bbp_read(t, 25)
+    bbp26 = bbp_read(t, 26)
+
+    # Restore chip state.
+    bbp_write(t, 24, 0)
+
+    rfcsr = rfcsr_read(t, 22)
+    rfcsr &= ~RFCSR22_BASEBAND_LOOPBACK & 0xFF
+    rfcsr_write(t, 22, rfcsr)
+
+    bbp = bbp_read(t, 4)
+    bbp = bbp & ~BBP4_BANDWIDTH    # BW20
+    bbp_write(t, 4, bbp & 0xFF)
+
+    return RfFilterCal(
+        calibration_bw20=bw20,
+        calibration_bw40=bw40,
+        bbp25=bbp25,
+        bbp26=bbp26,
+    )
+
+
+def _normal_mode_setup_3xxx(
+    t: RT3572Transport, *, txmixer_gain_24g: int = 0
+) -> None:
+    """Port of rt2800_normal_mode_setup_3xxx for the RT3572 path.
+
+    [SRC] rt2800lib.c:7444-7513
+
+    For RT3572 silicon (not RT3070/3071/3090/3390), the kernel's
+    only mandatory write is RFCSR17_TX_LO1_EN = 0. The optional
+    RFCSR17_TXMIXER_GAIN write fires only if txmixer_gain_24g >= 2
+    (min_gain for non-RT3070 chips).
+
+    The kernel's RT3071/3090/3390 trailing branch (RFCSR1/15/20/21
+    RX_LO tweaks) doesn't apply to RT3572 — RT3572 falls off the
+    end of the `else if` chain.
+    """
+    rfcsr = rfcsr_read(t, 17)
+    rfcsr &= ~RFCSR17_TX_LO1_EN & 0xFF
+    # RFCSR17_R conditional: RT3572 doesn't match the kernel's
+    # rt2x00_rt_rev_lt branches (it's not RT3070/3071/3090/3390),
+    # so no R-bit set here.
+    min_gain = 2  # RT3572 == not RT3070, so min_gain == 2
+    if txmixer_gain_24g >= min_gain:
+        rfcsr = (rfcsr & ~RFCSR17_TXMIXER_GAIN) | (
+            txmixer_gain_24g & RFCSR17_TXMIXER_GAIN
+        )
+    rfcsr_write(t, 17, rfcsr & 0xFF)
+
+
+def _ldo_cfg0_dance(t: RT3572Transport) -> None:
+    """LDO_CFG0 two-step write from rt2800_init_rfcsr_3572.
+
+    Mirrors lines 7943-7951:
+      VLEVEL=3, BGSEL=1   → write
+      msleep(1)
+      VLEVEL=0, BGSEL=1   → write
+    """
+    reg = t.read32(LDO_CFG0)
+    reg = (reg & ~LDO_CFG0_LDO_CORE_VLEVEL) | ((3 << 26) & LDO_CFG0_LDO_CORE_VLEVEL)
+    reg = (reg & ~LDO_CFG0_BGSEL) | ((1 << 24) & LDO_CFG0_BGSEL)
+    t.write32(LDO_CFG0, reg & 0xFFFFFFFF)
+    time.sleep(0.001)
+    reg = t.read32(LDO_CFG0)
+    reg = (reg & ~LDO_CFG0_LDO_CORE_VLEVEL) | ((0 << 26) & LDO_CFG0_LDO_CORE_VLEVEL)
+    reg = (reg & ~LDO_CFG0_BGSEL) | ((1 << 24) & LDO_CFG0_BGSEL)
+    t.write32(LDO_CFG0, reg & 0xFFFFFFFF)
+
+
+def init_rfcsr_3572(
+    t: RT3572Transport, *, txmixer_gain_24g: int = 0
+) -> RfFilterCal:
+    """Port of rt2800_init_rfcsr_3572 (rt2800lib.c:7900-7956).
+
+    Runs:
+      * rf_init_calibration(RFCSR30)  (RT3572 cal kick — not RFCSR2)
+      * 31-entry RFCSR init table
+      * R-M-W RFCSR6 R2=1
+      * LDO_CFG0 dance (BGSEL + LDO_CORE_VLEVEL)
+      * rx_filter_calibration (returns calibration_bw20/bw40 + bbp25/26)
+      * led_open_drain_enable
+      * normal_mode_setup_3xxx
+
+    Returns the RX filter calibration values, which the driver caches
+    for the per-channel set_channel calls.
+    """
+    rf_init_calibration(t, 30)
+
+    for word, value in _RT3572_RFCSR_INIT_TABLE:
+        rfcsr_write(t, word, value)
+
+    # R-M-W RFCSR6 R2=1
+    rfcsr = rfcsr_read(t, 6)
+    rfcsr |= RFCSR6_R2
+    rfcsr_write(t, 6, rfcsr & 0xFF)
+
+    _ldo_cfg0_dance(t)
+
+    cal = _rx_filter_calibration_3572(t)
+    led_open_drain_enable(t)
+    _normal_mode_setup_3xxx(t, txmixer_gain_24g=txmixer_gain_24g)
+    return cal
+
+
+def init_rfcsr(
+    t: RT3572Transport,
+    silicon_id: int,
+    *,
+    txmixer_gain_24g: int = 0,
+) -> RfFilterCal | None:
+    """rt2800_init_rfcsr (rt2800lib.c:10740-10787); RT3572 is the case this port runs."""
+    if silicon_id == RT_RT3572:
+        return init_rfcsr_3572(t, txmixer_gain_24g=txmixer_gain_24g)
+    return None

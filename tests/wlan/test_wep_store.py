@@ -6,13 +6,12 @@ from wifit3.wlan.wep_store import RateTracker, WepCaptureStore
 BSSID = "11:22:33:44:55:66"
 
 
-def test_dedup_counts_unique_vs_total():
+def test_dedup_counts_unique_ivs():
     c = WepCaptureStore()
     c.record(BSSID, b"\x01\x02\x03")
     c.record(BSSID, b"\x01\x02\x03")   # duplicate IV
     c.record(BSSID, b"\x04\x05\x06")
     stats = c.stats(BSSID)
-    assert stats.total_frames == 3
     assert stats.unique_ivs == 2
     assert c.unique_count(BSSID) == 2
 
@@ -22,7 +21,6 @@ def test_remove_purges_all_state_for_one_bssid():
     c.record(BSSID, b"\x01\x02\x03")
     c.record_broadcast_frame(BSSID, b"\x00" * 68)
     c.record_crack_sample(BSSID, b"\x01\x02\x03", b"\x00" * 16)
-    c.record_seed_sample(BSSID, b"\x01\x02\x03", b"\x00" * 16)
 
     c.remove(BSSID)
 
@@ -32,7 +30,6 @@ def test_remove_purges_all_state_for_one_bssid():
     assert c.chop_candidates(BSSID) == []
     assert c.broadcast_seen_count(BSSID) == 0
     assert c.crack_sample_count(BSSID) == 0
-    assert c.seed_samples(BSSID) == []
 
 
 def test_per_bssid_isolation():

@@ -1,7 +1,7 @@
 """RTL8822BU PHYDM BB AGC init table - ported 1:1 from the vendor PHYDM header.
 
 [SRC] hal/phydm/rtl8822b/halhwimg8822b_bb.c array_mp_8822b_agc_tab (agc_tab.TXT). Unlike the
-phy_reg table this one carries 328 cut/rfe conditionals: BIT31 rows are positive markers
+phy_reg table this one carries 328 cut/rfe marker rows: BIT31 rows are positive markers
 (bits 29:28 = IF/ELSEIF when 0/1, ELSE=2, ENDIF=3), BIT30 rows are negative conditions fed to
 check_positive. The flat (v1, v2) stream is consumed by phy_cond.walk; on this card (rfe 3) the
 walker selects 521 W32 rows (addrs 0x81C/0xC50/0xE50). Markers are kept verbatim so the walker,

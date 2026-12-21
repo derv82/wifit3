@@ -129,7 +129,7 @@ sibling driver). Key files:
 - `mac.c` `rtw89_mac_read_xtal_si_ax`, the power-on sequence.
 - `reg.h` / `mac.h` register addresses and bitfields (paste verbatim, cite `file:line`).
 
-`0b05:1d84` was added to `rtw8922au.c`'s id table so the kernel driver binds; the card runs as
+`0b05:1d84` and `2357:0152` (TP-Link) were added to `rtw8922au.c`'s id table so the kernel driver binds; the card runs as
 a `wlan` interface under `rtw89_8922au_git` for hardware testing and re-captures later.
 
 ## Capture
@@ -255,4 +255,4 @@ To keep context low:
 Port from source, cite `file:line`. No milestone labels or status text in code (those live in
 the commit message and this doc). Docstrings two lines or fewer, name things instead of
 describing them, no jargon. No em-dashes and none of the banned words anywhere; see
-`~/.claude/CLAUDE.md` and `docs/porting/CODE-STYLE.md`.
+`~/.claude/CLAUDE.md` and `docs/porting/METHODOLOGY.md` (Code style in `chips/`).

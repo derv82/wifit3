@@ -1,11 +1,5 @@
-"""BBP init for the RT5372 (RT5392).
-
-``init_bbp`` reproduces ``rt2800_init_bbp`` [SRC rt2800lib.c:7247-7309]: the RT5390/
-RT5392 dispatch to ``rt2800_init_bbp_53xx`` [SRC rt2800lib.c:6858-6965] followed by the
-shared EEPROM-BBP overlay loop. RT5392-only writes (BBP88/95/98/134/135, BBP106=0x12)
-are gated on the chip id; the BT-coex GPIO block and the hardware-RX-antenna-diversity
-block are gated off on PAU05/PAU06 (no BT combo; chip is RT5392, not an RT5390 rev).
-"""
+"""BBP init for the RT5372 (RT5392): ``rt2800_init_bbp`` [SRC rt2800lib.c:7247-7309], the RT5392
+arms of ``rt2800_init_bbp_53xx`` [SRC rt2800lib.c:6858-6965] then the EEPROM-BBP overlay loop."""
 from __future__ import annotations
 
 from . import constants as C
@@ -29,9 +23,7 @@ def init_freq_calibration(t: RT5372Transport) -> None:
 
 
 def disable_unused_dac_adc(t: RT5372Transport, ev: EepromValues) -> None:
-    """Power down DAC1/ADC1 on a single-chain part [SRC rt2800lib.c:6434-6446]. Gated on
-    the RAW NIC_CONF0 TXPATH/RXPATH==1; on PAU05/PAU06 both read 2 (2T2R), so BBP138 is
-    read and written back unchanged — still a wire op pair, reproduced here."""
+    """Power down DAC1/ADC1 on a single-chain part [SRC rt2800lib.c:6434-6446]."""
     value = t.bbp_read(138)
     if ev.tx_chain_num == 1:
         value |= 0x20                      # BBP138_TX_DAC1
@@ -76,10 +68,7 @@ def init_bbp_53xx(t: RT5372Transport, chip: ChipInfo, ev: EepromValues) -> None:
     t.bbp_write(104, 0x92)
     t.bbp_write(105, 0x3c)
 
-    if chip.is_rt(C.RT5390):
-        t.bbp_write(106, 0x03)
-    else:                                  # RT5392 (the only other chip this driver claims)
-        t.bbp_write(106, 0x12)
+    t.bbp_write(106, 0x12)
 
     t.bbp_write(128, 0x12)
 
@@ -104,14 +93,6 @@ def init_bbp_53xx(t: RT5372Transport, chip: ChipInfo, ev: EepromValues) -> None:
         elif ant == 1:
             reg = set_field(reg, C.GPIO_CTRL_VAL6, 1)
         t.register_write(C.GPIO_CTRL, reg)
-
-    if (chip.rt_rev_gte(C.RT5390, C.REV_RT5390R)
-            or chip.rt_rev_gte(C.RT5390, C.REV_RT5370G)):
-        # #TODO untestable: hardware RX antenna diversity — gated on RT5390 rev, never
-        # taken on our RT5392 chip. Ported per source.
-        t.bbp_write(150, 0)
-        t.bbp_write(151, 0)
-        t.bbp_write(154, 0)
 
     value = t.bbp_read(152)
     value = set_field(value, C.BBP152_RX_DEFAULT_ANT, 1 if ant == 0 else 0)

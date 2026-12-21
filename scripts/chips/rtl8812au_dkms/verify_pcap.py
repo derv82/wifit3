@@ -6,7 +6,7 @@ iterated once on this boot where we hardcode one write -- same bytes today, dive
 behaviour on a colder boot). The only real pass is beacons off the antenna. This is a
 Pcap Replay, not a correctness proof.
 
-Rides the shared rtw88-family replay engine (`scripts/rtw88_pcap_replay`): tshark extraction
+Rides the shared rtw88-family replay engine (`scripts/porting/rtw88_pcap_replay`): op extraction
 + a transport that feeds back the chip's recorded reads (so read-modify-writes see the real
 values) and checks every write + FW-page byte-for-byte, raising at the first mismatch. Fully
 offline -- no hardware.

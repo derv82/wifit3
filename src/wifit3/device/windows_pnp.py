@@ -23,7 +23,7 @@ def present_usb_ids() -> Set[Tuple[int, int]]:
     if cm.CM_Get_Device_ID_ListW("USB", buf, size.value, _FILTER) != _CR_SUCCESS:
         return set()
     ids: Set[Tuple[int, int]] = set()
-    for instance_id in buf[:].split("\0"):
+    for instance_id in ctypes.wstring_at(buf, len(buf)).split("\0"):
         match = _VIDPID.search(instance_id)
         if match:
             ids.add((int(match.group(1), 16), int(match.group(2), 16)))

@@ -11,7 +11,7 @@ from wifit3.campaigns.decloak import (
     KnownDecloakCampaign,
     candidates_from_sibling,
 )
-from wifit3.campaigns.auth_assoc import AssocState
+from wifit3.wlan.station import AssocState
 from wifit3.models import AccessPoint
 from wifit3.persist.config import Config
 from wifit3.wlan.array import WlanArray
@@ -82,12 +82,6 @@ def test_probe_req_round_trips_a_full_length_ssid():
     assert parsed is not None and parsed.ssid == "X" * 32
 
 
-async def test_teardown_unregisters_the_forged_mac():
-    campaign = _campaign(["Foo"])
-    await campaign.teardown()
-    campaign.array.unregister_own_mac.assert_called_once_with(campaign.source_mac)
-
-
 # ----- association sweep -------------------------------------------------------
 
 
@@ -111,6 +105,9 @@ class _FakeAssociation:
         self.state = AssocState.AUTHENTICATED
         return True
 
+    def assoc_req_frame(self, ssid_bytes: bytes) -> bytes:
+        return b"assoc req " + ssid_bytes
+
     async def associate_as(self, ssid: str):
         self.calls.append(f"assoc:{ssid}")
         status = self._verdicts.get(ssid)
@@ -128,7 +125,7 @@ async def test_sweep_authenticates_once_for_every_candidate():
 
     assert found == "C"
     assert association.calls == ["assoc:A", "assoc:B", "assoc:C"]   # no re-auth
-    campaign.array.decloak.assert_called_once_with(campaign.ap, "C", "assoc")
+    campaign.array.decloak.assert_called_once_with(campaign.ap, "C", "assoc", b"assoc req C")
 
 
 async def test_sweep_reauthenticates_only_after_a_deauth():

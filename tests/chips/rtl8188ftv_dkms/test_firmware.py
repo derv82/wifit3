@@ -20,18 +20,19 @@ class FakeT:
 
     def _write(self, addr, width, value):
         self.writes.append((addr, width, value))
+        return True
 
     def write8(self, addr, value):
-        self._write(addr, 1, value & 0xFF)
+        return self._write(addr, 1, value & 0xFF)
 
     def write16(self, addr, value):
-        self._write(addr, 2, value & 0xFFFF)
+        return self._write(addr, 2, value & 0xFFFF)
 
     def write32(self, addr, value):
-        self._write(addr, 4, value & 0xFFFFFFFF)
+        return self._write(addr, 4, value & 0xFFFFFFFF)
 
     def writeN(self, addr, data):
-        self._write(addr, len(data), bytes(data))
+        return self._write(addr, len(data), bytes(data))
 
 
 def test_parse_header_strips_32b():
@@ -131,3 +132,5 @@ def test_c2h_handshake():
     t = FakeT([0xFD])
     ident, report = c2h.collect_hidden_report(t, timeout_ms=0, min_cnt=0)
     assert (ident, report) == (0xFD, b"")
+
+

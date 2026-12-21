@@ -3,7 +3,7 @@
 Drives one PIN attempt as an external WPS Registrar against an Enrollee (the
 AP). Knows nothing about USB: it is handed a transport with
 ``send_until_ack``/``send_no_wait`` + ``recv(timeout)`` and builds/parses full 802.11
-data frames via ``messages``. The live adapter (``auth_assoc.WlanTransport``) wires
+data frames via ``messages``. The live adapter (``wlan.station.WlanTransport``) wires
 this to ``WlanInterface.send_until_ack``/``send_no_wait`` + ``register_rx_callback``;
 tests wire it to an in-process fake enrollee.
 
@@ -29,13 +29,14 @@ from wifit3.campaigns.wps.pixie import PixieBundle
 from wifit3.dot11.deauth import reason_description
 from wifit3.dot11.wsc import messages as M
 from wifit3.dot11.wsc import crypto as wc
+from wifit3.text import displayable_ssid
 
 logger = logging.getLogger(__name__)
 
 
 class WpsTransport(Protocol):
     async def send_until_ack(self, frame: bytes, max_retries: int = 0) -> bool: ...
-    async def send_no_wait(self, frame: bytes) -> bool: ...
+    async def send_no_wait(self, frame: bytes) -> None: ...
     async def recv(self, timeout: float) -> Optional[bytes]: ...
 
 
@@ -90,6 +91,12 @@ def config_error_name(code: Optional[int]) -> str:
 
 # After this many EAP-Req/Identity with no M1, the AP is "stuck at identity".
 _IDENTITY_STALL = 8
+
+
+def eapol_start_wait(wsc_2_0: bool) -> float:
+    """Seconds to wait for the AP to open EAP before sending EAPOL-Start: wpa_supplicant's
+    startWhen, 1 s for a WPS 1.0 AP, 2 s for 2.0 (eapol_supp_sm.c SUPP_PAE CONNECTING)."""
+    return 2.0 if wsc_2_0 else 1.0
 
 
 def disassoc_reason(frame: bytes) -> str:
@@ -205,18 +212,25 @@ class WpsRegistrar:
             # (never talked WSC) from one that rejected mid-exchange.
             return AttemptOutcome(result, pin, reached_m1=reached_m1, pixie=pixie, **kw)
 
-        await self._send_1x(M.eapol_start())
-        self.log(f"[WPS] -> EAPOL-Start (pin {pin})")
-
         # We answer every retransmit of the CURRENT stage as delivery insurance; the
         # stale-message guard below drops retransmits of stages we have already passed.
         overall_deadline = time.monotonic() + self.overall_timeout
-        timeout = self.eapol_start_timeout
+        start_pending = True
+        timeout = eapol_start_wait(self.wsc_2_0)
         while time.monotonic() < overall_deadline:
             frame = await self.t.recv(min(timeout, overall_deadline - time.monotonic()))
             if self.should_stop is not None and self.should_stop():
                 return _out(PinResult.ABORTED, detail="stopped")   # abort before any late logging
-            timeout = self.msg_timeout
+            if frame is None and start_pending:
+                start_pending = False
+                await self._send_1x(M.eapol_start())
+                self.log(f"[WPS] -> EAPOL-Start (pin {pin})")
+                timeout = self.eapol_start_timeout
+                continue
+            if frame is not None and M.LLC_SNAP_EAPOL in frame:
+                start_pending = False
+            if not start_pending:
+                timeout = self.msg_timeout
             if frame is None:
                 # No reply in the window. Our injected frames land no-ACK/no-retry, so the
                 # likeliest cause is a dropped frame (our last one never reached the AP, or
@@ -269,8 +283,7 @@ class WpsRegistrar:
                     # class-2/3 kicks, and no PIN verdict can be read off a dead link.
                     # Before M1 this is the AP refusing an external registrar outright.
                     return _out(PinResult.TIMEOUT, refused=not reached_m1,
-                                detail=f"{kind.removeprefix('mgmt/').lower()} "
-                                       f"({disassoc_reason(frame)})")
+                                detail=f"{kind.removeprefix('mgmt/').lower()}: {disassoc_reason(frame)}")
                 continue
 
             if p.is_identity_request:
@@ -337,7 +350,7 @@ class WpsRegistrar:
                 e_hash1 = p.attrs.get(M.ATTR_E_HASH1)
                 e_hash2 = p.attrs.get(M.ATTR_E_HASH2)
                 if e_hash1 and e_hash2:
-                    pixie = PixieBundle(pke, pkr, e_hash1, e_hash2, nonce_e, authkey, mac_e)
+                    pixie = PixieBundle(pke, pkr, e_hash1, e_hash2, nonce_e, authkey)
                 m4 = M.build_m4(nonce_e, r_s1, r_s2, psk1, psk2, pke, pkr,
                                 authkey, keywrapkey, p.raw_wsc_attrs, self.wsc_2_0)
                 await self._send_1x(M.eap_wsc_response(p.eap_id, M.WSC_MSG, m4))
@@ -345,6 +358,8 @@ class WpsRegistrar:
                 self.log(f"[WPS] <- M3 (id {p.eap_id}); -> M4 (revealing R-S1, testing first half)")
 
             elif mt == M.WPS_M5:
+                if authkey is None:
+                    return _out(PinResult.PROTO_ERROR, detail="M5 before keys")
                 # First half accepted. Reveal R-S2 in M6 to test the second half.
                 m6 = M.build_m6(nonce_e, r_s2, authkey, keywrapkey, p.raw_wsc_attrs,
                                 self.wsc_2_0)
@@ -353,6 +368,8 @@ class WpsRegistrar:
                 self.log(f"[WPS] <- M5 (id {p.eap_id}) -> first half CORRECT; -> M6 (testing second half)")
 
             elif mt == M.WPS_M7:
+                if authkey is None:
+                    return _out(PinResult.PROTO_ERROR, detail="M7 before keys")
                 ssid, psk = self._extract_psk(p, keywrapkey)
                 self.log(f"[WPS] <- M7 (id {p.eap_id}) -> SUCCESS; PSK={psk!r}")
                 # Tear the session down politely (best-effort).
@@ -380,6 +397,6 @@ class WpsRegistrar:
         ssid = creds.get("ssid")
         key = creds.get("network_key")
         return (
-            ssid.decode("utf-8", "replace") if ssid else None,
+            displayable_ssid(ssid) if ssid else None,
             key.decode("utf-8", "replace") if key else None,
         )

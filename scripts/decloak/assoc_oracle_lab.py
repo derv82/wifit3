@@ -107,9 +107,7 @@ class Tap:
 
 async def passive(iface, tap: Tap, channel: int, secs: float) -> bool:
     print(f"\n[A] passive {secs:g}s on CH{channel}")
-    if not await iface.set_channel(channel):
-        print(f"  [-] set_channel({channel}) failed")
-        return False
+    await iface.set_channel(channel)
     await asyncio.sleep(secs)
     print(f"  beacons, any AP   : {tap.any_beacons}")
     print(f"  beacons, target   : {tap.beacons}")
@@ -161,7 +159,7 @@ async def associate_with(iface, tap: Tap, bssid: bytes, our_mac: bytes, ssid: st
     deadline = time.monotonic() + wait
     while time.monotonic() < deadline and tap.auth_status is None:
         await asyncio.sleep(0.02)
-    await iface.send_no_wait(assoc_req(bssid, our_mac, ssid, rsn,
+    await iface.send_no_wait(assoc_req(bssid, our_mac, ssid.encode("utf-8"), rsn,
                                        channel=channel, privacy=bool(rsn)))
     deadline = time.monotonic() + wait
     while time.monotonic() < deadline and tap.assoc_status is None:

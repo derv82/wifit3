@@ -62,7 +62,7 @@ def test_the_chosen_credentials_type_picks_the_campaign(key_type, campaign_class
 
     started_class = host._controls.start.call_args.args[0]
     assert started_class is campaign_class
-    assert host._controls.start.call_args.kwargs["verify_value"] == "6162636465"
+    assert host._controls.start.call_args.args[3] == "6162636465"
     assert host._verify_key is key
 
 
@@ -72,7 +72,7 @@ def test_start_logs_the_credential_being_verified():
 
     FocusViewV2._start_verify(host, key)
 
-    assert host._log.call_args_list[0].args[0] == "Verifying PSK [cyan]hunter22[/]..."
+    assert "[bold]Verifying[/] PSK [bold green]hunter22[/] on" in host._log.call_args_list[0].args[0]
 
 
 def test_a_dismissed_menu_starts_nothing():
@@ -89,15 +89,15 @@ async def test_controls_construct_a_verify_campaign_with_its_value():
     array.wait_until = AsyncMock(return_value=False)
 
     campaign = controls.start(VerifyPskCampaign, array, AccessPoint(bssid=BSSID, ssid="TestNet", channel=6),
-                              verify_value="hunter22", log=print)
+                              "hunter22", log=print)
     await campaign.stop()
 
     assert (campaign.value, campaign.log) == ("hunter22", print)
 
 
 @pytest.mark.parametrize("outcome, line, correct", [
-    (VerifyOutcome.VERIFIED, "[green]Verified correct[/green]", True),
-    (VerifyOutcome.REJECTED, "[red]Incorrect (stale)[/red]", False),
+    (VerifyOutcome.VERIFIED, "✓ PSK verified", True),
+    (VerifyOutcome.REJECTED, "PSK rejected", False),
 ])
 def test_finish_records_a_verified_or_rejected_key(outcome, line, correct):
     key = _key(CaptureType.WPA_PSK, "hunter22", 10)
@@ -123,7 +123,7 @@ def test_finish_records_nothing_for_an_error_or_a_stop(campaign):
 
     host.app.vault.record_live_verification.assert_not_called()
     if campaign.error:
-        assert "[yellow]Error:[/yellow] AP never sent EAPOL M1" in host._log.call_args.args[0]
+        assert "Verify failed [/black bold on #ffaf00] [dim](AP never sent EAPOL M1)[/dim]" in host._log.call_args.args[0]
 
 
 def test_menu_rows_align_the_dates_right():

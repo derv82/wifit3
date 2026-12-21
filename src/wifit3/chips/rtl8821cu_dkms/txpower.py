@@ -133,6 +133,13 @@ def _pg_base(pg: TxpwrPG, path: int, ch: int, section: str, is_5g: bool) -> int:
     return base + pg.bw20_1t[path]
 
 
+def phy_get_tx_power_index(info, RFPath: int, rs: str, Channel: int) -> int:
+    """[SRC] hal_com_phycfg.c:3824-3836 -> hal_com_get_txpwr_idx :6055 at BW20: the PG base of rate
+    section ``rs``, clamped to [0, txgi_max] (:6126-6129)."""
+    pg = parse_pg(info.log_map)
+    return min(_TXGI_MAX, max(0, _pg_base(pg, RFPath, Channel, rs, Channel > 14)))
+
+
 def set_tx_power_level(t, info, channel: int) -> None:
     """rtl8821c_set_tx_power_level [SRC] rtl8821c_phy.c:556 — write the per-channel TXAGC table
     (0x1d00). A BTG 2.4 GHz card looks the index up on RF_PATH_B; the register write is always
@@ -140,14 +147,12 @@ def set_tx_power_level(t, info, channel: int) -> None:
     A 5G channel uses RF_PATH_A's 5G PG and skips the CCK section.
 
     under_survey_ch is FALSE at init, so all four (three on 5G) 1SS sections are written."""
-    pg = parse_pg(info.log_map)
     btg = info.default_rf_set == _SWITCH_TO_BTG
     is_5g = channel > 14
     path = 1 if (channel <= 14 and btg) else 0          # RF_PATH_B for a BTG 2.4 GHz card
     buf = 0
     for section, hw_rates in (_SECTIONS_5G if is_5g else _SECTIONS):
-        # Clamp the final TXAGC index to [0, txgi_max] [SRC] hal_com_phycfg.c:6126-6129.
-        val = min(_TXGI_MAX, max(0, _pg_base(pg, path, channel, section, is_5g)))
+        val = phy_get_tx_power_index(info, path, section, channel)
         for hw in hw_rates:
             shift = hw & 0x3
             buf |= val << (shift * 8)

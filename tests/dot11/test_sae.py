@@ -1,0 +1,112 @@
+"""SAE Commit frame build / parse (802.11-2020 9.4.1.x)."""
+import struct
+
+import pytest
+
+from wifit3.dot11.packet import AuthPacket
+from wifit3.dot11.parser import WlanFrameParser
+from wifit3.dot11.sae import (SaeGroup, SaeCommitStatus, SaeCommit, anti_clogging_token,
+                              build_sae_commit, parse_sae_commit, sae_commit_group)
+
+_STATION = bytes.fromhex("02aabbccddee")
+_BSSID = bytes.fromhex("020000000001")
+_COMMIT = SaeCommit(sender=_STATION, receiver=_BSSID, method=SaeCommitStatus.HUNT_AND_PECK,
+                    group=SaeGroup.P256, scalar=0x1122334455667788 << 192, element_x=3, element_y=4)
+_TOKEN_REQUEST = b"\xb0\x00" + bytes(22) + struct.pack("<HHHH", 3, 1, 76, SaeGroup.P256)
+
+
+def _auth_packet(frame: bytes) -> AuthPacket:
+    packet = WlanFrameParser.parse_80211_frame(frame, 0)
+    assert isinstance(packet, AuthPacket)
+    return packet
+
+
+def test_commit_round_trip_hunting_and_pecking():
+    assert parse_sae_commit(_auth_packet(build_sae_commit(_COMMIT))) == _COMMIT
+
+
+def test_commit_round_trip_hash_to_element():
+    commit = SaeCommit(sender=_STATION, receiver=_BSSID, method=SaeCommitStatus.HASH_TO_ELEMENT,
+                       group=SaeGroup.P256, scalar=5, element_x=6, element_y=7)
+    assert parse_sae_commit(_auth_packet(build_sae_commit(commit))) == commit
+
+
+def test_commit_is_addressed_to_the_access_point():
+    frame = build_sae_commit(_COMMIT)
+    assert frame[4:10] == _BSSID and frame[10:16] == _STATION and frame[16:22] == _BSSID
+
+
+def test_hunting_and_pecking_token_precedes_the_scalar():
+    frame = build_sae_commit(_COMMIT, b"TOKEN")
+    assert frame[32:37] == b"TOKEN"
+    assert len(frame) == len(build_sae_commit(_COMMIT)) + 5
+
+
+def test_hash_to_element_token_is_a_trailing_container():
+    commit = SaeCommit(sender=_STATION, receiver=_BSSID, method=SaeCommitStatus.HASH_TO_ELEMENT,
+                       group=SaeGroup.P256, scalar=5, element_x=6, element_y=7)
+    assert build_sae_commit(commit, b"TOKEN").endswith(bytes([255, 6, 93]) + b"TOKEN")
+
+
+def _commit_frame(body: bytes) -> bytes:
+    return b"\xb0\x00" + bytes(22) + body
+
+
+@pytest.mark.parametrize("status", list(SaeCommitStatus))
+@pytest.mark.parametrize("group", list(SaeGroup))
+def test_parse_reads_every_status_and_group(status, group):
+    body = struct.pack("<HHHH", 3, 1, status, group) + b"\x02" * (3 * group.prime_length)
+    commit = parse_sae_commit(_auth_packet(_commit_frame(body)))
+    assert commit is not None and commit.method == status and commit.group == group
+    assert parse_sae_commit(_auth_packet(_commit_frame(body[:-1]))) is None
+
+
+@pytest.mark.parametrize("algorithm,transaction,status,group", [
+    (0, 1, 0, 19), (2, 1, 126, 19), (3, 2, 0, 19),
+    (3, 1, 76, 19), (3, 1, 77, 19), (3, 1, 1, 19),
+    (3, 1, 126, 0), (3, 1, 127, 0xffff), (3, 1, 0, 0x1300),
+])
+def test_parse_rejects_other_authentication(algorithm, transaction, status, group):
+    body = struct.pack("<HHHH", algorithm, transaction, status, group) + b"\x02" * 198
+    assert parse_sae_commit(_auth_packet(_commit_frame(body))) is None
+
+
+def test_parse_rejects_fragments_and_protected_frames():
+    frame = build_sae_commit(_COMMIT)
+    for offset, value in [(1, 0x04), (1, 0x40), (22, 1)]:
+        damaged = bytearray(frame)
+        damaged[offset] = value
+        assert parse_sae_commit(_auth_packet(bytes(damaged))) is None
+
+
+def test_sae_commit_group_names_another_group():
+    frame = bytearray(build_sae_commit(_COMMIT))
+    frame[30:32] = struct.pack("<H", 20)
+    assert sae_commit_group(_auth_packet(bytes(frame))) == 20
+
+
+def test_parse_rejects_a_confirm():
+    frame = bytearray(build_sae_commit(_COMMIT))
+    frame[26:28] = struct.pack("<H", 2)
+    assert parse_sae_commit(_auth_packet(bytes(frame))) is None
+
+
+def test_parse_rejects_another_status():
+    frame = bytearray(build_sae_commit(_COMMIT))
+    frame[28:30] = struct.pack("<H", 1)
+    assert parse_sae_commit(_auth_packet(bytes(frame))) is None
+
+
+def test_parse_rejects_a_truncated_commit():
+    assert parse_sae_commit(_auth_packet(build_sae_commit(_COMMIT)[:-1])) is None
+
+
+def test_anti_clogging_token_bare_and_in_its_container():
+    assert anti_clogging_token(_auth_packet(_TOKEN_REQUEST + b"RAWTOKEN")) == b"RAWTOKEN"
+    container = bytes([255, 6, 93]) + b"TOKEN"
+    assert anti_clogging_token(_auth_packet(_TOKEN_REQUEST + container)) == b"TOKEN"
+    assert anti_clogging_token(_auth_packet(_TOKEN_REQUEST)) == b""
+
+
+def test_a_commit_carries_no_anti_clogging_token():
+    assert anti_clogging_token(_auth_packet(build_sae_commit(_COMMIT))) == b""

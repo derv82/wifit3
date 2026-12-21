@@ -35,8 +35,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent.parent / "src"))
 
-from wifit3.campaigns.auth_assoc import Association, WlanTransport, str_to_mac
+from wifit3.wlan.station import Association, WlanTransport, str_to_mac
 from wifit3.dot11.wsc.assoc_ie import WPS_REQ_REGISTRAR, wps_assoc_ie
+from wifit3.models import AccessPoint
 from wifit3.campaigns.wps.registrar import PinResult, WpsRegistrar
 from wifit3.wlan.array import WlanArray
 from wifit3.device.manager import wlan_ifaces, wlan_close
@@ -127,8 +128,7 @@ async def discover_iface(debug: bool, card: str = ""):
 
 async def find_ap(iface, array, channel: int, bssid: str | None, ssid: str | None, scan_s: float):
     step(f"Park on channel {channel}, find the AP")
-    if not await iface.set_channel(channel):
-        fail(f"set_channel({channel}) failed.")
+    await iface.set_channel(channel)
     deadline = time.time() + scan_s
     while time.time() < deadline:
         for ap in array.get_access_points():
@@ -152,7 +152,8 @@ async def run_one_attempt(iface, bssid: str, ssid: str, channel: int, our_mac: b
     step(f"Attempt PIN {pin}  (expect: {expect}, WSC {'2.0' if wsc_2_0 else '1.0'}, "
          f"assoc privacy bit="
          f"{'auto' if privacy is None else ('on' if privacy else 'off')})")
-    assoc = Association(iface, bssid, ssid, channel, our_mac=our_mac,
+    ap = AccessPoint(bssid=bssid, channel=channel)
+    assoc = Association(iface, bssid, ssid.encode("utf-8"), ap, our_mac=our_mac,
                         assoc_trailer_ies=wps_assoc_ie(WPS_REQ_REGISTRAR, wsc_2_0),
                         privacy=privacy)
     assoc.start()
@@ -209,14 +210,12 @@ async def main_async(args) -> int:
             ssid = found_ap.ssid or ""
 
         if args.campaign:
-            from types import SimpleNamespace
-
             from wifit3.campaigns.pin import WpsCampaign
-            target = found_ap or SimpleNamespace(bssid=bssid, ssid=ssid,
-                                                 channel=channel, wps_locked=False)
+            target = found_ap or AccessPoint(bssid=bssid, ssid=ssid, ssid_bytes=ssid.encode("utf-8"),
+                                             channel=channel)
             step(f"Run full WpsCampaign (up to {args.max_secs:.0f}s)")
-            camp = WpsCampaign(array, target, log=lambda m: print(f"    {m}"))
-            if not camp.run():
+            camp = WpsCampaign(array, target)
+            if not camp.run(lambda m: print(f"    {m}")):
                 fail("another campaign already owns the radio")
             end = time.monotonic() + args.max_secs
             while time.monotonic() < end and not camp.done:

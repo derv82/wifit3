@@ -73,7 +73,6 @@
 ## Scripts
 - `scripts/chips/rtl8188ftv_dkms/verify_pcap.py`: cold-boot byte gate, capture-1..3.
 - `scripts/chips/rtl8188ftv_dkms/verify_tx.py`: bulk-OUT byte gate; exits 2 on capture-1..3 (no bulk-OUT).
-- `scripts/chips/rtl8188ftv_dkms/verify_rx.py`: decodes every bulk-IN completion of a capture.
 
 ## Debug log
 - 2026-11-02: DoIQK and LCK have not fired on hardware. 20-min soak, warm chip: max delta_iqk 7 (< 8).

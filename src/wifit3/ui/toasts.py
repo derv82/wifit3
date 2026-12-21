@@ -11,7 +11,7 @@ from wifit3.campaigns.pin import EMPTY_PIN_LABEL
 from wifit3.ui.encryption_format import wep_key_hex_and_ascii
 from wifit3.watchers.ap_watcher import (
     ApEvent, HandshakeCaptured, PbcWindowOpened, PmkidCaptured, WepKeyRecovered, WpsPbcPskRecovered,
-    WpsPinRecovered, WpsPskRecovered,
+    WpsPinRecovered, WpsPskRecovered, SaeCommitCaptured
 )
 
 TOAST_TIMEOUT_S = 6
@@ -31,7 +31,7 @@ class Toasts:
         self._shown_capture_ranks: Dict[str, ShownCaptureRank] = {}
 
     def ap_event(self, event: ApEvent, guessid: str, pbc_ignore_reasons: List[str]) -> None:
-        if event.ssid and event.ssid != "<hidden>":
+        if event.ssid:
             name = f"[bold]{escape(event.ssid)}[/bold]"
             location = (f"on channel [bold]{event.channel}[/bold] "
                         f"[dim bold](BSSID: {event.bssid})[/dim bold]")
@@ -45,11 +45,15 @@ class Toasts:
                 rank = ShownCaptureRank.AUTHORIZED
             else:
                 rank = ShownCaptureRank.CHALLENGE
-            self._show_capture(event.bssid, rank, f"Handshake captured ({event.pair_label})",
+            self._show_capture(event.bssid, rank, f"Handshake captured ({event.messages_label})",
                                f"{name} {location}")
         elif isinstance(event, PmkidCaptured):
             self._show_capture(event.bssid, ShownCaptureRank.AUTHORIZED, "PMKID captured (M1)",
                                f"{name} {location}")
+        elif isinstance(event, SaeCommitCaptured):
+            if event.save_result is not None:
+                self._app.notify(f"{name} {location}", title="Crackable SAE Commit captured",
+                                 timeout=TOAST_TIMEOUT_S)
         elif isinstance(event, WepKeyRecovered):
             self._app.notify(f"{name}: {escape(wep_key_hex_and_ascii(event.key_hex))}",
                              title="WEP key recovered", timeout=TOAST_TIMEOUT_S)

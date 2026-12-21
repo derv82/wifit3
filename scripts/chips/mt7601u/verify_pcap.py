@@ -65,8 +65,6 @@ _URB_SUBMIT, _URB_COMPLETE = 0x53, 0x43
 _GET_DESCRIPTOR = 0x06
 _DESC_CONFIGURATION, _DESC_ENDPOINT = 0x02, 0x05
 
-# in_eps[MT_EP_IN_PKT_RX] (usb.c:243): the ambient 802.11 stream, not a port output.
-EP_PKT_RX_IN = 0x84
 EP_INBAND_CMD_OUT = 0x08
 """out_eps[MT_EP_OUT_INBAND_CMD] (usb.h:34): where MCU register pairs go."""
 BBP_TEMP_REG = 47
@@ -131,19 +129,6 @@ def waivers() -> E.WaiverSet:
             match=lambda op: op.cls == "ctrl" and op.reqtype == "standard",
         ),
     )
-
-
-def drop_rx_stream(pkts: list[bytes]) -> list[bytes]:
-    """Discard every URB on the RX data pipe.
-
-    They carry whatever was in the air while the capture ran: unreproducible, and nothing the
-    port is asked to emit. Dropping them leaves the response stream holding only EP 0x85 MCU
-    replies, which the port consumes in order.
-    """
-    return [p for p in pkts
-            if not (len(p) > E.UsbmonOff.EP
-                    and p[E.UsbmonOff.XFER] == _XFER_BULK
-                    and p[E.UsbmonOff.EP] == EP_PKT_RX_IN)]
 
 
 class _Endpoint:
@@ -221,7 +206,7 @@ def driver_on(dev, endpoints: list[_Endpoint]) -> MT7601UDriver:
 def rx_decode_phase(pkts: list[bytes], ee) -> None:
     """METHODOLOGY step 3: run the captured RX stream through the real decode path.
 
-    drop_rx_stream throws these buffers away before the cursor walk, because what was in
+    E.drop_rx_stream throws these buffers away before the cursor walk, because what was in
     the air is unreproducible. The bytes are still the only real RX descriptors available
     offline, so decode them here, outside the cursor, where a surprise cannot derail it.
     Addresses and SSIDs are deliberately not printed: counts answer the question, and
@@ -237,7 +222,7 @@ def rx_decode_phase(pkts: list[bytes], ee) -> None:
         if not (len(pkt) > E.UsbmonOff.EP
                 and pkt[E.UsbmonOff.TYPE] == _URB_COMPLETE
                 and pkt[E.UsbmonOff.XFER] == _XFER_BULK
-                and pkt[E.UsbmonOff.EP] == EP_PKT_RX_IN
+                and pkt[E.UsbmonOff.EP] == E.EP_PKT_RX_IN
                 and pkt[E.UsbmonOff.LEN_CAP] > 0):
             continue
         cap = pkt[E.UsbmonOff.LEN_CAP]
@@ -246,7 +231,7 @@ def rx_decode_phase(pkts: list[bytes], ee) -> None:
             continue
         whole.append(bytes(pkt[E.UsbmonOff.DATA:E.UsbmonOff.DATA + cap]))
     if not whole:
-        print(f"RX DECODE: no untruncated EP {EP_PKT_RX_IN:#04x} payloads "
+        print(f"RX DECODE: no untruncated EP {E.EP_PKT_RX_IN:#04x} payloads "
               f"({truncated} truncated by usbmon)")
         return
 
@@ -490,7 +475,7 @@ def _run(cap: str | None) -> int:
               f"({len(endpoints)} endpoints found, assign_pipes needs 2 IN + 6 OUT)")
         return 1
     rx_pkts = pkts
-    pkts = drop_rx_stream(pkts)
+    pkts = E.drop_rx_stream(pkts)
     dev = E.busiest_vendor_devnum(pkts)
     if dev is None:
         print(f"FAIL: no vendor-control device found in {path}")

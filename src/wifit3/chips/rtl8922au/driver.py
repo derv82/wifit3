@@ -6,12 +6,12 @@ import logging
 import time
 from typing import Callable, Optional
 
-import libusb_package
 import usb.core
 import usb.util
 
+from wifit3.device.backend import usb_backend
 from wifit3.dot11.parser import WlanFrameParser
-from wifit3.errors import BringUpError
+from wifit3.errors import BringUpError, SetChannelError
 
 from ..driver import Driver, DeviceID, FakeMacSupport, ProgressCallback
 from ..rx_reader import RxReaderThread
@@ -24,7 +24,7 @@ from .constants import (
     B_BE_USB3_FORCE, B_BE_USB2_FORCE, B_BE_FORCE_U3_CK, B_BE_FORCE_U2_CK, B_BE_FORCE_CLK_U2,
     B_BE_USB3_GEN_MODE, B_BE_USB3_LANE_MODE, BULKOUT_ID_H2C, RTW89_WIFI_ROLE_MONITOR,
     RTW89_NET_TYPE_NO_LINK, RTW89_BSSID_MATCH_ALL, R_BE_SYS_CHIPINFO, B_BE_HW_ID_MASK,
-    DEFAULT_MON_RX_FLTR,
+    DEFAULT_MON_RX_FLTR, LINUX_ETIMEDOUT,
 )
 from .transport import RTL8922AUTransport
 
@@ -56,6 +56,7 @@ class RTL8922AUDriver(Driver):
         self._bulk_in_ep: Optional[int] = None
         self._rx_reader: Optional[RxReaderThread] = None
         self._mgmt_ep: Optional[int] = None
+        self._tx_lock = asyncio.Lock()
         self._tx_seq: int = 0
         self._band_is_2g: bool = True
         # entity_force_hw model for the prehdl double-tune: True = next pass is the forced-PHY_0 (2+0)
@@ -100,9 +101,11 @@ class RTL8922AUDriver(Driver):
         """Map DMA channels to bulk-OUT endpoints: out_pipe is the interface's bulk-OUT endpoint
         addresses in order; the H2C channel uses out_pipe[bulkout_id[DMA_H2C]]. [SRC] usb.c:1030-1056,
         rtw8922au.c:27 (bulkout_id[DMA_H2C]=2)."""
-        out_pipe = [ep.bEndpointAddress for ep in intf
-                    if usb.util.endpoint_direction(ep.bEndpointAddress) == usb.util.ENDPOINT_OUT
-                    and usb.util.endpoint_type(ep.bmAttributes) == usb.util.ENDPOINT_TYPE_BULK]
+        out_eps = [ep for ep in intf
+                   if usb.util.endpoint_direction(ep.bEndpointAddress) == usb.util.ENDPOINT_OUT
+                   and usb.util.endpoint_type(ep.bmAttributes) == usb.util.ENDPOINT_TYPE_BULK]
+        out_pipe = [ep.bEndpointAddress for ep in out_eps]
+        self.transport.bulk_out_max_packet_size = {ep.bEndpointAddress: ep.wMaxPacketSize for ep in out_eps}
         if len(out_pipe) > BULKOUT_ID_H2C:
             self._h2c_ep = out_pipe[BULKOUT_ID_H2C]
         if len(out_pipe) > BULKOUT_ID_B0MG:
@@ -115,8 +118,7 @@ class RTL8922AUDriver(Driver):
             self._bulk_in_ep = in_pipe[0]
 
     async def _p(self, progress_cb: Optional[ProgressCallback], pct: float, msg: str) -> None:
-        """Report a bring-up step and yield so the UI loop can repaint (connect() runs its heavy
-        synchronous phases on the loop thread)."""
+        """Report a bring-up step and yield so the UI loop can repaint."""
         logger.info("RTL8922AU connect [%3d%%] %s", int(pct * 100), msg)
         if progress_cb:
             progress_cb(pct, msg)
@@ -130,90 +132,135 @@ class RTL8922AUDriver(Driver):
         await self._p(progress_cb, 0.02, "Claiming USB interface")
         iface = self._claim_vendor_interface()
         logger.info("RTL8922AU: claimed vendor interface %s", iface)
-        return await self._bringup(progress_cb)
+        connected = await self._bringup(progress_cb)
+        await self.set_channel(1)
+        return connected
 
     async def _bringup(self, progress_cb: Optional[ProgressCallback] = None) -> bool:
         """The cold-boot bring-up exactly as it appears in the capture: USB mode-switch check, chip
         version, MAC power-on, firmware download, efuse/phycap, MAC/BB/RF init, RFK, monitor up.
         Everything here emits wire bytes; verify_pcap replays against this. [SRC] core.c
         rtw89_read_chip_ver, rtw89_core_start."""
+        loop = asyncio.get_running_loop()
         # On USB 2 this re-enumerates the card and re-acquires the handle (a few seconds).
         await self._p(progress_cb, 0.05, "USB mode switch")
-        self._switch_usb_mode()
+        await loop.run_in_executor(None, self._switch_usb_mode)
         await self._p(progress_cb, 0.10, "Reading chip version")
-        ver = mac.read_chip_ver(self.transport)
+        ver = await loop.run_in_executor(None, mac.read_chip_ver, self.transport)
         self.transport.cv = ver["cv"]
         logger.debug("RTL8922AU: cv=0x%x acv=0x%x cid=0x%x aid=0x%x",
                     ver["cv"], ver["acv"], ver["cid"], ver["aid"])
         await self._p(progress_cb, 0.15, "MAC power-on")
-        mac.mac_pwr_on(self.transport, ver["cv"])
+        try:
+            await loop.run_in_executor(None, mac.mac_pwr_on, self.transport, ver["cv"])
+        except TimeoutError:
+            logger.error("failed to power on")                      # core.c:7377-7381
+            logger.error("failed to setup chip information")        # usb.c:1306-1309
+            raise
         # rtw89_chip_info_setup continues: wait_firmware_completion + fw_recognize are file-side
         # (no wire ops), then chip_efuse_info_setup -> mac_partial_init. [SRC] core.c:7367-7423.
         await self._p(progress_cb, 0.25, "Firmware download + DMAC init")
-        mac.partial_init(self.transport, self._h2c_ep, ver["cv"])
-        # chip_efuse_info_setup continues after partial_init: dump the logical efuse + phycap.
-        # [SRC] core.c:7268-7291.
-        await self._p(progress_cb, 0.35, "Reading efuse + PHY caps")
-        efuse = mac.parse_efuse_map(self.transport, ver["cv"])
-        self.mac_address = ":".join(f"{b:02x}" for b in efuse["mac_addr"])
-        mac.parse_phycap_map(self.transport, ver["cv"])
-        mac.setup_phycap(self.transport)          # H2C phy-capability query to the running fw
-        # chip_info_setup's out: path powers the MAC back off. rtw89_core_start re-powers it.
-        # [SRC] core.c:7419-7422.
-        mac.mac_pwr_off(self.transport)
-        # rtw89_core_register_hw tail: the rfkill GPIO polling init closes out probe.
-        # [SRC] core.c:7582.
-        mac.rfkill_polling_init(self.transport)
+
+        def _dump_efuse_phycap(t) -> dict:
+            # chip_efuse_info_setup continues after partial_init: dump the logical efuse + phycap.
+            # [SRC] core.c:7268-7291.
+            efuse = mac.parse_efuse_map(t, ver["cv"])
+            mac.parse_phycap_map(t, ver["cv"])
+            mac.setup_phycap(t)                       # H2C phy-capability query to the running fw
+            return efuse
+
+        try:
+            await loop.run_in_executor(None, mac.partial_init, self.transport, self._h2c_ep, ver["cv"])
+            await self._p(progress_cb, 0.35, "Reading efuse + PHY caps")
+            efuse = await loop.run_in_executor(None, _dump_efuse_phycap, self.transport)
+            self.mac_address = ":".join(f"{b:02x}" for b in efuse["mac_addr"])
+        except Exception:
+            await loop.run_in_executor(None, mac.mac_pwr_off, self.transport)  # out: on any ret. core.c:7383-7420
+            logger.error("failed to setup chip information")        # usb.c:1306-1309
+            raise
+
+        def _close_probe(t) -> None:
+            # chip_info_setup's out: path powers the MAC back off. rtw89_core_start re-powers it.
+            # [SRC] core.c:7419-7422.
+            mac.mac_pwr_off(t)
+            # rtw89_core_register_hw tail: the rfkill GPIO polling init closes out probe.
+            # [SRC] core.c:7582.
+            mac.rfkill_polling_init(t)
+
+        await loop.run_in_executor(None, _close_probe, self.transport)
         # Interface-up path: rtw89_ops_start -> rtw89_core_start -> rtw89_mac_preinit (the second
         # pwr_on, then mac_func_en). [SRC] core.c:6626-6635, mac.c:4341-4357.
         await self._p(progress_cb, 0.45, "MAC re-power + init")
-        mac.mac_preinit(self.transport, ver["cv"])
+        try:
+            await loop.run_in_executor(None, mac.mac_preinit, self.transport, ver["cv"])
+        except TimeoutError:
+            logger.error("mac preinit fail, ret: %d", -LINUX_ETIMEDOUT)    # core.c:6631-6634
+            raise
         # phy_init_bb_afe applies a firmware AFE table; this card ships no afe element, so it is a
         # no-op. Then rtw89_mac_init: partial_init(include_bb=True). [SRC] core.c:6640-6648, phy.c:1968.
-        mac.mac_init(self.transport, self._h2c_ep, ver["cv"])
-        # core_start resumes after mac_init: btc_ntfy_poweron + chip_reset_bb_rf are no-ops on BE,
-        # then phy_init_bb_reg writes the firmware BB register tables. [SRC] core.c:6648-6659.
+        try:
+            await loop.run_in_executor(None, mac.mac_init, self.transport, self._h2c_ep, ver["cv"])
+        except TimeoutError:
+            logger.error("mac init fail, ret:%d", -LINUX_ETIMEDOUT)    # core.c:6646
+            raise
+        except firmware.Rtw89Error as e:
+            logger.error("mac init fail, ret:%d", e.ret)
+            raise
         await self._p(progress_cb, 0.60, "BB/RF register init")
-        phy.init_bb_reg(self.transport, ver["cv"])
-        phy.chip_bb_postinit(self.transport)      # rtw8922a_bb_postinit PHY_0+PHY_1. core.c:6660
-        phy.init_rf_reg(self.transport, self._h2c_ep, ver["cv"])   # RF radio tables. core.c:6662
-        coex.ntfy_init(self.transport, self._h2c_ep, ver["cv"])    # btc_ntfy_init. core.c:6664
-        phy.dm_init(self.transport, ver["cv"])    # phy_dm_init BB inits (pre-RFK). core.c:6665
-        phy.rfk_hw_init(self.transport)           # chip_rfk_hw_init (syn/ktbl/pll). phy.c:8256
-        phy.init_rf_nctl(self.transport, ver["cv"])   # preinit + RF_NCTL fw table. phy.c:8257
-        # rfk_init is software-only. Then set_txpwr_ctrl + power_trim + cfg_txrx_path. phy.c:8259-8262.
-        phy.set_txpwr_ctrl(self.transport)
-        phy.power_trim(self.transport)
-        phy.bb_cfg_txrx_path(self.transport)
-        # core_start tail: edcca-bands (8922A no-op), ppdu/phy-rpt/rts band cfgs, rfk_init_late.
-        # [SRC] core.c:6667-6685.
-        mac.cfg_ppdu_status_bands(self.transport)
-        mac.cfg_phy_rpt_bands(self.transport)
-        mac.update_rts_threshold(self.transport)
+
+        def _init_bb_rf(t) -> None:
+            # core_start resumes after mac_init: btc_ntfy_poweron + chip_reset_bb_rf are no-ops on BE,
+            # then phy_init_bb_reg writes the firmware BB register tables. [SRC] core.c:6648-6659.
+            ep = self._h2c_ep
+            phy.init_bb_reg(t, ver["cv"])
+            phy.chip_bb_postinit(t)                   # rtw8922a_bb_postinit PHY_0+PHY_1. core.c:6660
+            phy.init_rf_reg(t, ep, ver["cv"])         # RF radio tables. core.c:6662
+            coex.ntfy_init(t, ep, ver["cv"])          # btc_ntfy_init. core.c:6664
+            phy.dm_init(t, ver["cv"])                 # phy_dm_init BB inits (pre-RFK). core.c:6665
+            phy.rfk_hw_init(t)                        # chip_rfk_hw_init (syn/ktbl/pll). phy.c:8256
+            phy.init_rf_nctl(t, ver["cv"])            # preinit + RF_NCTL fw table. phy.c:8257
+            # rfk_init is software-only. Then set_txpwr_ctrl + power_trim + cfg_txrx_path. phy.c:8259-8262.
+            phy.set_txpwr_ctrl(t)
+            phy.power_trim(t)
+            phy.bb_cfg_txrx_path(t)
+            # core_start tail: edcca-bands (8922A no-op), ppdu/phy-rpt/rts band cfgs, rfk_init_late.
+            # [SRC] core.c:6667-6685.
+            mac.cfg_ppdu_status_bands(t)
+            mac.cfg_phy_rpt_bands(t)
+            mac.update_rts_threshold(t)
+
+        await loop.run_in_executor(None, _init_bb_rf, self.transport)
         # Start the bulk-IN reader BEFORE rfk_init_late so the firmware's RFK completion C2H reports
         # (pkt_type=10) are received and the per-step waits land. The reader signals RFK completions
-        # on its own thread (_scan_rfk_c2h), so this works even while connect() blocks the loop.
+        # on its own thread (_scan_rfk_c2h).
         self._start_rx_reader()
         await self._p(progress_cb, 0.75, "RF calibration (RFK)")
-        rfk.rfk_init_late(self.transport, self._h2c_ep)
-        # core_start tail: btc radio-state WL_ON re-runs btc_init_cfg, then fw_log (disabled here);
-        # init_ba_cam + tas_fw_timer are no-ops at cold boot. [SRC] core.c:6687-6690.
-        coex.ntfy_radio_state_wl_on(self.transport, ver["cv"])
-        firmware.h2c_fw_log(self.transport, self._h2c_ep, enable=False)
-        # mac80211 add-interface (airmon-ng monitor vif): rtw89_mac_vif_init -> port_update
-        # (port-config regs) then the H2C burst, plus btc_ntfy_role_info. [SRC] mac.c:5044.
+
+        def _rfk_init_late(t) -> None:
+            rfk.rfk_init_late(t, self._h2c_ep)
+            # core_start tail: btc radio-state WL_ON re-runs btc_init_cfg, then fw_log (disabled here);
+            # init_ba_cam + tas_fw_timer are no-ops at cold boot. [SRC] core.c:6687-6690.
+            coex.ntfy_radio_state_wl_on(t, ver["cv"])
+            firmware.h2c_fw_log(t, self._h2c_ep, enable=False)
+
+        await loop.run_in_executor(None, _rfk_init_late, self.transport)
         await self._p(progress_cb, 0.90, "Monitor interface up")
-        mac.port_update(self.transport)
-        ep = self._h2c_ep
-        firmware.h2c_macid_pause(self.transport, ep, sh=0, grp=0, pause=False)  # set_macid_pause(false)
-        firmware.h2c_role_maintain(self.transport, ep, macid=0, wifi_role=RTW89_WIFI_ROLE_MONITOR)
-        firmware.h2c_join_info(self.transport, ep, macid=0, wifi_role=RTW89_WIFI_ROLE_MONITOR,
-                               dis_conn=True)
-        firmware.h2c_cam(self.transport, ep)                    # rtw89_cam_init is software-only
-        firmware.h2c_default_cmac_tbl(self.transport, ep, macid=0)
-        firmware.h2c_default_dmac_tbl(self.transport, ep, macid=0)
-        # __rtw89_ops_add_iface_link tail: btc_ntfy_role_info(BTC_ROLE_START). [SRC] mac80211.c:154.
-        coex.ntfy_role_info(self.transport, ep)
+
+        def _add_monitor_iface(t) -> None:
+            # mac80211 add-interface (airmon-ng monitor vif): rtw89_mac_vif_init -> port_update
+            # (port-config regs) then the H2C burst, plus btc_ntfy_role_info. [SRC] mac.c:5044.
+            mac.port_update(t)
+            ep = self._h2c_ep
+            firmware.h2c_macid_pause(t, ep, sh=0, grp=0, pause=False)  # set_macid_pause(false)
+            firmware.h2c_role_maintain(t, ep, macid=0, wifi_role=RTW89_WIFI_ROLE_MONITOR)
+            firmware.h2c_join_info(t, ep, macid=0, wifi_role=RTW89_WIFI_ROLE_MONITOR, dis_conn=True)
+            firmware.h2c_cam(t, ep)                   # rtw89_cam_init is software-only
+            firmware.h2c_default_cmac_tbl(t, ep, macid=0)
+            firmware.h2c_default_dmac_tbl(t, ep, macid=0)
+            # __rtw89_ops_add_iface_link tail: btc_ntfy_role_info(BTC_ROLE_START). [SRC] mac80211.c:154.
+            coex.ntfy_role_info(t, ep)
+
+        await loop.run_in_executor(None, _add_monitor_iface, self.transport)
         await self._p(progress_cb, 1.00, f"Online ({self.mac_address})")
         return True
 
@@ -319,10 +366,10 @@ class RTL8922AUDriver(Driver):
             usb.util.dispose_resources(self.dev)
         except Exception:                                   # noqa: BLE001
             pass
-        backend = libusb_package.get_libusb1_backend()
+        backend = usb_backend()
         for i in range(40):                                 # up to ~10 s for the re-enum to settle
             time.sleep(0.25)
-            dev = usb.core.find(idVendor=self._vid, idProduct=self._pid, backend=backend)
+            dev = backend.find(self._vid, self._pid)
             if dev is None:
                 continue
             # Skip the stale pre-switch device (same address) for the first ~2 s so the re-enum can
@@ -343,13 +390,14 @@ class RTL8922AUDriver(Driver):
         raise BringUpError("re-enumeration",
                            "card did not re-appear after the USB mode switch; please replug")
 
-    async def set_channel(self, channel: int, scan: bool = False) -> bool:
+    async def set_channel(self, channel: int, scan: bool = False) -> None:
         """Tune channel. scan=True takes the fast-tune path (~75ms) for hopper scans;
         scan=False runs the full calibrated prehdl double-tune."""
+        if channel not in self.SUPPORTED_CHANNELS:
+            raise SetChannelError(f"RTL8922AU: channel {channel} not supported")
         loop = asyncio.get_event_loop()
         await loop.run_in_executor(None, self._tune_hop, channel, scan)
         self._band_is_2g = channel <= 14                  # picks the mgmt TX basic rate (CCK1 vs OFDM6)
-        return True
 
     def _tune_hop(self, channel: int, scan: bool = False) -> None:
         """Tune channel off the event loop. scan=True takes the single-pass fast path;
@@ -396,21 +444,17 @@ class RTL8922AUDriver(Driver):
         if self.dev is not None:
             usb.util.dispose_resources(self.dev)
 
-    async def _inject_frame(self, frame_bytes: bytes) -> bool:
+    async def _inject_frame(self, frame_bytes: bytes) -> None:
         """Prepend the BE mgmt TX descriptor and bulk-OUT the frame once on the B0MG pipe (0x05)."""
         if self._mgmt_ep is None:
             logger.error("RTL8922AU inject_frame: no mgmt bulk-OUT endpoint (not connected?)")
-            return False
+            return
         desc = tx.build_tx_desc_mgmt(frame_bytes, band_is_2g=self._band_is_2g,
                                      ack=not frame_bytes[4] & 0x01)
         payload = desc + frame_bytes
-        try:
+        async with self._tx_lock:    # one write at a time: concurrent writes race executor threads
             await asyncio.get_event_loop().run_in_executor(
                 None, lambda: self.transport.bulk_out(self._mgmt_ep, payload))
-            return True
-        except usb.core.USBError as e:
-            logger.error("RTL8922AU inject_frame: bulk-OUT failed: %s", e)
-            return False
 
     def _stamp_tx_seq(self, frame_bytes: bytes) -> bytes:
         """Write an incrementing 12-bit sequence into the frame's seq_ctrl (BE has no HW seq

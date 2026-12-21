@@ -18,6 +18,7 @@ class UsbmonOff(IntEnum):
     XFER = 9       # 0x02 control / 0x03 bulk
     EP = 10        # endpoint (bulk); bit 7 = IN
     DEV = 11       # devnum
+    STATUS = 28    # URB status, negative errno
     LEN_CAP = 36   # captured data length
     SETUP = 40     # bmRequestType@40 bRequest@41 wValue@42 wIndex@44 wLength@46
     DATA = 64      # payload
@@ -88,6 +89,7 @@ class Op:
     wlen: int = 0
     ep: int = 0              # bulk endpoint
     data: bytes = b""
+    status: int = 0          # ctrl: the completion's URB status
 
     @property
     def addr(self) -> int:
@@ -118,7 +120,7 @@ def extract(pkts: list[bytes], dev: int) -> Capture:
     device-to-host bulk completions become `responses`."""
     ops: list[Op] = []
     responses: list[bytes] = []
-    pending_rd: dict[bytes, Op] = {}
+    pending: dict[bytes, Op] = {}
     frame_no = 0
     idx = 0
 
@@ -137,18 +139,18 @@ def extract(pkts: list[bytes], dev: int) -> Capture:
                         is_in=bool(bm & 0x80), bm=bm, breq=breq,
                         wval=wval, widx=widx, wlen=wlen)
                 idx += 1
-                if op.is_in:                     # value arrives on the COMPLETE record
-                    pending_rd[urb] = op
-                    ops.append(op)               # data filled in below
-                else:
+                pending[urb] = op                # status (and a read's value) arrive on the COMPLETE
+                if not op.is_in:
                     dlen = min(wlen, len(pkt) - UsbmonOff.DATA)
                     op.data = bytes(pkt[UsbmonOff.DATA:UsbmonOff.DATA + dlen]) if dlen > 0 else b""
-                    ops.append(op)
+                ops.append(op)
             elif utype == _URB_COMPLETE:
-                op = pending_rd.pop(urb, None)
+                op = pending.pop(urb, None)
                 if op is not None:
-                    dlen = min(op.wlen, len(pkt) - UsbmonOff.DATA)
-                    op.data = bytes(pkt[UsbmonOff.DATA:UsbmonOff.DATA + dlen]) if dlen > 0 else b""
+                    op.status = struct.unpack_from("<i", pkt, UsbmonOff.STATUS)[0]
+                    if op.is_in:
+                        dlen = min(op.wlen, len(pkt) - UsbmonOff.DATA)
+                        op.data = bytes(pkt[UsbmonOff.DATA:UsbmonOff.DATA + dlen]) if dlen > 0 else b""
 
         elif xfer == _XFER_BULK:
             lencap = struct.unpack_from("<I", pkt, UsbmonOff.LEN_CAP)[0]
@@ -160,6 +162,17 @@ def extract(pkts: list[bytes], dev: int) -> Capture:
                 responses.append(data)
 
     return Capture(dev=dev, ops=ops, responses=responses)
+
+# in_eps[MT_EP_IN_PKT_RX] (usb.c:243): the ambient 802.11 stream.
+EP_PKT_RX_IN = 0x84
+
+
+def drop_rx_stream(pkts: list[bytes]) -> list[bytes]:
+    """Discard every URB on the RX data pipe."""
+    return [p for p in pkts
+            if not (len(p) > UsbmonOff.EP
+                    and p[UsbmonOff.XFER] == _XFER_BULK
+                    and p[UsbmonOff.EP] == EP_PKT_RX_IN)]
 
 
 # What the port asked for, when the wire op at the cursor did not match it. A substitution
@@ -177,6 +190,35 @@ class Waiver:
     match: "callable | None" = None       # match(op) -> bool
     sub: "callable | None" = None         # sub(port, op) -> bool
     extra: "callable | None" = None       # extra(port) -> bool
+
+
+_ENODEV, _EPROTO = -19, -71
+
+FAILED_VENDOR_REQUEST_RESENT = Waiver(
+    "failed vendor request, resent",
+    "__mt76u_vendor_request (usb.c:30-40) resends a control transfer that completed with an error "
+    "other than -ENODEV/-EPROTO; the port's single transfer matches the resend.",
+    match=lambda op: (op.cls == "ctrl" and op.reqtype == "vendor" and op.status < 0
+                      and op.status not in (_ENODEV, _EPROTO)),
+)
+
+# MT76x0U / MT76x2U. [SRC] mt76x02_regs.h:512, :524
+_MT_RX_FILTR_CFG, _MT_RX_FILTR_CFG_ACK = 0x1400, 1 << 10
+
+RX_FILTER_ACK_BIT_KEPT_SET = Waiver(
+    "RX filter: ACK bit kept set",
+    "mt76x02_configure_filter (mt76x02_util.c:204) clears MT_RX_FILTR_CFG_ACK under "
+    "FIF_CONTROL; wifit3 keeps it set so ACKs stay out of RX until _enable_rx_acks.",
+    sub=lambda port, op: (
+        not port.is_bulk and not port.is_in
+        and port.addr == _MT_RX_FILTR_CFG and len(port.payload) == 4
+        and op.cls == "ctrl" and not op.is_in and op.breq == port.breq
+        and op.addr == _MT_RX_FILTR_CFG and len(op.data) == 4
+        and int.from_bytes(op.data, "little") & _MT_RX_FILTR_CFG_ACK == 0
+        and int.from_bytes(port.payload, "little")
+        == int.from_bytes(op.data, "little") | _MT_RX_FILTR_CFG_ACK
+    ),
+)
 
 
 class WaiverSet:
@@ -226,6 +268,17 @@ class ReplayDevice:
         self.extra: list[tuple] = []    # (Waiver, PortCall) port emitted, no wire op
         self.async_interleave = None    # hook draining a separate producer's spliced ops
         self._in_interleave = False
+        # The first Divergence, re-raised on every later call: driver error handling that
+        # catches it must not move the cursor past the frontier.
+        self.divergence: Divergence | None = None
+
+    def _diverge(self, msg: str, op_index: int | None = None) -> Divergence:
+        self.divergence = Divergence(msg, op_index)
+        return self.divergence
+
+    def _raise_if_diverged(self) -> None:
+        if self.divergence is not None:
+            raise self.divergence
 
     def get_active_configuration(self):
         return [_FakeInterface(0)]
@@ -252,8 +305,8 @@ class ReplayDevice:
                 return op
             self.waived.append((w, op))
             self.i += 1
-        raise Divergence(f"port issued an op past the end of the walk (local op #{self.i})",
-                         self.base + self.i)
+        raise self._diverge(f"port issued an op past the end of the walk (local op #{self.i})",
+                            self.base + self.i)
 
     def peek(self) -> Op | None:
         return self.ops[self.i] if self.i < len(self.ops) else None
@@ -310,6 +363,7 @@ class ReplayDevice:
 
     def ctrl_transfer(self, bmRequestType, bRequest, wValue, wIndex,
                       data_or_wLength, timeout=None):
+        self._raise_if_diverged()
         is_in = bool(bmRequestType & 0x80)
         addr = (wValue << 16) | wIndex
         arrow = "RD" if is_in else "WR"
@@ -328,14 +382,15 @@ class ReplayDevice:
         if self._try_sub(port, op) is not None:
             return bytearray(op.data) if is_in else len(payload)
         if not hdr_ok:
-            raise Divergence(
+            raise self._diverge(
                 f"op #{op.idx}: port {arrow} breq=0x{bRequest:02x} 0x{addr:08x}, "
                 f"wire has {op.fmt()}", op.idx)
-        raise Divergence(
+        raise self._diverge(
             f"op #{op.idx}: WRITE 0x{addr:08x} value mismatch: port {payload.hex() or '()'} "
             f"vs wire {op.data.hex() or '()'} @f{op.frame}", op.idx)
 
     def write(self, ep, data, timeout=None):
+        self._raise_if_diverged()
         data = bytes(data)
         port = PortCall(True, False, 0, 0, data, ep)
         self._drain_async(port)
@@ -349,19 +404,20 @@ class ReplayDevice:
         if self._try_sub(port, op) is not None:
             return len(data)
         if op.cls != "bulk" or op.ep != ep:
-            raise Divergence(f"op #{op.idx}: port bulk-OUT ep=0x{ep:02x} ({len(data)}B), "
-                             f"wire has {op.fmt()}", op.idx)
+            raise self._diverge(f"op #{op.idx}: port bulk-OUT ep=0x{ep:02x} ({len(data)}B), "
+                                f"wire has {op.fmt()}", op.idx)
         n = min(len(op.data), len(data))
         d = next((k for k in range(n) if op.data[k] != data[k]), n)
         pb = data[d:d + 4].hex() if d < len(data) else "-"
         wb = op.data[d:d + 4].hex() if d < len(op.data) else "-"
-        raise Divergence(
+        raise self._diverge(
             f"op #{op.idx}: bulk-OUT ep=0x{ep:02x} byte {d}: port {pb} vs wire {wb} "
             f"(len {len(data)} vs {len(op.data)}) @f{op.frame}", op.idx)
 
     def read(self, ep, length, timeout=None):
+        self._raise_if_diverged()
         if self.resp_i >= len(self.responses):
-            raise Divergence("port awaited a device-to-host response the wire never carried")
+            raise self._diverge("port awaited a device-to-host response the wire never carried")
         r = self.responses[self.resp_i]
         self.resp_i += 1
         return bytearray(r)
@@ -480,23 +536,29 @@ class Walk:
         for w, _port in dev.extra:
             self.ledger.book_extra(w)
         self.ledger.credit(label, dev.matched)
-        if isinstance(exc, Divergence):
+        divergence = dev.divergence or (exc if isinstance(exc, Divergence) else None)
+        if divergence is not None:
             self.i += max(dev.i - 1, 0)
             self.ledger.frontier = self.peek()
-            self.ledger.frontier_reason = str(exc)
+            self.ledger.frontier_reason = str(divergence)
         else:
             self.i += dev.i
 
     def run(self, fn, label: str, *, feed_responses: bool = False, async_interleave=None):
         """Drive a synchronous handler `fn(dev)` at the cursor. `async_interleave` drains
-        spliced async ops. A Divergence stops the walk at the frontier."""
+        spliced async ops. A Divergence stops the walk at the frontier, even one the
+        handler caught."""
         dev = self._device(feed_responses, async_interleave)
         try:
             result = fn(dev)
         except BaseException as e:
             self._drive(dev, label, e)
+            if dev.divergence is not None and isinstance(e, Exception):
+                raise dev.divergence
             raise
         self._drive(dev, label, None)
+        if dev.divergence is not None:
+            raise dev.divergence
         return result
 
     async def run_async(self, coro_fn, label: str, *, feed_responses: bool = True):
@@ -506,8 +568,12 @@ class Walk:
             result = await coro_fn(dev)
         except BaseException as e:
             self._drive(dev, label, e)
+            if dev.divergence is not None and isinstance(e, Exception):
+                raise dev.divergence
             raise
         self._drive(dev, label, None)
+        if dev.divergence is not None:
+            raise dev.divergence
         return result
 
     def stack_trace(self, center: int, before: int = 10, after: int = 10) -> str:

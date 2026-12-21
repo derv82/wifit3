@@ -4,6 +4,7 @@ Shared anywhere a bounded phase renders a small tree: a HEADER line, then ``├�
 a terminal ``└─`` leaf. Every group ends with a terminal line the daemon's control flow
 reaches, so the ``└`` is always correct without buffering or look-ahead, which matters since
 RichLog is append-only. These return Rich markup; the glyph carries status (green ✓ / red ╳).
+The on_* badges use hex colours: every theme shows the same, and Textual widgets parse them too.
 """
 
 
@@ -42,3 +43,23 @@ def leaf(msg: str) -> str:
     """A neutral informational terminal line closing the group (└─►), e.g. copy/save hints
     under a recovered key."""
     return f" [dim]└─►[/dim] {msg}"
+
+
+def on_green(msg: str) -> str:
+    return f"[black bold on #00ff00] {msg} [/black bold on #00ff00]"
+
+
+def on_cyan(msg: str) -> str:
+    return f"[black bold on #00ffff] {msg} [/black bold on #00ffff]"
+
+
+def on_orange(msg: str) -> str:
+    return f"[black bold on #ffaf00] {msg} [/black bold on #ffaf00]"
+
+
+def on_yellow(msg: str) -> str:
+    return f"[black bold on #ffff00] {msg} [/black bold on #ffff00]"
+
+
+def on_red(msg: str) -> str:
+    return f"[bold #ffffff on #d70000] {msg} [/bold #ffffff on #d70000]"

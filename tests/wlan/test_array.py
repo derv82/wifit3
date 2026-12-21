@@ -7,7 +7,10 @@ into the shared sink, STACK set_channel, SPREAD hop partitioning, and member-los
 import asyncio
 from types import SimpleNamespace
 
+import pytest
+
 from wifit3.chips.driver import FakeMacSupport
+from wifit3.errors import SetChannelError
 from wifit3.wlan.array import WlanArray
 
 from tests.frames import pkt
@@ -19,6 +22,7 @@ class FakeIface:
     def __init__(self, name, channels, fake_mac=FakeMacSupport.SPOOFABLE, description="fake"):
         self.name = name
         self.description = description
+        self.chipset = name
         self._channels = list(channels)
         self.current_channel = channels[0]
         self.driver = SimpleNamespace(FAKE_MAC=fake_mac, SUPPORTED_CHANNELS=list(channels))
@@ -43,7 +47,6 @@ class FakeIface:
     async def set_channel(self, ch, scan=False):
         self.current_channel = ch
         self.tuned.append(ch)
-        return True
 
     async def start_hopping(self, channels=None, interval=0.5):
         self.hop_calls.append(list(channels) if channels else None)
@@ -90,6 +93,13 @@ def test_select_iface_filters_by_channel_band():
     assert a.select_iface(6) is two4
     assert a.select_iface(44) is five
     assert a.select_iface(100) is None      # no card covers this channel
+
+
+def test_lease_raises_when_no_device_can_tune_to_the_channel():
+    two4 = FakeIface("wlan0", [1, 6, 11])
+    a = _pool(two4)
+    with pytest.raises(RuntimeError, match="channel 36"):
+        a.lease(channel=36)
 
 
 def test_select_iface_prefers_most_capable():
@@ -172,6 +182,14 @@ def test_ingest_dedupes_same_air_across_cards():
     assert folds["n"] == 1                    # sink.update folds the novel copy only
 
 
+def test_ingest_drops_frames_while_the_cards_channel_is_unknown():
+    card = FakeIface("wlan0", [6])
+    a = _pool(card)
+    card.current_channel = None     # a set_channel failed
+    card.emit(_beacon(_raw()))
+    assert a.get_access_points() == []
+
+
 def test_ingest_drops_our_own_forged_frames():
     card = FakeIface("wlan0", [6])
     a = _pool(card)
@@ -236,10 +254,10 @@ async def test_set_channel_stack_only_capable_members():
     two4 = FakeIface("wlan0", [1, 6, 11])
     five = FakeIface("wlan1", [36, 44])
     a = _pool(two4, five)
-    ok = await a.set_channel(6)
-    assert ok is True
+    await a.set_channel(6)
     assert two4.tuned == [6] and five.tuned == []   # 2.4-only card stays put
-    assert await a.set_channel(100) is False        # nobody can reach it
+    with pytest.raises(SetChannelError):            # nobody can reach it
+        await a.set_channel(100)
 
 
 async def test_start_hopping_spread_partitions_channels():
@@ -295,18 +313,6 @@ async def test_attach_while_hopping_without_dfs_channels_keeps_them_out():
     a.attach(five)                                # a 5 GHz card joins a 2.4 GHz hop
     await asyncio.sleep(0.05)
     assert five.hop_calls[-1] == [36, 149]
-
-
-async def test_claim_restores_hopping_without_dfs_channels():
-    a = WlanArray()
-    m1 = FakeIface("wlan0", [6, 36, 52])
-    m2 = FakeIface("wlan1", [6, 36, 52])
-    a.attach(m1)
-    a.attach(m2)
-    await a.start_hopping(interval=0.25, include_dfs_channels=False)
-    async with a.claim(m1):
-        assert m2.hop_calls[-1] == [6, 36]
-    assert 52 not in m1.hop_calls[-1] + m2.hop_calls[-1]
 
 
 # ----- member loss -----------------------------------------------------------
@@ -394,55 +400,22 @@ async def test_member_lost_closes_the_dead_card():
 async def test_set_channel_logs_a_failing_card_and_tunes_the_rest():
     class _Boom(FakeIface):
         async def set_channel(self, ch, scan=False):
-            raise RuntimeError("tune failed")
+            self.current_channel = None
+            raise SetChannelError("tune failed")
 
     good = FakeIface("wlan0", [1, 6, 11])
     bad = _Boom("wlan1", [1, 6, 11])
     a = _pool(good, bad)
-    ok = await a.set_channel(6)
-    assert ok is True and good.tuned == [6]        # one card failing doesn't abort the others
+    await a.set_channel(6)                         # one card failing doesn't abort the others
+    assert good.tuned == [6] and bad.current_channel is None
 
 
-async def test_claim_single_card_suspends_and_restores_hopping():
-    a = WlanArray()
-    m1 = FakeIface("wlan0", [1, 6, 11])
-    a.attach(m1)
-    await a.start_hopping(interval=0.25)
-    assert len(m1.hop_calls) == 1
-    assert m1.stopped == 0
+async def test_set_channel_raises_when_every_card_fails():
+    class _Boom(FakeIface):
+        async def set_channel(self, ch, scan=False):
+            self.current_channel = None
+            raise SetChannelError("tune failed")
 
-    async with a.claim(m1) as claimed:
-        assert claimed is m1
-        assert m1.stopped == 1
-
-    assert len(m1.hop_calls) == 2, "hopping resumed on context exit"
-
-
-async def test_claim_multicard_repartitions_remaining_card_and_restores():
-    a = WlanArray()
-    m1 = FakeIface("wlan0", [1, 6, 11])
-    m2 = FakeIface("wlan1", [1, 6, 11])
-    a.attach(m1)
-    a.attach(m2)
-    await a.start_hopping([1, 6, 11], interval=0.25)
-    before_m1 = len(m1.hop_calls)
-    before_m2 = len(m2.hop_calls)
-
-    async with a.claim(m1):
-        assert m1.stopped == 1
-        # m2 should have been given all channels while m1 is claimed
-        assert len(m2.hop_calls) > before_m2
-        assert m2.hop_calls[-1] == [1, 6, 11]
-
-    # After exit, both resume hopping with full partition
-    assert len(m1.hop_calls) > before_m1
-    assert len(m2.hop_calls) > before_m2
-
-
-async def test_claim_when_not_hopping_is_inert():
-    a = WlanArray()
-    m1 = FakeIface("wlan0", [1, 6, 11])
-    a.attach(m1)
-    async with a.claim(m1) as claimed:
-        assert claimed is m1
-    assert m1.hop_calls == []
+    a = _pool(_Boom("wlan0", [1, 6, 11]), _Boom("wlan1", [1, 6, 11]))
+    with pytest.raises(SetChannelError):
+        await a.set_channel(6)

@@ -7,10 +7,12 @@ from dataclasses import dataclass
 from typing import Optional, TYPE_CHECKING
 
 from rich.markup import escape
+from wifit3.campaigns import treelog
 from wifit3.wlan.array import WlanArray
 
 from .colors import PASSWORD_MISMATCH_COLOR
-from .encryption_format import format_encryption_markup, wep_key_hex_and_ascii
+from .encryption_format import (format_encryption_markup, sae_commit_status_label, sae_pwe_label,
+                                wep_key_hex_and_ascii)
 from ..campaigns.campaign import Campaign
 from ..campaigns.pmkid import PmkidHarvestAttack
 from ..campaigns.wep import WepCampaign
@@ -21,7 +23,7 @@ from wifit3.dot11.eap import method_name
 from wifit3.dot11.pmf import PmfPosture
 from wifit3.dot11.rsn import SAE_AKM_SUITES
 from wifit3.models import CaptureType, IdKey, IdSource
-from wifit3.models.access_point import eap_only, no_passphrase
+from wifit3.models.access_point import eap_only, is_mediatek_sae, no_passphrase
 from wifit3.ui.encryption_format import psk_capture_supported
 from wifit3.persist.ap_state import ApState, PasswordStatus
 from wifit3.persist.config import Config
@@ -29,6 +31,7 @@ from ..campaigns.pin import WpsCampaign
 from ..campaigns.deauth import DeauthCampaign
 from ..campaigns.eviltwin import EvilTwinCampaign
 from ..campaigns.decloak import DecloakCampaign, KnownDecloakCampaign
+from ..campaigns.saenguine import SaeCommitCampaign
 
 if TYPE_CHECKING:
     from wifit3.models.access_point import AccessPoint
@@ -36,16 +39,27 @@ if TYPE_CHECKING:
 
 # Attack-button campaigns in button-row order.
 BUTTON_CAMPAIGNS = [WepCampaign, DeauthCampaign, PmkidHarvestAttack, WpsCampaign,
-                    EvilTwinCampaign, DecloakCampaign, KnownDecloakCampaign]
+                    EvilTwinCampaign, SaeCommitCampaign, DecloakCampaign,
+                    KnownDecloakCampaign]
 
 
 CAMPAIGN_BY_KEY = {cls.key: cls for cls in BUTTON_CAMPAIGNS}
 
 
-def campaign_blocked(cls, ap) -> Optional[str]:
+def device_on_channel(array: Optional[WlanArray], channel: int) -> bool:
+    """True when some device in ``array`` is tuned to ``channel``; False with no array."""
+    if array is None:
+        return False
+    for m in array.members:
+        if m.current_channel == channel:
+            return True
+    return False
+
+
+def campaign_blocked(cls, ap, array: Optional[WlanArray]) -> Optional[str]:
     """Why cls's attack button is disabled right now, or None if it can start:
-    the AP is silenced, a DFS AP has gone quiet, another campaign owns the radio, or the
-    campaign's own ineligible_reason (hidden SSID, WPS locked, unconfirmed encryption, …)."""
+    the AP is silenced, a DFS AP has gone quiet, another campaign owns the radio, no device is on
+    its channel, or the campaign's own ineligible_reason (hidden SSID, WPS locked, unconfirmed encryption, …)."""
     if Config.is_silenced(ap.bssid):
         return "AP silenced"
     if is_dfs_channel(ap.channel) and time.time() - ap.last_seen > 60:
@@ -53,6 +67,8 @@ def campaign_blocked(cls, ap) -> Optional[str]:
     active = Campaign.active
     if active is not None and active.key != cls.key:
         return f"Blocked ({active.key} is active)"
+    if not device_on_channel(array, ap.channel):
+        return f"No device on channel {ap.channel}"
     return cls.ineligible_reason(ap)
 
 
@@ -134,6 +150,8 @@ def fakeauth_value_markup(campaign, now: float, compact: bool = False) -> str:
     if campaign is None:
         return "[dim]Off[/dim]"
     fa = campaign.fake_auth
+    if fa is None:
+        return "[dim]Idle[/dim]"
     if fa.state == "associated":
         countdown = ""
         if fa.next_reauth_at and not compact:
@@ -162,11 +180,6 @@ def wep_status_lines(ap, array, campaign, now: float) -> list[str]:
     return lines
 
 
-def encryption_chip(ap) -> str:
-    """The encryption family for the 'Target acquired' log."""
-    return format_encryption_markup(ap, detailed=False)
-
-
 # Identity, Notification, Nak: EAP framing, not the authentication method.
 _EAP_FRAMING_TYPES = frozenset({1, 2, 3})
 
@@ -179,6 +192,20 @@ def eap_methods_markup(ap: AccessPoint) -> str | None:
     types = sorted(t for t in seen if t not in _EAP_FRAMING_TYPES) or sorted(seen)
     labels = [method_name(t) or f"type {t}" for t in types]
     return "[dim]EAP:[/dim] " + " · ".join(labels)
+
+
+def sae_markup(ap: AccessPoint) -> str | None:
+    """The SAE PWE derivations an SAE AP advertises, the Commit statuses seen, then its SAE AKMs, for
+    the Focus status lines; None for an AP without an SAE AKM."""
+    if not SAE_AKM_SUITES.intersection(ap.akm_suites):
+        return None
+    markup = f"[dim]PWE:[/dim] {sae_pwe_label(ap.sae_pwe)}"
+    if ap.observed_sae_methods:
+        seen = "/".join(sae_commit_status_label(status) for status in sorted(ap.observed_sae_methods))
+        markup += f" [dim](seen {seen})[/dim]"
+    sae_akms = ", ".join(name for name in ap.akms if "SAE" in name)
+    markup += f" · [dim]AKMs:[/dim] {sae_akms}"
+    return markup
 
 
 def pmf_status_markup(ap: AccessPoint) -> str:
@@ -244,21 +271,6 @@ def status_under_dash(ap: AccessPoint, array: WlanArray, now: float) -> list[str
     if is_wep(ap):
         return wep_status_lines(ap, array, None, now)
     lines = [f"[dim]Encryption:[/dim] {format_encryption_markup(ap, detailed=True)}"]
-    sae_akms = [name for name in ap.akms if name in {
-        "SAE", "FT-SAE", "SAE-EXT-KEY", "FT-SAE-EXT-KEY",
-    }]
-    if sae_akms:
-        h2e = getattr(ap, "sae_h2e", "unknown")
-        if h2e not in {"unknown", "not-advertised", "supported", "only"}:
-            h2e = "unknown"
-        lines.append(f"[dim]Advertised AKM:[/dim] {', '.join(sae_akms)}  ·  "
-                     f"[dim]H2E:[/dim] {h2e}")
-    if ap.observed_sae_methods:
-        methods = [label for method, label in (("HnP", "SAE-HnP"), ("H2E", "SAE-H2E"),
-                                                ("SAE-PK", "SAE-PK"))
-                   if method in ap.observed_sae_methods]
-        if methods:
-            lines.append(f"[dim]Observed SAE:[/dim] {', '.join(methods)}")
     parts = []
     if (ap.akms and ap.rsn_valid) or ap.wpa3:   # RSN (WPA2/3): PMF is meaningful
         parts.append(f"[dim]PMF:[/dim] {pmf_status_markup(ap)}")
@@ -271,11 +283,16 @@ def status_under_dash(ap: AccessPoint, array: WlanArray, now: float) -> list[str
         parts.append(eap)
     if parts:
         lines.append("  ·  ".join(parts))
+    sae = sae_markup(ap)
+    if sae:
+        lines.append(sae)
     return lines
 
 
-def deauth_blocked(ap: AccessPoint) -> bool:
-    """True while radio TX is busy or the AP's PMF is required or invalid."""
+def deauth_blocked(ap: AccessPoint, array: Optional[WlanArray]) -> bool:
+    """True while no device is on the AP's channel, radio TX is busy, or the AP's PMF is required or invalid."""
+    if not device_on_channel(array, ap.channel):
+        return True
     return other_long_running_tx() or ap.pmf_posture in (PmfPosture.REQUIRED, PmfPosture.INVALID)
 
 
@@ -289,28 +306,28 @@ def status_under_card() -> str:
     return ""
 
 
-def _psk_chip(psk: Optional[str], state: ApState) -> Optional[str]:
+def _psk_badge(psk: Optional[str], state: ApState) -> Optional[str]:
     key = state.status_key
     if psk is None:
         if state.status is not PasswordStatus.STALE or key is None or key.type != CaptureType.WPA_PSK:
             return None
-        return (f"[black bold on {PASSWORD_MISMATCH_COLOR}] PSK: {escape(key.value)} [/] "
+        return (treelog.on_orange(f"PSK: {escape(key.value)}") + " "
                 f"[bold {PASSWORD_MISMATCH_COLOR}]{state.status.value}[/]")
     if state.status is PasswordStatus.NOT_VERIFIED and key is not None and key.value == psk:
-        return f"[black bold on yellow] PSK: {escape(psk)} [/black bold on yellow] [bold yellow]NOT VERIFIED[/bold yellow]"
-    return f"[black bold on green] ✓ PSK: {escape(psk)} [/black bold on green]"
+        return treelog.on_yellow(f"PSK: {escape(psk)}") + " [bold yellow]NOT VERIFIED[/bold yellow]"
+    return treelog.on_green(f"✓ PSK: {escape(psk)}")
 
 
-def _wep_chip(recovered: Optional[bytes], state: ApState) -> Optional[str]:
+def _wep_badge(recovered: Optional[bytes], state: ApState) -> Optional[str]:
     key = state.status_key
     if recovered is None and (key is None or key.type != CaptureType.WEP):
         return None
     text = escape(wep_key_hex_and_ascii(recovered.hex() if recovered is not None else key.value))
     if recovered is not None or state.status is PasswordStatus.CURRENT:
-        return f"[black bold on green] ✓ WEP key: {text} [/black bold on green]"
+        return treelog.on_green(f"✓ WEP key: {text}")
     if state.status is PasswordStatus.NOT_VERIFIED:
-        return f"[black bold on yellow] WEP key: {text} [/black bold on yellow] [bold yellow]NOT VERIFIED[/bold yellow]"
-    return (f"[black bold on {PASSWORD_MISMATCH_COLOR}] WEP key: {text} [/] "
+        return treelog.on_yellow(f"WEP key: {text}") + " [bold yellow]NOT VERIFIED[/bold yellow]"
+    return (treelog.on_orange(f"WEP key: {text}") + " "
             f"[bold {PASSWORD_MISMATCH_COLOR}]{state.status.value}[/]")
 
 
@@ -340,17 +357,25 @@ def status_headlines(ap: AccessPoint, array: WlanArray, vault: Vault) -> list[st
         return ["[dim]● OWE (Enhanced Open): Diffie-Hellman key, nothing to crack[/dim]"]
 
     unsupported = bool(ap.akm_suites) and psk_capture_supported(ap) is False
+    mediatek_sae = is_mediatek_sae(ap) and unsupported
 
     # 4. Recovered credentials, when idle: WEP key / PSK (WPS- or handshake-derived).
     state = vault.ap_state(ap.bssid)
-    wep_chip = _wep_chip(ap.wep_key, state)
-    if wep_chip:
-        return [wep_chip, "[dim]● Listening for WEP IVs[/dim]"]
-    psk_chip = _psk_chip(vault.known_psk(ap), state)
-    if psk_chip:
-        tail = ("[dim]● Not yet supported: no crack path for this AKM[/dim]"
-                if unsupported else "[dim]● Listening for handshake + PMKID[/dim]")
-        return [psk_chip, tail]
+    crackable_sae_commits = [c for c in state.sae_commits if c.target is not None]
+    wep_badge = _wep_badge(ap.wep_key, state)
+    if wep_badge:
+        return [wep_badge, "[dim]● Listening for WEP IVs[/dim]"]
+    psk_badge = _psk_badge(vault.known_psk(ap), state)
+    if psk_badge:
+        if mediatek_sae and crackable_sae_commits:
+            tail = f"[dim]● Crackable SAE Commit ×{len(crackable_sae_commits)}[/dim]"
+        elif mediatek_sae:
+            tail = "[dim]● Listening for an SAE Commit[/dim]"
+        elif unsupported:
+            tail = "[dim]● Not yet supported: no crack path for this AKM[/dim]"
+        else:
+            tail = "[dim]● Listening for handshake + PMKID[/dim]"
+        return [psk_badge, tail]
 
     if Config.is_silenced(ap.bssid):
         return ["[dim]● Silenced[/dim]",
@@ -364,8 +389,16 @@ def status_headlines(ap: AccessPoint, array: WlanArray, vault: Vault) -> list[st
                     f"[dim]{n_ivs:,} captured · press Replay to generate more[/dim]"]
         return ["[green]● Listening for WEP IVs[/green]"]
 
-    if (ap.wpa3 and not ap.transition_mode
-            and SAE_AKM_SUITES.intersection(ap.akm_suites)):
+    if mediatek_sae:
+        if crackable_sae_commits:
+            return [treelog.on_green("✓ Crackable SAE Commit") + f" ×{len(crackable_sae_commits)}",
+                    f"[dim]saved to {Config.captures_dir}[/dim]"]
+        if ap.sae_commits and not ap.is_hidden:
+            return [treelog.on_red("SAE Commit not crackable"), "[dim]not vulnerable to SAEnguine[/dim]"]
+        return ["[green]● Listening for an SAE Commit[/green]",
+                "[dim]passive: press [italic]SAEnguine[/italic] to harvest[/dim]"]
+
+    if ap.wpa3 and not ap.transition_mode and SAE_AKM_SUITES.intersection(ap.akm_suites):
         return ["[dim]● WPA3/SAE: passive capture not applicable[/dim]"]
 
     if unsupported:
@@ -379,7 +412,7 @@ def status_headlines(ap: AccessPoint, array: WlanArray, vault: Vault) -> list[st
             bits.append(f"handshake ×{n_complete}")
         if n_pmkid:
             bits.append(f"PMKID ×{n_pmkid}")
-        return ["[black bold on green] ✓ Captured [/black bold on green] " + " · ".join(bits),
+        return [treelog.on_green("✓ Captured") + " " + " · ".join(bits),
                 f"[dim]saved to {Config.captures_dir}[/dim]"]
     if n_partial:
         breakdown = " · ".join(f"M{m}×{msg_counts[m]}" for m in sorted(msg_counts))

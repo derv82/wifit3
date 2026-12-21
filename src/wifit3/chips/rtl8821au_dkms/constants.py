@@ -23,12 +23,16 @@ REALTEK_USB_VENQT_CMD_REQ = 0x05  # bRequest
 REALTEK_USB_VENQT_CMD_IDX = 0x00  # wIndex
 MAX_VENDOR_REQ_CMD_SIZE = 254
 
+USB_INTERFACE_CLASS_VENDOR = 0xFF  # [SRC] os_dep/linux/usb_intf.c:199-200
+
 # --- MAC registers [SRC] include/hal_com_reg.h ---
 REG_SYS_ISO_CTRL = 0x0000       # :39
 REG_SYS_FUNC_EN = 0x0002        # :40  (+1 = 0x0003, bit2 = 8051 core gate)
 REG_APS_FSMCO = 0x0004          # :41  (pwr-seq touches 0x04/0x05/0x06 byte-wise)
 REG_SYS_CLKR = 0x0008           # :42
 REG_RSV_CTRL = 0x001C           # :52  (8051 reset wrapper)
+REG_RF_CTRL = 0x001F            # :53
+REG_GPIO_MUXCFG = 0x0040        # :68
 REG_MULTI_FUNC_CTRL = 0x0068     # :78  (BT_FUNC_EN probe in EFUSE parse)
 REG_MCUFWDL = 0x0080            # :88  (FW download ctrl; +2 = page idx / 8051 rst hold)
 REG_SYS_CFG = 0x00F0            # :102 (no REG_SYS_CFG1/CFG2 in this tree)
@@ -37,6 +41,16 @@ REG_LLT_INIT = 0x01E0           # :159
 REG_HMETFR = 0x01CC             # :153  (H2C trigger; InitializeFirmwareVars8812 writes 0x0F)
 REG_TXDMA_OFFSET_CHK = 0x020C   # :174
 REG_AUTO_LLT = 0x0224           # :179
+REG_TX_RPT_CTRL = 0x04EC        # :329
+
+# [SRC] include/rtl8812a_spec.h:45-48, 187
+REG_HIMR0_8812 = 0x00B0
+REG_HISR0_8812 = 0x00B4
+REG_HIMR1_8812 = 0x00B8
+REG_HISR1_8812 = 0x00BC
+IMR_DISABLED_8812 = 0
+
+rFPGA0_XCD_RFPara = 0x8B4       # Hal8812PhyReg.h:424
 
 # --- REG_MCUFWDL (0x0080) bits [SRC] hal_com_reg.h:1269-1276 ---
 MCUFWDL_EN = BIT(0)
@@ -101,6 +115,20 @@ BCNQ_PAGE_NUM_8821 = 0x08
 WOWLAN_PAGE_NUM_8821 = 0x00
 TX_TOTAL_PAGE_NUMBER_8821 = 0xFF - BCNQ_PAGE_NUM_8821 - WOWLAN_PAGE_NUM_8821
 TX_PAGE_BOUNDARY_8821 = TX_TOTAL_PAGE_NUMBER_8821 + 1
+NORMAL_PAGE_NUM_LPQ_8821 = 0x08  # rtl8812a_hal.h:223-226
+NORMAL_PAGE_NUM_HPQ_8821 = 0x08
+NORMAL_PAGE_NUM_NPQ_8821 = 0x00
+NORMAL_PAGE_NUM_EPQ_8821 = 0x04
+
+# OutEpQueueSel bits [SRC] hal_com.h:217-220
+TX_SELE_HQ = BIT(0)
+TX_SELE_LQ = BIT(1)
+TX_SELE_NQ = BIT(2)
+TX_SELE_EQ = BIT(3)
+
+MGT_QUEUE_INX = 5  # rtw_xmit.h:121
+HW_QUEUE_ENTRY = 8  # rtw_xmit.h:127
+USB_ENDPOINT_NUMBER_MASK = 0x0F  # RT_usb_endpoint_num, usb_intf.c:400-403
 
 # TX descriptor [SRC] include/rtw_xmit.h:215 (default IC branch) — 40 bytes for the
 # 8812a/8821a (the 8822b/8821c use 48). TXDESC_OFFSET == TXDESC_SIZE here.
@@ -116,6 +144,14 @@ EFUSE_MAP_LEN_JAGUAR = 512      # logical map length
 EFUSE_MAX_SECTION_JAGUAR = 64   # EFUSE_MAP_LEN / 8
 EFUSE_MAX_WORD_UNIT = 4         # words per PG section (JAGUAR)
 EFUSE_REAL_CONTENT_LEN_JAGUAR = 512   # physical efuse size (non-8814 jaguar)
+
+# hal/efuse/rtl8812a/HalEfuseMask8821A_USB.c:29
+Array_MP_8821A_MUSB = (
+    0xFF, 0xF3, 0xEF, 0x90, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x0F, 0xF3, 0x00, 0x00, 0x00,
+    0xBF, 0xFF, 0xFF, 0xFF, 0xB0, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+)
 
 # --- EEPROM logical-map offsets [SRC] include/hal_pg.h (8821AU) ---
 RTL_EEPROM_ID = 0x8129
@@ -138,6 +174,28 @@ EEPROM_PID_8821AU = 0x102
 EEPROM_USB_OPTIONAL_FUNCTION0_8811AU = 0x104
 EEPROM_MAC_ADDR_8821AU = 0x107
 PG_TXPWR_SADDR = 0x10          # hal_spec->pg_txpwr_saddr — TX-power PG block start
+txgi_max = 63                  # hal_spec->txgi_max (rtl8812a_hal_init.c:3462)
+PG_TXPWR_INVALID_BASE = 255
+
+# MAP_ENT(0xB8, 1, 0xFF, MAPSEG_ARRAY_ENT(0x10, ...)) as the whole 0xB8-byte map (hal_com_phycfg.c:267, 346-352)
+pg_txpwr_def_info = b"\xFF" * 0x10 + bytes((
+    0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x24, 0xEE, 0xEE, 0xEE, 0xEE,
+    0xEE, 0xEE, 0x2A, 0x2A, 0x2A, 0x2A, 0x2A, 0x2A, 0x2A, 0x2A, 0x2A, 0x2A, 0x2A, 0x2A, 0x2A, 0x2A,
+    0x04, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D,
+    0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x24, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0x2A, 0x2A, 0x2A, 0x2A,
+    0x2A, 0x2A, 0x2A, 0x2A, 0x2A, 0x2A, 0x2A, 0x2A, 0x2A, 0x2A, 0x04, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE,
+    0xEE, 0xEE, 0xEE, 0xEE, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x24,
+    0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0x2A, 0x2A, 0x2A, 0x2A, 0x2A, 0x2A, 0x2A, 0x2A, 0x2A, 0x2A,
+    0x2A, 0x2A, 0x2A, 0x2A, 0x04, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0x2D, 0x2D,
+    0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x24, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE,
+    0x2A, 0x2A, 0x2A, 0x2A, 0x2A, 0x2A, 0x2A, 0x2A, 0x2A, 0x2A, 0x2A, 0x2A, 0x2A, 0x2A, 0x04, 0xEE,
+    0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE,
+)) + b"\xFF" * (0xB8 - 0x10 - 168)
+rtl8821a_pg_txpwr_def_info = b"\xFF" * 0x10 + bytes((
+    0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x24, 0xFF, 0xFF, 0xFF, 0xFF,
+    0xFF, 0xFF, 0x2A, 0x2A, 0x2A, 0x2A, 0x2A, 0x2A, 0x2A, 0x2A, 0x2A, 0x2A, 0x2A, 0x2A, 0x2A, 0x2A,
+    0x04, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x00,
+)) + b"\xFF" * (0xB8 - 0x10 - 39)
 
 EEPROM_DEFAULT_CRYSTAL_CAP = 0x20
 EEPROM_DEFAULT_THERMAL_METER_8812 = 0x18
@@ -149,6 +207,29 @@ EEPROM_DEFAULT_SUBCUSTOMER_ID = 0xCD
 EEPROM_DEFAULT_BOARD_OPTION = 0x00
 
 BIT_BT_FUNC_EN = BIT(18)
+Ant_x2 = 0                      # hal_pg.h:964
+Ant_x1 = 1                      # hal_pg.h:965
+
+# hal_com_reg.h:1181, 1216-1224
+FEN_ELDR = BIT(12)              # REG_SYS_FUNC_EN
+ANA8M = BIT(1)                  # REG_SYS_CLKR
+LOADER_CLK_EN = BIT(5)          # REG_SYS_CLKR
+BOOT_FROM_EEPROM = BIT(4)       # REG_9346CR
+EEPROM_EN = BIT(5)              # REG_9346CR
+
+# REG_SYS_CFG fields [SRC] hal_com_reg.h:1297-1312
+EXT_VENDOR_ID = BIT(18) | BIT(19)
+RTL_ID = BIT(23)
+CHIP_VER_RTL_MASK = 0xF000
+CHIP_VER_RTL_SHIFT = 12
+EXT_VENDOR_ID_SHIFT = 18
+
+# [SRC] HalVerDef.h:49-50, 71-73
+TEST_CHIP = 0
+NORMAL_CHIP = 1
+CHIP_VENDOR_TSMC = 0
+CHIP_VENDOR_UMC = 1
+CHIP_VENDOR_SMIC = 2
 
 # CustomerID values used by hal_ReadIDs_8812AU VID/PID overrides [SRC] include/rtw_eeprom.h.
 EEPROM_CID_DEFAULT = 0x00
@@ -156,7 +237,7 @@ EEPROM_CID_WHQL = 0xFE
 RT_CID_DEFAULT = 0
 RT_CID_DLINK = 12
 RT_CID_CHINA_MOBILE = 15
-RT_CID_819X_ALPHA_DLINK = 16
+RT_CID_819X_ALPHA_DLINK = 44
 RT_CID_819X_SERCOMM_BELKIN = 22
 RT_CID_819X_HP = 28
 RT_CID_819X_EDIMAX_ASUS = 35
@@ -166,11 +247,10 @@ RT_CID_CC_C = 38
 RT_CID_819X_SERCOMM_NETGEAR = 43
 RT_CID_DNI_BUFFALO = 46
 
-# Physical EFUSE bytes read by hal_ReadUsbType_8812AU.
-EFUSE_HIDDEN_USB_TYPE_ANTENNA_0 = 1019
-EFUSE_HIDDEN_USB_TYPE_ANTENNA_1 = 1018
-EFUSE_HIDDEN_USB_TYPE_WMODE_0 = 1021
-EFUSE_HIDDEN_USB_TYPE_WMODE_1 = 1020
+# --- Channel width / primary-channel offset [SRC] cmn_info/rtw_sta_info.h:69,76; rtw_rf.h:92 ---
+CHANNEL_WIDTH_20 = 0
+CHANNEL_WIDTH_MAX = 7
+HAL_PRIME_CHNL_OFFSET_DONT_CARE = 0
 
 # Bit shorthands used by inline pokes.
 BIT0, BIT1, BIT2, BIT6, BIT7 = BIT(0), BIT(1), BIT(2), BIT(6), BIT(7)

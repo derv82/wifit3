@@ -7,11 +7,13 @@ import logging
 import time
 from typing import Optional
 
-from wifit3.campaigns.auth_assoc import build_client_leaving
+from wifit3.wlan.station import build_client_leaving
+from wifit3.campaigns import treelog
 from wifit3.campaigns.campaign import Campaign
-from wifit3.dot11 import str_to_mac
+from wifit3.models import AccessPoint
+from wifit3.wlan.array import WlanArray
+from wifit3.dot11 import mac_to_str, str_to_mac
 from wifit3.models import CREDENTIAL_NAMES, CaptureType
-from wifit3.wlan.lease import SPOOFABLE
 
 logger = logging.getLogger(__name__)
 
@@ -34,11 +36,9 @@ class VerifyCampaign(Campaign):
     idle_label = "Verify"
     credential_type: CaptureType
 
-    def __init__(self, array, target, value: str, log=None):
-        super().__init__(ap=target, array=array)
-        self.target = target
+    def __init__(self, array: WlanArray, ap: AccessPoint, value: str):
+        super().__init__(array, ap)
         self.value = value
-        self.log = log or logger.info
         self.step = "waiting for a beacon"
         self.outcome: Optional[VerifyOutcome] = None
         self.error: Optional[str] = None
@@ -57,26 +57,22 @@ class VerifyCampaign(Campaign):
 
     def _log_step(self, step: str) -> None:
         self.step = step
-        self.log(step)
+        self.log(treelog.branch(step))
 
     async def _loop(self) -> None:
-        bssid = self.target.bssid.lower()
+        bssid = self.ap.bssid.lower()
         heard = await self.array.wait_until(
-            lambda: time.time() - self.array.access_points.get(bssid, self.target).last_seen <= _BEACON_AGE_S,
+            lambda: time.time() - self.array.access_points.get(bssid, self.ap).last_seen <= _BEACON_AGE_S,
             timeout=_BEACON_WAIT_S)
         if not heard:
-            self.outcome, self.error = VerifyOutcome.ERROR, f"AP not heard on channel {self.target.channel}"
+            self.outcome, self.error = VerifyOutcome.ERROR, f"AP not heard on channel {self.ap.channel}"
             return
         bssid_mac = str_to_mac(bssid)
-        lease = self.array.lease(channel=self.target.channel, fake_mac=SPOOFABLE, bssid=bssid_mac,
-                                 ack_tally=True, iface=self.iface)
+        lease = self.array.lease(channel=self.ap.channel, bssid=bssid_mac, enable_rx_acks=True)
         async with lease as iface:
-            if lease.mac is None:
-                self.outcome, self.error = VerifyOutcome.ERROR, "this card can't ACK as a client"
-                return
-            our_mac = str_to_mac(lease.mac)
+            our_mac = lease.active_monitor_mac
             try:
-                self.outcome, self.error = await self._exchange(iface, our_mac, lease.mac)
+                self.outcome, self.error = await self._exchange(iface, our_mac, mac_to_str(our_mac))
             except Exception as exc:
                 logger.exception("verify %s crashed", CREDENTIAL_NAMES[self.credential_type])
                 self.outcome, self.error = VerifyOutcome.ERROR, str(exc) or type(exc).__name__

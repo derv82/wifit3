@@ -25,6 +25,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from wifit3.errors import BringUpError
+
 REG_SYS_EEPROM_CTRL = 0x000A
 REG_EFUSE_CTRL = 0x0030
 REG_LDO_EFUSE_CTRL = 0x0034
@@ -135,13 +137,43 @@ def eeprom_parser(phy_map: bytes) -> bytes:
     return bytes(log_map)
 
 
+# [SRC] hal/efuse/rtl8821c/HalEfuseMask8821C_USB.c Array_MP_8821C_MUSB
+Array_MP_8821C_MUSB = (
+    0xFF, 0xF3, 0xEF, 0x9E, 0x70, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x03, 0xF7, 0x00, 0x00, 0x00,
+    0xFF, 0xFF, 0xFF, 0xFF, 0xC0, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+)
+
+
+def _efuse_is_masked(offset: int) -> bool:
+    """efuse_IsMasked rtw_efuse.c:133-194 for 8821CU -> EFUSE_IsAddressMasked_MP_8821C_MUSB."""
+    r = offset // 16
+    c = (offset % 16) // 2
+    if c < 4:
+        result = Array_MP_8821C_MUSB[r] & (0x10 << c)
+    else:
+        result = Array_MP_8821C_MUSB[r] & (0x01 << (c - 4))
+    return not result > 0
+
+
+def _rtw_mask_map_read(log_map: bytes) -> bytes:
+    """rtw_mask_map_read rtw_efuse.c:637 over the whole map (rtw_efuse.c:3240), with
+    rtw_OffEfuseMask = rtw_FileMaskEfuse = 0 (os_intfs.c:747, :751)."""
+    data = bytearray(log_map)
+    for i in range(len(data)):
+        if _efuse_is_masked(i):
+            data[i] = 0xFF
+    return bytes(data)
+
+
 @dataclass
 class EfuseInfo:
-    """The handful of parsed EFUSE fields the post-EFUSE bring-up consumes (BT-coex
-    power-on, RF front-end). Read at runtime, never hardcoded — a sibling card differs."""
-    autoload_ok: bool
+    """The handful of parsed EFUSE fields the post-EFUSE bring-up consumes (RF front-end).
+    Read at runtime, never hardcoded — a sibling card differs."""
+    bautoload_fail_flag: bool
     log_map: bytes
-    bt_coexist: bool        # combo card with BT fused on -> rtw_hal_power_on runs btc PowerOnSetting
+    bt_coexist: bool        # EEPROMBluetoothCoexist: combo card with BT fused on
     rfe_type: int           # RF front-end module type (board_info->rfe_type)
     single_ant_path: int    # 0 = RF_PATH_A/aux, 1 = RF_PATH_B/main
     ant_num: int            # 1 or 2 BT/WL shared antennas
@@ -176,7 +208,12 @@ def _parse_board_info(t, log_map: bytes, map_valid: bool) -> tuple[bool, int, in
     else:
         ant_num, single_ant_path = 1, 0
 
-    rfe_type = log_map[_EEPROM_RFE_OPTION] if map_valid else 0
+    # Hal_ReadRFEType rtl8821c_ops.c:397-409 (no rtw_RFE_type registry override): an invalid map or
+    # an unfused 0xCA fails rtl8821c_read_efuse (:509-510) and the probe (usb_intf.c:1137, :1280-1283).
+    if map_valid and log_map[_EEPROM_RFE_OPTION] != 0xFF:
+        rfe_type = log_map[_EEPROM_RFE_OPTION]
+    else:
+        raise BringUpError("efuse", "Empty EFUSE with unknown REF type!!")
     return bt_coexist, rfe_type, single_ant_path, ant_num
 
 
@@ -195,11 +232,17 @@ def read_efuse(t) -> EfuseInfo:
     the logical shadow map, then the parse chain (only BT-coex touches a register). Returns
     the parsed fields the later bring-up consumes."""
     val8 = t.read8(REG_SYS_EEPROM_CTRL)
-    autoload_ok = not (val8 & _BIT_AUTOLOAD_SUS)
-    _switch_efuse_bank_wifi(t)
-    phys_map = read_hw_efuse(t)
-    log_map = eeprom_parser(phys_map)
+    bautoload_fail_flag = not (val8 & _BIT_AUTOLOAD_SUS)
+    # EFUSE_ShadowMapUpdate rtw_efuse.c:3200-3217: the map stays 0xFF unless autoload succeeded.
+    phys_map = b""
+    log_map = b"\xff" * EEPROM_SIZE_8821C
+    if not bautoload_fail_flag:
+        _switch_efuse_bank_wifi(t)
+        phys_map = read_hw_efuse(t)
+        log_map = eeprom_parser(phys_map)
+    log_map = _rtw_mask_map_read(log_map)
     map_valid = int.from_bytes(log_map[0:2], "little") == _RTL_EEPROM_ID
+    bautoload_fail_flag = not map_valid
     bt_coexist, rfe_type, single_ant_path, ant_num = _parse_board_info(t, log_map, map_valid)
     # hal->crystal_cap [SRC] Hal_EfuseParseXtal rtl8821c_ops.c:194 — EEPROM_XTAL (0xB9) when the
     # map is valid (the same `valid` BTCoexist uses — EEPROM-ID, not autoload), else default 0.
@@ -215,7 +258,7 @@ def read_efuse(t) -> EfuseInfo:
     sw5g = log_map[_EEPROM_TX_BBSWING_5G]
     tx_bbswing_2g = sw2g if (map_valid and sw2g != 0xFF) else 0
     tx_bbswing_5g = sw5g if (map_valid and sw5g != 0xFF) else 0
-    return EfuseInfo(autoload_ok, log_map, bt_coexist, rfe_type, single_ant_path, ant_num,
+    return EfuseInfo(bautoload_fail_flag, log_map, bt_coexist, rfe_type, single_ant_path, ant_num,
                      phys_map=phys_map, crystal_cap=crystal_cap, eeprom_thermal=eeprom_thermal,
                      tx_bbswing_2g=tx_bbswing_2g, tx_bbswing_5g=tx_bbswing_5g)
 

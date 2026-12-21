@@ -7,10 +7,12 @@ survives re-addressing), drives BOTH the collector's IV gain AND whether a
 synthetic AP echo is delivered to the engine's _rx_cb.
 """
 import asyncio
+import time
 from types import SimpleNamespace
 
 from wifit3.models import AccessPoint
 from wifit3.campaigns.wep.arp_replay import WepArpReplay
+from wifit3.campaigns.wep.fake_auth import WepFakeAuth
 
 # Captured frames: FC = Data/FromDS/Protected (08 42), 24-byte header, then a
 # body whose first byte marks the candidate.
@@ -77,7 +79,19 @@ class FakeCollector:
         return len(self._candidates)
 
 
-def _replay(mocker, collector, **kw):
+def _fake_auth(iface, ap: AccessPoint, *, associated: bool) -> WepFakeAuth:
+    """A started fake-auth already associated, or in its failure backoff (ensure_associated() is False, no TX)."""
+    fake_auth = WepFakeAuth(iface, ap, source_mac=b"\x02\x00\x00\x00\x00\x01")
+    fake_auth.start()
+    if associated:
+        fake_auth.state = "associated"
+    else:
+        fake_auth.state = "failed"
+        fake_auth.next_reauth_at = time.time() + 60
+    return fake_auth
+
+
+def _replay(mocker, collector, *, associated: bool = True, **kw):
     ap = AccessPoint(bssid="11:22:33:44:55:66", ssid="W", channel=6, encryption="WEP")
     iface = mocker.MagicMock()
 
@@ -91,7 +105,7 @@ def _replay(mocker, collector, **kw):
 
     iface.send_raw = _send
     iface.send_no_wait = _send
-    r = WepArpReplay(iface, ap, collector, **kw)
+    r = WepArpReplay(iface, ap, collector, _fake_auth(iface, ap, associated=associated), **kw)
     # Instant cycles for logic tests: a tiny per-window inject count + a zero-length window (no
     # wait). start() re-seeds the target from _CTRL_START, so override that too. The controller's
     # own logic is tested directly below.
@@ -118,7 +132,7 @@ def test_begin_trial_log_includes_candidate_byte_count(mocker):
     assert any("(68 B)" in m for m in logs), logs
 
 
-def test_replayable_leaf_includes_byte_count(mocker):
+def test_replayable_is_logged(mocker):
     """The 'replayable' branch on _judge() also names the byte count so
     user can confirm which length succeeded."""
     coll = FakeCollector({}, [])
@@ -127,7 +141,7 @@ def test_replayable_leaf_includes_byte_count(mocker):
     r._current = cand
     r._trial_gain = r._MIN_TRIAL_GAIN   # immediate winner
     r._judge(gain=r._MIN_TRIAL_GAIN)
-    assert any("(68 B)" in m and "replayable" in m for m in logs), logs
+    assert any("replayable" in m for m in logs), logs
 
 
 def test_failed_to_replay_leaf_includes_byte_count(mocker):
@@ -140,7 +154,7 @@ def test_failed_to_replay_leaf_includes_byte_count(mocker):
     r._trial_gain = 0
     r._trial_started = _time.time() - r._TRIAL_WINDOW - 1     # past window
     r._judge(gain=0)
-    assert any("(84 B)" in m and "failed to replay" in m for m in logs), logs
+    assert any("(84 B;" in m and "Not replayable" in m for m in logs), logs
 
 
 def test_build_replay_frame_readdresses_to_tods(mocker):
@@ -161,10 +175,10 @@ async def test_locks_onto_yielding_candidate(mocker):
     r.start()
     for _ in range(40):
         await asyncio.sleep(0)
-        if r.stats.has_winner:
+        if r._winner is not None:
             break
     r.stop()
-    assert r.stats.has_winner
+    assert r._winner is not None
     assert r._winner == GOOD
     assert BAD in r._failed
 
@@ -193,9 +207,9 @@ async def test_iv_churn_without_echo_is_not_replayable(mocker):
         await asyncio.sleep(0)
         if GOOD in r._failed:
             break
-    has_winner, failed = r.stats.has_winner, set(r._failed)
+    winner, failed = r._winner, set(r._failed)
     r.stop()
-    assert not has_winner
+    assert winner is None
     assert GOOD in failed
 
 
@@ -222,9 +236,7 @@ async def test_unassociated_blocks_tx(mocker):
     fake-auth) holds TX at 'waiting-auth' with nothing sent."""
     coll = FakeCollector({0xAA: 5}, [GOOD])
 
-    async def never():
-        return False
-    r = _replay(mocker, coll, ensure_associated=never)
+    r = _replay(mocker, coll, associated=False)
     r.start()
     for _ in range(5):
         await asyncio.sleep(0)

@@ -1,31 +1,39 @@
 """rt2500usb MAC bring-up: revision read, warm probe, register init,
-the MAC_CSR17 power-state handshake, and the always-monitor RX filter.
+the MAC_CSR17 power-state handshake, and the RX filter.
 
 Port of rt2500usb.c:
-  * rt2500usb_init_eeprom rev/RF identification (1434-1446) -> read_revision
+  * rt2500usb_init_eeprom revision check (1440-1446)        -> read_revision
   * rt2500usb_init_registers (766-879)                      -> init_registers
   * rt2500usb_set_state (981-1017)                          -> set_state
-  * monitor-mode deviation (vs STA-mode config_filter)      -> apply_monitor_filter
+  * rt2500usb_config_filter (398-427)                       -> config_filter
+  * rt2500usb_config_intf (429-467)                         -> config_intf
 
 The init sequence matches driver_captures/captures_rt2500usb/capture-2 frames
-203-299 one-for-one (verified pre-port). RT2570 needs no firmware, so a
+203-299 one-for-one. RT2570 needs no firmware, so a
 "warm" chip is simply one a prior session already initialised
 (MAC_CSR1.HOST_READY latched).
 """
 from __future__ import annotations
 
+import errno
 import logging
+import os
 import time
 
 from .constants import (
     CIPHER_NONE,
     DATA_FRAME_SIZE,
+    FIF_ALLMULTI,
+    FIF_CONTROL,
+    FIF_FCSFAIL,
+    FIF_PLCPFAIL,
     IEEE80211_HEADER,
     MAC_CSR0,
     MAC_CSR1,
     MAC_CSR1_BBP_RESET,
     MAC_CSR1_HOST_READY,
     MAC_CSR1_SOFT_RESET,
+    MAC_CSR2,
     MAC_CSR8,
     MAC_CSR8_MAX_FRAME_UNIT,
     MAC_CSR9,
@@ -112,16 +120,17 @@ def is_chip_warm(t: RT2500USBTransport) -> bool:
     """A prior session already initialised the MAC if MAC_CSR1.HOST_READY
     is latched. RT2570 has no firmware, so this is the only persistent
     "we already brought this up" signal. The driver pairs this with a
-    bulk-IN smoke test before trusting it (M3)."""
+    bulk-IN smoke test before trusting it. No C counterpart."""
     reg = t.read16(MAC_CSR1)
     return bool(get_field16(reg, MAC_CSR1_HOST_READY))
 
 
-def set_state(t: RT2500USBTransport, state: int) -> None:
-    """MAC_CSR17 power-state handshake (rt2500usb.c:981-1017).
+def set_state(t: RT2500USBTransport, state: int) -> int:
+    """MAC_CSR17 power-state handshake (rt2500usb.c:981-1017), with
+    rt2500usb_set_device_state's failure log (rt2500usb.c:1046-1048).
 
     Writes the desired BBP/RF state, triggers SET_STATE, then polls
-    until the current-state fields report ``state``. Raises on timeout.
+    until the current-state fields report ``state``. Returns 0, or -EBUSY on timeout.
     """
     put_to_sleep = 1 if state != STATE_AWAKE else 0
 
@@ -138,11 +147,13 @@ def set_state(t: RT2500USBTransport, state: int) -> None:
         bbp_state = get_field16(reg2, MAC_CSR17_BBP_CURR_STATE)
         rf_state = get_field16(reg2, MAC_CSR17_RF_CURR_STATE)
         if bbp_state == state and rf_state == state:
-            return
+            return 0
         t.write16(MAC_CSR17, reg)
         time.sleep(0.030)   # msleep(30)
 
-    raise IOError(f"set_state({state}) timed out waiting for MAC_CSR17")
+    retval = -errno.EBUSY
+    logger.error("Device failed to enter state %d (%d)", state, retval)
+    return retval
 
 
 def init_registers(t: RT2500USBTransport, revision: int) -> None:
@@ -216,7 +227,8 @@ def init_registers(t: RT2500USBTransport, revision: int) -> None:
     t.write16(MAC_CSR9, 0xFF1D)
 
     # Wake the BBP/RF (832 -> set_device_state(STATE_AWAKE)).
-    set_state(t, STATE_AWAKE)
+    if set_state(t, STATE_AWAKE):
+        raise OSError(errno.EBUSY, os.strerror(errno.EBUSY))
 
     # Now mark the host ready (835-839).
     reg = t.read16(MAC_CSR1)
@@ -266,7 +278,7 @@ def init_registers(t: RT2500USBTransport, revision: int) -> None:
 
 
 def led_enable(t: RT2500USBTransport) -> None:
-    """Turn the radio + activity LEDs on (rt2500usb_brightness_set, 264-281).
+    """Turn the radio + activity LEDs on (rt2500usb_brightness_set, 265-281).
 
     The tail of rt2x00lib_enable_radio: ``led_radio(true)`` (RADIO/ASSOC →
     MAC_CSR20_LINK) then ``led_activity(true)`` (→ MAC_CSR20_ACTIVITY), each a
@@ -281,14 +293,20 @@ def led_enable(t: RT2500USBTransport) -> None:
 
 
 def start_queue_rx(t: RT2500USBTransport) -> None:
-    """Enable the RX queue — clear DISABLE_RX (rt2500usb_start_queue QID_RX,
-    717-727). rt2x00 brackets every config with stop/start_queue(rx)."""
+    """rt2x00queue_start_queue(rt2x00dev->rx) (rt2x00queue.c:949-966) merged with
+    rt2500usb_start_queue QID_RX (717-727): clear DISABLE_RX."""
+    if not t.device_present or t.rx_queue_started:
+        return
+    t.rx_queue_started = True
     t.write16_mask(TXRX_CSR2, TXRX_CSR2_DISABLE_RX, 0)
 
 
 def stop_queue_rx(t: RT2500USBTransport) -> None:
-    """Disable the RX queue — set DISABLE_RX (rt2500usb_stop_queue QID_RX,
-    740-750). Antenna/channel changes are ignored unless RX is off first."""
+    """rt2x00queue_stop_queue(rt2x00dev->rx) (rt2x00queue.c:969-983) merged with
+    rt2500usb_stop_queue QID_RX (740-750): set DISABLE_RX."""
+    if not t.rx_queue_started:
+        return
+    t.rx_queue_started = False
     t.write16_mask(TXRX_CSR2, TXRX_CSR2_DISABLE_RX, 1)
 
 
@@ -303,38 +321,24 @@ def config_ps(t: RT2500USBTransport) -> None:
     set_state(t, STATE_AWAKE)
 
 
-def config_filter(t: RT2500USBTransport, monitoring: bool) -> None:
-    """RX frame filter (rt2500usb_config_filter, 399-427).
-
-    Driven by the mac80211 FIF_* flags airmon sets: FIF_FCSFAIL / FIF_PLCPFAIL
-    OFF (so the chip drops CRC + PLCP errors — the RX loop discards them anyway,
-    and on this full-speed bus surfacing them floods it), FIF_CONTROL +
-    FIF_ALLMULTI ON, VERSION_ERROR always dropped, BROADCAST always accepted.
-    ``monitoring`` clears DROP_NOT_TO_ME + DROP_TODS so client→AP (ToDS) frames
-    from every BSS arrive. The resulting monitor value (0x0046) is exactly what
-    the kernel's airmon path writes — this matches the wire, not a
-    deviation. DISABLE_RX is owned by start/stop_queue_rx, not touched here.
-    """
+def config_filter(t: RT2500USBTransport, filter_flags: int, monitoring: bool) -> None:
+    """RX frame filter (rt2500usb_config_filter, 398-427). ``monitoring`` is CONFIG_MONITORING;
+    the intf_ap_count term of DROP_TODS is 0 (no AP interface)."""
     reg = t.read16(TXRX_CSR2)
-    reg = set_field16(reg, TXRX_CSR2_DROP_CRC, 1)            # !FIF_FCSFAIL
-    reg = set_field16(reg, TXRX_CSR2_DROP_PHYSICAL, 1)       # !FIF_PLCPFAIL
-    reg = set_field16(reg, TXRX_CSR2_DROP_CONTROL, 0)        # FIF_CONTROL
-    reg = set_field16(reg, TXRX_CSR2_DROP_NOT_TO_ME, 0 if monitoring else 1)
-    reg = set_field16(reg, TXRX_CSR2_DROP_TODS, 0 if monitoring else 1)
+    reg = set_field16(reg, TXRX_CSR2_DROP_CRC, int(not (filter_flags & FIF_FCSFAIL)))
+    reg = set_field16(reg, TXRX_CSR2_DROP_PHYSICAL, int(not (filter_flags & FIF_PLCPFAIL)))
+    reg = set_field16(reg, TXRX_CSR2_DROP_CONTROL, int(not (filter_flags & FIF_CONTROL)))
+    reg = set_field16(reg, TXRX_CSR2_DROP_NOT_TO_ME, int(not monitoring))
+    reg = set_field16(reg, TXRX_CSR2_DROP_TODS, int(not monitoring))
     reg = set_field16(reg, TXRX_CSR2_DROP_VERSION_ERROR, 1)
-    reg = set_field16(reg, TXRX_CSR2_DROP_MULTICAST, 0)      # FIF_ALLMULTI
+    reg = set_field16(reg, TXRX_CSR2_DROP_MULTICAST, int(not (filter_flags & FIF_ALLMULTI)))
     reg = set_field16(reg, TXRX_CSR2_DROP_BROADCAST, 0)
     t.write16(TXRX_CSR2, reg)
-    logger.debug("config_filter(monitoring=%s): TXRX_CSR2 = 0x%04x",
-                 monitoring, reg)
+    logger.debug("config_filter(filter_flags=0x%x, monitoring=%s): TXRX_CSR2 = 0x%04x",
+                 filter_flags, monitoring, reg)
 
 
-def apply_monitor_filter(t: RT2500USBTransport) -> None:
-    """Convenience: open the monitor RX filter and enable the RX queue.
-
-    The bring-up calls config_filter / start_queue_rx in the kernel's
-    bracketed order; this one-shot wrapper (TXRX_CSR2 = 0x0046, DISABLE_RX
-    clear) is for the incremental HW-test phases and the post-warm reattach.
-    """
-    config_filter(t, monitoring=True)
-    start_queue_rx(t)
+def config_intf(t: RT2500USBTransport, mac: bytes) -> None:
+    """rt2500usb_config_intf, CONFIG_UPDATE_MAC only (rt2500usb.c:460-462): ``mac`` into
+    MAC_CSR2..4 as one 6-byte multiwrite."""
+    t.register_multiwrite(MAC_CSR2, mac)

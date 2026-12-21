@@ -10,7 +10,9 @@ MCU command channel. Dev card is `0e8d:7610` (Sabrent / MediaTek MT7610U).
 - 2.4 GHz monitor RX: working.
 - 5 GHz monitor RX: at kernel parity (per-channel LNA-gain fix; see Gotchas). 2026-06-28 wifit3-vs-`mt76x0u` A/B: 5 GHz breadth 33=33, per-channel ~9.09/s incl. CH157 (~93% ceiling).
 - Full attack suite HW-confirmed (2026-06-28): deauth / handshake / PMKID / WPS-PBC (36 EAPOL, auto-ACK) live-fired on 5 GHz; WEP chopchop + ARP-replay ~300 IVs/s on the 2.4 GHz router.
-- `verify_pcap`: clean against the cold-boot pcap (capture-2).
+- `verify_pcap` (2026-12-05): FRONTIER on `captures_mt76x0u_2` capture-1/2 at op #1378 (`rd 0x1134`, then an MCU
+  bulk-OUT where the kernel reads `0x1720..`); 2026-12-05 re-captures stop at the same step (op #1232).
+- Capture on a USB 3 VM controller: under EHCI the kernel's firmware upload times out (`req:06 off:0800 -110`).
 - Not ported: the periodic RSSI-driven AGC tracker (`mt76x0_phy_update_channel_gain` / `calibration_work`) — dynamic gain isn't re-seeded, lower-priority gap. RSSI-display (`rssi_offset[]`) half of `read_rx_gain` also unported (display-only).
 
 ## EEPROM / strap variants (cross-card generalization)
@@ -35,6 +37,9 @@ captured 0x7650 reference, so its recorded path is byte-identical):
   keyed on the matched USB id (not EFUSE). `eeprom.decode_chip_cap` masks off `has_2ghz`
   ([SRC] eeprom.c:57-60).
 
+The instance's `SUPPORTED_CHANNELS` holds only the bands left in the cap, and bring-up tunes the first
+of them, as `mt76_register_device` registers only those sbands ([SRC] mac80211.c:757-767).
+
 `is_mt7610e` (RF(0,3)/RF(0,21)/RF(5,2) arms) is **mmio-only** ([SRC] mt76x0.h:31-36 requires
 `mt76_is_mmio`) so it is dead on USB for every strap — `RF(0,3)=0x73` / `RF(0,21)=0x12` stay constant.
 Unit tests: `tests/chips/mt76x0u/test_chip_variant.py`.
@@ -48,9 +53,6 @@ Unit tests: `tests/chips/mt76x0u/test_chip_variant.py`.
   the `is_mt7630` antenna arm has nowhere to land; porting it would require adding the base
   `MT_CMB_CTRL` write, which would change the reference path — so it is left as a whole-card residual,
   not a 0x7630 gate.
-- **`SUPPORTED_CHANNELS` is static.** `no_2ghz` / `is_mt7630` mask the advertised band capability
-  (`has_2ghz`/`has_5ghz`) but the class-level channel list still lists both bands; a masked band
-  yields empty RX rather than a pruned hop list (same shape as the mt76x2u board_type residual).
 - **`mt76x0_phy_update_channel_gain` AGC tracker + `phy_set_gain_val` DFS arm** (the `!is_mt7630`
   branch [SRC] phy.c:1063) are unported for every card — a whole-subsystem gap, not a reference
   hardcode (see the 2026-06-21 log).
@@ -64,9 +66,8 @@ Unit tests: `tests/chips/mt76x0u/test_chip_variant.py`.
 that's what Kali actually loaded; the pcap-extracted body matches `mt7610e.bin[32:]` byte-for-byte
 and does NOT match `mt7610u.bin[32:]`. Single-stage upload (unlike mt76x2u's two-stage ROM-patch + main).
 
-**`MT_FCE_PSE_CTRL = 1` is written twice back-to-back during FW upload.** Kernel source emits one
-write; the cold-boot pcap shows two identical writes in succession, so both are ported verbatim.
-Whether the duplicate is load-bearing is untested.
+**The pcaps' second `MT_FCE_PSE_CTRL = 1` write is a resend.** The first completes with status -2 after
+`fw_reset`, and `__mt76u_vendor_request` (usb.c:30-40) resends it; the port writes it once, as the C.
 
 **`Q_SELECT` must be the first MCU command.** The kernel issues `mt76x02_mcu_function_select(Q_SELECT, 1)`
 before any other MCU op; confirmed on hardware that `CMD_RANDOM_READ` times out if sent before it.
@@ -85,11 +86,10 @@ RF regs as `MT_MCU_MEMMAP_RF (0x80000000) + MT_RF(bank,reg)`. So `MT_MAC_CSR0` (
 **5 GHz RX needs the per-channel LNA-gain correction (see Debug log).** It's band- and 5 GHz-subband-specific;
 feeding `lna_gain=0` leaves `MT_BBP(AGC,8)` desensitized. Fixed via `eeprom.lna_gain_for_channel`.
 
-**Warm bring-up doesn't restore RX — a power-cycle is required.** Coming up from a still-running FW
-(force-reset + re-upload) inits clean with no error, but RX never flows; only a real cold boot does.
-(Why warm fails to arm RX is unconfirmed — likely an RF/DMA power state the re-upload doesn't reset.)
-No replug gate is needed, though: device setup's `modprobe -r` cold-re-enumerates the card, so the
-no-replug auto-connect comes up cold with RX flowing.
+**Warm bring-up with the old forced re-upload didn't restore RX.** Coming up from a still-running FW
+(force-reset + re-upload, plus a WLAN_RESET cycle) inited clean but RX never flowed; only a cold boot
+did. The port now skips the upload when `COM_REG0 == 1`, as mt76x0/usb_mcu.c:95; that path is untested
+on hardware. Device setup's `modprobe -r` cold-re-enumerates the card, so auto-connect comes up cold.
 
 ## Orientation
 
@@ -111,7 +111,6 @@ Names match the kernel C (sources under `driver_sources/mt76-source-v6.18/`), so
 ## Scripts
 
 - `find_fw_window.py` — counts FW-reset / IVB-trigger frames to tell a cold pcap from a warm one.
-- `extract_mt7610u_fw.py` — byte-verified FW extraction from capture-2.
 - `probe_hw.py` — USB descriptor + endpoint + silicon-id dump.
 - `beacon_watch.py` — per-channel beacon-rate soak; this is what measured the 5 GHz desense.
 

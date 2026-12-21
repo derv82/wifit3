@@ -17,7 +17,7 @@ if TYPE_CHECKING:
 
 class ProgressCallback(Protocol):
     """A ``(percentage, message)`` sink for bring-up progress; percentage is 0..1."""
-    def __call__(self, percentage: float, message: str) -> None: ...
+    def __call__(self, percentage: float, message: str, /) -> None: ...
 
 
 class FakeMacSupport(enum.Enum):
@@ -64,13 +64,8 @@ class Driver(ABC):
     """Default wait window for ``inject_frame_slow_retry``. An 802.11 ACK returns within SIFS
     (~10 us); ACKs via RxReader arrive ~20 ms later (averaged ~15 ms on Windows)."""
 
-    mac_address: Optional[str]
+    mac_address: Optional[str] = None
     """The card's own MAC address, or None before it is read."""
-
-    product_name: Optional[str] = None
-    """The card's exact retail model. Defaults to None; a driver that can tell same-VID:PID variants
-    apart by OUI (mt7921au: AXML vs PAU0F) seeds it from its DeviceID and narrows it during bring-up.
-    The UI reads this in preference to the static SUPPORTED_IDS name; None means 'use that name'."""
 
     is_warm: bool
     """True if the chip was found already initialised (cold bring-up skipped)."""
@@ -99,19 +94,19 @@ class Driver(ABC):
         ...
 
     @abstractmethod
-    def register_disconnect_callback(self, cb: Callable[[], None]) -> None:
+    def register_disconnect_callback(self, cb: Callable[[Exception], None]) -> None:
         """Register a sink called when the RX reader hits a terminal failure."""
         ...
 
     @abstractmethod
     async def connect(self, progress_cb: Optional[ProgressCallback] = None) -> bool:
-        """Bring up the hardware, reporting progress. On failure raise
+        """Bring up the hardware tuned to channel 1, reporting progress. On failure raise
         ``BringUpError(stage, detail)`` rather than returning False; the True return
         exists for the warm no-op path."""
         ...
 
     @abstractmethod
-    async def set_channel(self, channel: int, scan: bool = False) -> bool:
+    async def set_channel(self, channel: int, scan: bool = False) -> None:
         """Tune to ``channel``. ``scan=True`` marks a transient hop, permitting a lighter path."""
         ...
 
@@ -122,7 +117,7 @@ class Driver(ABC):
 
     # ---- TX ---------------------------------------------------------------
 
-    async def inject_frame(self, frame_bytes: bytes) -> bool:
+    async def inject_frame(self, frame_bytes: bytes) -> None:
         """Transmit one raw 802.11 frame, fire-and-forget. The chip's own HW ACK-based retry
         (the driver's per-chip retry limit) is the only retransmission. When the ACK tally is
         armed, the frame's Addr2 is registered so ``record_ack`` counts its ACKs. For a
@@ -131,7 +126,7 @@ class Driver(ABC):
             mac = self._extract_mac(frame_bytes)
             if mac is not None:
                 self._our_tx_macs.add(mac)
-        return await self._inject_frame(self._stamp_tx_seq(frame_bytes))
+        await self._inject_frame(self._stamp_tx_seq(frame_bytes))
 
     async def inject_frame_slow_retry(self, frame_bytes: bytes,
                                       timeout: Optional[float] = None,
@@ -144,9 +139,9 @@ class Driver(ABC):
         mac = self._extract_mac(frame_bytes)
         for _ in range(max_resends + 1):
             base = self.acks_seen(mac)
-            ok = await self.inject_frame(frame_bytes)
+            await self.inject_frame(frame_bytes)
             if not self._ack_detect_on or mac is None:
-                return ok                              # can't observe an ACK -> fire-and-forget
+                return True                            # can't observe an ACK -> fire-and-forget
             deadline = time.monotonic() + timeout
             while time.monotonic() < deadline:
                 if self.acks_seen(mac) > base:
@@ -155,7 +150,7 @@ class Driver(ABC):
         return False                                   # never ACKed after every send
 
     @abstractmethod
-    async def _inject_frame(self, frame_bytes: bytes) -> bool:
+    async def _inject_frame(self, frame_bytes: bytes) -> None:
         """Build the chip's TX descriptor and send ``frame_bytes`` once over bulk-OUT."""
         ...
 

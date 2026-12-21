@@ -1,31 +1,28 @@
-"""RTL8821AU (DKMS) M1 bring-up: power-on -> LLT -> firmware download -> FW-ready.
-
-Ported 1:1 from the vendor `FirmwareDownload8812` path (`hal/rtl8812a/
-rtl8812a_hal_init.c`) and `_InitPowerOn_8812AU` (`hal/rtl8812a/usb/usb_halinit.c`),
-8821a branch. The 8821a streams the FW over EP0 control writes (196/8/1-byte
-chunks to FW_START_ADDRESS), page bank in REG_MCUFWDL+2[2:0] — it does NOT use a
-bulk-OUT / IDDMA download.
-
-The on-wire order (cold-boot capture, frames ~2543-4351):
-  card_enable_flow -> CR enable -> LLT init -> drop-incorrect-bulkout
-  -> [FW] RAM-code pre-reset -> FWDL enable -> page writes -> chksum -> disable
-  -> FW-ready (8051 reset + poll WINTINI_RDY).
-"""
+"""rtl8812au_hal_init up to FW ready (hw reset, power-on, LLT, FirmwareDownload8812) and
+rtl8812au_hal_deinit."""
 from __future__ import annotations
 
+import logging
 import time
 from pathlib import Path
 
 from . import constants as C
+from .efuse import HAL_VERSION
 from .pwrseq import (
+    CARD_DISABLE_FLOW,
     CARD_ENABLE_FLOW,
+    LPS_ENTER_FLOW,
     PWR_CUT_A_MSK,
+    PWR_CUT_ALL_MSK,
+    PWR_CUT_TESTCHIP_MSK,
     PWR_FAB_ALL_MSK,
     PWR_INTF_USB_MSK,
     hal_pwr_seq_cmd_parsing,
 )
 
 FW_BIN = Path(__file__).parent / "assets" / "rtl8821au_fw.bin"
+
+logger = logging.getLogger(__name__)
 
 
 def load_firmware_blob() -> bytes:
@@ -34,10 +31,14 @@ def load_firmware_blob() -> bytes:
 
 
 # --- power-on [SRC] _InitPowerOn_8812AU usb_halinit.c:304-353 ---
-def power_on(t, delay=time.sleep) -> None:
-    # 8821A MP chip on USB -> card_enable_flow, cut=A / fab=ALL / intf=USB.
-    hal_pwr_seq_cmd_parsing(t, PWR_CUT_A_MSK, PWR_FAB_ALL_MSK, PWR_INTF_USB_MSK,
-                            CARD_ENABLE_FLOW, delay)
+def power_on(t, version_id: HAL_VERSION, delay=time.sleep) -> None:
+    # usb_halinit.c:315-324: IS_VENDOR_8821A_MP_CHIP, else IS_HARDWARE_TYPE_8821U (always true here).
+    if version_id.ChipType == C.NORMAL_CHIP:
+        cut = PWR_CUT_A_MSK
+    else:
+        cut = PWR_CUT_TESTCHIP_MSK  # TODO: verify, untested here, needs test-chip silicon
+    if not hal_pwr_seq_cmd_parsing(t, cut, PWR_FAB_ALL_MSK, PWR_INTF_USB_MSK, CARD_ENABLE_FLOW, delay):
+        raise IOError("_InitPowerOn_8812AU: run power on flow fail")  # usb_halinit.c:317-320, :1453-1456
     # Enable MAC DMA/WMAC/SCHEDULE/SEC + 32k cal timer.
     t.write16(C.REG_CR, 0x0000)
     cr = t.read16(C.REG_CR)
@@ -92,38 +93,46 @@ def _fw_download_enable(t, enable: bool) -> None:
         t.write8(C.REG_MCUFWDL, t.read8(C.REG_MCUFWDL) & 0xFE)
 
 
-def _block_write(t, buf: bytes) -> None:
+def _block_write(t, buf: bytes) -> bool:
     # USB phases: 196-byte, then 8-byte remainder, then 1-byte remainder.
     p1, p2 = 196, 8
     n1, rem1 = divmod(len(buf), p1)
     off = 0
-    for _ in range(n1):
-        t.writeN(C.FW_START_ADDRESS + off, buf[off:off + p1])
+    for i in range(n1):
+        if not t.writeN(C.FW_START_ADDRESS + off, buf[off:off + p1]):
+            logger.error("_BlockWrite_8812 phase 1 i:%d", i)  # [SRC] rtl8812a_hal_init.c:192
+            return False
         off += p1
     if rem1:
         n2, rem2 = divmod(rem1, p2)
         for _ in range(n2):
-            t.writeN(C.FW_START_ADDRESS + off, buf[off:off + p2])
+            if not t.writeN(C.FW_START_ADDRESS + off, buf[off:off + p2]):
+                return False
             off += p2
-        for _ in range(rem2):
-            t.write8(C.FW_START_ADDRESS + off, buf[off])
+        for i in range(rem2):
+            if not t.write8(C.FW_START_ADDRESS + off, buf[off]):
+                logger.error("_BlockWrite_8812 phase 3 i:%d", i)  # :222
+                return False
             off += 1
+    return True
 
 
-def _page_write(t, page: int, buf: bytes) -> None:
+def _page_write(t, page: int, buf: bytes) -> bool:
     v = (t.read8(C.REG_MCUFWDL + 2) & 0xF8) | (page & 0x07)
     t.write8(C.REG_MCUFWDL + 2, v)
-    _block_write(t, buf)
+    return _block_write(t, buf)
 
 
-def _write_fw(t, body: bytes) -> None:
+def _write_fw(t, body: bytes) -> bool:
     page_nums, remain = divmod(len(body), C.MAX_DLFW_PAGE_SIZE)
     for page in range(page_nums):
         off = page * C.MAX_DLFW_PAGE_SIZE
-        _page_write(t, page, body[off:off + C.MAX_DLFW_PAGE_SIZE])
+        if not _page_write(t, page, body[off:off + C.MAX_DLFW_PAGE_SIZE]):
+            return False
     if remain:
         off = page_nums * C.MAX_DLFW_PAGE_SIZE
-        _page_write(t, page_nums, body[off:off + remain])
+        return _page_write(t, page_nums, body[off:off + remain])
+    return True
 
 
 def _polling_fwdl_chksum(t, min_cnt: int, timeout_ms: int, delay=time.sleep) -> bool:
@@ -131,11 +140,17 @@ def _polling_fwdl_chksum(t, min_cnt: int, timeout_ms: int, delay=time.sleep) -> 
     cnt = 0
     while True:
         cnt += 1
-        if t.read32(C.REG_MCUFWDL) & C.FWDL_ChkSum_rpt:
-            return True
+        value32 = t.read32(C.REG_MCUFWDL)
+        if value32 & C.FWDL_ChkSum_rpt:
+            break
         delay(0)
         if (time.perf_counter() - start) * 1000 >= timeout_ms and cnt >= min_cnt:
-            return False
+            break
+    ok = bool(value32 & C.FWDL_ChkSum_rpt)
+    logger.info("polling_fwdl_chksum: Checksum report %s! (%u, %dms), REG_MCUFWDL:0x%08x",
+                "OK" if ok else "Fail", cnt, (time.perf_counter() - start) * 1000,
+                value32)  # [SRC] rtl8812a_hal_init.c:437-438
+    return ok
 
 
 def _fw_free_to_go(t, min_cnt: int, timeout_ms: int, delay=time.sleep) -> bool:
@@ -147,11 +162,17 @@ def _fw_free_to_go(t, min_cnt: int, timeout_ms: int, delay=time.sleep) -> bool:
     cnt = 0
     while True:
         cnt += 1
-        if t.read32(C.REG_MCUFWDL) & C.WINTINI_RDY:
-            return True
+        value32 = t.read32(C.REG_MCUFWDL)
+        if value32 & C.WINTINI_RDY:
+            break
         delay(0)
         if (time.perf_counter() - start) * 1000 >= timeout_ms and cnt >= min_cnt:
-            return False
+            break
+    ok = bool(value32 & C.WINTINI_RDY)
+    logger.info("_FWFreeToGo8812: Polling FW ready %s! (%u, %dms), REG_MCUFWDL:0x%08x",
+                "OK" if ok else "Fail", cnt, (time.perf_counter() - start) * 1000,
+                value32)  # [SRC] rtl8812a_hal_init.c:475-476
+    return ok
 
 
 def download_firmware(t, fw_blob: bytes, delay=time.sleep) -> bool:
@@ -163,24 +184,97 @@ def download_firmware(t, fw_blob: bytes, delay=time.sleep) -> bool:
         _8051_reset(t)
     _fw_download_enable(t, True)
     ok = False
-    for _ in range(3):
+    write_fw = 0
+    start = time.perf_counter()
+    # write_fw++ < 3 || ... [SRC] rtl8812a_hal_init.c:633-645
+    while (write_fw := write_fw + 1) <= 3 or (time.perf_counter() - start) * 1000 < 500:
         t.write8(C.REG_MCUFWDL, t.read8(C.REG_MCUFWDL) | C.FWDL_ChkSum_rpt)
-        _write_fw(t, body)
+        if not _write_fw(t, body):
+            continue
         if _polling_fwdl_chksum(t, 5, 50, delay):
             ok = True
             break
     _fw_download_enable(t, False)
     ready = _fw_free_to_go(t, 10, 200, delay) if ok else False
+    logger.info("FWDL %s. write_fw:%u, %dms", "success" if ready else "fail", write_fw,
+                (time.perf_counter() - start) * 1000)  # [SRC] rtl8812a_hal_init.c:655-659
     # InitializeFirmwareVars8812 runs at FirmwareDownload8812 exit; its only chip
     # write is the H2C-mailbox trigger. [SRC] rtl8812a_hal_init.c:680
     t.write8(C.REG_HMETFR, 0x0F)
     return ready
 
 
-def bring_up(t, fw_blob: bytes, delay=time.sleep) -> bool:
-    """Full M1: power-on -> LLT -> drop-bulkout -> FW download -> FW-ready.
-    Returns True once WINTINI_RDY is set (wlan CPU running the firmware)."""
-    power_on(t, delay)
+# usb_halinit.c:1271-1310
+def rtl8812au_hw_reset(t) -> None:
+    if t.read8(C.REG_MCUFWDL) & C.BIT7:
+        _8051_reset(t)
+        t.write8(C.REG_MCUFWDL, 0x00)
+        t.write32(C.rFPGA0_XCD_RFPara, t.read32(C.rFPGA0_XCD_RFPara) | C.BIT6)
+        reg_val = t.read8(C.REG_SYS_FUNC_EN)
+        reg_val &= ~(C.BIT(0) | C.BIT(1))
+        t.write8(C.REG_SYS_FUNC_EN, reg_val)
+        t.write8(C.REG_RF_CTRL, 0)
+        t.write16(C.REG_CR, 0)
+        reg_val = t.read8(C.REG_APS_FSMCO + 1)
+        reg_val |= C.BIT(1)
+        t.write8(C.REG_APS_FSMCO + 1, reg_val)
+        reg_val = t.read8(C.REG_APS_FSMCO + 1)
+        while reg_val & C.BIT(1):
+            reg_val = t.read8(C.REG_APS_FSMCO + 1)
+        reg_val |= C.BIT(0)
+        t.write8(C.REG_APS_FSMCO + 1, reg_val)
+        reg_val = t.read8(C.REG_SYS_FUNC_EN + 1)
+        reg_val &= ~(C.BIT(4) | C.BIT(7))
+        t.write8(C.REG_SYS_FUNC_EN + 1, reg_val)
+        reg_val = t.read8(C.REG_SYS_FUNC_EN + 1)
+        reg_val |= C.BIT(4) | C.BIT(7)
+        t.write8(C.REG_SYS_FUNC_EN + 1, reg_val)
+
+
+def bring_up(t, fw_blob: bytes, version_id: HAL_VERSION, delay=time.sleep) -> bool:
+    """True once WINTINI_RDY is set."""
+    # usb_halinit.c:1416-1427
+    value8 = t.read8(C.REG_SYS_CLKR + 1)
+    u1bRegCR = t.read8(C.REG_CR)
+    logger.info(" power-on :REG_SYS_CLKR 0x09=0x%02x. REG_CR 0x100=0x%02x.", value8, u1bRegCR)
+    if (value8 & C.BIT(3)) and u1bRegCR not in (0, 0xEA):
+        logger.info(" MAC has already power on.")
+    else:
+        logger.info(" MAC has not been powered on yet.")
+    rtl8812au_hw_reset(t)
+    power_on(t, version_id, delay)
     init_llt(t)
     init_drop_incorrect_bulkout(t)
     return download_firmware(t, fw_blob, delay)
+
+
+# usb_halinit.c:1739-1797. bMacPwrCtrlOn holds: the caller runs it only after hal_init. Both flows'
+# results are ignored (:1767, :1784).
+def hal_poweroff_8812au(t, bFWReady: bool) -> None:
+    ori_fsmc0 = utemp = t.read16(C.REG_APS_FSMCO)
+    t.write16(C.REG_APS_FSMCO, utemp & ~0x8000)
+    u1bTmp = t.read8(C.REG_TX_RPT_CTRL)
+    t.write8(C.REG_TX_RPT_CTRL, u1bTmp & ~C.BIT1)
+    t.write8(C.REG_CR, 0x0)
+    hal_pwr_seq_cmd_parsing(t, PWR_CUT_ALL_MSK, PWR_FAB_ALL_MSK, PWR_INTF_USB_MSK, LPS_ENTER_FLOW)
+    if (t.read8(C.REG_MCUFWDL) & C.RAM_DL_SEL) and bFWReady:
+        _8051_reset(t)
+    u1bTmp = t.read8(C.REG_SYS_FUNC_EN + 1)
+    t.write8(C.REG_SYS_FUNC_EN + 1, u1bTmp & ~C.BIT2)
+    t.write8(C.REG_MCUFWDL, 0x00)
+    hal_pwr_seq_cmd_parsing(t, PWR_CUT_ALL_MSK, PWR_FAB_ALL_MSK, PWR_INTF_USB_MSK, CARD_DISABLE_FLOW)
+    if ori_fsmc0 & 0x8000:
+        utemp = t.read16(C.REG_APS_FSMCO)
+        t.write16(C.REG_APS_FSMCO, utemp | 0x8000)
+
+
+# usb_halinit.c:1809-1856. bSupportUSB3 is FALSE on 8821U (:230-247); hwpwrp_detect defaults to 0
+# (os_intfs.c:444), so rtl8812au_hw_power_down never runs.
+def rtl8812au_hal_deinit(t, bBtExist: bool, bFWReady: bool) -> None:
+    if not bBtExist:  # TODO: verify, untested here, needs a BT combo card
+        t.write16(C.REG_GPIO_MUXCFG, t.read16(C.REG_GPIO_MUXCFG) & ~C.BIT(12))
+    t.write32(C.REG_HISR0_8812, 0xFFFFFFFF)
+    t.write32(C.REG_HISR1_8812, 0xFFFFFFFF)
+    t.write32(C.REG_HIMR0_8812, C.IMR_DISABLED_8812)
+    t.write32(C.REG_HIMR1_8812, C.IMR_DISABLED_8812)
+    hal_poweroff_8812au(t, bFWReady)

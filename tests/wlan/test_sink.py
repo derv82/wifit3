@@ -4,14 +4,16 @@ WlanSink is pure: it takes parsed Packets plus the receiving card id and builds 
 registry. These are the picture assertions that used to live on WlanInterface, re-driven through
 ``sink.update(pkt, card_id)``, plus the multicard-specific per-card signal behavior."""
 
+import asyncio
 import struct
+from typing import Optional
 
 import pytest
 
 from wifit3.dot11.mac import str_to_mac
-from wifit3.dot11.packet import AuthPacket
 from wifit3.dot11.wsc import messages as WSC
 from wifit3.models import AccessPoint, IdKey, IdSource
+from wifit3.wlan import sink as sink_module
 from wifit3.wlan.sink import WlanSink
 from wifit3.wlan.packet_stats import PACKET_CLASSES
 from wifit3.dot11.parser import WlanFrameParser
@@ -52,43 +54,6 @@ def _wps_m1_frame(bssid: bytes, client: bytes) -> bytes:
 
 
 # ----- registry + per-card signal --------------------------------------------
-
-def test_sae_h2e_updates_preserve_unknown_and_accept_new_evidence():
-    sink = WlanSink()
-    sink.update(_beacon(), W0)
-    ap = sink.access_points[BSSID]
-    assert ap.sae_h2e == "unknown"
-    for value in ("supported", "unknown", "only", "unknown", "not-advertised"):
-        sink.update(_beacon({"sae_h2e": value}), W0)
-        if value != "unknown":
-            expected = value
-        assert ap.sae_h2e == expected
-
-
-def test_observed_sae_methods_are_session_only_and_scoped_to_existing_ap():
-    class AuthWithMethod(AuthPacket):
-        sae_method = None
-
-    def auth(bssid, method):
-        frame = AuthWithMethod(type="mgmt_11", type_id=0, subtype_id=11, bssid=bssid,
-                               source=bssid, dest="00:11:22:33:44:55", to_ds=False,
-                               from_ds=False, rssi=-40, raw=b"")
-        frame.sae_method = method
-        return frame
-
-    sink = WlanSink()
-    other = "aa:bb:cc:dd:ee:01"
-    sink.update(auth(BSSID, "HnP"), W0)
-    assert not sink.access_points
-    sink.update(_beacon({"sae_h2e": "supported"}), W0)
-    sink.update(_beacon({"bssid": other, "source": other}), W0)
-    for method in (None, "HnP", "H2E", "HnP", "SAE-PK", "invalid"):
-        sink.update(auth(BSSID, method), W0)
-    assert sink.access_points[BSSID].observed_sae_methods == {"HnP", "H2E", "SAE-PK"}
-    assert sink.access_points[BSSID].sae_h2e == "supported"
-    assert not sink.access_points[other].observed_sae_methods
-    assert not WlanSink().access_points
-
 
 def test_beacon_creates_ap_and_smooths_signal_per_card():
     s = WlanSink()
@@ -265,11 +230,33 @@ def test_invalid_rsn_followup_keeps_valid_security_profile():
 
 def test_decloak_via_probe_resp():
     s = WlanSink()
-    s.update(pkt({"type": "beacon", "bssid": BSSID, "rssi": -60, "ssid": "<hidden>"}), W0)
+    s.update(pkt({"type": "beacon", "bssid": BSSID, "rssi": -60, "ssid_bytes": b""}), W0)
     assert s.access_points[BSSID].ssid is None
     s.update(pkt({"type": "probe_resp", "bssid": BSSID, "rssi": -60, "ssid": "Now_Visible"}), W0)
     ap = s.access_points[BSSID]
     assert ap.ssid == "Now_Visible" and ap.decloak_method == "probe_resp"
+
+
+def test_a_nul_filled_beacon_gives_the_hidden_ssid_length():
+    s = WlanSink()
+    s.update(pkt({"type": "beacon", "bssid": BSSID, "rssi": -60, "ssid_bytes": bytes(8)}), W0)
+    ap = s.access_points[BSSID]
+    assert ap.is_hidden
+    assert ap.ssid_bytes is None
+    assert ap.hidden_ssid_len == 8
+
+
+def test_last_seen_is_the_latest_frame_time_not_the_last_in_order():
+    s = WlanSink()
+    s.update(_beacon(), W0, timestamp=200.0)
+    s.update(_beacon(), W0, timestamp=100.0)
+    assert s.access_points[BSSID].last_seen == 200.0
+
+
+def test_an_empty_ssid_beacon_gives_no_hidden_ssid_length():
+    s = WlanSink()
+    s.update(pkt({"type": "beacon", "bssid": BSSID, "rssi": -60, "ssid_bytes": b""}), W0)
+    assert s.access_points[BSSID].hidden_ssid_len is None
 
 
 def test_assoc_req_stamps_client_akm():
@@ -516,26 +503,30 @@ def test_reassoc_with_different_akm_gives_newest():
     assert all(message.akm == 8 for message in hs.messages)
 
 
-def test_decloak_via_assoc_req():
-    """A client's assoc-req SSID IE decloaks the hidden AP it's joining."""
+@pytest.mark.parametrize("request_type, response_type", [("assoc_req", "assoc_resp"), ("reassoc_req", "reassoc_resp")])
+def test_decloak_via_accepted_assoc_req(request_type, response_type):
     s = WlanSink()
-    s.update(pkt({"type": "beacon", "bssid": BSSID, "rssi": -60, "ssid": "<hidden>"}), W0)
+    client = "12:22:33:44:55:66"
+    s.update(pkt({"type": "beacon", "bssid": BSSID, "rssi": -60, "ssid_bytes": b""}), W0)
+    s.update(pkt({"type": request_type, "bssid": BSSID, "source": client, "dest": BSSID,
+                  "rssi": -45, "ssid": "Real_Name"}), W0, timestamp=100.0)
     assert s.access_points[BSSID].ssid is None
-    s.update(pkt({"type": "assoc_req", "bssid": BSSID, "source": "12:22:33:44:55:66",
-                  "dest": BSSID, "rssi": -45, "ssid": "Real_Name"}), W0)
+    s.update(pkt({"type": response_type, "bssid": BSSID, "source": BSSID, "dest": client,
+                  "rssi": -45, "status": 0}), W0, timestamp=100.0)
     ap = s.access_points[BSSID]
-    assert ap.ssid == "Real_Name" and ap.decloak_method == "assoc_req"
+    assert ap.ssid == "Real_Name" and ap.decloak_method == request_type
 
 
-def test_decloak_via_reassoc_req():
-    """Reassoc-req carries the SSID too (PMF doesn't protect it), so it decloaks as well."""
+@pytest.mark.parametrize("status, response_time", [(1, 100.0), (0, 100.0 + WlanSink.ASSOC_RESPONSE_WINDOW_S + 0.01)])
+def test_no_decloak_on_rejected_or_late_assoc_resp(status, response_time):
     s = WlanSink()
-    s.update(pkt({"type": "beacon", "bssid": BSSID, "rssi": -60, "ssid": "<hidden>"}), W0)
+    client = "12:22:33:44:55:66"
+    s.update(pkt({"type": "beacon", "bssid": BSSID, "rssi": -60, "ssid_bytes": b""}), W0)
+    s.update(pkt({"type": "assoc_req", "bssid": BSSID, "source": client, "dest": BSSID,
+                  "rssi": -45, "ssid": "Wrong_Guess"}), W0, timestamp=100.0)
+    s.update(pkt({"type": "assoc_resp", "bssid": BSSID, "source": BSSID, "dest": client,
+                  "rssi": -45, "status": status}), W0, timestamp=response_time)
     assert s.access_points[BSSID].ssid is None
-    s.update(pkt({"type": "reassoc_req", "bssid": BSSID, "source": "12:22:33:44:55:66",
-                  "dest": BSSID, "rssi": -45, "ssid": "Real_Name"}), W0)
-    ap = s.access_points[BSSID]
-    assert ap.ssid == "Real_Name" and ap.decloak_method == "reassoc_req"
 
 
 def test_from_ds_client_is_receiver_not_addr3_origin():
@@ -554,7 +545,7 @@ def test_siblings_last_byte_differs():
     s.update(pkt({"type": "beacon", "bssid": "aa:bb:cc:dd:ee:00", "rssi": -60,
                   "ssid": "TestSSID", "channel": 44}), W0)
     s.update(pkt({"type": "beacon", "bssid": "aa:bb:cc:dd:ee:02", "rssi": -60,
-                  "ssid": "<hidden>", "channel": 44}), W0)
+                  "ssid_bytes": b"", "channel": 44}), W0)
     assert s.access_points["aa:bb:cc:dd:ee:00"].siblings == ["aa:bb:cc:dd:ee:02"]
     assert s.access_points["aa:bb:cc:dd:ee:02"].siblings == ["aa:bb:cc:dd:ee:00"]
 
@@ -570,7 +561,7 @@ def test_forged_mac_does_not_create_client_or_append_eapol():
     s.update(pkt({
         "type": "eapol", "bssid": BSSID, "source": BSSID, "dest": forged, "rssi": -45,
         "raw": b"\x00" * 100, "eapol_msg_num": 1, "eapol_replay_counter": b"\x00" * 8,
-        "eapol_nonce": b"\x01" * 32, "eapol_mic": b"\x00" * 16, "eapol_key_data_len": 22,
+        "eapol_nonce": b"\x01" * 32, "eapol_mic": b"\x00" * 16,
         "eapol_payload": b"\x00" * 121, "eapol_pmkid": pmkid,
     }), W0)
     assert forged not in s.clients
@@ -578,13 +569,26 @@ def test_forged_mac_does_not_create_client_or_append_eapol():
     assert hs.pmkid == pmkid and hs.messages == []
 
 
-def test_register_and_unregister_own_mac():
+async def test_unregister_own_mac_keeps_it_until_the_release_delay(monkeypatch):
+    monkeypatch.setattr(sink_module, "OWN_MAC_RELEASE_DELAY_S", 0)
     s = WlanSink()
     mac = s.register_own_mac(b"\x02\x00\x00\x00\x00\x01")
     assert mac == "02:00:00:00:00:01"
     assert mac in s.own_macs and mac not in s.clients   # our own MAC is never a client
     s.unregister_own_mac(mac)
+    assert mac in s.own_macs
+    await asyncio.sleep(0.001)
     assert mac not in s.own_macs
+
+
+async def test_register_own_mac_cancels_a_pending_release(monkeypatch):
+    monkeypatch.setattr(sink_module, "OWN_MAC_RELEASE_DELAY_S", 0)
+    s = WlanSink()
+    mac = s.register_own_mac("02:00:00:00:00:01")
+    s.unregister_own_mac(mac)
+    s.register_own_mac(mac)
+    await asyncio.sleep(0.001)
+    assert mac in s.own_macs
 
 
 def test_forged_alias_funnels_to_own_macs():
@@ -602,9 +606,9 @@ def test_wep_ivs_tallied_onto_ap():
     for iv in (b"\x01\x02\x03", b"\x01\x02\x03", b"\x04\x05\x06"):
         s.update(pkt({"type": "wep_data", "bssid": bssid, "source": "aa:bb:cc:dd:ee:01",
                       "dest": "aa:bb:cc:dd:ee:01", "rssi": -45, "wep_iv": iv,
-                      "wep_keyid": 0, "raw": b"\x00" * 40}), W0)
+                      "raw": b"\x00" * 40}), W0)
     ap = s.access_points[bssid]
-    assert ap.wep is not None and ap.wep.unique_ivs == 2 and ap.wep.total_frames == 3
+    assert ap.wep is not None and ap.wep.unique_ivs == 2
     assert s.clients["aa:bb:cc:dd:ee:01"].bssid == bssid
 
 
@@ -666,10 +670,9 @@ def test_a_probe_request_registers_its_client():
     s.update(pkt({"type": "probe_req", "bssid": _OTHER_BSSID, "source": _STA_MAC,
                   "dest": "ff:ff:ff:ff:ff:ff", "ssid": "Some_SSID", "rssi": -60}), W0)
     assert _STA_MAC in s.clients
-    assert "Some_SSID" in s.clients[_STA_MAC].probed_ssids
 
 
-def _broadcast_probe(ssid: str):
+def _broadcast_probe(ssid: Optional[str]):
     return pkt({"type": "probe_req", "bssid": "ff:ff:ff:ff:ff:ff", "source": _STA_MAC,
                 "dest": "ff:ff:ff:ff:ff:ff", "ssid": ssid, "rssi": -60})
 
@@ -684,7 +687,7 @@ def test_a_broadcast_probe_request_records_its_ssid():
 def test_probed_ssids_ignore_empty_and_hidden():
     s = WlanSink()
     s.update(_broadcast_probe(""), W0)
-    s.update(_broadcast_probe("<hidden>"), W0)
+    s.update(_broadcast_probe(None), W0)
     s.update(_beacon(), W0)
     assert s.probed_ssids == set()
 

@@ -17,7 +17,8 @@ this window (triggered later, on channel-set / watchdog).
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+import time
+from dataclasses import dataclass, field
 
 from .bb import set_bb_reg
 from .rf import write_rf, write_rf_masked
@@ -81,6 +82,13 @@ R_0x10 = 0x0010                    # crystal-cap control-by-WiFi bit6
 
 # --- phydm_rf_init (get_swing_index) + phydm_dc_cancellation [SRC] -----------
 R_0xc1c = 0x0C1C                   # OFDM TX BB-swing (get_swing_index read)
+TXSCALE_TABLE_SIZE = 37            # [SRC] halrf_powertracking_ce.h:34
+tx_scaling_table_jaguar = (        # [SRC] halrf_powertracking_ce.c:538-576, -12.0 dB .. +6.0 dB
+    0x081, 0x088, 0x090, 0x099, 0x0A2, 0x0AC, 0x0B6, 0x0C0, 0x0CC, 0x0D8, 0x0E5, 0x0F2, 0x101,
+    0x110, 0x120, 0x131, 0x143, 0x156, 0x16A, 0x180, 0x197, 0x1AF, 0x1C8, 0x1E3, 0x200, 0x21E,
+    0x23E, 0x261, 0x285, 0x2AB, 0x2D3, 0x2FE, 0x32B, 0x35C, 0x38E, 0x3C4, 0x3FE)
+AVG_THERMAL_NUM = 8                # [SRC] halrf_powertracking_ce.h:45
+MAX_PATH_NUM_8821C = 1             # [SRC] phydm_pre_define.h:67
 R_0x198c = 0x198C                  # BB dbg-port clock enable [2:0]
 R_0x8fc = 0x08FC                   # BB dbg-port index select
 R_0xfa0 = 0x0FA0                   # BB dbg-port read-back value (11AC)
@@ -95,6 +103,8 @@ R_0x8b4 = 0x08B4                   # ck320 stop bit6
 R_0xc10 = 0x0C10                   # path-A DC-cancel I (offset)
 R_0xc14 = 0x0C14                   # path-A DC-cancel Q (offset)
 R_0xa0c = 0x0A0C                   # CCK IGI for new-CCK-AGC (cck_new_agc only)
+PHYDM_SET_FAIL = 0                 # [SRC] phydm_pre_define.h:39
+PHYDM_SET_SUCCESS = 1              # [SRC] phydm_pre_define.h:40
 
 # --- odm_dm_init tail: la_init / psd_init [SRC] phydm_adc_sampling.c, phydm_psd.c
 R_0x7cc = 0x07CC                   # LA-mode buffer select (bit30 = full/half)
@@ -115,6 +125,11 @@ class DmState:
     is_cck_high_power: bool = False
     rf_path_rx_enable: int = 0
     cur_ig_value: int = 0
+    aaa_default: int = 0
+    cck_n_rx: int = 0xFF                # phydm_cck_pd_init [SRC] phydm_cck_pd.c:1710
+    nhm_igi: int = 0xFF                 # phydm_nhm_init [SRC] phydm_ccx.c:1579
+    fahm_igi: int = 0xFF                # phydm_fahm_init [SRC] phydm_ccx.c:613
+    rrsr_val_init: int = 0
 
 
 def _common_info_self_init(t, info, st: DmState) -> None:
@@ -148,14 +163,15 @@ def _write_cck_pd_type2(t, cca_th: int, cca_th_aaa: int) -> None:
     set_bb_reg(t, R_0xaa8, 0x1F0000, cca_th_aaa)
 
 
-def _set_cckpd_lv_type2(t, aaa_default: int, lv: int) -> None:
+def _set_cckpd_lv_type2(t, st: DmState, lv: int) -> None:
     """phydm_set_cckpd_lv_type2 [SRC] phydm_cck_pd.c. cck_n_rx keys on 0xa2c BIT18 && BIT22 —
     the C ``&&`` short-circuits, so when BIT18 is clear (1R, this card) only one 0xa2c read hits
     the wire. (The lv==cur-level early-return never fires from init: cur level is CCK_PD_LV_INIT.)"""
     cck_n_rx = 2 if (get_bb_reg(t, R_0xa2c, 1 << 18) and get_bb_reg(t, R_0xa2c, 1 << 22)) else 1
+    st.cck_n_rx = cck_n_rx
     add, cs_2r_offset, pd_th = _CCKPD_LV2_PARAMS[lv]
-    cs_ratio = aaa_default + add
-    if cck_n_rx == 2:
+    cs_ratio = st.aaa_default + add
+    if st.cck_n_rx == 2:
         cs_ratio = cs_ratio - cs_2r_offset if cs_ratio >= cs_2r_offset else 0
     _write_cck_pd_type2(t, pd_th, cs_ratio)
 
@@ -164,8 +180,8 @@ def _cck_pd_init(t, info, st: DmState) -> None:
     """phydm_cck_pd_init [SRC] phydm_cck_pd.c — 8821C is CCK_PD_IC_TYPE2: latch aaa_default
     (0xaaa[4:0]) then set CCK-PD level to CCK_PD_LV_1. (phydm_dig_cckpd_coex_init is
     PHYDM_DCC_ENHANCE-gated, off for this build.)"""
-    aaa_default = t.read8(R_0xaaa) & 0x1F
-    _set_cckpd_lv_type2(t, aaa_default, _CCK_PD_LV_1)
+    st.aaa_default = t.read8(R_0xaaa) & 0x1F
+    _set_cckpd_lv_type2(t, st, _CCK_PD_LV_1)
 
 
 def _b2d(b3: int, b2: int, b1: int, b0: int) -> int:
@@ -191,7 +207,11 @@ def _nhm_init(t, st: DmState) -> None:
     """phydm_nhm_init -> phydm_nhm_th_update_chk(BACKGROUND) + phydm_nhm_set_th_reg (11AC) [SRC]
     phydm_ccx.c. Reads the live IGI to build the threshold curve, then loads 0x998/0x99c/0x9a0/
     0x994."""
-    th = _nhm_th_background(get_bb_reg(t, R_0xc50, _MASK_IGI))
+    igi_curr = get_bb_reg(t, R_0xc50, _MASK_IGI)
+    if igi_curr < 0x10:                     # Protect for invalid IGI [SRC] phydm_ccx.c:1175
+        return
+    st.nhm_igi = igi_curr
+    th = _nhm_th_background(igi_curr)
     set_bb_reg(t, R_0x998, _MASKDWORD, _b2d(th[3], th[2], th[1], th[0]))
     set_bb_reg(t, R_0x99c, _MASKDWORD, _b2d(th[7], th[6], th[5], th[4]))
     set_bb_reg(t, R_0x9a0, 0xFF, th[8])
@@ -202,11 +222,14 @@ def _fahm_init(t, st: DmState) -> None:
     """phydm_fahm_init -> phydm_fahm_th_update_chk(BACKGROUND) + phydm_fahm_set_th_reg (AC) [SRC]
     phydm_ccx.c (8821C is in PHYDM_IC_SUPPORT_FAHM). Same threshold curve as NHM, loaded into
     0x1c38/0x1c78/0x1c7c/0x1cb8, then enables CRC32 check + denominator select on 0x994."""
-    th = _nhm_th_background(get_bb_reg(t, R_0xc50, _MASK_IGI))
-    set_bb_reg(t, R_0x1c38, 0xFFFFFF00, _b2d(0, th[2], th[1], th[0]))
-    set_bb_reg(t, R_0x1c78, 0xFFFFFF00, _b2d(0, th[5], th[4], th[3]))
-    set_bb_reg(t, R_0x1c7c, 0xFFFF0000, _b2d(0, 0, th[7], th[6]))
-    set_bb_reg(t, R_0x1cb8, 0xFFFFFF00, _b2d(0, th[10], th[9], th[8]))
+    igi_curr = get_bb_reg(t, R_0xc50, _MASK_IGI)
+    if igi_curr >= 0x10:                    # Protect for invalid IGI [SRC] phydm_ccx.c:368
+        st.fahm_igi = igi_curr
+        th = _nhm_th_background(igi_curr)
+        set_bb_reg(t, R_0x1c38, 0xFFFFFF00, _b2d(0, th[2], th[1], th[0]))
+        set_bb_reg(t, R_0x1c78, 0xFFFFFF00, _b2d(0, th[5], th[4], th[3]))
+        set_bb_reg(t, R_0x1c7c, 0xFFFF0000, _b2d(0, 0, th[7], th[6]))
+        set_bb_reg(t, R_0x1cb8, 0xFFFFFF00, _b2d(0, th[10], th[9], th[8]))
     set_bb_reg(t, R_0x994, 0x18, 0x3)
     set_bb_reg(t, R_0x994, 0x7000, 0x7)
 
@@ -240,7 +263,7 @@ def _ra_info_init(t, info, st: DmState) -> None:
     """phydm_ra_info_init [SRC] phydm_rainfo.c — latch the RRSR init value (0x440) then load the
     ARFR fallback tables (`phydm_arfr_table_init`, 8821C is PHYDM_IC_RATEID_IDX_TYPE2: rate_id
     16 -> 0x494/0x498, rate_id 18 -> 0x4a4/0x4a8). `phydm_rate_adaptive_mask_init` is software."""
-    t.read32(R_0x440)
+    st.rrsr_val_init = get_bb_reg(t, R_0x440, _MASKDWORD)
     for addr, val in _ARFR_WRITES:
         set_bb_reg(t, addr, _MASKDWORD, val)
 
@@ -323,59 +346,129 @@ def _lna_setting(t, *, enable: bool) -> None:
     write_rf_masked(t, 0xEE, 1 << 12, 0x0)
 
 
+@dataclass
+class dm_rf_calibration_struct:
+    """dm->rf_calibrate_info (halrf_powertracking_ce.h:92), the fields the 8821C power tracking uses;
+    per-path arrays sized MAX_PATH_NUM_8821C. One per device, held as ``t.rf_calibrate_info``."""
+    thermal_value: int = 0
+    thermal_value_lck: int = 0
+    is_lck_in_progress: bool = False
+    thermal_value_avg: list[int] = field(default_factory=lambda: [0] * AVG_THERMAL_NUM)
+    thermal_value_avg_index: int = 0
+    power_index_offset: list[int] = field(default_factory=lambda: [0] * MAX_PATH_NUM_8821C)
+    delta_power_index: list[int] = field(default_factory=lambda: [0] * MAX_PATH_NUM_8821C)
+    delta_power_index_last: list[int] = field(default_factory=lambda: [0] * MAX_PATH_NUM_8821C)
+    bb_swing_idx_ofdm: list[int] = field(default_factory=lambda: [0] * MAX_PATH_NUM_8821C)
+    absolute_ofdm_swing_idx: list[int] = field(default_factory=lambda: [0] * MAX_PATH_NUM_8821C)
+    remnant_ofdm_swing_idx: list[int] = field(default_factory=lambda: [0] * MAX_PATH_NUM_8821C)
+    bb_swing_diff_2g: int = 0
+    bb_swing_diff_5g: int = 0
+    default_bb_swing_index_flag: bool = False
+    default_ofdm_index: int = 0
+    delta_swing_table_idx_2ga_p: tuple[int, ...] = ()
+    delta_swing_table_idx_2ga_n: tuple[int, ...] = ()
+    delta_swing_table_idx_5ga_p: tuple[tuple[int, ...], ...] = ()
+    delta_swing_table_idx_5ga_n: tuple[tuple[int, ...], ...] = ()
+
+
+def get_swing_index(t) -> int:
+    """[SRC] halrf_powertracking_ce.c:595-639 (8821C arm): the tx_scaling_table_jaguar index of
+    0xc1c[31:21], TXSCALE_TABLE_SIZE when no entry matches."""
+    bb_swing = get_bb_reg(t, R_0xc1c, 0xFFE00000)
+    for i in range(TXSCALE_TABLE_SIZE):
+        if bb_swing == tx_scaling_table_jaguar[i]:
+            return i
+    return TXSCALE_TABLE_SIZE
+
+
+def odm_txpowertracking_thermal_meter_init(t, info) -> None:
+    """[SRC] halrf_powertracking_ce.c:684-789, the 8821C (default) arm and the path-A fields."""
+    cali_info = t.rf_calibrate_info
+    swing_idx = get_swing_index(t)
+    cali_info.thermal_value = info.eeprom_thermal
+    cali_info.thermal_value_lck = info.eeprom_thermal
+    if not cali_info.default_bb_swing_index_flag:
+        if swing_idx >= TXSCALE_TABLE_SIZE:
+            cali_info.default_ofdm_index = 24
+        else:
+            cali_info.default_ofdm_index = swing_idx
+        cali_info.default_bb_swing_index_flag = True
+    for p in range(MAX_PATH_NUM_8821C):
+        cali_info.delta_power_index[p] = 0
+        cali_info.delta_power_index_last[p] = 0
+        cali_info.power_index_offset[p] = 0
+
+
+def odm_clear_txpowertracking_state(t, info) -> None:
+    """[SRC] halphyrf_ce.c:134-169, the path-A fields."""
+    cali_info = t.rf_calibrate_info
+    for p in range(MAX_PATH_NUM_8821C):
+        cali_info.bb_swing_idx_ofdm[p] = cali_info.default_ofdm_index
+        cali_info.power_index_offset[p] = 0
+        cali_info.delta_power_index[p] = 0
+        cali_info.delta_power_index_last[p] = 0
+        cali_info.absolute_ofdm_swing_idx[p] = 0
+        cali_info.remnant_ofdm_swing_idx[p] = 0
+    cali_info.thermal_value = info.eeprom_thermal
+
+
 def _rf_init(t, info, st: DmState) -> None:
-    """phydm_rf_init [SRC] halphyrf_ce.c:1152 -> odm_txpowertracking_init. Almost all software
-    (thermal-meter/swing bookkeeping); the only register touch on 8821C is ``get_swing_index``
-    reading the OFDM TX BB-swing (0xc1c[31:21]) to seed the default swing index."""
-    t.read32(R_0xc1c)
+    """phydm_rf_init [SRC] halphyrf_ce.c:1152-1159."""
+    odm_txpowertracking_thermal_meter_init(t, info)     # odm_txpowertracking_init
+    odm_clear_txpowertracking_state(t, info)
 
 
 @dataclass
 class TrxStop:
-    """State `phydm_stop_ic_trx` saves between its SET and REVERT halves (the TX-queue pause
-    bitmap and the CCK Tx-path nibble)."""
+    """The dm->api_table fields `phydm_stop_ic_trx` saves on SET and restores on REVERT (the
+    TX-queue pause bitmap and the CCK Tx-path nibble). One per device, held as ``t.api_table``."""
     tx_queue_bitmap: int = 0
     ccktx_path: int = 0
 
 
-def stop_ic_trx(t, set_type: bool, ts: TrxStop) -> None:
+def stop_ic_trx(t, set_type: bool) -> int:
     """phydm_stop_ic_trx [SRC] phydm_api.c:606 (11AC arm). SET: poll the dbg port until the BB is
-    idle (`(BIT17|BIT3)==0`, up to 100 reads — one suffices when the chip is already quiet, more
-    while a channel hop still has TRX in flight), pause all TX (0x520), disable OFDM RX CCA
+    idle (`(BIT17|BIT3)==0`, up to 100 reads 1 ms apart); if it never goes idle, return
+    PHYDM_SET_FAIL with TX and CCA untouched. Otherwise pause all TX (0x520), disable OFDM RX CCA
     (0x838[1]) and the CCK TRX (`phydm_dis_cck_trx`: 0x808[28] / 0xa04[31:28]), saving the TX
-    bitmap + CCK Tx path. REVERT restores them. Reused by the DC-cancellation and channel tune."""
+    bitmap + CCK Tx path in ``t.api_table``. REVERT restores the last saved values."""
+    api = t.api_table
     if set_type:
+        trx_idle_success = False
         _set_bb_dbg_port(t, 0x0)
         for _ in range(100):
             if (_get_bb_dbg_port_val(t) & ((1 << 17) | (1 << 3))) == 0:
+                trx_idle_success = True
                 break
+            time.sleep(0.001)
         _release_bb_dbg_port(t)
-        ts.tx_queue_bitmap = t.read8(R_0x522)
+        if not trx_idle_success:
+            return PHYDM_SET_FAIL
+        api.tx_queue_bitmap = t.read8(R_0x522)
         set_bb_reg(t, R_0x520, 0xFF0000, 0xFF)
         set_bb_reg(t, R_0x838, 1 << 1, 1)
-        ts.ccktx_path = (t.read32(R_0xa04) & 0xF0000000) >> 28
+        api.ccktx_path = (t.read32(R_0xa04) & 0xF0000000) >> 28
         set_bb_reg(t, R_0x808, 1 << 28, 0)
         set_bb_reg(t, R_0xa04, 0xF0000000, 0)
+        return PHYDM_SET_SUCCESS
     else:
-        t.write8(R_0x522, ts.tx_queue_bitmap)
+        t.write8(R_0x522, api.tx_queue_bitmap)
         set_bb_reg(t, R_0x838, 1 << 1, 0)
         set_bb_reg(t, R_0x808, 1 << 28, 1)
-        set_bb_reg(t, R_0xa04, 0xF0000000, ts.ccktx_path)
+        set_bb_reg(t, R_0xa04, 0xF0000000, api.ccktx_path)
+        return PHYDM_SET_SUCCESS
 
 
 def _dc_cancellation(t, info, st: DmState) -> None:
-    """NOT CALLED — hardware-harmful on this card (its ck320 stop/restart is the RX coin-toss root
-    cause; see the skip note in ``phy_init_haldm``). Kept as the verified vendor port for reference.
-
-    phydm_dc_cancellation [SRC] phydm.c (PHYDM_DC_CANCELLATION; 8821C in
+    """phydm_dc_cancellation [SRC] phydm.c (PHYDM_DC_CANCELLATION; 8821C in
     ODM_DC_CANCELLATION_SUPPORT, 20 MHz so it runs; 1T1R = path-A only). Measure the path-A DC
     offset on the BB debug port with TRX stopped, LNA off and 3-wire halted, then write the
     compensation. The measured dbg-port value (recorded on the wire) drives the 0xc10/0xc14 fields.
 
     Phases: stop-TRX -> stop-3-wire/LNA-off -> measure -> restore -> DC compensation.
     """
-    ts = TrxStop()
-    stop_ic_trx(t, True, ts)
+    if stop_ic_trx(t, True) == PHYDM_SET_FAIL:      # [SRC] phydm.c:3525-3528
+        return
 
     _write_dig(t, st, 0x7E)                  # raise IGI for the measurement
     _lna_setting(t, enable=False)
@@ -394,7 +487,7 @@ def _dc_cancellation(t, info, st: DmState) -> None:
     _stop_3_wire(t, revert=True)
     _lna_setting(t, enable=True)
     _write_dig(t, st, 0x20)
-    stop_ic_trx(t, False, ts)
+    stop_ic_trx(t, False)
 
     # DC compensation to the CCK data path (8821C/8822B field layout, path A)
     set_bb_reg(t, R_0xa9c, 1 << 20, 0x1)
@@ -437,15 +530,7 @@ def phy_init_haldm(t, info) -> DmState:
     _ra_info_init(t, info, st)
     _cfo_tracking_init(t, info, st)
     _rf_init(t, info, st)
-    # _dc_cancellation is INTENTIONALLY NOT RUN — it is the RX coin-toss root cause on this card.
-    # Its ck320 (320 MHz BB clock) stop/restart ([SRC] phydm.c:3598-3603) intermittently fails to
-    # re-lock the demod, killing RX on BOTH bands ~half of cold boots; a settle delay does not
-    # rescue it, only skipping the toggle does (scripts/chips/rtl8821cu_dkms/dc_{ab,steps,ck320}.py). The
-    # cal's DC compensation is unneeded here (disabling it changes nothing, and skipping the cal
-    # *raises* the beacon rate on both bands). The byte-gate therefore now diverges at the first
-    # dc_cancellation op — a deliberate, hardware-driven deviation (see RTL8821CU_DKMS.md). The
-    # function + helpers below are kept as the verified vendor port.
-    # _dc_cancellation(t, info, st)
+    _dc_cancellation(t, info, st)                # [SRC] phydm.c:1818
     _la_init(t, info, st)
     _psd_init(t, info, st)
     return st

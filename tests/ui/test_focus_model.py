@@ -27,8 +27,10 @@ from wifit3.campaigns.wep import WepCampaign
 from wifit3.crack.wep import CRACK_READY_THRESHOLD
 from wifit3.models import AccessPoint, CaptureType, Handshake, HandshakeMessage, IdKey, IdSource, PersistedCapture
 from wifit3.persist.ap_state import Key
+from wifit3.dot11.ie import SaePwe
+from wifit3.dot11.sae import SaeCommitStatus
 from wifit3.ui import focus_model as fm
-from tests.wlan.mocks import build_ap
+from tests.wlan.mocks import build_ap, mock_array
 from wifit3.ui.screens.focus_v2 import FocusViewV2
 from wifit3.persist.config import Config
 from wifit3.persist.vault import Vault
@@ -56,39 +58,46 @@ def _running(key, **extra):
 
 
 class _FakeWep(WepCampaign):
-    def __init__(self, *, chop=False, cracker_samples=0, replay_state=None, recovered_key=None, target=None):
+    def __init__(self, *, chop=False, cracker_samples=0, replay_state=None, recovered_key=None, target=None,
+                 stopped=False):
+        self.stopped = stopped
         self.chop = types.SimpleNamespace(is_active=chop)
         self.cracker = types.SimpleNamespace(sample_count=cracker_samples)
         self.replay = types.SimpleNamespace(state=replay_state)
         self.recovered_key = recovered_key
-        self.target = target or _wep_ap()
+        self.ap = target or _wep_ap()
 
 class _FakeWps(WpsCampaign):
     def __init__(self, *, found_pin=None, target=None):
+        self.stopped = False
         self.state = types.SimpleNamespace(found_pin=found_pin)
-        self.target = target or _wpa_ap()
+        self.ap = target or _wpa_ap()
 
 class _FakeDeauth(DeauthCampaign):
     def __init__(self, *, target=None):
-        self.target = target or _wpa_ap()
+        self.ap = target or _wpa_ap()
+        self.stopped = False
 
 class _FakeEvilTwin(EvilTwinCampaign):
     def __init__(self, *, captured=False, twin_channel=1, fakeap=None, target=None):
+        self.stopped = False
         self.captured = captured
         self.twin_channel = twin_channel
         self.fakeap = fakeap
-        self.target = target or _rsn_ap()
+        self.ap = target or _rsn_ap()
 
 class _FakePmkid(PmkidHarvestAttack):
     def __init__(self, *, target=None):
-        self.target = target or _wpa_ap()
+        self.ap = target or _wpa_ap()
+        self.stopped = False
         self.source_mac = b"\x00\x11\x22\x33\x44\x55"
         self.fail_reason = None
         self.pmkid = None
 
 class _FakePbc(WpsPbcCampaign):
     def __init__(self, *, target=None):
-        self.target = target or _wpa_ap()
+        self.ap = target or _wpa_ap()
+        self.stopped = False
 
 
 def _headline(ap):
@@ -106,7 +115,7 @@ def _wep_ap(*, wep_key=None, unique_ivs=0):
         encryption="WEP", wep_key=wep_key,
         wep=types.SimpleNamespace(unique_ivs=unique_ivs),
         handshakes={}, wpa3=False, transition_mode=False, bssid="aa:bb:cc:dd:ee:ff",
-        akm_suites=[],
+        akm_suites=[], chipset=None,
     )
 
 
@@ -114,7 +123,7 @@ def _wpa_ap(*, wps_pbc_psk=None):
     return types.SimpleNamespace(
         encryption="WPA2", wep_key=None, wep=None, handshakes={},
         wpa3=False, transition_mode=False, bssid="aa:bb:cc:dd:ee:ff",
-        wps_pbc_psk=wps_pbc_psk, wps_pin_psk=None, akm_suites=[],
+        wps_pbc_psk=wps_pbc_psk, wps_pin_psk=None, akm_suites=[], chipset=None,
     )
 
 
@@ -241,7 +250,7 @@ def test_headline_enterprise_partial_eapol_does_not_ask_for_deauth():
                    akm_offered=[1])
     hs.add_message(HandshakeMessage(
         raw=b"m1", msg_num=1, replay_hex="0000000000000001", nonce=b"\x11" * 32,
-        mic=bytes(16), key_data_len=0, eapol_payload=bytes(99), akm=1,
+        mic=bytes(16), eapol_payload=bytes(99), akm=1,
     ))
     ap = build_ap(encryption="WPA2", akms=["EAP"], akm_suites=[1])
     ap.handshakes = {"11:22:33:44:55:66": hs}
@@ -324,7 +333,7 @@ def test_headline_unsupported_akm_partial_handshake_is_not_capturing():
     for msg in (1, 2):
         hs.add_message(HandshakeMessage(
             raw=bytes([msg]), msg_num=msg, replay_hex="0000000000000005",
-            nonce=bytes([msg]) * 32, mic=b"\x11" * 16, key_data_len=0,
+            nonce=bytes([msg]) * 32, mic=b"\x11" * 16,
             eapol_payload=bytes(120), akm=20))
     ap = build_ap(encryption="WPA2", akms=["PSK-SHA384"], akm_suites=[20])
     ap.handshakes = {"11:22:33:44:55:66": hs}
@@ -351,7 +360,7 @@ def test_headline_unsupported_akm_with_saved_psk_shows_psk_without_listening():
 def test_a_psk_the_ap_gave_up_is_a_green_tick():
     _write_saved_psk("wps_pbc", "from-the-ap")
     assert fm.status_headlines(build_ap(akms=["PSK"], akm_suites=[2]), None, Vault())[0] == (
-        "[black bold on green] ✓ PSK: from-the-ap [/black bold on green]")
+        "[black bold on #00ff00] ✓ PSK: from-the-ap [/black bold on #00ff00]")
 
 
 def test_a_psk_nothing_confirms_reads_not_verified():
@@ -370,7 +379,7 @@ def test_a_psk_a_newer_capture_refutes_reads_stale_in_orange():
 
     headline = fm.status_headlines(build_ap(akms=["PSK"], akm_suites=[2]), None, Vault())[0]
 
-    assert headline == (f"[black bold on {PASSWORD_MISMATCH_COLOR}] PSK: old-pass [/] "
+    assert headline == ("[black bold on #ffaf00] PSK: old-pass [/black bold on #ffaf00] "
                         f"[bold {PASSWORD_MISMATCH_COLOR}]STALE PASSWORD[/]")
 
 
@@ -460,42 +469,18 @@ def test_status_footer_wpa_shows_encryption_and_pmf():
     assert "Protected Mgmt Frames" not in lines[1]      # abbreviated
 
 
-@pytest.mark.parametrize("h2e", ["unknown", "not-advertised", "supported", "only"])
-def test_status_footer_shows_advertised_sae_details(h2e):
-    ap = build_ap(akms=["PSK", "SAE", "FT-SAE", "SAE-EXT-KEY", "FT-SAE-EXT-KEY"],
-                  akm_suites=[2, 8, 9, 24, 25], wpa3=True, transition_mode=True)
-    ap.sae_h2e = h2e
-    lines = fm.status_under_dash(ap, None, 0)
-    assert lines[1] == ("[dim]Advertised AKM:[/dim] SAE, FT-SAE, SAE-EXT-KEY, "
-                        f"FT-SAE-EXT-KEY  ·  [dim]H2E:[/dim] {h2e}")
+def test_status_footer_shows_advertised_and_seen_sae_for_an_sae_ap():
+    ap = _rsn_ap(encryption="WPA3", akms=("SAE",), wpa3=True, pmf_required=True, pmf_capable=True)
+    assert "[dim]PWE:[/dim] H&P" in fm.status_under_dash(ap, None, 0)[2]
+    ap.sae_pwe = SaePwe.BOTH
+    ap.observed_sae_methods.update({SaeCommitStatus.HASH_TO_ELEMENT_PUBLIC_KEY,
+                                    SaeCommitStatus.HUNT_AND_PECK})
+    assert "[dim]PWE:[/dim] H&P+H2E [dim](seen H&P/H2E+PK)[/dim]" in fm.status_under_dash(ap, None, 0)[2]
+    assert "[dim]AKMs:[/dim] SAE" in fm.status_under_dash(ap, None, 0)[2]
 
 
-def test_status_footer_distinguishes_observed_sae_from_advertised_h2e():
-    ap = build_ap(akms=["SAE"], akm_suites=[8], wpa3=True)
-    ap.sae_h2e = "supported"
-    assert "Observed SAE:" not in " ".join(fm.status_under_dash(ap, None, 0))
-    ap.observed_sae_methods.update({"SAE-PK", "H2E", "HnP"})
-    lines = fm.status_under_dash(ap, None, 0)
-    assert "[dim]H2E:[/dim] supported" in lines[1]
-    assert "[dim]Observed SAE:[/dim] SAE-HnP, SAE-H2E, SAE-PK" in lines
-
-
-def test_status_footer_observed_sae_does_not_require_advertised_sae():
-    ap = build_ap(akms=["PSK"], akm_suites=[2])
-    ap.observed_sae_methods.add("HnP")
-    assert "[dim]Observed SAE:[/dim] SAE-HnP" in fm.status_under_dash(ap, None, 0)
-
-
-def test_status_footer_sae_h2e_missing_or_invalid_is_unknown():
-    ap = build_ap(akms=["FT-SAE-EXT-KEY"], akm_suites=[25], wpa3=True)
-    assert "[dim]H2E:[/dim] unknown" in fm.status_under_dash(ap, None, 0)[1]
-    ap.sae_h2e = None
-    assert "[dim]H2E:[/dim] unknown" in fm.status_under_dash(ap, None, 0)[1]
-
-
-def test_status_footer_does_not_show_sae_details_for_enterprise():
-    ap = build_ap(akms=["EAP-SHA256"], akm_suites=[5], wpa3=True)
-    assert "H2E:" not in " ".join(fm.status_under_dash(ap, None, 0))
+def test_status_footer_has_no_sae_item_without_an_sae_akm():
+    assert "PWE:" not in " ".join(fm.status_under_dash(_rsn_ap(), None, 0))
 
 
 def test_status_footer_combines_pmf_and_wps():
@@ -616,7 +601,14 @@ def _wep_btn_ap() -> AccessPoint:
 def _wep_hidden_ap() -> AccessPoint:
     ap = _wep_btn_ap()
     ap.ssid = None
+    ap.ssid_bytes = None
     return ap
+
+
+def _array_on(channel: int = 1):
+    array = mock_array(cards=1)
+    array.members[0].current_channel = channel
+    return array
 
 
 # ----- button matrix: driven through the real FocusViewV2.refresh_buttons -----
@@ -627,7 +619,7 @@ class _ButtonHost(App):
     point it at a stub AP and call refresh_buttons directly."""
     def __init__(self):
         super().__init__()
-        self.array = None
+        self.array = _array_on()
         self.target_ap = None
         self.pbc_enabled = True
         self.vault = MagicMock()
@@ -675,6 +667,14 @@ async def test_derive_buttons_wep_labels_and_variants(buttons_screen):
 
 
 @pytest.mark.asyncio(loop_scope="module")
+async def test_buttons_wep_stopping_disables_replay_and_chop(buttons_screen):
+    Campaign.active = _FakeWep(chop=True, stopped=True)
+    b = _buttons(buttons_screen, _wep_btn_ap())
+    assert _bs(b["btn-gen-ivs"]) == (True, True, "Stopping…", "error")
+    assert b["btn-chop"].disabled is True
+
+
+@pytest.mark.asyncio(loop_scope="module")
 async def test_buttons_wpa2_psk_no_wps_pmkid_and_deauth_visible(buttons_screen):
     b = _buttons(buttons_screen, _rsn_ap(akms=("PSK",), wps=False))
     assert _bs(b["btn-pmkid"]) == (True, False, "PMKID", "primary")
@@ -713,11 +713,11 @@ async def test_buttons_hidden_ssid_disables_assoc_attacks(buttons_screen):
     visible-but-disabled with a hidden-SSID reason: PMKID, WPS PIN, WEP fake-auth."""
     ap = _rsn_ap(akms=("PSK",), wps=True, ssid=None)
     b = _buttons(buttons_screen, ap)
-    assert b["btn-pmkid"].disabled is True and "hidden" in fm.campaign_blocked(PmkidHarvestAttack, ap)
-    assert b["btn-wps-pin"].disabled is True and "hidden" in fm.campaign_blocked(WpsCampaign, ap)
+    assert b["btn-pmkid"].disabled is True and "hidden" in fm.campaign_blocked(PmkidHarvestAttack, ap, _array_on())
+    assert b["btn-wps-pin"].disabled is True and "hidden" in fm.campaign_blocked(WpsCampaign, ap, _array_on())
     wap = _wep_hidden_ap()
     wb = _buttons(buttons_screen, wap)
-    assert wb["btn-gen-ivs"].disabled is True and "hidden" in fm.campaign_blocked(WepCampaign, wap)
+    assert wb["btn-gen-ivs"].disabled is True and "hidden" in fm.campaign_blocked(WepCampaign, wap, _array_on())
 
 
 def _pbc_window_ap(*, ssid: str | None = "EvilNet") -> AccessPoint:
@@ -829,11 +829,24 @@ def test_other_long_running_tx_mutex_and_excludes():
 
 
 def test_deauth_blocked_by_mutex_or_pmf():
-    assert fm.deauth_blocked(_rsn_ap()) is False
-    assert fm.deauth_blocked(_rsn_ap(pmf_required=True, pmf_capable=True)) is True
-    assert fm.deauth_blocked(_rsn_ap(pmf_required=True, pmf_capable=False)) is True
+    assert fm.deauth_blocked(_rsn_ap(), _array_on()) is False
+    assert fm.deauth_blocked(_rsn_ap(pmf_required=True, pmf_capable=True), _array_on()) is True
+    assert fm.deauth_blocked(_rsn_ap(pmf_required=True, pmf_capable=False), _array_on()) is True
     Campaign.active = _running("wep")
-    assert fm.deauth_blocked(_rsn_ap()) is True
+    assert fm.deauth_blocked(_rsn_ap(), _array_on()) is True
+
+
+def test_no_device_on_the_ap_channel_blocks_tx():
+    ap = _rsn_ap(akms=("PSK",))
+    off_channel = _array_on(channel=ap.channel + 5)
+    assert fm.campaign_blocked(PmkidHarvestAttack, ap, off_channel) == f"No device on channel {ap.channel}"
+    assert fm.deauth_blocked(ap, off_channel) is True
+
+
+def test_no_array_after_the_last_device_is_lost_blocks_tx():
+    ap = _rsn_ap(akms=("PSK",))
+    assert fm.campaign_blocked(PmkidHarvestAttack, ap, None) == f"No device on channel {ap.channel}"
+    assert fm.deauth_blocked(ap, None) is True
 
 
 @pytest.mark.asyncio(loop_scope="module")
@@ -853,12 +866,12 @@ async def test_buttons_unconfirmed_encryption_shows_pmkid_disabled_with_reason(b
     ap = _rsn_ap(encryption="Unknown", akms=())
     st = _buttons(buttons_screen, ap)["btn-pmkid"]
     assert st.display is True and st.disabled is True
-    reason = fm.campaign_blocked(PmkidHarvestAttack, ap)
+    reason = fm.campaign_blocked(PmkidHarvestAttack, ap, _array_on())
     assert reason and "confirm" in reason.lower()
     # A confirmed-PSK AP is enabled with no reason.
     ok_ap = _rsn_ap(akms=("PSK",))
     ok = _buttons(buttons_screen, ok_ap)["btn-pmkid"]
-    assert ok.disabled is False and fm.campaign_blocked(PmkidHarvestAttack, ok_ap) is None
+    assert ok.disabled is False and fm.campaign_blocked(PmkidHarvestAttack, ok_ap, _array_on()) is None
 
 
 @pytest.mark.asyncio(loop_scope="module")
@@ -899,7 +912,7 @@ def test_card_dynamic_each_state():
 async def test_buttons_eviltwin_enabled_single_card(buttons_screen):
     ap = _rsn_ap(akms=("PSK",))
     st = _buttons(buttons_screen, ap)["btn-eviltwin"]
-    assert st.display is True and st.disabled is False and fm.campaign_blocked(EvilTwinCampaign, ap) is None
+    assert st.display is True and st.disabled is False and fm.campaign_blocked(EvilTwinCampaign, ap, _array_on()) is None
 
 
 def test_headline_eviltwin_active_and_captured():
@@ -912,7 +925,7 @@ def test_headline_eviltwin_active_and_captured():
     assert "auth:2" in active[1] and "assoc:1" in active[1]
     assert "3 direct" in active[2] and "5 wildcard" in active[2]
     camp.captured = True
-    assert "Captured" in _headline(_rsn_ap())[0]
+    assert "Handshake captured" in _headline(_rsn_ap())[0]
 
 
 @pytest.mark.asyncio(loop_scope="module")
@@ -924,7 +937,7 @@ async def test_derive_buttons_all_disabled_when_silenced(buttons_screen, monkeyp
     for bid in ("btn-gen-ivs", "btn-pmkid", "btn-deauth", "btn-wps-pin",
                 "btn-eviltwin", "btn-chop"):
         assert btns[bid].disabled is True
-    assert fm.campaign_blocked(DeauthCampaign, ap) == "AP silenced"
+    assert fm.campaign_blocked(DeauthCampaign, ap, _array_on()) == "AP silenced"
 
 
 
@@ -932,11 +945,11 @@ def test_campaign_blocked_on_a_dfs_channel_once_the_ap_is_silent_for_60s():
     ap = _rsn_ap()
     ap.channel = 56
     ap.last_seen = time.time() - 30
-    assert fm.campaign_blocked(DeauthCampaign, ap) is None
+    assert fm.campaign_blocked(DeauthCampaign, ap, _array_on(56)) is None
     ap.last_seen = time.time() - 61
-    assert fm.campaign_blocked(DeauthCampaign, ap) == "DFS channel, AP silent >60s"
+    assert fm.campaign_blocked(DeauthCampaign, ap, _array_on(56)) == "DFS channel, AP silent >60s"
     ap.channel = 36
-    assert fm.campaign_blocked(DeauthCampaign, ap) is None
+    assert fm.campaign_blocked(DeauthCampaign, ap, _array_on(36)) is None
 
 def _stored_psk(value: str, saved_at: int) -> Key:
     capture = PersistedCapture(type=CaptureType.WPA_PSK, timestamp=saved_at, path=f"/tmp/{saved_at}",

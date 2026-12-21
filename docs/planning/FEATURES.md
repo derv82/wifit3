@@ -55,6 +55,12 @@ The CPU Crack / Hashcat launch modals show `Probed SSIDs (152)` but never which 
 `Show` button beside it opens a modal with a read-only multi-line box of this session's probed
 SSIDs (not their variants), with `Copy` and a primary `Close`.
 
+### AP statistics in the filter bar
+
+- Encryption filter: show the AP count per option: `WPA2 (5 APs)`, `WPA3 (1 AP)`, `WEP (0 APs)`.
+- Channel filter: show the AP count after each channel's band, and dim the band:
+  `CH  1    [dim](2.4 GHz)[/dim] (34 APs)`.
+
 ------------
 
 ### Vault: any `.pcap`/`.cap` dropped into `captures/`
@@ -167,6 +173,40 @@ Do this only when absolutely necessary; prefer a per-feature modal over a new Pr
 
 ------------
 
+### Dev script: per-channel RX check against reference cards
+
+To detect broken tunes / blind spots.
+
+The card under test + 2 reference cards (`scripts/rx/beacon_trend.py --card` style) 
+tune to the same channel at the same moment, dwell ~10 s, then move on.
+All non-DFS channels run in ~5 min.
+
+For every AP both references hear at ≥50% of its beacon interval, flag the test card per AP:
+- surpass (more than both references),
+- pass (≥50% of the references),
+- weak (<50%),
+- missing (0). 
+
+Print the references' agreement per channel too, so a channel where the references
+disagree isn't blamed on the test card.
+
+Reuse `beacon_trend.py`'s recorder and per-AP table rather than copying them.
+
+### CPU Crack / SAE Crack: very large wordlists (byte position + seek)
+
+Both tools count the whole wordlist before the first password (`sum(1 for _ in ...)`), and a resumed
+job skips the passwords already tried with `islice`. Neither checks Pause or Stop, so on a 3.7 GB list
+(320M passwords) both ignore Pause/Stop for ~60 s while a core runs at 100%.
+
+- Progress from the file's byte position over its size (no count).
+- Resume by seeking to the saved byte offset of the next line (no skip). The offset is valid only
+  while `wordlist_identity` (size + mtime) is unchanged; otherwise start over.
+- Encoding: read bytes, split on `\n`, decode each line (UTF-8, `errors="ignore"`, as `read_passwords`
+  does now). `0x0A` never occurs inside a UTF-8 multi-byte sequence, so a line offset is always a
+  clean boundary. UTF-16 lists are unsupported today too.
+
+------------
+
 ## Undecided
 
 ### Captive Portal
@@ -188,6 +228,8 @@ covers the same ground from the plugin-system angle.
 - Someone already built it: #55's author ran a modified wifit3 and offered the source; laxdog's
   `feat/eviltwin-improvements` was already headed at open-AP + portal-HTML cloning (D#34).
   *(#55 also has a MEGA link to a binary+source drop)*
+- Hidden admin section: view live status of captive portal, button to shut it down, potentially
+  other features.
 
 **Against:**
 - Wrong layer, wrong target. Captive Portal is a *client*-side phishing attack; wifite/2/3 has
@@ -202,6 +244,53 @@ covers the same ground from the plugin-system angle.
 
 **Where this stands:** still leaning **no**, mostly on the scope/maintenance argument, not on the
 demand one. Issue #55 is intentionally left open to keep gauging demand.
+
+------------
+
+### Online brute-force campaign (research)
+
+Connect to the AP and try passwords from a wordlist, one auth exchange per guess.
+Requested in [issue #207](https://github.com/derv82/wifit3/issues/207).
+
+**For:**
+- The only campaign against WPA3-SAE: SAE resists offline cracking, so every guess has to be online.
+- SAE answers a wrong guess in the auth exchange itself: the AP rejects the STA's Confirm with
+  status 15 (`CHALLENGE_FAIL`). No assoc, no 4-way. 2 frames out, 2 in per guess.
+- hostapd has no lockout, backoff or MAC denylist for wrong passwords (WPA2 or SAE).
+
+**Against:**
+- Slow. WPA2-PSK in hostapd: one guess per M1, M1 resent 4 times (100 ms then 1 s), then deauth
+  reason 15. About 5 guesses per ~4 s, vs. ~1M/s offline against a captured handshake.
+- SAE costs a few P-256 scalar mults per guess on both sides; on a router CPU that's likely ms per guess
+  (not measured).
+- Multiple cards don't scale on hostapd: every Commit goes through a queue, capped at 15, that
+  waits `queue_len × 10 ms` between items. With 5 or more open sessions, new Commits must
+  round-trip an anti-clogging token first.
+- Lockout behaviour on vendor stacks is unknown. Like WPS lockouts, it may vary by make and model,
+  and a lockout there could take down the AP for its real users.
+
+**hostapd source references** (`driver_sources/hostap-src/src/`):
+- Bad M2: `ap/wpa_auth.c` (`invalid MIC in msg 2/4`); only emits `AP-STA-POSSIBLE-PSK-MISMATCH`.
+- One M2 per replay counter: `ap/wpa_auth.c`, `wpa_replay_counter_mark_invalid`.
+- Retry limit: `wpa_pairwise_update_count = 4` in `ap/ap_config.c`; timeouts at the top of `ap/wpa_auth.c`.
+- SAE Confirm rejection: `ap/ieee802_11.c`, `sae_check_confirm`.
+- Commit queue: `ap/ieee802_11.c`, `auth_sae_queue` / `auth_sae_process_commit`.
+- Anti-clogging: `ap/ieee802_11.c`, `use_anti_clogging`; token in `ap/comeback_token.c`
+  (HMAC of the STA MAC, not proof-of-work).
+
+**Tests to run** on every test AP (hostapd and vendor stacks), with our own APs and our own passwords only:
+- WPA2-PSK: wrong-M2 guesses per association, the time until deauth, and whether repeated
+  sessions ever get refused, slowed down, or knock real clients off.
+- SAE: time from Commit to Commit response, and from Confirm to the status 15 reply. Is CPU
+  or airtime the bottleneck?
+- SAE, hunting-and-pecking vs. H2E: per-guess turnaround on each.
+- Sustained guessing (minutes, then hours): any lockout, backoff, AP reboot, or real-client
+  disconnects?
+- 1 card vs. several cards with their own MACs: total guesses/s, and when the anti-clogging token
+  or the queue kicks in.
+
+**Where this stands:** leaning **no**: too slow to beat a wordlist against a captured handshake,
+and the DoS risk on vendor APs needs the tests above before anything ships.
 
 ------------
 

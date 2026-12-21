@@ -3,14 +3,14 @@
 Cleanroom re-port of the RTL8821AU / RTL8811AU (ALFA AWUS036ACS, `0bda:0811`) from Lucid-Duck's [PR #194](https://github.com/morrownr/8821au-20210708/pull/194) to the
 `morrownr/8821au-20210708` 5.12.5.2 vendor source; the DKMS out-of-tree `rtl88xxau` driver (Realtek
 PHYDM/ODM stack), not mainline `rtw88`. The two are different codebases; flow comes from the vendor
-tree cross-checked against the cold-boot pcap, never from the mainline-derived `chips/rtl8821au/`.
+tree cross-checked against the cold-boot pcap.
 
 ## Status
 
 - Cold init, FW boot, MAC/BB/RF init, 2.4 + 5 GHz RX + tune: working on hardware.
 - TX (deauth, fake-auth, WEP replay, ChopChop, WPS PIN/PBC, PMKID): user-confirmed live.
 - Warm reattach and a 30-min dual-band 38-channel soak: clean (no degradation).
-- `verify_pcap` / `verify_channels`: clean against the cold-boot pcap (all 36 hops byte-exact).
+- `verify_pcap`: replays all three cold-boot captures through `_bringup`, every tune and every injection; see `scripts/chips/rtl8821au_dkms/verify_pcap.py` for the current result.
 - 5 GHz deauth/TX (ch149): user-confirmed live.
 - Runs on **any RTL8821AU/RTL8811AU EFUSE burn**, not just this ALFA's — the two fuse-derived
   branches (ext-LNA RFE pinmux, phy_cond board_type) are runtime-detected (see
@@ -19,10 +19,7 @@ tree cross-checked against the cold-boot pcap, never from the mainline-derived `
 
 ## Gotchas
 
-**Sibling, not a replacement.** `chips/rtl8821au/` (mainline) stays. Both register for `0bda:0811`,
-ordered by `$WIFIT3_RTL8821` read fresh per run (flips between runs without a restart). This DKMS
-port is the blank default; `=mainline` (case-insensitive) falls back to the mainline driver. The
-reason for the port: mainline inherits `rtw88`'s weaker 2.4 GHz monitor RX (AGC/DIG), and the vendor
+**Why a vendor port.** The reason for the port: mainline inherits `rtw88`'s weaker 2.4 GHz monitor RX (AGC/DIG), and the vendor
 PHYDM DIG path is the suspected fix — though for 8821au itself the A/B came out a tie/stability play;
 the headline payoff is the deferred 8812au sibling that this port keeps cheap.
 
@@ -41,10 +38,11 @@ normal chip like the AWUS036ACS.
 
 **Start the RX reader before RX-enable.** The vendor posts the bulk-IN URBs at netdev open, after
 `rtw_hal_init` (`os_intfs.c:4000`) via `rtw_intf_start` (`:4026`), and before monitor opmode writes
-RCR; all 3 cold-boot pcaps show 8 bulk-IN submits ahead of `RCR=0x9000382F`. `RxReaderThread`
+RCR; all 3 cold-boot pcaps show 8 bulk-IN submits ahead of `RCR=0x9000382F`. The reader thread (`usb_read_port`)
 starts before `enter_monitor` to match.
 
-**Claim interface 0 before the first EP0 transfer (Windows).** Unclaimed, libusb/WinUSB claims and
+**Claim the WLAN interface before the first EP0 transfer (Windows).** It is the vendor-class (0xFF)
+interface: 0 on single-interface parts, 2 on the multi-function 0x0820/0x0823 (0-1 are Bluetooth). Unclaimed, libusb/WinUSB claims and
 releases it around every control transfer; that churn intermittently fails with `[170] The
 requested resource is in use` (pyusb: `Entity not found`), worst when the RX reader's first read
 claims it concurrently. Measured on one Windows host: 12/50 bring-ups failed unclaimed, 0/100 claimed.
@@ -91,8 +89,9 @@ amplifier bytes 0xBC/0xBD/0xBF).
   (ported-but-untested) rows instead of the reference's.
 
 **Deliberately NOT threaded (not a real-world variant on this build), with the vendor reason:**
-- **cut_version / package** — every 8821a table condition header has cut[27:24] = QFN[15:12] = 0,
-  so no row is silicon-cut- or package-gated. `cut_version` stays 0 (no effect on any taken row).
+- **package** — this hal never sets `ODM_CMNINFO_PACKAGE_TYPE`, so `package_type` stays 0.
+  `cut_version` is threaded from `read_chip_version` (`rtl8812a_dm.c:210`); every 8821a table
+  condition header has cut[27:24] = 0, so it gates no row today.
 - **phy_FixSpur_8812A** — a no-op on 8821 (it is `IS_VENDOR_8812A_C_CUT || IS_HARDWARE_TYPE_8812`
   only), so `chan` correctly omits it for all cards; the RF-read CCA-on-secondary toggle is likewise
   always skipped on 8821 (`IS_HARDWARE_TYPE_8821`), so `rf._rf_serial_read` omits it.
@@ -102,8 +101,8 @@ amplifier bytes 0xBC/0xBD/0xBF).
   `0x82C[1:0]` arm (not a shipped card).
 - **antenna-diversity DPDT gate** — `phydm_set_ext_band_switch_8821A` is vendor-gated on
   `drv_ant_band_switch && AntDivCfg==0`, but `CONFIG_ANTENNA_DIVERSITY` is compiled out
-  (autoconf.h:97), so `AntDivCfg` is always 0 and the DPDT always fires; `chan._ext_band_switch`
-  runs it unconditionally to match. (This card's `rf_board_opt` BIT3=1, so an antdiv-enabled build
+  (autoconf.h:97), so `AntDivCfg` is always 0; `chan` gates `_ext_band_switch` on `drv_ant_band_switch`
+  alone, cleared for a 1-antenna BT combo (rtl8812a_hal_init.c:893-894). (This card's `rf_board_opt` BIT3=1, so an antdiv-enabled build
   WOULD gate it — a latent build-time dependency, not a runtime fuse gap.)
 
 **BT policy acknowledged, runtime coexist out of scope:** `efuse.read_chip_params` now follows the
@@ -127,13 +126,11 @@ Names match the vendor C, so grep the bundle's `driver-source/` to cross-referen
 ## Scripts
 
 - `verify_pcap.py` — the cold-boot byte gate.
-- `verify_channels.py` — byte-diffs every `iw set channel` window (all 36 hops) against the runtime tune.
-- `verify_efuse_pcap.py` — replay-diffs the EFUSE read block.
 ## Debug log
 
 ### 2026-06-04 — A/B vs mainline; the DIG-health canary
 
-The A/B against mainline `chips/rtl8821au/` (fixed channel, equal dwell, replug between runs) tracks
+The A/B against the mainline port (fixed channel, equal dwell, replug between runs) tracks
 breadth (nAPs, beacons/s) plus a fixed canary AP: a strong nearby router whose beacon rate sags first
 when initial gain (DIG/IGI) is mistuned, so it reads as a DIG-health indicator. Decision rule
 inherited from the 8814au A/B: breadth and canary rate can trade off — don't fail the port on a small

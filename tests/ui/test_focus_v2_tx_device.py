@@ -5,6 +5,7 @@ WlanArray + WlanInterface (mock driver), no hardware."""
 from textual.app import App
 
 from wifit3.chips.driver import FakeMacSupport
+from wifit3.chips.products import ALFA, Netgear
 from wifit3.ui.screens.focus_v2 import FocusViewV2
 from wifit3.wlan.array import WlanArray
 from wifit3.wlan.interface import WlanInterface
@@ -27,7 +28,7 @@ class MockDriver:
 
 
 def _member(name, product):
-    return WlanInterface(MockDriver(), name, "Mock card", chipset="MT7612U", product_name=product)
+    return WlanInterface(MockDriver(), name, "Mock card", chipset="MT7612U", products=(product,))
 
 
 def _beacon(bssid, ssid, ch):
@@ -49,8 +50,8 @@ class _Host(App):
 
 
 def _two_card_focus():
-    m0 = _member("wlan0", "Netgear A9000")     # art: card-netgeara9000.ans
-    m1 = _member("wlan1", "AWUS036H")     # art: card-awus036h.ans
+    m0 = _member("wlan0", Netgear.A9000)     # art: card-netgeara9000.ans
+    m1 = _member("wlan1", ALFA.AWUS036H)     # art: card-awus036h.ans
     array = WlanArray()
     array.attach(m0)
     array.attach(m1)

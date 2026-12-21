@@ -20,9 +20,11 @@ from __future__ import annotations
 
 TXDESC_SIZE = 48                # [SRC] rtw_xmit.h:219 TXDESC_SIZE (HALMAC_TX_DESC_SIZE_8821C)
 _OFFSET_SZ = 0                  # [SRC] rtl8821cu.h:45 OFFSET_SZ (USB)
+PACKET_OFFSET_SZ = 8            # [SRC] rtw_xmit.h:239 PACKET_OFFSET_SZ (USB)
 
 RTW_DEFAULT_MGMT_MACID = 1      # [SRC] drv_types.h:886
 RATEID_IDX_B = 8                # [SRC] ieee80211.h:248 — raid for WIRELESS_11B on HALMAC ICs
+RATEID_IDX_VHT_1SS = 10         # [SRC] ieee80211.h:250
 _HWRATE_1M = 0                  # MRateToHwRate(MGN_1M): DESC_RATE1M
 
 _QSEL_BEACON = 0x10             # [SRC] halmac_type.h HALMAC_TXDESC_QSEL_BEACON
@@ -47,7 +49,7 @@ def fill_checksum(buf: bytearray) -> None:
     _set_field(buf, 0x1C, 0, 16, chksum & 0xFFFF)
 
 
-def build_mgnt_txdesc(payload: bytes, *, qsel: int, rate_hw: int = _HWRATE_1M,
+def build_mgnt_txdesc(t, payload: bytes, *, qsel: int, rate_hw: int = _HWRATE_1M,
                       mac_id: int = RTW_DEFAULT_MGMT_MACID, raid: int = RATEID_IDX_B,
                       retry_ctrl: bool = True, mbssid: int = 0, hw_port: int = 0,
                       hw_ssn_sel: int = 0, qos_en: bool = False, seqnum: int = 0) -> bytes:
@@ -60,10 +62,16 @@ def build_mgnt_txdesc(payload: bytes, *, qsel: int, rate_hw: int = _HWRATE_1M,
     BMC follows the kernel: ``rtw_hal_mgnt_xmit`` runs ``update_mgntframe_attrib_addr`` [SRC]
     hal_intf.c:885 / rtw_mlme_ext.c:7794 first, copying ``ra = addr1`` (the frame's bytes 4-9)
     into the attrib, so ``bmcst = IS_MCAST(ra) = payload[4] & 1`` — true here even for FW chunks,
-    whose byte 4 lands in the addr1 slot."""
+    whose byte 4 lands in the addr1 slot.
+
+    rtw_dump_xframe [SRC] rtl8821cu_xmit.c:466-476: when TXDESC_SIZE + size is a multiple of the
+    bulk-out size the PACKET_OFFSET_SZ pad stays between desc and payload, with PKT_OFFSET 1."""
     size = len(payload)
-    buf = bytearray(TXDESC_SIZE + size)
-    buf[TXDESC_SIZE:] = payload
+    pkt_offset = 1                                      # [SRC] rtw_xmit.c:3892
+    pull = (TXDESC_SIZE + size) % t.UsbBulkOutSize != 0  # !rtw_usb_bulk_size_boundary, usb_ops.h:139
+    pad = 0 if pull else PACKET_OFFSET_SZ
+    buf = bytearray(TXDESC_SIZE + pad + size)
+    buf[TXDESC_SIZE + pad:] = payload
 
     _set_field(buf, 0x00, 26, 1, 1)                     # LS (USB only)
     _set_field(buf, 0x00, 0, 16, size)                  # TXPKTSIZE
@@ -73,6 +81,11 @@ def build_mgnt_txdesc(payload: bytes, *, qsel: int, rate_hw: int = _HWRATE_1M,
 
     _set_field(buf, 0x14, 21, 3, hw_port)               # PORT_ID
     _set_field(buf, 0x14, 18, 3, hw_port)               # MULTIPLE_PORT
+
+    if pull and pkt_offset > 0:
+        pkt_offset = pkt_offset - 1
+    if pkt_offset > 0:
+        _set_field(buf, 0x04, 24, 5, pkt_offset)        # PKT_OFFSET
 
     _set_field(buf, 0x04, 0, 7, mac_id)                 # MACID
     _set_field(buf, 0x04, 16, 5, raid)                  # RATE_ID

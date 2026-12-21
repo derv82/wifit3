@@ -9,14 +9,17 @@ as ground truth:
 
 RT2570 CSRs are **16-bit** (cf. rt2800's 32-bit). BBP and RF are not
 directly addressable — they are reached indirectly through the PHY_CSR
-busy-poll registers (see transport.py / kernel rt2500usb_bbp_*,
+busy-poll registers (see bbp.py / chan.py, kernel rt2500usb_bbp_*,
 rt2500usb_rf_write).
 
 Bitfield masks are stored as raw ``(mask)`` ints; use the helpers in
 ``transport`` (get_field16 / set_field16) to extract/insert.
 """
 from __future__ import annotations
-from wifit3.chips.products import ASUS, Belkin, Buffalo, DLink, Gigabyte, Hercules, Linksys, MSI, NovaTech, Ralink, Sagem, Siemens, Spairon, SureCom, VTech, Zinwell
+
+from typing import NamedTuple
+
+from wifit3.chips.products import ASUS, Belkin, Buffalo, DLink, Gigabyte, Hercules, Linksys, MSI, NovaTech, ProductName, Ralink, Sagem, Siemens, Spairon, SureCom, VTech, Zinwell
 
 # ---------------------------------------------------------------------------
 # USB device identity (rt2500usb.c device table). The Buffalo/Melco
@@ -26,39 +29,39 @@ from wifit3.chips.products import ASUS, Belkin, Buffalo, DLink, Gigabyte, Hercul
 USB_VID_MELCO = 0x0411          # Buffalo / Melco (Nintendo Wi-Fi connector)
 USB_PID_NINTENDO_WIFI = 0x008b
 
-# (vid, pid, chipset, vendor, product_name): the full rt2500usb device table.
+# (vid, pid, chipset, products): the full rt2500usb device table.
 # The 0x050d:0x7051 (Broadcom BCM4320) and 0x0707:0xee13 (Intersil ISL3887) rows
 # from the kernel table are dropped: neither is an RT2570 this driver can drive.
-RT2500USB_DEVICE_TABLE: list[tuple[int, int, str, str | None, str | None]] = [
-    (0x0b05, 0x1706, "RT2570", None, ASUS.WL_167G),
-    (0x0b05, 0x1707, "RT2570", None, ASUS.WL_167G),
-    (0x050d, 0x7050, "RT2570", None, Belkin.F5D7050),
-    (0x13b1, 0x000d, "RT2570", None, Linksys.WUSB54G_V4),
-    (0x13b1, 0x0011, "RT2570", None, Linksys.WUSB54GP_V4),
-    (0x13b1, 0x001a, "RT2570", None, Linksys.HU200TS),
-    (0x14b2, 0x3c02, "RT2570", None, Ralink.C54RUV2),
-    (0x2001, 0x3c00, "RT2570", None, DLink.DWL_G122_REV_B1),
-    (0x1044, 0x8001, "RT2570", None, Gigabyte.GN_54G),
-    (0x1044, 0x8007, "RT2570", None, Gigabyte.GN_WBKG),
-    (0x06f8, 0xe000, "RT2570", None, Hercules.HWGUSB2_54),
-    (0x0411, 0x005e, "RT2570", None, Buffalo.WLI_U2_KG54_YB),
-    (0x0411, 0x0066, "RT2570", None, Buffalo.WLI_U2_KG54),
-    (0x0411, 0x0067, "RT2570", None, Buffalo.WLI_U2_KG54_AI),
-    (0x0411, 0x008b, "RT2570", None, Buffalo.WI_FI),
-    (0x0411, 0x0097, "RT2570", None, Buffalo.WLI_U2_KG54_BB),
-    (0x0db0, 0x6861, "RT2570", None, MSI.MS_6861),
-    (0x0db0, 0x6865, "RT2570", None, MSI.MS_6865),
-    (0x0db0, 0x6869, "RT2570", None, MSI.MS_6869),
-    (0x148f, 0x1706, "RT2570", None, None),
-    (0x148f, 0x2570, "RT2570", None, None),
-    (0x148f, 0x9020, "RT2570", None, None),
-    (0x079b, 0x004b, "RT2570", None, Sagem.WIFI_11G),
-    (0x0681, 0x3c06, "RT2570", None, Siemens._54G),
-    (0x114b, 0x0110, "RT2570", None, Spairon.UB801R),
-    (0x0769, 0x11f3, "RT2570", None, SureCom.RT2570),
-    (0x0eb0, 0x9020, "RT2570", None, NovaTech.NV_902W),
-    (0x0f88, 0x3012, "RT2570", None, VTech.RT2570),
-    (0x5a57, 0x0260, "RT2570", None, Zinwell.ZWX_G261),
+RT2500USB_DEVICE_TABLE: list[tuple[int, int, str, tuple[ProductName, ...]]] = [
+    (0x0b05, 0x1706, "RT2570", (ASUS.WL_167G,)),
+    (0x0b05, 0x1707, "RT2570", (ASUS.WL_167G,)),
+    (0x050d, 0x7050, "RT2570", (Belkin.F5D7050,)),
+    (0x13b1, 0x000d, "RT2570", (Linksys.WUSB54G_V4,)),
+    (0x13b1, 0x0011, "RT2570", (Linksys.WUSB54GP_V4,)),
+    (0x13b1, 0x001a, "RT2570", (Linksys.HU200TS,)),
+    (0x14b2, 0x3c02, "RT2570", (Ralink.C54RUV2,)),
+    (0x2001, 0x3c00, "RT2570", (DLink.DWL_G122_REV_B1,)),
+    (0x1044, 0x8001, "RT2570", (Gigabyte.GN_54G,)),
+    (0x1044, 0x8007, "RT2570", (Gigabyte.GN_WBKG,)),
+    (0x06f8, 0xe000, "RT2570", (Hercules.HWGUSB2_54,)),
+    (0x0411, 0x005e, "RT2570", (Buffalo.WLI_U2_KG54_YB,)),
+    (0x0411, 0x0066, "RT2570", (Buffalo.WLI_U2_KG54,)),
+    (0x0411, 0x0067, "RT2570", (Buffalo.WLI_U2_KG54_AI,)),
+    (0x0411, 0x008b, "RT2570", (Buffalo.WI_FI,)),
+    (0x0411, 0x0097, "RT2570", (Buffalo.WLI_U2_KG54_BB,)),
+    (0x0db0, 0x6861, "RT2570", (MSI.MS_6861,)),
+    (0x0db0, 0x6865, "RT2570", (MSI.MS_6865,)),
+    (0x0db0, 0x6869, "RT2570", (MSI.MS_6869,)),
+    (0x148f, 0x1706, "RT2500USB", ()),
+    (0x148f, 0x2570, "RT2570", (Ralink.RT2570,)),
+    (0x148f, 0x9020, "RT2570", (Ralink.RT2570,)),
+    (0x079b, 0x004b, "RT2570", (Sagem.WIFI_11G,)),
+    (0x0681, 0x3c06, "RT2570", (Siemens._54G,)),
+    (0x114b, 0x0110, "RT2570", (Spairon.UB801R,)),
+    (0x0769, 0x11f3, "RT2570", (SureCom.RT2570,)),
+    (0x0eb0, 0x9020, "RT2570", (NovaTech.NV_902W,)),
+    (0x0f88, 0x3012, "RT2570", (VTech.RT2570,)),
+    (0x5a57, 0x0260, "RT2570", (Zinwell.ZWX_G261,)),
 ]
 
 # ---------------------------------------------------------------------------
@@ -88,13 +91,15 @@ REGISTER_TIMEOUT = 100
 REGISTER_TIMEOUT_FIRMWARE = 1000
 EEPROM_TIMEOUT = 2000
 
-# Indirect-register busy-poll budget (rt2x00usb.h). The kernel retries
+# Indirect-register busy-poll budget (rt2x00.h:1042-1043). The kernel retries
 # REGISTER_USB_BUSY_COUNT times with REGISTER_BUSY_DELAY us between tries.
 REGISTER_USB_BUSY_COUNT = 20
 REGISTER_BUSY_DELAY = 100       # microseconds
 
 # CSR_CACHE_SIZE: max bytes per multi-byte control transfer (rt2x00usb.h).
 CSR_CACHE_SIZE = 64
+
+USB_ENDPOINT_MAXP_MASK = 0x07ff     # include/uapi/linux/usb/ch9.h; usb_maxpacket -> usb_endpoint_maxp
 
 # ---------------------------------------------------------------------------
 # Register layout (rt2500usb.h:42-50)
@@ -112,7 +117,7 @@ NUM_TX_QUEUES = 2
 
 DEFAULT_RSSI_OFFSET = 120       # RSSI <-> dBm conversion (rt2500usb.h:38)
 
-# RT2570 chip revisions (rt2500usb.h:30-32). rt2x00_rev = MAC_CSR0 low nibble.
+# RT2570 chip revisions (rt2500usb.h:30-32). rt2x00_rev = MAC_CSR0, upper 12 bits 0 (rt2500usb.c:1440-1446).
 RT2570_VERSION_B = 2
 RT2570_VERSION_C = 3
 RT2570_VERSION_D = 4
@@ -121,21 +126,84 @@ RT2570_VERSION_D = 4
 DATA_FRAME_SIZE = 2432
 MGMT_FRAME_SIZE = 256
 
-# enum dev_state (rt2x00reg.h:60-64) — MAC_CSR17 power states.
+# enum dev_state (rt2x00reg.h:60-71) — MAC_CSR17 power states, then STATE_RADIO_ON.
 STATE_DEEP_SLEEP = 0
 STATE_SLEEP = 1
 STATE_STANDBY = 2
 STATE_AWAKE = 3
+STATE_RADIO_ON = 4
 
 # enum cipher (rt2x00reg.h:101) + 802.11 header length (rt2x00.h:113).
 CIPHER_NONE = 0
 IEEE80211_HEADER = 24
+
+# enum ifs (rt2x00reg.h:80-82).
+IFS_BACKOFF = 0
+IFS_SIFS = 1
+
+# enum rate_modulation (rt2x00reg.h:124-126).
+RATE_MODE_CCK = 0
+RATE_MODE_OFDM = 1
+
+# enum rxdone_entry_desc_flags (rt2x00queue.h:133-141): the signal types rt2500usb_fill_rxdone sets.
+RXDONE_SIGNAL_PLCP = 1 << 0
+RXDONE_SIGNAL_BITRATE = 1 << 1
+
+
+# struct rt2x00_rate (rt2x00lib.h:29-40): ratemask and mcs not ported (rt2500usb has no HT TX descriptor).
+class rt2x00_rate(NamedTuple):
+    flags: int
+    bitrate: int        # In 100kbit/s
+    plcp: int
+
+
+DEV_RATE_CCK = 0x0001
+DEV_RATE_OFDM = 0x0002
+DEV_RATE_SHORT_PREAMBLE = 0x0004
+
+# rt2x00dev.c:879-964. The 2.4 GHz band's bitrates start at [0], the 5 GHz band's at [4] (rt2x00dev.c:1056, 1073).
+rt2x00_supported_rates = (
+    rt2x00_rate(DEV_RATE_CCK, 10, 0x00),
+    rt2x00_rate(DEV_RATE_CCK | DEV_RATE_SHORT_PREAMBLE, 20, 0x01),
+    rt2x00_rate(DEV_RATE_CCK | DEV_RATE_SHORT_PREAMBLE, 55, 0x02),
+    rt2x00_rate(DEV_RATE_CCK | DEV_RATE_SHORT_PREAMBLE, 110, 0x03),
+    rt2x00_rate(DEV_RATE_OFDM, 60, 0x0b),
+    rt2x00_rate(DEV_RATE_OFDM, 90, 0x0f),
+    rt2x00_rate(DEV_RATE_OFDM, 120, 0x0a),
+    rt2x00_rate(DEV_RATE_OFDM, 180, 0x0e),
+    rt2x00_rate(DEV_RATE_OFDM, 240, 0x09),
+    rt2x00_rate(DEV_RATE_OFDM, 360, 0x0d),
+    rt2x00_rate(DEV_RATE_OFDM, 480, 0x08),
+    rt2x00_rate(DEV_RATE_OFDM, 540, 0x0c),
+)
+
+# 802.11 header fields (include/linux/ieee80211.h:41-246; IEEE80211_HT_CTL_LEN: v6.18.12 ieee80211.h:307).
+FCS_LEN = 4
+IEEE80211_FCTL_FTYPE = 0x000c
+IEEE80211_FCTL_STYPE = 0x00f0
+IEEE80211_FCTL_TODS = 0x0100
+IEEE80211_FCTL_FROMDS = 0x0200
+IEEE80211_FCTL_MOREFRAGS = 0x0400
+IEEE80211_FCTL_ORDER = 0x8000
+IEEE80211_SCTL_FRAG = 0x000F
+IEEE80211_FTYPE_MGMT = 0x0000
+IEEE80211_FTYPE_CTL = 0x0004
+IEEE80211_FTYPE_DATA = 0x0008
+IEEE80211_FTYPE_EXT = 0x000c
+IEEE80211_STYPE_RTS = 0x00B0
+IEEE80211_STYPE_QOS_DATA = 0x0080
+IEEE80211_QOS_CTL_LEN = 2
+IEEE80211_QOS_CTL_ACK_POLICY_NOACK = 0x0020
+IEEE80211_HT_CTL_LEN = 4
 
 # enum antenna (rt2x00reg.h:29-33).
 ANTENNA_SW_DIVERSITY = 0
 ANTENNA_A = 1
 ANTENNA_B = 2
 ANTENNA_HW_DIVERSITY = 3
+
+# enum led_mode (rt2x00reg.h:39-45).
+LED_MODE_DEFAULT = 0
 
 # RF chip ids (rt2500usb.h:20-25) — value of EEPROM_ANTENNA_RF_TYPE.
 RF2522 = 0x0000
@@ -145,10 +213,9 @@ RF2525 = 0x0003
 RF2525E = 0x0005
 RF5222 = 0x0010
 
-RF_NAMES: dict[int, str] = {
-    RF2522: "RF2522", RF2523: "RF2523", RF2524: "RF2524",
-    RF2525: "RF2525", RF2525E: "RF2525E", RF5222: "RF5222",
-}
+# hw_mode_spec.supported_bands (rt2x00.h:398-399).
+SUPPORT_BAND_2GHZ = 0x00000001
+SUPPORT_BAND_5GHZ = 0x00000002
 
 # ---------------------------------------------------------------------------
 # MAC Control/Status Registers (rt2500usb.h:62-221). 16-bit each.
@@ -185,7 +252,8 @@ MAC_CSR18 = 0x0424              # Wakeup timer
 MAC_CSR18_DELAY_AFTER_BEACON = 0x00ff
 MAC_CSR18_BEACONS_BEFORE_WAKEUP = 0x7f00
 MAC_CSR18_AUTO_WAKE = 0x8000
-MAC_CSR19 = 0x0426              # GPIO control (rfkill on VAL0)
+MAC_CSR19 = 0x0426              # GPIO control
+MAC_CSR19_DIR0 = 0x0100
 MAC_CSR20 = 0x0428             # LED control
 MAC_CSR20_ACTIVITY = 0x0001
 MAC_CSR20_LINK = 0x0002
@@ -216,6 +284,14 @@ TXRX_CSR2_DROP_TODS = 0x0020
 TXRX_CSR2_DROP_VERSION_ERROR = 0x0040
 TXRX_CSR2_DROP_MULTICAST = 0x0200
 TXRX_CSR2_DROP_BROADCAST = 0x0400
+
+# enum ieee80211_filter_flags (mac80211.h:3687-3697)
+FIF_ALLMULTI = 1 << 1
+FIF_FCSFAIL = 1 << 2
+FIF_PLCPFAIL = 1 << 3
+FIF_CONTROL = 1 << 5
+FIF_OTHER_BSS = 1 << 6
+FIF_PSPOLL = 1 << 7
 TXRX_CSR3 = 0x0446             # CCK RX BBP ID
 TXRX_CSR4 = 0x0448             # OFDM RX BBP ID
 # TXRX_CSR5..8 share the BBP-id layout (rt2500usb.h:282-312).
@@ -315,7 +391,7 @@ RF3_TXPOWER = 0x00003e00
 # byte offset into a one-shot EEPROM read = word * 2.
 # ---------------------------------------------------------------------------
 EEPROM_MAC_ADDR_0 = 0x0002      # MAC bytes 0,1  → byte offset 4
-EEPROM_MAC_ADDR_1 = 0x0003      # MAC bytes 2,3
+EEPROM_MAC_ADDR1 = 0x0003       # MAC bytes 2,3
 EEPROM_MAC_ADDR_2 = 0x0004      # MAC bytes 4,5
 EEPROM_ANTENNA = 0x000b
 EEPROM_ANTENNA_NUM = 0x0003
@@ -340,9 +416,7 @@ EEPROM_TXPOWER_SIZE = 7
 
 # BBP link-tuning seeds (rt2500usb.h:701-737). reset_tuner reads the *_LOW /
 # VGCUPPER bytes and writes them to BBP R24/R25/R61/R17 — the AGC/VGC seed,
-# re-applied on every channel tune. The kernel fills blank (0xffff) words with
-# the defaults below in rt2500usb_init_eeprom (validate); a real EEPROM (this
-# unit) carries calibrated values, so those branches don't fire here.
+# re-applied on every channel tune. validate_eeprom fills blank (0xffff) words.
 EEPROM_BBPTUNE = 0x0030
 EEPROM_BBPTUNE_THRESHOLD = 0x00ff
 EEPROM_BBPTUNE_R24 = 0x0031
@@ -360,14 +434,6 @@ EEPROM_BBPTUNE_VGCLOWER = 0xff00
 EEPROM_BBPTUNE_R17 = 0x0035
 EEPROM_BBPTUNE_R17_LOW = 0x00ff
 EEPROM_BBPTUNE_R17_HIGH = 0xff00
-# Blank-EEPROM defaults (rt2500usb.c:1398-1420, 1381) for the bytes reset_tuner
-# consumes. VGCUPPER's blank default is a constant 0x40, so reset_tuner never
-# needs the live BBP[17] read that only the (absent) periodic tuner's VGCLOWER
-# would require.
-EEPROM_BBPTUNE_R24_LOW_DEFAULT = 0x40
-EEPROM_BBPTUNE_R25_LOW_DEFAULT = 0x40
-EEPROM_BBPTUNE_R61_LOW_DEFAULT = 0x60
-EEPROM_BBPTUNE_VGCUPPER_DEFAULT = 0x40
 
 EEPROM_CALIBRATE_OFFSET = 0x0036
 EEPROM_CALIBRATE_OFFSET_RSSI = 0x00ff
@@ -415,7 +481,6 @@ RXD_W0_DATABYTE_COUNT = 0x0fff0000
 RXD_W1_RSSI = 0x000000ff
 RXD_W1_SIGNAL = 0x0000ff00
 
-# TX power clamp (rt2500usb.h:834-836).
+# TX power clamp (rt2500usb.h:834-835).
 MIN_TXPOWER = 0
 MAX_TXPOWER = 31
-DEFAULT_TXPOWER = 24

@@ -1,70 +1,73 @@
 """MAC-level bring-up for the RT5372 (RT5392): chip probe, radio enable, register init.
 
-Ported from ``rt2800lib.c`` (chip logic) + ``rt2800usb.c`` (USB glue), confirmed
-against captures_rt2800usb_rt5372/capture-1 by ``scripts/porting/verify_pcap.py rt5372``.
-
-Scope note: the kernel's ``rt2800_init_registers`` is a giant per-chip switch. We
-port the RT5390/RT5392 (RF53xx) path; the only chip-gated divergence from the family
-baseline is the TX_SW_CFG arm. Unrelated chip families are out of scope — this driver
-claims only 148f:5372 — so their switch arms are intentionally not transcribed.
+Ported from ``rt2800lib.c`` (chip logic) + ``rt2800usb.c`` (USB glue). ``rt2800_init_registers``
+takes only its RT5392 arms (RT_SUPPORTED, rt2800lib.c:12001-12024).
 """
 from __future__ import annotations
+
+import errno
+import logging
+import os
+import time
+
+from wifit3.errors import BringUpError
 
 from . import constants as C
 from .constants import ChipInfo, get_field, set_field
 from .eeprom import EepromValues
 from .transport import RT5372Transport
 
+logger = logging.getLogger(__name__)
+
 
 def probe_rt(t: RT5372Transport) -> ChipInfo:
-    """Read chip id + revision from MAC_CSR0 [SRC rt2800lib.c:11987-12031
-    rt2800_probe_rt]. PAU05/PAU06 report rt=0x5392 (RT5392)."""
+    """rt2800_probe_rt: read MAC_CSR0; a chipset outside RT_SUPPORTED fails the probe (-ENODEV)."""
     reg = t.register_read(C.MAC_CSR0)
-    return ChipInfo(rt=get_field(reg, C.MAC_CSR0_CHIPSET),
-                    rev=get_field(reg, C.MAC_CSR0_REVISION))
+
+    rt = get_field(reg, C.MAC_CSR0_CHIPSET)
+    rev = get_field(reg, C.MAC_CSR0_REVISION)
+
+    if rt not in C.RT_SUPPORTED:
+        raise BringUpError("probe", f"Invalid RT chipset 0x{rt:04x}, rev {rev:04x} detected")
+
+    logger.info("RT chipset %04x, rev %04x detected", rt, rev)   # rt2x00_set_rt (rt2x00.h:1105-1113)
+    return ChipInfo(rt=rt, rev=rev)
 
 
 def probe_hw_gpio(t: RT5372Transport) -> None:
-    """rfkill-switch GPIO direction = input [SRC rt2800lib.c:12053-12059, inside
-    rt2800_probe_hw]. The only register op probe_hw emits after the EFUSE dump."""
+    """rfkill-switch GPIO direction = input [SRC rt2800lib.c:12058-12060, inside
+    rt2800_probe_hw]."""
     reg = t.register_read(C.GPIO_CTRL)
     reg = set_field(reg, C.GPIO_CTRL_DIR2, 1)
     t.register_write(C.GPIO_CTRL, reg)
 
 
-def write_mac_address(t: RT5372Transport, mac: bytes, u2me_mask: int = 0x00) -> None:
-    """Program the chip's self-MAC into MAC_ADDR_DW0/1 (0x1008/0x100c).
+def write_mac_address(t: RT5372Transport, mac: bytes) -> None:
+    """CONFIG_UPDATE_MAC arm of rt2800_config_intf (rt2800lib.c:2058-2064); conf.mac is
+    two u32 words, zero-padded (rt2x00config.c:51-53)."""
+    conf_mac = [int.from_bytes(mac[0:4], "little"), int.from_bytes(mac[4:6], "little")]
 
-    The cold path never sets this, so the MAC-match engine has no identity and the
-    autoresponder can't ACK us. ``u2me_mask`` (DW1[23:16]) gates that match: 0 = match
-    nothing (monitor default — promiscuous capture); 0xFF = strict-match, so
-    active-monitor HW-ACKs only frames to ``mac``.  [SRC rt2800.h MAC_ADDR_DW0/1]"""
-    if len(mac) != 6:
-        raise ValueError(f"MAC must be 6 bytes, got {len(mac)}")
-    dw0 = mac[0] | (mac[1] << 8) | (mac[2] << 16) | (mac[3] << 24)
-    dw1 = (mac[5] << 8) | mac[4] | ((u2me_mask & 0xFF) << 16)
-    t.register_write(0x1008, dw0)   # MAC_ADDR_DW0
-    t.register_write(0x100C, dw1)   # MAC_ADDR_DW1
+    if any(mac):
+        conf_mac[1] = set_field(conf_mac[1], C.MAC_ADDR_DW1_UNICAST_TO_ME_MASK, 0xff)
 
-
-def is_chip_warm(t: RT5372Transport) -> bool:
-    """True only if wifit3 left this chip inited in monitor mode: safe to skip FW + init."""
-    reg = t.register_read(C.PBF_SYS_CTRL)
-    if not (reg & C.PBF_SYS_CTRL_READY) or (reg & C.PBF_SYS_CTRL_PRE_INIT):
-        return False
-    return not (t.register_read(C.RX_FILTER_CFG) & C.RX_FILTER_CFG_DROP_NOT_TO_ME)
+    t.register_multiwrite(C.MAC_ADDR_DW0,
+                          conf_mac[0].to_bytes(4, "little") + conf_mac[1].to_bytes(4, "little"))
 
 
 # --- radio-on sequence (rt2x00lib_enable_radio + rt2800usb_set_device_state) ---
 
-def set_radio_led(t: RT5372Transport, ev: EepromValues) -> None:
-    """Radio LED on — ``rt2800_brightness_set(LED_TYPE_RADIO, enabled)`` [SRC
-    rt2800lib.c:1636-1638]. The kernel emits this via the leds-class/rfkill trigger
-    as the interface comes up (before STATE_AWAKE on the wire); reproduced here with
-    EEPROM-derived args (ledmode from EEPROM_FREQ) so the byte tracks the EEPROM, not
-    hardcoded. arg1=0x20 = radio enabled."""
+def brightness_set(t: RT5372Transport, ev: EepromValues, led_type: int, enabled: bool) -> None:
+    """USB arms of rt2800_brightness_set (rt2800lib.c:1597-1642) for the radio and assoc LEDs;
+    curr_band is NL80211_BAND_2GHZ on every channel this chip registers (rt2800lib.c:11815-11825)."""
+    bg_mode = enabled
     ledmode = get_field(ev.led_mcu_reg, C.EEPROM_FREQ_LED_MODE)
-    t.mcu_request(C.MCU_LED, 0xFF, ledmode, 0x20)
+    if led_type == C.LED_TYPE_RADIO:
+        t.mcu_request(C.MCU_LED, 0xFF, ledmode, 0x20 if enabled else 0)
+    elif led_type == C.LED_TYPE_ASSOC:
+        if enabled:
+            t.mcu_request(C.MCU_LED, 0xFF, ledmode, 0x60 if bg_mode else 0xA0)
+        else:
+            t.mcu_request(C.MCU_LED, 0xFF, ledmode, 0x20)
 
 
 def wakeup(t: RT5372Transport) -> None:
@@ -75,7 +78,8 @@ def wakeup(t: RT5372Transport) -> None:
 def usb_enable_radio_dma(t: RT5372Transport) -> None:
     """USB DMA aggregation setup [SRC rt2800usb.c:296-318 rt2800usb_enable_radio,
     the part before rt2800_enable_radio]."""
-    t.wait_wpdma_ready()
+    if not t.wait_wpdma_ready():
+        raise OSError(errno.EIO, os.strerror(errno.EIO))
     reg = 0
     reg = set_field(reg, C.USB_DMA_CFG_PHY_CLEAR, 0)
     reg = set_field(reg, C.USB_DMA_CFG_RX_BULK_AGG_EN, 0)
@@ -108,9 +112,9 @@ def config_filter(t: RT5372Transport, filter_flags: int, monitoring: bool) -> No
 
     ``filter_flags`` is the mac80211 FIF_* set (``rt2x00mac_configure_filter``
     masks/forces it [SRC rt2x00mac.c:355-401]); ``monitoring`` is the driver's
-    CONFIG_MONITORING bit, which alone governs DROP_NOT_TO_ME [[passive_by_default]].
+    CONFIG_MONITORING bit, which alone governs DROP_NOT_TO_ME.
     Init: ``FIF_ALLMULTI`` + ``monitoring=False`` ⇒ 0x1bf97. Interface-up:
-    ``ALLMULTI|CONTROL|PSPOLL`` + False ⇒ 0x97. Monitor: same flags + True ⇒ 0x93."""
+    ``ALLMULTI|CONTROL|OTHER_BSS|PSPOLL`` + False ⇒ 0x97. Monitor: same flags + True ⇒ 0x93."""
     reg = t.register_read(C.RX_FILTER_CFG)
     reg = set_field(reg, C.RX_FILTER_CFG_DROP_CRC_ERROR, not (filter_flags & C.FIF_FCSFAIL))
     reg = set_field(reg, C.RX_FILTER_CFG_DROP_PHY_ERROR, not (filter_flags & C.FIF_PLCPFAIL))
@@ -135,20 +139,21 @@ def config_filter(t: RT5372Transport, filter_flags: int, monitoring: bool) -> No
 def enable_radio_boot(t: RT5372Transport) -> None:
     """rt2800_enable_radio after init_registers: wait for BBP/RF, fire the boot
     signal, wait for the BBP to come up [SRC rt2800lib.c:10802-10821]."""
-    t.wait_bbp_rf_ready()
+    if not t.wait_bbp_rf_ready():
+        raise OSError(errno.EIO, os.strerror(errno.EIO))
     t.register_write(C.H2M_BBP_AGENT, 0)
     t.register_write(C.H2M_MAILBOX_CSR, 0)
     t.register_write(C.H2M_INT_SRC, 0)
     t.mcu_request(C.MCU_BOOT_SIGNAL, 0, 0, 0)
-    # kernel msleep(1)
-    t.wait_bbp_ready()
+    time.sleep(0.001)
+    if not t.wait_bbp_ready():
+        raise OSError(errno.EIO, os.strerror(errno.EIO))
 
 
-def enable_radio_finish(t: RT5372Transport, chip: ChipInfo, ev: EepromValues) -> None:
+def enable_radio_finish(t: RT5372Transport, ev: EepromValues) -> None:
     """rt2800_enable_radio tail [SRC rt2800lib.c:10838-10872]: enable TX, then TX+RX DMA,
     then RX, and push the EEPROM LED config to the MCU. The ``MCU_CURRENT`` current-cal is
-    RT3070/3071/3572-only [SRC rt2800lib.c:10829-10836] — NOT RT5392 — so it is not
-    emitted. ``chip`` is kept for signature parity with the family (the MCU_CURRENT gate)."""
+    RT3070/3071/3572-only [SRC rt2800lib.c:10829-10836]."""
     reg = t.register_read(C.MAC_SYS_CTRL)
     reg = set_field(reg, C.MAC_SYS_CTRL_ENABLE_TX, 1)
     reg = set_field(reg, C.MAC_SYS_CTRL_ENABLE_RX, 0)
@@ -181,7 +186,7 @@ def start_queue_rx(t: RT5372Transport) -> None:
 
 def stop_queue_rx(t: RT5372Transport) -> None:
     """Disable the RX queue [SRC rt2800usb.c:69-90 rt2800usb_stop_queue QID_RX].
-    Channel/antenna changes require RX off, else the device ignores them
+    Antenna setup changes require RX off, else the device ignores them
     [SRC rt2x00config.c:143-148]."""
     reg = t.register_read(C.MAC_SYS_CTRL)
     reg = set_field(reg, C.MAC_SYS_CTRL_ENABLE_RX, 0)
@@ -207,7 +212,7 @@ def _clear_beacon_register(t: RT5372Transport, index: int) -> None:
         t.register_write(base + off, 0)
 
 
-def init_registers(t: RT5372Transport, chip: ChipInfo, ev: EepromValues) -> None:
+def init_registers(t: RT5372Transport) -> None:
     """MAC register block [SRC rt2800lib.c:5836-6375 rt2800_init_registers], RF53xx
     path. Opens with disable_wpdma + drv_init_registers, then the long config block."""
     t.disable_wpdma()
@@ -233,15 +238,10 @@ def init_registers(t: RT5372Transport, chip: ChipInfo, ev: EepromValues) -> None
     reg = set_field(reg, C.BKOFF_SLOT_CFG_CC_DELAY_TIME, 2)
     t.register_write(C.BKOFF_SLOT_CFG, reg)
 
-    # TX_SW_CFG: RT5390/RT5392 arm [SRC rt2800lib.c:5990-5994].
-    if chip.is_rt(C.RT5390) or chip.is_rt(C.RT5392):
-        t.register_write(C.TX_SW_CFG0, 0x00000404)
-        t.register_write(C.TX_SW_CFG1, 0x00080606)
-        t.register_write(C.TX_SW_CFG2, 0x00000000)
-    else:
-        # Generic default [SRC rt2800lib.c:6025-6028]; other chip families out of scope.
-        t.register_write(C.TX_SW_CFG0, 0x00000000)
-        t.register_write(C.TX_SW_CFG1, 0x00080606)
+    # TX_SW_CFG: RT5392 arm [SRC rt2800lib.c:5990-5994].
+    t.register_write(C.TX_SW_CFG0, 0x00000404)
+    t.register_write(C.TX_SW_CFG1, 0x00080606)
+    t.register_write(C.TX_SW_CFG2, 0x00000000)
 
     reg = t.register_read(C.TX_LINK_CFG)
     reg = set_field(reg, C.TX_LINK_CFG_REMOTE_MFB_LIFETIME, 32)

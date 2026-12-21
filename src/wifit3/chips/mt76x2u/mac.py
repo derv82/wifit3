@@ -8,23 +8,25 @@ Mirrors:
   - mt76x2/usb_mac.c::mt76x2u_mac_reset
   - mt76x02_mac.c::mt76x02_mac_setaddr
   - mt76x02_usb_core.c::mt76x02u_mac_start
-
-Per-port deviations from kernel:
-  - We skip mt76x2u_mac_fixup_xtal (EEPROM-dependent XTAL trim). Defaults
-    on this silicon (rev E4) work for RX.
-  - We skip wcid + key table resets (not needed for monitor RX).
-  - We do NOT call mt76x02_wait_for_txrx_idle after mac_reset — kernel does,
-    but we just rely on the MAC_SYS_CTRL=0 in the initvals table to leave
-    everything stopped until mac_start.
+  - mt76x02_util.c::mt76x02_configure_filter
 """
 from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import struct
 import time
 
 from .constants import (
+    MT_BBP_CORE_R4,
+    MT_BBP_IBI_R12,
+    MT_TXOP_ED_CCA_EN,
+    MT_TXOP_HLDR_TX40M_BLK_EN,
+    MT_TX_RTS_CFG_RETRY_LIMIT,
+    MT_USB_DMA_CFG_RX_BUSY,
+    MT_USB_DMA_CFG_TX_BUSY,
+    MT_USB_U3DMA_CFG,
     MT_AMPDU_MAX_LEN_20M1S,
     MT_AMPDU_MAX_LEN_20M2S,
     MT_AUTO_RSP_CFG,
@@ -41,6 +43,7 @@ from .constants import (
     MT_BEACON_TIME_CFG_TIMER_EN,
     MT_CCK_PROT_CFG,
     MT_CH_BUSY,
+    MT_TX_AGG_CNT,
     MT_CH_CCA_RC_EN,
     MT_CH_IDLE,
     MT_CH_TIME_CFG,
@@ -53,6 +56,10 @@ from .constants import (
     MT_CH_TIME_CFG_TX_AS_BUSY,
     MT_COEXCFG0,
     MT_COEXCFG0_COEX_EN,
+    FIF_CONTROL,
+    FIF_FCSFAIL,
+    FIF_PLCPFAIL,
+    FIF_PSPOLL,
     MT_EE_NIC_CONF_2,
     MT_EE_NIC_CONF_2_XTAL_OPTION_MASK,
     MT_EE_NIC_CONF_2_XTAL_OPTION_SHIFT,
@@ -115,6 +122,19 @@ from .constants import (
     MT_PROT_AUTO_TX_CFG,
     MT_PWR_PIN_CFG,
     MT_RX_FILTR_CFG,
+    MT_RX_FILTR_CFG_ACK,
+    MT_RX_FILTR_CFG_BA,
+    MT_RX_FILTR_CFG_CFACK,
+    MT_RX_FILTR_CFG_CFEND,
+    MT_RX_FILTR_CFG_CRC_ERR,
+    MT_RX_FILTR_CFG_CTRL_RSV,
+    MT_RX_FILTR_CFG_CTS,
+    MT_RX_FILTR_CFG_OTHER_BSS,
+    MT_RX_FILTR_CFG_PHY_ERR,
+    MT_RX_FILTR_CFG_PSPOLL,
+    MT_RX_STAT_0,
+    MT_RX_STAT_1,
+    MT_RX_STAT_2,
     MT_TBTT_SYNC_CFG,
     MT_TSO_CTRL,
     MT_TX_ALC_CFG_4,
@@ -136,12 +156,14 @@ from .constants import (
     MT_TX_SW_CFG0,
     MT_TX_SW_CFG1,
     MT_TX_SW_CFG2,
+    MT_TX_STA_0,
+    MT_TX_STA_1,
+    MT_TX_STA_2,
+    MT_TX_STAT_FIFO,
     MT_TX_SW_CFG3,
     MT_TX_TIMEOUT_CFG,
     MT_TXOP_CTRL_CFG,
     MT_TXOP_HLDR_ET,
-    MT_US_CYC_CFG,
-    MT_US_CYC_CNT_MASK,
     MT_VHT_HT_FBK_CFG1,
     MT_WMM_AIFSN,
     MT_WMM_CWMAX,
@@ -153,6 +175,7 @@ from .constants import (
     MT_XIFS_TIME_CFG_OFDM_SIFS_SHIFT,
 )
 from .eeprom import read_u16
+from .power import wait_for_wpdma_idle
 from .transport import MT76x2UTransport
 
 logger = logging.getLogger(__name__)
@@ -250,7 +273,7 @@ _MAC_INITVALS = (
 )
 
 
-async def mac_reset(transport: MT76x2UTransport, is_mt7612: bool = True) -> bool:
+async def mac_reset(transport: MT76x2UTransport, eeprom: bytes, is_mt7612: bool = True) -> bool:
     """Full MAC reset + initvals load.
 
     [SRC] mt76x2/usb_mac.c:62 (mt76x2u_mac_reset).
@@ -291,11 +314,7 @@ async def mac_reset(transport: MT76x2UTransport, is_mt7612: bool = True) -> bool
     transport.rmw32(MT_EXT_CCA_CFG, 0xf000, 0xf000)
     transport.rmw32(MT_TX_ALC_CFG_4, 1 << 31, 0)
 
-    _mac_fixup_xtal(transport)
-
-    # Stir US_CYC_CFG.CNT to 0x1e (the kernel does this after init_hardware).
-    transport.rmw32(MT_US_CYC_CFG, MT_US_CYC_CNT_MASK, 0x1e)
-    transport.write32(MT_TXOP_CTRL_CFG, 0x583f)
+    _mac_fixup_xtal(transport, eeprom)
     return True
 
 
@@ -330,7 +349,7 @@ def _compute_xtal_trim(trim_2: int, trim_1_byte: int) -> tuple[int, int]:
     return (c2_val, offset)
 
 
-def _mac_fixup_xtal(transport: MT76x2UTransport) -> None:
+def _mac_fixup_xtal(transport: MT76x2UTransport, eeprom: bytes) -> None:
     """`mt76x2u_mac_fixup_xtal` — [SRC] mt76x2/usb_mac.c:9-60.
 
     Kernel port. Reads two EEPROM bytes for the per-board XTAL
@@ -345,8 +364,8 @@ def _mac_fixup_xtal(transport: MT76x2UTransport) -> None:
     as frame-mistime / FCS errors.
     """
     # Read EEPROM trim bytes (kernel mt76x2u/usb_mac.c:14, 24).
-    trim_2 = read_u16(transport, MT_EE_XTAL_TRIM_2)
-    trim_1 = read_u16(transport, MT_EE_XTAL_TRIM_1) & 0xFF
+    trim_2 = read_u16(eeprom, MT_EE_XTAL_TRIM_2)
+    trim_1 = read_u16(eeprom, MT_EE_XTAL_TRIM_1) & 0xFF
     c2_val, offset = _compute_xtal_trim(trim_2, trim_1)
 
     # CFG-bus XO_CTRL5: RMW C2_VAL = (c2_val + offset).
@@ -392,7 +411,7 @@ def _mac_fixup_xtal(transport: MT76x2UTransport) -> None:
     # [SRC] mt76x2/usb_mac.c:49-59. Options 0/1 program a fixed value;
     # option >= 2 leaves XO_CTRL7 alone. Unlike XO_CTRL5/6 above, the kernel
     # writes XO_CTRL7 on the DEFAULT bus (`mt76_wr`), not the CFG bus.
-    nic_conf_2 = read_u16(transport, MT_EE_NIC_CONF_2)
+    nic_conf_2 = read_u16(eeprom, MT_EE_NIC_CONF_2)
     xtal_option = (
         (nic_conf_2 & MT_EE_NIC_CONF_2_XTAL_OPTION_MASK)
         >> MT_EE_NIC_CONF_2_XTAL_OPTION_SHIFT
@@ -421,8 +440,22 @@ def mac_set_bssid(transport: MT76x2UTransport, idx: int, addr: bytes) -> None:
     transport.rmw32(base + 4, MT_MAC_APC_BSSID_H_ADDR_MASK, hi)
 
 
-def mac_setaddr(transport: MT76x2UTransport, mac_bytes: bytes) -> None:
-    """`mt76x02_mac_setaddr` — [SRC] mt76x02_mac.c:727-758.
+def is_valid_ether_addr(addr: bytes) -> bool:
+    """[SRC] include/linux/etherdevice.h: not multicast and not all-zero."""
+    return not (addr[0] & 0x01) and any(addr)
+
+
+def eth_random_addr() -> bytes:
+    """[SRC] include/linux/etherdevice.h: random, multicast bit cleared, locally-administered bit set."""
+    addr = bytearray(os.urandom(6))
+    addr[0] &= 0xFE
+    addr[0] |= 0x02
+    return bytes(addr)
+
+
+def mac_setaddr(transport: MT76x2UTransport, mac_bytes: bytes) -> bytes:
+    """`mt76x02_mac_setaddr` — [SRC] mt76x02_mac.c:727-758. Returns the address
+    written (dev->mphy.macaddr): `mac_bytes`, or a random one when it is not valid.
 
     Kernel port. Writes ADDR_DW0/DW1 (with U2ME_MASK=0xff in
     DW1's high byte), BSSID_DW0/DW1 (with MBSS_MODE=3 + MBSS_LOCAL_BIT
@@ -433,8 +466,12 @@ def mac_setaddr(transport: MT76x2UTransport, mac_bytes: bytes) -> None:
     """
     if len(mac_bytes) != 6:
         raise ValueError(f"MAC must be 6 bytes, got {len(mac_bytes)}")
-    dw0 = struct.unpack("<I", mac_bytes[:4])[0]
-    dw1_mac = struct.unpack("<H", mac_bytes[4:6])[0]
+    macaddr = bytes(mac_bytes)
+    if not is_valid_ether_addr(macaddr):
+        macaddr = eth_random_addr()
+        logger.info("Invalid MAC address, using random address %s", macaddr.hex(":"))
+    dw0 = struct.unpack("<I", macaddr[:4])[0]
+    dw1_mac = struct.unpack("<H", macaddr[4:6])[0]
 
     # MAC_ADDR: low DW + high DW with U2ME_MASK=0xff in bits 23:16.
     transport.write32(MT_MAC_ADDR_DW0, dw0)
@@ -467,6 +504,7 @@ def mac_setaddr(transport: MT76x2UTransport, mac_bytes: bytes) -> None:
     null_addr = b"\x00" * 6
     for i in range(16):
         mac_set_bssid(transport, i, null_addr)
+    return macaddr
 
 
 async def wait_for_txrx_idle(transport: MT76x2UTransport,
@@ -518,6 +556,30 @@ def mac_cc_reset(transport: MT76x2UTransport) -> None:
     # Read-and-clear channel busy/idle counters.
     transport.read32(MT_CH_BUSY)
     transport.read32(MT_CH_IDLE)
+
+
+async def mt76x02_check_mac_err(transport: MT76x2UTransport) -> None:
+    """[SRC] mt76x02_mac.c:1041. beacon_mask is always 0: wifit3 enables no beacon slots."""
+    val = transport.read32(0x10f4)
+    if not val & (1 << 29) or not val & ((1 << 7) | (1 << 5)):
+        return
+    logger.error("MT7612U: MAC error detected")
+    transport.write32(MT_MAC_SYS_CTRL, 0)
+    if await wait_for_txrx_idle(transport):
+        transport.rmw32(MT_MAC_SYS_CTRL, MT_MAC_SYS_CTRL_RESET_CSR, MT_MAC_SYS_CTRL_RESET_CSR)
+        time.sleep(10e-6)
+    else:
+        logger.error("MT7612U: MAC stop failed")
+    transport.write32(MT_MAC_SYS_CTRL, MT_MAC_SYS_CTRL_ENABLE_TX | MT_MAC_SYS_CTRL_ENABLE_RX)
+
+
+async def mt76x02_mac_work(transport: MT76x2UTransport) -> None:
+    """[SRC] mt76x02_mac.c:1184. The survey and aggregation counters are read (and cleared) but
+    unused; ed_monitor is off (set only from debugfs); wifit3 has no tx_status skbs."""
+    transport.read32(MT_CH_BUSY)   # mt76_update_survey -> mt76x02_update_channel
+    for i in range(16):
+        transport.read32(MT_TX_AGG_CNT(i))
+    await mt76x02_check_mac_err(transport)
 
 
 def init_beacon_config(transport: MT76x2UTransport) -> None:
@@ -572,44 +634,146 @@ def _set_beacon_offsets(transport: MT76x2UTransport) -> None:
         transport.write32(MT_BCN_OFFSET_BASE + i * 4, regs[i])
 
 
-async def mac_start(transport: MT76x2UTransport,
-                    rxfilter: int = 0x00015f97,
-                    monitor: bool = True) -> bool:
-    """Enable TX (always) + RX. [SRC] mt76x02_usb_core.c::mt76x02u_mac_start.
+def mt76x02_mac_reset_counters(transport: MT76x2UTransport) -> None:
+    """[SRC] mt76x02_mac.c:11. wifit3 keeps no aggr_stats."""
+    transport.read32(MT_RX_STAT_0)
+    transport.read32(MT_RX_STAT_1)
+    transport.read32(MT_RX_STAT_2)
+    transport.read32(MT_TX_STA_0)
+    transport.read32(MT_TX_STA_1)
+    transport.read32(MT_TX_STA_2)
 
-    In monitor mode we open the RX filter further than the kernel default:
-    clear DROP_UC_NOME (bit 2) so frames addressed to other STAs make it
-    through, and DROP_NOT_MYBSSID (bit 3) so non-matching BSSID frames
-    survive. This is the mt76 analog of [[station-vs-monitor-rcr]] for rtw88.
-    """
-    # Always enable TX first per kernel order.
+    for i in range(16):
+        transport.read32(MT_TX_AGG_CNT(i))
+
+    for _ in range(16):
+        transport.read32(MT_TX_STAT_FIFO)
+
+
+def mt76x02_configure_filter(transport: MT76x2UTransport, rxfilter: int, total_flags: int) -> int:
+    """[SRC] mt76x02_util.c:204. Returns the new dev->mt76.rxfilter."""
+    flags = 0
+
+    def MT76_FILTER(flag: int, hw: int) -> None:
+        nonlocal flags, rxfilter
+        flags |= total_flags & flag
+        rxfilter &= ~hw
+        if not flags & flag:
+            rxfilter |= hw
+
+    rxfilter &= ~MT_RX_FILTR_CFG_OTHER_BSS
+
+    MT76_FILTER(FIF_FCSFAIL, MT_RX_FILTR_CFG_CRC_ERR)
+    MT76_FILTER(FIF_PLCPFAIL, MT_RX_FILTR_CFG_PHY_ERR)
+    MT76_FILTER(FIF_CONTROL, MT_RX_FILTR_CFG_ACK
+                | MT_RX_FILTR_CFG_CTS
+                | MT_RX_FILTR_CFG_CFEND
+                | MT_RX_FILTR_CFG_CFACK
+                | MT_RX_FILTR_CFG_BA
+                | MT_RX_FILTR_CFG_CTRL_RSV)
+    MT76_FILTER(FIF_PSPOLL, MT_RX_FILTR_CFG_PSPOLL)
+    rxfilter |= MT_RX_FILTR_CFG_ACK   # wifit3 drops ACKs until _enable_rx_acks clears this
+
+    transport.write32(MT_RX_FILTR_CFG, rxfilter)
+    return rxfilter
+
+
+async def mac_start(transport: MT76x2UTransport, rxfilter: int) -> bool:
+    """`mt76x02u_mac_start`. [SRC] mt76x02_usb_core.c:25."""
+    mt76x02_mac_reset_counters(transport)
+
     transport.write32(MT_MAC_SYS_CTRL, MT_MAC_SYS_CTRL_ENABLE_TX)
+    if not await wait_for_wpdma_idle(transport, timeout_us=200_000):
+        return False
 
-    # Wait for WPDMA idle (TX_DMA_BUSY|RX_DMA_BUSY clear). Kernel uses 200ms.
-    from .power import wait_for_wpdma_idle
-    if not await wait_for_wpdma_idle(transport, timeout_ms=200):
-        logger.warning("mac_start: WPDMA never went idle (continuing anyway)")
-
-    if monitor:
-        # Clear DROP_UC_NOME (BIT 2) + DROP_NOT_MYBSSID (BIT 3) for monitor.
-        rxfilter &= ~((1 << 2) | (1 << 3))
     transport.write32(MT_RX_FILTR_CFG, rxfilter)
 
     transport.write32(MT_MAC_SYS_CTRL,
                       MT_MAC_SYS_CTRL_ENABLE_TX | MT_MAC_SYS_CTRL_ENABLE_RX)
+    return await wait_for_wpdma_idle(transport, timeout_us=50)
 
-    # Brief settle.
-    await asyncio.sleep(0.005)
+
+def mac_stop_txrx(transport: MT76x2UTransport) -> None:
+    """`mt76x2_mac_stop(dev, false)`, the stop around a channel switch. [SRC] mt76x2/mac.c:9."""
+    transport.rmw32(MT_TXOP_CTRL_CFG, MT_TXOP_ED_CCA_EN, 0)
+    transport.rmw32(MT_TXOP_HLDR_ET, MT_TXOP_HLDR_TX40M_BLK_EN, 0)
+    transport.write32(MT_MAC_SYS_CTRL, 0)
+    rts_cfg = transport.read32(MT_TX_RTS_CFG)
+    transport.write32(MT_TX_RTS_CFG, rts_cfg & ~MT_TX_RTS_CFG_RETRY_LIMIT)
+    for _ in range(300):
+        if (transport.read32(MT_MAC_STATUS) & (MT_MAC_STATUS_RX | MT_MAC_STATUS_TX)
+                or transport.read32(MT_BBP_IBI_R12)):
+            continue
+        break
+    transport.write32(MT_TX_RTS_CFG, rts_cfg)
+
+
+def mac_resume(transport: MT76x2UTransport) -> None:
+    """`mt76x2_mac_resume`. [SRC] mt76x2/mac.h:17."""
+    transport.write32(MT_MAC_SYS_CTRL, MT_MAC_SYS_CTRL_ENABLE_TX | MT_MAC_SYS_CTRL_ENABLE_RX)
+
+
+async def mac_stop(transport: MT76x2UTransport) -> bool:
+    """`mt76x2u_mac_stop`. [SRC] mt76x2/usb_mac.c:95."""
+    if transport.removed:
+        return False
+    rts_cfg = transport.read32(MT_TX_RTS_CFG)
+    transport.write32(MT_TX_RTS_CFG, rts_cfg & ~MT_TX_RTS_CFG_RETRY_LIMIT)
+    transport.rmw32(MT_TXOP_CTRL_CFG, MT_TXOP_ED_CCA_EN, 0)
+    transport.rmw32(MT_TXOP_HLDR_ET, MT_TXOP_HLDR_TX40M_BLK_EN, 0)
+
+    # wait tx dma to stop
+    for i in range(2000):
+        val = transport.read32(MT_VEND_TYPE_CFG | MT_USB_U3DMA_CFG)
+        if not val & MT_USB_DMA_CFG_TX_BUSY and i > 10:
+            break
+
+    # page count on TxQ
+    for _ in range(200):
+        if (not transport.read32(0x0438)
+                and not transport.read32(0x0a30) & 0x000000ff
+                and not transport.read32(0x0a34) & 0xff00ff00):
+            break
+
+    transport.rmw32(MT_MAC_SYS_CTRL,
+                    MT_MAC_SYS_CTRL_ENABLE_RX | MT_MAC_SYS_CTRL_ENABLE_TX, 0)
+
+    # wait for MAC to become idle
+    stopped = False
+    for _ in range(1000):
+        if (not transport.read32(MT_MAC_STATUS) & MT_MAC_STATUS_TX
+                and not transport.read32(MT_BBP_IBI_R12)):
+            stopped = True
+            break
+    if not stopped:
+        transport.rmw32(MT_BBP_CORE_R4, 1 << 1, 1 << 1)
+        transport.rmw32(MT_BBP_CORE_R4, 1 << 1, 0)
+        transport.rmw32(MT_BBP_CORE_R4, 1 << 0, 1 << 0)
+        transport.rmw32(MT_BBP_CORE_R4, 1 << 0, 0)
+
+    # page count on RxQ
+    count = 0
+    for _ in range(200):
+        if (not transport.read32(0x0430) & 0x00ff0000
+                and not transport.read32(0x0a30)
+                and not transport.read32(0x0a34)):
+            count += 1
+            if count > 10:
+                break
+        await asyncio.sleep(0.05)
+
+    # mt76_poll(MT_MAC_STATUS, RX, 0, 2000): 201 reads
+    for _ in range(201):
+        if not transport.read32(MT_MAC_STATUS) & MT_MAC_STATUS_RX:
+            break
+    else:
+        logger.warning("MT7612U: MAC RX failed to stop")
+
+    # wait rx dma to stop
+    for i in range(2000):
+        val = transport.read32(MT_VEND_TYPE_CFG | MT_USB_U3DMA_CFG)
+        if not val & MT_USB_DMA_CFG_RX_BUSY and i > 10:
+            break
+
+    transport.write32(MT_TX_RTS_CFG, rts_cfg)
     return True
-
-
-async def mac_stop(transport: MT76x2UTransport) -> None:
-    """Clear ENABLE_TX|RX. Lightweight stop — full kernel `mt76x2u_mac_stop`
-    drains queues etc. but for our close() path this is sufficient.
-    """
-    transport.rmw32(
-        MT_MAC_SYS_CTRL,
-        MT_MAC_SYS_CTRL_ENABLE_TX | MT_MAC_SYS_CTRL_ENABLE_RX,
-        0,
-    )
-    await asyncio.sleep(0.005)

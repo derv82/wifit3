@@ -17,7 +17,6 @@ from .phy_cond import JaguarParams, apply_table
 FEN_BBRSTB = 0x01           # BIT0
 FEN_BB_GLB_RSTn = 0x02      # BIT1
 FEN_USBA = 0x04             # BIT2
-REG_RF_CTRL = 0x001F        # PathA RF power
 REG_OPT_CTRL_8812 = 0x0074  # +2 (0x0076) = PathB RF power
 REG_RFE_CTRL_XTAL = 0x002C  # crystal-cap RMW target
 
@@ -34,7 +33,7 @@ def phy_bb_config(t, crystal_cap: int, params: JaguarParams | None = None) -> No
     tmp = t.read8(C.REG_SYS_FUNC_EN) | FEN_USBA
     t.write8(C.REG_SYS_FUNC_EN, tmp)
     t.write8(C.REG_SYS_FUNC_EN, tmp | FEN_BB_GLB_RSTn | FEN_BBRSTB)
-    t.write8(REG_RF_CTRL, 0x07)                     # PathA RF power on
+    t.write8(C.REG_RF_CTRL, 0x07)                     # PathA RF power on
     t.write8(REG_OPT_CTRL_8812 + 2, 0x07)           # PathB RF power on (unconditional, even 1x1)
 
     apply_table(BB_PHY_REG, lambda a, v: _bb_write(t, a, v), params)

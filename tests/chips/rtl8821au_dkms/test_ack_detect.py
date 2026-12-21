@@ -29,11 +29,17 @@ def _mgmt_frame(ta: bytes = bytes.fromhex("020000000001")) -> bytes:
 
 
 def _driver() -> Rtl8821auDkmsDriver:
-    d = Rtl8821auDkmsDriver(MagicMock())
-    d._channel = 1                        # connect() leaves the card tuned
+    d = Rtl8821auDkmsDriver(MagicMock(surprise_removed=False, drv_stopped=False))
+    d.current_channel = 1                 # connect() leaves the card tuned
     d._parsed = []
     d.register_rx_callback(d._parsed.append)
     return d
+
+
+def _receive(d: Rtl8821auDkmsDriver, buf: bytes) -> None:
+    loop = MagicMock()
+    loop.call_soon_threadsafe.side_effect = lambda f, *args: f(*args)
+    d.usb_read_port_complete(loop, 0, buf)
 
 
 async def test_tap_counts_ack_to_our_mac():
@@ -41,7 +47,7 @@ async def test_tap_counts_ack_to_our_mac():
     ra = bytes.fromhex("020000000001")
     await d.enable_rx_acks()                    # arms the base tally (clears _our_tx_macs)
     d._our_tx_macs.add(ra)
-    d._dispatch(_ack_buf(ra))
+    _receive(d, _ack_buf(ra))
     assert d.acks_seen(ra) == 1
     assert d._parsed == []                      # an ACK is never handed to the frame parser
 
@@ -50,7 +56,7 @@ async def test_tap_ignores_ack_to_foreign_mac():
     d = _driver()
     ra = bytes.fromhex("aabbccddeeff")
     await d.enable_rx_acks()
-    d._dispatch(_ack_buf(ra))                   # armed, but ra is not one of ours
+    _receive(d, _ack_buf(ra))                   # armed, but ra is not one of ours
     assert d.acks_seen(ra) == 0
 
 
@@ -58,7 +64,7 @@ def test_tap_off_by_default():
     d = _driver()
     ra = bytes.fromhex("020000000001")
     d._our_tx_macs.add(ra)
-    d._dispatch(_ack_buf(ra))                   # never enabled -> _ack_detect_on stays False
+    _receive(d, _ack_buf(ra))                   # never enabled -> _ack_detect_on stays False
     assert d.acks_seen(ra) == 0
 
 
@@ -68,7 +74,7 @@ async def test_disable_rx_acks_stops_the_tally():
     await d.enable_rx_acks()
     d._our_tx_macs.add(ra)
     await d.disable_rx_acks()
-    d._dispatch(_ack_buf(ra))
+    _receive(d, _ack_buf(ra))
     assert d.acks_seen(ra) == 0
 
 
@@ -83,7 +89,7 @@ async def test_inject_builds_descriptor_with_hw_retry_limit():
     sent: list[bytes] = []
     d.transport.bulk_out = lambda pkt: sent.append(pkt)
     frame = _mgmt_frame()
-    assert await d.inject_frame(frame) is True   # base entry -> _stamp_tx_seq -> _inject_frame
+    await d.inject_frame(frame)   # base entry -> _stamp_tx_seq -> _inject_frame
     assert len(sent) == 1
     pkt = sent[0]
     assert (int.from_bytes(pkt[0x10:0x14], "little") >> 17) & 1 == 0   # RTY_LMT_EN clear -> HW global retry
@@ -93,9 +99,9 @@ async def test_inject_builds_descriptor_with_hw_retry_limit():
 
 async def test_inject_uses_6m_ofdm_on_5ghz():
     d = _driver()
-    d._channel = 149
+    d.current_channel = 149
     sent: list[bytes] = []
     d.transport.bulk_out = lambda pkt: sent.append(pkt)
-    assert await d.inject_frame(_mgmt_frame()) is True
+    await d.inject_frame(_mgmt_frame())
     assert sent[0][16] & 0x7F == tx.DESC_RATE6M
     assert (int.from_bytes(sent[0][4:8], "little") >> 16) & 0x1F == tx.RATEID_IDX_G

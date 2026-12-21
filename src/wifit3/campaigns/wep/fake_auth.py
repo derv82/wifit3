@@ -1,5 +1,5 @@
 """WEP fake authentication (`aireplay-ng -1`): Open-System auth + association as a forged STA so the
-AP accepts the frames we inject (ARP replay, fragmentation, chopchop). Generates no IVs itself; it's
+AP accepts the frames we inject (ARP replay, chopchop). Generates no IVs itself; it's
 the gate the rest of the WEP suite needs.
 
 Lazy: ``start()`` only registers an RX watcher for the AP's auth/assoc/deauth replies to our MAC; it
@@ -14,9 +14,10 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Callable, Optional
 
+from wifit3.campaigns import treelog
 from wifit3.models import AccessPoint
 from wifit3.dot11 import mac_to_str, random_client_mac, str_to_mac
 from wifit3.dot11.auth_assoc import auth_req, assoc_req, status_description
@@ -31,10 +32,8 @@ logger = logging.getLogger(__name__)
 
 @dataclass
 class FakeAuthStats:
-    auth_attempts: int = 0
     associations: int = 0
     reactive_reauths: int = 0
-    started_at: float = field(default_factory=time.time)
 
 
 class WepFakeAuth:
@@ -83,7 +82,7 @@ class WepFakeAuth:
         self._announced_failure = False
         # The campaign registers our STA MAC with the array (drop-filter); we only watch RX here.
         self.iface.register_rx_callback(self._rx_cb)
-        logger.info("[WEP-FakeAuth] Armed on %s as %s (lazy auth)",
+        logger.info("[WEP-FakeAuth] Listening for %s as %s (lazy auth)",
                     self.target.bssid, mac_to_str(self.source_mac))
 
     def stop(self) -> FakeAuthStats:
@@ -147,10 +146,8 @@ class WepFakeAuth:
                 self.next_reauth_at = None
                 self.stats.associations += 1
                 if self._announced_failure:
-                    self._log(
-                        "[green]✓ Fake-Auth recovered[/green] "
-                        f"[dim](associated as {mac_to_str(self.source_mac)})[/dim]"
-                    )
+                    self._log(treelog.branch(
+                        f"Fake-Auth recovered [dim](associated as {mac_to_str(self.source_mac)})[/dim]"))
                     self._announced_failure = False
                 return True
 
@@ -161,10 +158,8 @@ class WepFakeAuth:
         self.next_reauth_at = time.time() + self._FAIL_BACKOFF
         if not self._announced_failure:
             self._announced_failure = True
-            self._log(
-                f"[red]✗ Fake-Auth failed:[/red] {self.fail_reason} "
-                f"[dim](retry in {int(self._FAIL_BACKOFF)}s)[/dim]"
-            )
+            self._log(treelog.branch(treelog.on_orange("Fake-Auth failed")
+                                     + f" [dim]({self.fail_reason}; retry in {int(self._FAIL_BACKOFF)}s)[/dim]"))
         return False
 
     async def _auth_round(self) -> bool:
@@ -174,13 +169,13 @@ class WepFakeAuth:
 
         self.state = "authenticating"
         self._assoc_ok = False
-        self.stats.auth_attempts += 1
 
         await self.iface.send_no_wait(auth_req(self.bssid_bytes, self.source_mac))
         await asyncio.sleep(0.1)  # let the AP process Auth before Assoc lands
         await self.iface.send_no_wait(assoc_req(self.bssid_bytes, self.source_mac,
-                                                self.target.ssid or "",
-                                                channel=self.target.channel))
+                                                self.target.ssid_bytes or b"",
+                                                channel=self.target.channel,
+                                                beacon_frame=self.target.last_beacon_frame))
 
         deadline = time.time() + self.assoc_timeout
         while time.time() < deadline and self._active and not self._assoc_ok:

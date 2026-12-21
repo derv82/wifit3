@@ -1,0 +1,223 @@
+"""rt2800usb TX path: TXINFO (rt2800usb_write_tx_desc, rt2800usb.c:400-430), TXWI
+(rt2800_write_tx_data, rt2800lib.c:795-853), then the bulk-OUT (rt2x00usb_kick_tx_entry)."""
+from __future__ import annotations
+
+import logging
+import struct
+
+import usb.core
+
+from wifit3.chips import log_trace
+
+from .constants import (
+    IEEE80211_FCTL_FROMDS,
+    IEEE80211_FCTL_FTYPE,
+    IEEE80211_FCTL_MOREFRAGS,
+    IEEE80211_FCTL_ORDER,
+    IEEE80211_FCTL_STYPE,
+    IEEE80211_FCTL_TODS,
+    IEEE80211_FTYPE_CTL,
+    IEEE80211_FTYPE_DATA,
+    IEEE80211_FTYPE_EXT,
+    IEEE80211_FTYPE_MGMT,
+    IEEE80211_HT_CTL_LEN,
+    IEEE80211_QOS_CTL_LEN,
+    IEEE80211_QOS_CTL_TAG1D_MASK,
+    IEEE80211_STYPE_CTS,
+    IEEE80211_STYPE_QOS_DATA,
+    IEEE80211_STYPE_RTS,
+    QID_AC_BE,
+    QID_AC_BK,
+    QID_AC_VI,
+    QID_AC_VO,
+    TXINFO_W0_QSEL,
+    TXINFO_W0_USB_DMA_NEXT_VALID,
+    TXINFO_W0_USB_DMA_TX_BURST,
+    TXINFO_W0_USB_DMA_TX_PKT_LEN,
+    TXINFO_W0_WIV,
+    TXWI_DESC_SIZE_4WORDS,
+    TXOP_BACKOFF,
+    TXWI_W0_FRAG,
+    TXWI_W0_MCS,
+    TXWI_W0_PHYMODE,
+    TXWI_W0_TX_OP,
+    TXWI_W1_ACK,
+    TXWI_W1_MPDU_TOTAL_BYTE_COUNT,
+    TXWI_W1_NSEQ,
+    TXWI_W1_PACKETID_ENTRY,
+    TXWI_W1_PACKETID_QUEUE,
+    TXWI_W1_WIRELESS_CLI_ID,
+)
+
+logger = logging.getLogger(__name__)
+
+# wme.c:23-32; IEEE80211_AC_* (mac80211.h:169-172) equal QID_AC_* (rt2x00queue.h:47-50).
+ieee802_1d_to_ac = (QID_AC_BE, QID_AC_BK, QID_AC_BK, QID_AC_BE,
+                    QID_AC_VI, QID_AC_VI, QID_AC_VO, QID_AC_VO)
+
+
+def ieee80211_has_a4(fc: int) -> bool:
+    a4 = IEEE80211_FCTL_TODS | IEEE80211_FCTL_FROMDS
+    return (fc & a4) == a4
+
+
+def ieee80211_is_data_qos(fc: int) -> bool:
+    return (fc & (IEEE80211_FCTL_FTYPE | IEEE80211_STYPE_QOS_DATA)
+            == IEEE80211_FTYPE_DATA | IEEE80211_STYPE_QOS_DATA)
+
+
+def ieee80211_get_qos_ctl(frame: bytes) -> int:
+    """The QoS control byte ieee80211_get_qos_ctl points at (ieee80211.h:2287-2299)."""
+    fc = int.from_bytes(frame[0:2], "little")
+    if ieee80211_has_a4(fc):
+        return frame[30]
+    return frame[24]
+
+
+def ieee80211_hdrlen(fc: int) -> int:
+    """net/wireless/util.c:430-474."""
+    hdrlen = 24
+    if (fc & IEEE80211_FCTL_FTYPE) == IEEE80211_FTYPE_EXT:
+        return 4
+    if (fc & IEEE80211_FCTL_FTYPE) == IEEE80211_FTYPE_DATA:
+        if ieee80211_has_a4(fc):
+            hdrlen = 30
+        if ieee80211_is_data_qos(fc):
+            hdrlen += IEEE80211_QOS_CTL_LEN
+            if fc & IEEE80211_FCTL_ORDER:
+                hdrlen += IEEE80211_HT_CTL_LEN
+        return hdrlen
+    if (fc & IEEE80211_FCTL_FTYPE) == IEEE80211_FTYPE_MGMT:
+        if fc & IEEE80211_FCTL_ORDER:
+            hdrlen += IEEE80211_HT_CTL_LEN
+        return hdrlen
+    if (fc & IEEE80211_FCTL_FTYPE) == IEEE80211_FTYPE_CTL:
+        if (fc & 0x00E0) == 0x00C0:
+            hdrlen = 10
+        else:
+            hdrlen = 16
+    return hdrlen
+
+
+def ieee80211_select_queue_80211(frame: bytes) -> int:
+    """skb->priority as wme.c:132-144 sets it for a monitor vif (no wmm_acm, no sta), then the queue
+    mapping ieee80211_ac_from_tid(skb->priority) (tx.c:2443-2444)."""
+    fc = int.from_bytes(frame[0:2], "little")
+    if (fc & IEEE80211_FCTL_FTYPE) != IEEE80211_FTYPE_DATA:
+        priority = 7
+    elif not ieee80211_is_data_qos(fc):
+        priority = 0
+    else:
+        priority = ieee80211_get_qos_ctl(frame) & IEEE80211_QOS_CTL_TAG1D_MASK
+    return ieee802_1d_to_ac[priority & 7]
+
+
+def _set_field32(reg: int, mask: int, value: int) -> int:
+    """Mirror of kernel rt2x00_set_field32 — see reg_init._set_field32."""
+    shift = (mask & -mask).bit_length() - 1
+    return ((reg & ~mask) | ((value << shift) & mask)) & 0xFFFFFFFF
+
+
+def build_tx_descriptors(
+    length: int,
+    skb_len: int,
+    *,
+    use_no_ack: bool,
+    burst: bool,
+    more_frag: bool,
+    phymode: int,
+    qid: int,
+    entry_idx: int,
+) -> bytes:
+    """TXINFO + TXWI for a frame of txdesc->length ``length`` that is ``skb_len`` bytes after
+    the L2 pad (rt2800usb_write_tx_desc, rt2800_write_tx_data)."""
+    # queue->winfo_size: rt2800_get_txwi_rxwi_size's default case (rt2800lib.c:620-623, rt2800usb.c:723)
+    txwi_size = TXWI_DESC_SIZE_4WORDS
+    pkt_len = txwi_size + ((skb_len + 3) & ~3)      # roundup(skb->len, 4) - TXINFO_DESC_SIZE
+
+    # TXINFO_W0
+    txinfo_w0 = 0
+    txinfo_w0 = _set_field32(txinfo_w0, TXINFO_W0_USB_DMA_TX_PKT_LEN, pkt_len)
+    txinfo_w0 = _set_field32(txinfo_w0, TXINFO_W0_WIV, 1)
+    txinfo_w0 = _set_field32(txinfo_w0, TXINFO_W0_QSEL, 2)
+    txinfo_w0 = _set_field32(txinfo_w0, TXINFO_W0_USB_DMA_NEXT_VALID, 0)
+    txinfo_w0 = _set_field32(txinfo_w0, TXINFO_W0_USB_DMA_TX_BURST, burst)
+
+    # TXWI_W0: CONFIG_HT_DISABLED and IEEE80211_TX_CTL_FIRST_FRAGMENT (tx.c:1295) pick
+    # TXOP_BACKOFF (rt2x00queue.c:329-335)
+    txwi_w0 = 0
+    txwi_w0 = _set_field32(txwi_w0, TXWI_W0_FRAG, more_frag)
+    txwi_w0 = _set_field32(txwi_w0, TXWI_W0_TX_OP, TXOP_BACKOFF)
+    # u.ht.mcs = rt2x00_get_rate_mcs(hwrate->mcs): 0 for 1 Mbps CCK and 6 Mbps OFDM
+    # (rt2x00queue.c:324, rt2x00dev.c:885, 913)
+    txwi_w0 = _set_field32(txwi_w0, TXWI_W0_MCS, 0)
+    txwi_w0 = _set_field32(txwi_w0, TXWI_W0_PHYMODE, phymode)
+
+    # TXWI_W1: a monitor vif has no IEEE80211_TX_CTL_ASSIGN_SEQ, so no ENTRY_TXD_GENERATE_SEQ
+    # (rt2x00queue.c:184-187); no sta leaves u.ht.wcid 0 (rt2x00queue.c:303-305)
+    txwi_w1 = 0
+    txwi_w1 = _set_field32(txwi_w1, TXWI_W1_ACK, 0 if use_no_ack else 1)
+    txwi_w1 = _set_field32(txwi_w1, TXWI_W1_NSEQ, 0)
+    txwi_w1 = _set_field32(txwi_w1, TXWI_W1_WIRELESS_CLI_ID, 0)
+    txwi_w1 = _set_field32(txwi_w1, TXWI_W1_MPDU_TOTAL_BYTE_COUNT, length)
+    txwi_w1 = _set_field32(txwi_w1, TXWI_W1_PACKETID_QUEUE, qid)
+    txwi_w1 = _set_field32(txwi_w1, TXWI_W1_PACKETID_ENTRY, (entry_idx % 3) + 1)
+
+    # TXWI W2..(N-1) are IV/EIV/etc — kernel zeros them when no
+    # encryption is in play. Pad to txwi_size.
+    txwi_words = [txwi_w0, txwi_w1] + [0] * (txwi_size // 4 - 2)
+
+    return struct.pack("<I", txinfo_w0) + struct.pack(f"<{len(txwi_words)}I", *txwi_words)
+
+
+def inject_frame(
+    dev: usb.core.Device,
+    frame: bytes,
+    *,
+    qid: int,
+    entry_idx: int,
+    ep: int,
+    use_no_ack: bool,
+    phymode: int,
+) -> int:
+    """Build TX descriptors + pad-align frame + bulk-OUT write.
+
+    Wire layout (kernel rt2800usb_get_tx_data_len, rt2800usb.c:440-451):
+
+        [TXINFO 4B] [TXWI 16B] [802.11 header] [L2 pad] [payload]
+        [4-byte align pad] [4-byte USB end pad]
+
+    Returns bytes accepted by the controller. Raises USBError on
+    transport failure.
+    """
+    # rt2x00queue_create_tx_descriptor (rt2x00queue.c:400-441); ieee80211_get_hdrlen_from_skb
+    # is ieee80211_hdrlen here: the caller dropped frames under 10 B or under their header.
+    fc = int.from_bytes(frame[0:2], "little")
+    length = len(frame)
+    header_length = ieee80211_hdrlen(fc)
+    burst = (fc & (IEEE80211_FCTL_FTYPE | IEEE80211_FCTL_STYPE)
+             in (IEEE80211_FTYPE_CTL | IEEE80211_STYPE_RTS, IEEE80211_FTYPE_CTL | IEEE80211_STYPE_CTS))
+    more_frag = bool(fc & IEEE80211_FCTL_MOREFRAGS)
+    if more_frag:
+        burst = True
+
+    # rt2x00queue_insert_l2pad (rt2x00queue.c:154-163), REQUIRE_L2PAD (rt2800lib.c:12082)
+    l2pad = (-header_length & 3) if length > header_length else 0
+    frame = frame[:header_length] + frame[header_length - l2pad:header_length] + frame[header_length:]
+
+    prefix = build_tx_descriptors(
+        length, len(frame),
+        use_no_ack=use_no_ack, burst=burst, more_frag=more_frag, phymode=phymode,
+        qid=qid, entry_idx=entry_idx,
+    )
+
+    # 4-byte align the frame body, then add the mandatory 4-byte USB
+    # end pad. Kernel: `roundup(skb_len, 4) + 4`.
+    pad_len = (-len(frame)) & 3
+    payload = prefix + frame + (b"\x00" * pad_len) + b"\x00\x00\x00\x00"
+
+    if logger.isEnabledFor(log_trace.TRACE):
+        logger.log(log_trace.TRACE, "bulk-OUT EP 0x%02x (%dB): %s", ep, len(payload), payload.hex())
+    # The URB has no timeout (rt2x00usb.c:325-330) and only urb->status is checked (rt2x00usb.c:278-279);
+    # wifit3 can't hang, so a write the chip never drains times out after 1000 ms and the frame is dropped
+    return dev.write(ep, payload, 1000)

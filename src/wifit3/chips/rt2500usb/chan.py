@@ -10,7 +10,7 @@ and PHY_CSR10 (high bits + RF_BUSY trigger + bit count). RF registers are
 The RF chip is a per-card runtime discriminator (EEPROM_ANTENNA_RF_TYPE); all
 six kernel rf_vals tables are ported so the driver tunes whichever synth the
 EEPROM reports. The RT2500USB.md reference unit is RF2525E; the other five are
-ported 1:1 but not hardware-verified (see config_channel's untested-variant log).
+ported 1:1 but not hardware-verified.
 
 Verified against driver_captures/captures_rt2500usb/capture-2 channel-1 set
 (frames 1237-1271): the RF2525E "half-band first" RF[2] write
@@ -20,7 +20,7 @@ RF[1..4] sequence match the kernel 1:1. (The capture used power_level
 """
 from __future__ import annotations
 
-import logging
+from wifit3.errors import SetChannelError
 
 from .bbp import bbp_read, bbp_write
 from .constants import (
@@ -31,7 +31,6 @@ from .constants import (
     BBP_R2_TX_IQ_FLIP,
     BBP_R14_RX_ANTENNA,
     BBP_R14_RX_IQ_FLIP,
-    DEFAULT_TXPOWER,
     EEPROM_ANTENNA_RX_DEFAULT,
     EEPROM_ANTENNA_TX_DEFAULT,
     MAX_TXPOWER,
@@ -59,15 +58,11 @@ from .constants import (
 )
 from .transport import RT2500USBTransport, get_field16, set_field16
 
-logger = logging.getLogger(__name__)
-
 # rf_channel tables: channel -> (rf1, rf2, rf3, rf4). rf3 carries the
 # TXPOWER field, overwritten per-tune. rf4 == 0 means "no RF[4] write".
 # One table per RF chip, keyed by EEPROM_ANTENNA_RF_TYPE; all six are ported
 # 1:1 from the kernel rf_vals_* arrays so the driver tunes whatever synth the
-# card's EEPROM reports. Only the 2.4 GHz channels (1-14) are carried — the
-# driver is 2.4 GHz-only (SUPPORTED_CHANNELS), so RF5222's 5 GHz rows
-# (rt2500usb.c:1632-1659) are intentionally omitted.
+# card's EEPROM reports.
 
 # rt2500usb.c:1511-1526 (RF2522). rf4 == 0: RF2522 issues no RF[4] write.
 RF_VALS_2522: dict[int, tuple[int, int, int, int]] = {
@@ -166,8 +161,7 @@ RF2525E_HALFBAND: dict[int, int] = {
     13: 0x00000902, 14: 0x00000906,
 }
 
-# rt2500usb.c:1617-1630 (RF5222, 2.4 GHz rows only; 5 GHz rows omitted — the
-# driver is 2.4 GHz-only). RF5222 shares RF2525E/RF5222's TX I/Q flip but has
+# rt2500usb.c:1616-1660 (RF5222). RF5222 shares RF2525E/RF5222's TX I/Q flip but has
 # no half-band pre-tune (that is RF2525E-only in config_channel).
 RF_VALS_5222: dict[int, tuple[int, int, int, int]] = {
     1:  (0x00022020, 0x00001136, 0x00000101, 0x00000a0b),
@@ -184,6 +178,35 @@ RF_VALS_5222: dict[int, tuple[int, int, int, int]] = {
     12: (0x00022020, 0x000011a2, 0x00000101, 0x00000a0b),
     13: (0x00022020, 0x000011a6, 0x00000101, 0x00000a0b),
     14: (0x00022020, 0x000011ae, 0x00000101, 0x00000a1b),
+
+    # 802.11 UNI / HyperLan 2
+    36:  (0x00022010, 0x00018896, 0x00000101, 0x00000a1f),
+    40:  (0x00022010, 0x0001889a, 0x00000101, 0x00000a1f),
+    44:  (0x00022010, 0x0001889e, 0x00000101, 0x00000a1f),
+    48:  (0x00022010, 0x000188a2, 0x00000101, 0x00000a1f),
+    52:  (0x00022010, 0x000188a6, 0x00000101, 0x00000a1f),
+    56:  (0x00022010, 0x000188aa, 0x00000101, 0x00000a1f),     # the C's 66 (rt2500usb.c:1638), between 52 and 60
+    60:  (0x00022010, 0x000188ae, 0x00000101, 0x00000a1f),
+    64:  (0x00022010, 0x000188b2, 0x00000101, 0x00000a1f),
+
+    # 802.11 HyperLan 2
+    100: (0x00022010, 0x00008802, 0x00000101, 0x00000a0f),
+    104: (0x00022010, 0x00008806, 0x00000101, 0x00000a0f),
+    108: (0x00022010, 0x0000880a, 0x00000101, 0x00000a0f),
+    112: (0x00022010, 0x0000880e, 0x00000101, 0x00000a0f),
+    116: (0x00022010, 0x00008812, 0x00000101, 0x00000a0f),
+    120: (0x00022010, 0x00008816, 0x00000101, 0x00000a0f),
+    124: (0x00022010, 0x0000881a, 0x00000101, 0x00000a0f),
+    128: (0x00022010, 0x0000881e, 0x00000101, 0x00000a0f),
+    132: (0x00022010, 0x00008822, 0x00000101, 0x00000a0f),
+    136: (0x00022010, 0x00008826, 0x00000101, 0x00000a0f),
+
+    # 802.11 UNII
+    140: (0x00022010, 0x0000882a, 0x00000101, 0x00000a0f),
+    149: (0x00022020, 0x000090a6, 0x00000101, 0x00000a07),
+    153: (0x00022020, 0x000090ae, 0x00000101, 0x00000a07),
+    157: (0x00022020, 0x000090b6, 0x00000101, 0x00000a07),
+    161: (0x00022020, 0x000090be, 0x00000101, 0x00000a07),
 }
 
 _RF_TABLES: dict[int, dict[int, tuple[int, int, int, int]]] = {
@@ -191,120 +214,72 @@ _RF_TABLES: dict[int, dict[int, tuple[int, int, int, int]]] = {
     RF2525: RF_VALS_2525, RF2525E: RF_VALS_2525E, RF5222: RF_VALS_5222,
 }
 
-# The one RF chip this port is hardware-verified against (the RT2500USB.md unit).
-VERIFIED_RF = RF2525E
-# Fallback for an RF value outside the six the kernel knows: plain rf1..rf4
-# writes with no RF2525E half-band pre-tune — a best-effort "give it a shot"
-# rather than a hard failure. Warned once per unknown RF type (below).
-_FALLBACK_RF = RF2525
-_warned_unknown_rf: set[int] = set()
+
+def TXPOWER_TO_DEV(txpower: int) -> int:
+    """rt2500usb.h:841-842: clamp_t(u8, ...) casts to u8, then clamps."""
+    return min(max(txpower & 0xFF, MIN_TXPOWER), MAX_TXPOWER)
 
 
-def is_rf_ported(rf_type: int) -> bool:
-    """True if a kernel rf_vals table exists for ``rf_type`` (one of the six
-    RT2500 RF chips). Used by the driver to log an untested-variant notice."""
-    return rf_type in _RF_TABLES
-
-
-def rf_write(t: RT2500USBTransport, word: int, value: int) -> bool:
+def rf_write(t: RT2500USBTransport, word: int, value: int) -> None:
     """Serially program RF register ``word`` with a 20-bit ``value``
-    (rt2500usb.c:179-206). Returns False if the RF stayed busy.
+    (rt2500usb.c:179-206).
 
     PHY_CSR9 takes the low 16 bits; PHY_CSR10 takes bits 16-19 plus the
     20-bit-count + RF_BUSY trigger. ``word`` is not transmitted to the
-    chip (RF has no addressing here); it's kept only to mirror the kernel
-    call shape and aid logging.
+    chip; it indexes the RF shadow ``t.rf``.
     """
-    available, _ = t.regbusy_read(PHY_CSR10, PHY_CSR10_RF_BUSY)
-    if not available:
-        logger.warning("rf_write(RF[%d]=0x%05x): RF stayed busy", word, value)
-        return False
+    with t.csr_mutex:
+        available, _ = t.regbusy_read(PHY_CSR10, PHY_CSR10_RF_BUSY)
+        if available:
+            t.register_write_lock(PHY_CSR9, set_field16(0, PHY_CSR9_RF_VALUE, value & 0xFFFF))
 
-    t.write16(PHY_CSR9, set_field16(0, PHY_CSR9_RF_VALUE, value & 0xFFFF))
-
-    reg = 0
-    reg = set_field16(reg, PHY_CSR10_RF_VALUE, (value >> 16) & 0xFF)
-    reg = set_field16(reg, PHY_CSR10_RF_NUMBER_OF_BITS, 20)
-    reg = set_field16(reg, PHY_CSR10_RF_IF_SELECT, 0)
-    reg = set_field16(reg, PHY_CSR10_RF_BUSY, 1)
-    t.write16(PHY_CSR10, reg)
-    return True
+            reg = 0
+            reg = set_field16(reg, PHY_CSR10_RF_VALUE, (value >> 16) & 0xFF)
+            reg = set_field16(reg, PHY_CSR10_RF_NUMBER_OF_BITS, 20)
+            reg = set_field16(reg, PHY_CSR10_RF_IF_SELECT, 0)
+            reg = set_field16(reg, PHY_CSR10_RF_BUSY, 1)
+            t.register_write_lock(PHY_CSR10, reg)
+            t.rf[word - 1] = value                  # rt2x00_rf_write (rt2x00.h:1056-1061)
 
 
 def config_channel(
     t: RT2500USBTransport,
     rf_type: int,
     channel: int,
-    txpower: int = DEFAULT_TXPOWER,
-) -> bool:
+    txpower: int,
+) -> None:
     """Tune the RF to ``channel`` (rt2500usb.c:582-611).
 
     ``rf_type`` is the per-card EEPROM RF chip (EEPROM_ANTENNA_RF_TYPE); each
-    of the six known chips has its own rf_vals table. An RF value outside that
-    set (a chip the kernel itself doesn't know) falls back to the RF2525 table
-    and logs once — a "give it a shot" instead of a hard failure. Only RF2525E
-    gets the half-band pre-tune below, so the fallback stays plain-write.
-
-    Returns True if every RF write completed without an RF_BUSY timeout.
+    of the six chips has its own rf_vals table. Only RF2525E gets the half-band pre-tune.
     """
-    table = _RF_TABLES.get(rf_type)
-    if table is None:
-        if rf_type not in _warned_unknown_rf:
-            logger.warning("config_channel: unknown RF type 0x%x (not one of the six "
-                           "RT2500 chips) — untested; tuning with the RF2525 fallback "
-                           "table", rf_type)
-            _warned_unknown_rf.add(rf_type)
-        table = _RF_TABLES[_FALLBACK_RF]
+    table = _RF_TABLES[rf_type]
     if channel not in table:
-        raise ValueError(f"channel {channel} out of range for this RF")
+        raise SetChannelError(f"channel {channel} out of range for this RF")
 
     rf1, rf2, rf3, rf4 = table[channel]
 
-    # TXpower into RF[3] (set_field16 is width-agnostic; RF3_TXPOWER is a
-    # 32-bit-space mask). TXPOWER_TO_DEV = clamp(txpower, 0, 31).
-    txp = max(MIN_TXPOWER, min(MAX_TXPOWER, txpower))
-    rf3 = set_field16(rf3, RF3_TXPOWER, txp)
+    # set_field16 is width-agnostic; RF3_TXPOWER is a 32-bit-space mask.
+    rf3 = set_field16(rf3, RF3_TXPOWER, TXPOWER_TO_DEV(txpower))
 
-    ok = True
     # RF2525E: pre-tune RF[2] half a band higher, then RF[4] (584-604).
     if rf_type == RF2525E:
-        ok &= rf_write(t, 2, RF2525E_HALFBAND[channel])
+        rf_write(t, 2, RF2525E_HALFBAND[channel])
         if rf4:
-            ok &= rf_write(t, 4, rf4)
+            rf_write(t, 4, rf4)
 
-    ok &= rf_write(t, 1, rf1)
-    ok &= rf_write(t, 2, rf2)
-    ok &= rf_write(t, 3, rf3)
+    rf_write(t, 1, rf1)
+    rf_write(t, 2, rf2)
+    rf_write(t, 3, rf3)
     if rf4:
-        ok &= rf_write(t, 4, rf4)
-    return ok
+        rf_write(t, 4, rf4)
 
 
-def config_txpower(
-    t: RT2500USBTransport,
-    txpower: int = DEFAULT_TXPOWER,
-    rf3: int = 0,
-) -> bool:
-    """Set TX power without retuning (rt2500usb_config_txpower, 613-621).
-
-    The first ``rt2x00mac_config`` after radio-on runs CONF_CHANGE_POWER with
-    no channel: read RF[3] (the rt2x00 RF cache — 0 before any channel tune),
-    splice TXPOWER_TO_DEV into RF3_TXPOWER, rf_write(3). Channel tunes carry the
-    TX power in RF[3] themselves, so this standalone call happens just once.
-    """
-    txp = max(MIN_TXPOWER, min(MAX_TXPOWER, txpower))
-    return rf_write(t, 3, set_field16(rf3, RF3_TXPOWER, txp))
-
-
-def set_channel(
-    t: RT2500USBTransport,
-    rf_type: int,
-    channel: int,
-    txpower: int = DEFAULT_TXPOWER,
-) -> bool:
-    """Public channel-tune entry point. Thin wrapper over config_channel
-    so the driver/UI has a stable name."""
-    return config_channel(t, rf_type, channel, txpower)
+def config_txpower(t: RT2500USBTransport, txpower: int) -> None:
+    """Set TX power without retuning (rt2500usb_config_txpower, rt2500usb.c:613-622)."""
+    rf3 = t.rf[3 - 1]                               # rt2x00_rf_read (rt2x00.h:1049-1054)
+    rf3 = set_field16(rf3, RF3_TXPOWER, TXPOWER_TO_DEV(txpower))
+    rf_write(t, 3, rf3)
 
 
 def antenna_defaults(antenna_word: int) -> tuple[int, int]:
@@ -323,10 +298,11 @@ def config_ant(t: RT2500USBTransport, rf_type: int, ant_tx: int, ant_rx: int) ->
     """Port of rt2500usb_config_ant (rt2500usb.c:500-580).
 
     Sets the TX/RX antenna selection (BBP R2/R14 + PHY_CSR5/6) and, for
-    RF2525E/RF5222, the TX I/Q flip. RF2525E does *not* flip RX I/Q. This
-    matters for correct demodulation on RF2525E, so it runs as part of the
-    RX bring-up. ``ant_tx``/``ant_rx`` come from antenna_defaults().
+    RF2525E/RF5222, the TX I/Q flip. RF2525E does *not* flip RX I/Q. Runs from
+    every config via rt2x00lib_config_antenna. ``ant_tx``/``ant_rx`` come from antenna_defaults().
     """
+    assert not (ant_rx == ANTENNA_SW_DIVERSITY or ant_tx == ANTENNA_SW_DIVERSITY)   # BUG_ON
+
     r2 = bbp_read(t, 2)
     r14 = bbp_read(t, 14)
     csr5 = t.read16(PHY_CSR5)

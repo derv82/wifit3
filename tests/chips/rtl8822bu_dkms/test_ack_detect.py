@@ -1,12 +1,13 @@
 """rtl8822bu_dkms TX-ACK detection: the RX tap that counts the AP's link-layer ACKs to a MAC
 we inject as, plus the inject descriptor's HW ACK-retry wiring. No hardware (synthetic frames).
 
-enable_monitor already accept-alls RXFLTMAP1 (all ctrl subtypes incl. ACK), so ``_enable_rx_acks``
-is a documented no-op; the tap lives in ``_dispatch`` (the parser drops the ACK before the callback).
+enable_monitor leaves RXFLTMAP1's ACK bit off; ``_enable_rx_acks`` sets it. The tap lives in
+``_dispatch`` (the parser drops the ACK before the callback).
 The tally and arming live on the ``Driver`` base (``record_ack`` / ``enable_rx_acks`` / ``acks_seen``)."""
 import struct
 from unittest.mock import MagicMock
 
+from wifit3.chips.rtl8822bu_dkms.constants import BIT_CTRLFLT13EN, REG_RXFLTMAP1
 from wifit3.chips.rtl8822bu_dkms.driver import Rtl8822buDkmsDriver
 
 
@@ -31,6 +32,9 @@ def _driver() -> Rtl8822buDkmsDriver:
     d = Rtl8822buDkmsDriver(MagicMock())
     d._parsed = []
     d.register_rx_callback(d._parsed.append)
+    d._regs = {REG_RXFLTMAP1: 0xFFFF & ~BIT_CTRLFLT13EN}   # as enable_monitor leaves it
+    d.transport.read16 = d._regs.__getitem__
+    d.transport.write16 = d._regs.__setitem__
     return d
 
 
@@ -70,6 +74,14 @@ async def test_disable_rx_acks_stops_the_tally():
     assert d.acks_seen(ra) == 0
 
 
+async def test_enable_rx_acks_sets_and_disable_clears_the_ack_filter_bit():
+    d = _driver()
+    await d.enable_rx_acks()
+    assert d._regs[REG_RXFLTMAP1] == 0xFFFF
+    await d.disable_rx_acks()
+    assert d._regs[REG_RXFLTMAP1] == 0xFFFF & ~BIT_CTRLFLT13EN
+
+
 def test_stamp_tx_seq_is_identity():
     d = _driver()
     frame = _deauth()
@@ -79,8 +91,8 @@ def test_stamp_tx_seq_is_identity():
 async def test_inject_builds_descriptor_with_hw_retry_limit():
     d = _driver()
     frame = _deauth()
-    assert await d.inject_frame(frame) is True   # base entry -> _stamp_tx_seq -> _inject_frame
-    sent = d.transport.bulk_out.call_args.args[0]
+    await d.inject_frame(frame)   # base entry -> _stamp_tx_seq -> _inject_frame
+    sent = d.transport.usb_write_port.call_args.args[1]
     rty = (int.from_bytes(sent[0x10:0x14], "little") >> 18) & 0x3F   # RTS_DATA_RTY_LMT
     assert rty == 12
     assert sent[48:] == frame        # HW-stamp: 48-B descriptor then the frame unchanged

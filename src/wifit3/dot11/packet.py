@@ -3,8 +3,9 @@ bytes by ``dot11.parser.WlanFrameParser``. Pure data (no parsing, no device), so
 foundational leaf that ``parser`` and everything upstream can import.
 """
 from dataclasses import dataclass, field
-from typing import Optional, List
+from typing import Optional
 
+from wifit3.dot11.ie import Elements
 from wifit3.dot11.mac import mac_to_str
 
 
@@ -30,7 +31,8 @@ class Packet:
     from_ds: bool
     rssi: int
     raw: bytes
-    ssid: Optional[str] = None   # on beacon/probe_resp/probe_req/assoc_req; None elsewhere
+    ssid: Optional[str] = None   # a real SSID on beacon/probe_resp/probe_req/assoc_req; None when hidden or absent
+    ssid_bytes: Optional[bytes] = None   # the SSID element as sent, also when hidden (b"" or NULs)
 
     @property
     def transmitter(self) -> str:
@@ -60,35 +62,14 @@ class Packet:
 
 @dataclass(slots=True, kw_only=True)
 class BeaconPacket(Packet):
-    """A beacon or probe response: carries the AP's advertised capabilities (IEs)."""
-    channel: Optional[int] = None
-    encryption: str = "OPEN"
-    akms: List[str] = field(default_factory=list)
-    akm_suites: List[int] = field(default_factory=list)
-    rsn_valid: bool = False
-    vendor_akm_offered: bool = False
-    pairwise_cipher: Optional[str] = None
-    wpa3: bool = False
-    sae_h2e: str = "unknown"
-    rsnxe_status: str = "absent"
-    transition_mode: bool = False
-    pmf_capable: bool = False
-    pmf_required: bool = False
-    beacon_protection: bool = False
-    wps: bool = False
-    wps_locked: bool = False
-    wps_state: Optional[int] = None
-    wps_version: Optional[str] = None
-    wps_config_methods: int = 0
-    wps_device_password_id: Optional[int] = None
-    wps_selected_registrar: bool = False
-    wsc_manufacturer: Optional[str] = None
-    wsc_model_name: Optional[str] = None
-    wsc_model_number: Optional[str] = None
-    wsc_device_name: Optional[str] = None
-    wsc_device_type: Optional[str] = None
-    chipset: Optional[str] = None
-    rsn_ie_raw: Optional[bytes] = None
+    """A beacon."""
+    elements: Elements
+
+
+@dataclass(slots=True, kw_only=True)
+class ProbeResponsePacket(Packet):
+    """A probe response."""
+    elements: Elements
 
 
 @dataclass(slots=True, kw_only=True)
@@ -99,7 +80,6 @@ class EapolPacket(Packet):
     replay_counter: Optional[bytes] = None
     nonce: Optional[bytes] = None
     mic: Optional[bytes] = None
-    key_data_len: int = 0
     payload: bytes = b""
     pmkid: Optional[bytes] = None
     akm: Optional[int] = None
@@ -121,7 +101,6 @@ class EapPacket(Packet):
 class WepDataPacket(Packet):
     """A WEP-encrypted Data frame: the IV + leading ciphertext the WEP suite feeds on."""
     iv: Optional[bytes] = None
-    keyid: Optional[int] = None
     cipher: Optional[bytes] = None
 
 
@@ -133,9 +112,10 @@ class AssocRequestPacket(Packet):
 
 @dataclass(slots=True, kw_only=True)
 class AuthPacket(Packet):
-    """An Authentication frame; ``sae_method`` describes an observed commit, not its outcome."""
+    """An Authentication frame (Open System or SAE); ``status`` is the status code."""
+    algorithm: Optional[int] = None
+    transaction_sequence: Optional[int] = None
     status: Optional[int] = None
-    sae_method: str | None = None
 
 
 @dataclass(slots=True, kw_only=True)

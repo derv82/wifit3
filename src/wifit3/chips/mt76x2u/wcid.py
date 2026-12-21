@@ -23,7 +23,6 @@ must do the same.
 from __future__ import annotations
 
 import logging
-import struct
 from typing import Optional
 
 from .constants import (
@@ -77,25 +76,20 @@ def mt76x02_mac_wcid_setup(
     if idx >= MT76_WCID_ADDR_SLOTS:
         return
 
-    if mac is None:
-        lo_word = 0
-        hi_word = 0
-    else:
+    macaddr = bytes(6)
+    if mac is not None:
         if len(mac) != 6:
             raise ValueError(f"wcid_setup: mac must be 6 bytes, got {len(mac)}")
-        lo_word = struct.unpack("<I", mac[:4])[0]
-        # High word = mac[4:6] in low 16 bits, ba_mask=0 in high 16 bits.
-        hi_word = struct.unpack("<H", mac[4:6])[0]
-    transport.write32(_wcid_addr_addr(idx), lo_word)
-    transport.write32(_wcid_addr_addr(idx) + 4, hi_word)
+        macaddr = mac
+    addr = macaddr + bytes(2)   # struct mt76_wcid_addr: macaddr[6], ba_mask = 0
+    transport.mt76u_copy(_wcid_addr_addr(idx), addr)
 
 
 def wcid_table_clear(transport: MT76x2UTransport) -> None:
     """Clear all 256 WCID slots — kernel `usb_init.c:165-167`.
 
     For each slot: ATTR=0, plus ADDR=zeroed for slots 0-127. Total writes:
-    256 (ATTR) + 128*2 (ADDR low + high) = 512 register transfers. Ran once
-    per cold boot; takes ~200-300 ms on USB.
+    256 (ATTR) + 128 (one 8-byte ADDR copy) = 384 control transfers.
     """
     for i in range(MT76_N_WCIDS):
         mt76x02_mac_wcid_setup(transport, i, vif_idx=0, mac=None)

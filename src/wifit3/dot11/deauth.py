@@ -30,6 +30,7 @@ REASON_CODES = {
     24: "cipher-suite-rejected",
     31: "pmf-policy-violation",
 }
+REASON_DEAUTH_LEAVING = 3
 REASON_4WAY_HANDSHAKE_TIMEOUT = 15
 
 

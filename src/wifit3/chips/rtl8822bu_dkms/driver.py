@@ -1,136 +1,78 @@
-"""RTL8822BU / 2T2R driver — vendor (HALMAC/PHYDM) cleanroom port.
+"""RTL8822BU driver: a port of the morrownr rtl88x2bu vendor driver (HALMAC + PHYDM).
 
-`connect()` runs the deterministic cold bring-up the byte-for-byte gate verifies
-(`scripts/chips/rtl8822bu_dkms/verify_pcap.py` → `bringup.cold_bringup`): the entire vendor `rtl8822b_init`
-— chip-ID/USB-PHY → EFUSE → two-cycle power/FW/MAC → BB/AGC/crystal/RF tables → full `odm_dm_init`
-(RX seed + RF-cal tail) → `phy_bf_init`/wifi-only-coex/`init_misc`. It then tunes to the default
-channel (`chan.set_channel_bw`, byte-verified against the capture's airodump hops), starts the bulk-IN
-RX reader, and runs the airmon monitor RX-enable (`mac.enable_monitor`, gate-verified against
-the capture's monitor switch: MSR no-link, RCR=AAP|APP_PHYSTS|APP_FCS, DRVINFO sniffer-mode,
-RXFLTMAP0/1/2=0xFFFF). RX frames decode via `rx.iter_frames` (24-byte rx_pkt_desc + jaguar2 phy-status
-RSSI, FCS-stripped).
-
-Not registered in the manager (the mainline `chips/rtl8822bu/` owns 2357:0138); this `_dkms` port
-is exercised standalone via `scripts/chips/rtl8822bu_dkms/test_hw.py`. `inject_frame` is a stub — the TX
-descriptor is a later milestone, and the agent never fires live TX.
+`connect()` runs `bringup.cold_bringup` (chip-ID, EFUSE, two power/FW/MAC cycles with the bulk-IN RX reader started
+in the second, BB/AGC/RF tables, odm_dm_init, the rtl8822b_init tail), tunes channel 1, 149 on an A/B cut
+(init_hw_mlme_ext), runs set_opmode_port0 and the monitor entry (`mac.enable_monitor`), then starts the 2 s watchdog. RX frames decode via
+`rx.iter_frames`; `inject_frame` is rtw_monitor_xmit_entry (`tx.build_inject_txdesc` + `usb_write_port`).
 """
 from __future__ import annotations
 
 import asyncio
 import logging
-import time
-from dataclasses import dataclass
 from typing import Callable, ClassVar, List, Optional
 
 import usb.core
 import usb.util
 
 from wifit3.chips.driver import DeviceID, Driver, FakeMacSupport, ProgressCallback
-from wifit3.errors import BringUpError
+from wifit3.errors import BringUpError, SetChannelError
+from wifit3.dot11.packet import Packet
 from wifit3.dot11.parser import WlanFrameParser
 
 from ..rx_reader import RxReaderThread
-from . import bringup, chan, dm_watchdog, led, mac, sipi, tx, txpower
-from .constants import DESC_RATE1M, DESC_RATE6M, RATEID_IDX_B, RATEID_IDX_G
-from .rx import FCS_LEN, RXDESC_SIZE, _rnd8, iter_frames
-from .transport import Rtl8822buTransport
+from . import bringup, chan, dm_watchdog, efuse, led, mac, tx, txpower
+from .constants import (
+    A_CUT_VERSION, B_CUT_VERSION, BIT_CTRLFLT13EN, DESC_RATE1M, DESC_RATE24M, DESC_RATEVHTSS1MCS9, RATEID_IDX_B,
+    RATEID_IDX_BGN_40M_1SS,
+    RATEID_IDX_VHT_1SS, RATEID_IDX_VHT_2SS, RATEID_IDX_VHT_3SS, REG_RXFLTMAP1, RF_1T1R, RF_2T2R, RF_2T4R, RF_3T3R,
+    RTW_IEEE80211_FCTL_FTYPE, RTW_IEEE80211_FTYPE_DATA, USB_INTERFACE_CLASS_VENDOR, Ant_x2,
+)
+from .rx import iter_frames
+from .transport import Rtl8822buTransport, rtl8822bu_interface_configure, rtw_halmac_usb_get_bulkout_id
 
 logger = logging.getLogger(__name__)
 
 USB_VID_REALTEK = 0x2357
 USB_PID_T3U_PLUS = 0x0138
 _DEFAULT_CHANNEL = 1
-_HEAL_5G_CHANNEL = 36                           # 5 GHz channel used to re-cycle a stuck cold synth
-_BULK_OUT_EP_TX = 0x05                          # 8822b bulk-OUT (FW/TX)
 CHANNELS_2G = list(range(1, 15))
 CHANNELS_5G = [36, 40, 44, 48, 52, 56, 60, 64, 100, 104, 108, 112, 116, 120, 124,
                128, 132, 136, 140, 144, 149, 153, 157, 161, 165]
 
-# The pcap-gated reference card is rfe_type 3 / cut 3; rfe_type 2 / cut 3 is live-hardware
-# verified on a TP-Link Archer T4U v3. Other burns run vendor-ported but hardware-untested RFE arms.
+# Captured cards: Archer T3U Plus (rfe_type 3 / cut 3) and Archer T4U v3 (rfe_type 2 / cut 3). Other burns run
+# ported but hardware-untested RFE arms.
 _REF_RFE_TYPE = 3
 _REF_CUT = 3
 _HARDWARE_VERIFIED_RFE_CUTS = frozenset({(2, 3), (_REF_RFE_TYPE, _REF_CUT)})
-# rfe types whose per-channel RFE PINMUX is NOT ported (OEM-only phydm_8822b_type15/18_rfe); the
-# dispatch runs the iFEM pinmux as a give-it-a-shot fallback, and connect() escalates the warning.
-_RFE_PINMUX_UNPORTED = frozenset({15, 18})
 
 
-@dataclass
-class _RxDebugStats:
-    bufs: int = 0
-    bytes: int = 0
-    desc: int = 0
-    good: int = 0
-    crc_err: int = 0
-    icv_err: int = 0
-    c2h: int = 0
-    runt: int = 0
-    zero_len: int = 0
-    truncated: int = 0
+def rtw_dynamic_chk_wk_hdl(t: Rtl8822buTransport) -> dm_watchdog.FaCnt:
+    """rtw_dynamic_chk_wk_hdl (rtw_cmd.c:2992-3040). No IO in monitor mode: rtw_mi_dynamic_chk_wk_hdl,
+    rtw_hal_turbo_edca (hal_dm.c:637-640, unlinked), rtw_ps_processor (rtw_pwrctrl.c:285-293, PS_DENY_MONITOR_MODE),
+    rtw_hal_periodic_tsf_update_chk (hal_com.c:3446-3502, no tsf_update_required)."""
+    mac.xmit_status_check(t)
+    mac.linked_status_check(t)
+    mac.dm_DynamicUsbTxAgg(t)
+    return dm_watchdog.rtl8822b_phy_haldm_watchdog(t)    # rtw_hal_dm_watchdog (hal_intf.c:1123-1128)
 
 
-def _rx_desc_stats(buf: bytes) -> _RxDebugStats:
-    st = _RxDebugStats(bufs=1, bytes=len(buf))
-    off, n = 0, len(buf)
-    while off + RXDESC_SIZE <= n:
-        w0 = int.from_bytes(buf[off:off + 4], "little")
-        pkt_len = w0 & 0x3FFF
-        crc_err = (w0 >> 14) & 1
-        icv_err = (w0 >> 15) & 1
-        drvinfo_sz = ((w0 >> 16) & 0xF) << 3
-        shift_sz = (w0 >> 24) & 0x3
-        c2h = (int.from_bytes(buf[off + 8:off + 12], "little") >> 28) & 1
-        if pkt_len <= 0:
-            st.zero_len += 1
-            break
-        pkt_offset = RXDESC_SIZE + drvinfo_sz + shift_sz + pkt_len
-        if pkt_offset > n - off:
-            st.truncated += 1
-            break
-        st.desc += 1
-        if c2h:
-            st.c2h += 1
-        elif crc_err:
-            st.crc_err += 1
-        elif icv_err:
-            st.icv_err += 1
-        elif pkt_len <= FCS_LEN:
-            st.runt += 1
-        else:
-            st.good += 1
-        off += _rnd8(pkt_offset)
-    return st
+def rtw_hal_deinit(t: Rtl8822buTransport, chip_ver: int) -> None:
+    """rtw_hal_deinit (hal_intf.c:659-672) -> rtl8822bu_deinit (rtl8822bu_halinit.c:227-253) -> rtl8822b_deinit
+    (rtl8822b_halinit.c:330-347) -> rtw_halmac_deinit_hal (hal_halmac.c:3723-3746): deinit_usb_cfg_88xx does no IO.
+    LED_CTL_POWER_OFF's swledoff returns on RTW_CANNOT_RUN (rtl8822bu_led.c:72-77)."""
+    led.hal_deinit_misc(t)
+    bringup.rtl8822b_power_off(t, chip_ver, True)
 
 
-def _rx_state_line(t) -> str:
-    """Read back the band-dependent RX-path registers for the cold-wedge diagnostic.
-
-    Each is decoded with its expected 2.4 GHz value, so a single silent-boot capture is
-    interpretable on its own — but the money comparison is the ch1 snapshot from the cold
-    (deaf) initial tune vs the ch1 snapshot after a 5->2.4 round-trip (working): whichever
-    field differs is the register `switch_band` failed to wire from the cold-init state.
-    Reads only; DEBUG-gated by the callers so it adds no USB traffic in a normal run.
-    """
-    rf18a = sipi.read_rf_reg(t, sipi.RF_PATH_A, 0x18)
-    rf18b = sipi.read_rf_reg(t, sipi.RF_PATH_B, 0x18)
-    cbc = t.read32(0x0CBC)
-    ca0 = t.read32(0x0CA0)
-    r808 = t.read32(0x0808)
-    r8cc = t.read32(0x08CC)
-    a9c = t.read32(0x0A9C)
-    r454 = t.read8(0x0454)
-    ra80 = t.read32(0x0A80)
-    igi_a = sipi.get_bb_reg(t, 0x0C50, 0x7F)
-    igi_b = sipi.get_bb_reg(t, 0x0E50, 0x7F)
-    return (
-        f"RF18 A=0x{rf18a:05x} B=0x{rf18b:05x} (ch=low byte; 2.4G: bit8/bit16 clear) | "
-        f"ant 0xCBC[9:8]={(cbc >> 8) & 3} (2.4G->2 5G->1) 0xCA0=0x{ca0 & 0xFFFF:04x} (2.4G->0xa501) | "
-        f"0x808 cck_en[28]={(r808 >> 28) & 1} (2.4G->1) rx_ant[7:0]=0x{r808 & 0xFF:02x} | "
-        f"0x8CC=0x{r8cc:08x} (2.4G->0x08108492) | "
-        f"IGI A=0x{igi_a:02x} B=0x{igi_b:02x} | cck_new_agc 0xA9C[17]={(a9c >> 17) & 1} | "
-        f"0x454[7]={(r454 >> 7) & 1}(2.4G->0) 0xA80[18]={(ra80 >> 18) & 1}(2.4G->0)"
-    )
+def rtw_dev_unload(t: Rtl8822buTransport, chip_ver: int) -> None:
+    """rtw_dev_unload (os_intfs.c:4826-4889) from rtw_intf_stop on: no IO in rtw_stop_drv_threads."""
+    if mac.check_ips_status(t):
+        logger.info("rtw_dev_unload: driver in IPS-FWLPS")
+    else:
+        logger.info("rtw_dev_unload: driver not in IPS")
+    if not t.surprise_removed:
+        rtw_hal_deinit(t, chip_ver)
+        t.surprise_removed = True
 
 
 class Rtl8822buDkmsDriver(Driver):
@@ -142,30 +84,27 @@ class Rtl8822buDkmsDriver(Driver):
         self.transport = transport
         self.mac_address: Optional[str] = None
         self._chip = None                       # (info, efuse) from cold_bringup
-        # Runtime EFUSE/chip-cut discriminators (set after cold_bringup). Default = the pcap-gated
-        # reference card (rfe_type 3 iFEM, D-cut); a non-reference burn re-selects the FEM CCA
-        # table + RFE pinmux + SoML RxHP arm in chan.set_channel_bw.
+        # EFUSE rfe_type and chip cut, set by connect() from cold_bringup; chan.set_channel_bw selects the
+        # CCA table, RFE pinmux and SoML RxHP arm by them.
         self._rfe_type: int = _REF_RFE_TYPE
         self._cut: int = _REF_CUT
-        self._txpwr_pg = None                   # decoded PG TX-power block (per-channel TXAGC)
         self._channel: Optional[int] = None
-        self._rx_cb: Optional[Callable[[dict], None]] = None
+        self._rx_cb: Optional[Callable[[Packet], None]] = None
         self._on_lost: Optional[Callable[[Exception], None]] = None
         self._reader: Optional[RxReaderThread] = None
+        self._wifi_interface_number = 0
         self._io_lock = asyncio.Lock()
-        self._dig_st: Optional[dm_watchdog.DigState] = None
         self._watchdog_task: Optional[asyncio.Task] = None
-        # Per-dwell RX tally (DEBUG only) — proves which channels are deaf when the
-        # intermittent cold-boot "2.4 GHz silent until the first 5 GHz hop" wedge hits.
+        self._tx_led_task: Optional[asyncio.Task] = None
+        self.bup = False
         self._dbg_frames = 0
         self._dbg_beacons = 0
-        self._dbg_rx = _RxDebugStats()
 
     @classmethod
     def from_usb_device(cls, dev: usb.core.Device, id_entry: DeviceID) -> "Rtl8822buDkmsDriver":
-        return cls(Rtl8822buTransport(dev, bulk_out_ep=_BULK_OUT_EP_TX))
+        return cls(Rtl8822buTransport(dev))
 
-    def register_rx_callback(self, cb: Callable[[dict], None]) -> None:
+    def register_rx_callback(self, cb: Callable[[Packet], None]) -> None:
         self._rx_cb = cb
 
     def register_disconnect_callback(self, cb: Callable[[Exception], None]) -> None:
@@ -174,118 +113,117 @@ class Rtl8822buDkmsDriver(Driver):
         self._on_lost = cb
 
     def _claim(self) -> None:
-        """Detach kernel driver / configure / claim interface 0 (OS-level USB plumbing —
-        outside the vendor op stream the gate reproduces)."""
+        """Configure and claim the vendor-class WiFi interface, not a combo card's Bluetooth interfaces
+        (OS-level USB plumbing, no vendor register IO)."""
         dev = self.transport.dev
-        try:
-            if dev.is_kernel_driver_active(0):
-                dev.detach_kernel_driver(0)
-        except (NotImplementedError, usb.core.USBError) as e:
-            logger.debug("kernel-driver detach skipped: %s", e)
         try:
             dev.set_configuration()
         except usb.core.USBError as e:
-            raise IOError(f"set_configuration failed: {e}") from e
-        usb.util.claim_interface(dev, 0)
+            logger.debug("set_configuration: %s", e)
+        wifi_interface = usb.util.find_descriptor(dev.get_active_configuration(),
+                                                  bInterfaceClass=USB_INTERFACE_CLASS_VENDOR)
+        self._wifi_interface_number = wifi_interface.bInterfaceNumber
+        try:
+            if dev.is_kernel_driver_active(self._wifi_interface_number):
+                dev.detach_kernel_driver(self._wifi_interface_number)
+        except (NotImplementedError, usb.core.USBError) as e:
+            logger.debug("kernel-driver detach skipped: %s", e)
+        usb.util.claim_interface(dev, self._wifi_interface_number)
 
     async def connect(self, progress_cb: Optional[ProgressCallback] = None) -> bool:
         loop = asyncio.get_running_loop()
         try:
             await loop.run_in_executor(None, self._claim)
+            self.transport.usb_dvobj_init()
+            rtl8822bu_interface_configure(self.transport)
+            self._reader = RxReaderThread(
+                loop, self._read_once, self._dispatch, name="8822bu-dkms-rx",
+                on_fatal=lambda e: self._on_lost and self._on_lost(e))
+            self.transport.intf_start = self._reader.start     # usb_intf_start (usb_intf.c:826-833,1148)
 
             if progress_cb:
                 progress_cb(0.1, "Cold bring-up: chip-ID / EFUSE / FW / MAC / BB / RF")
             info, e = await loop.run_in_executor(None, bringup.cold_bringup, self.transport)
             self._chip = (info, e)
             self._rfe_type, self._cut = e.rfe_type, info.chip_ver
-            self._txpwr_pg = txpower.parse_pg(e.log_map)
-            if e.mac_address:                          # program the card's own MAC (TX source/ACK)
-                await loop.run_in_executor(None, mac.set_mac_addr, self.transport, e.mac_address)
-                self.mac_address = e.mac_address
+            self.transport.txpwr_pg = txpower.hal_load_txpwr_info(self.transport, e.log_map)   # rtw_hal_dm_init, hal_intf.c:181-183
+            self.mac_address = efuse.rtw_macaddr_cfg(e.mac_address).hex(":")    # usb_intf.c:1192
             self._log_detected_config(info, e)
+            # rtw_hal_init after hal_init (hal_intf.c:607-616)
+            await loop.run_in_executor(None, mac.set_mac_addr, self.transport, self.mac_address)
+            await loop.run_in_executor(None, mac.rtw_restore_hw_port_cfg, self.transport)
+            # rtl8822b_init_misc A/B cut (rtl8822b_halinit.c:227-246): wireless_mode 5G, channel 149. The C sets them
+            # after probe consumed them (rtw_mlme_ext.c:1353, os_intfs.c:3044); the port applies them.
+            cur_channel = _DEFAULT_CHANNEL
+            if self.transport.version_id.CUTVersion in (A_CUT_VERSION, B_CUT_VERSION):
+                self.SUPPORTED_CHANNELS = Driver.CHANNELS_5G + Driver.CHANNELS_DFS
+                cur_channel = 149
 
             if progress_cb:
-                progress_cb(0.8, f"Tuning to channel {_DEFAULT_CHANNEL} @ 20 MHz")
+                progress_cb(0.8, f"Tuning to channel {cur_channel} @ 20 MHz")
 
-            def _initial_tune(t):
-                chan.set_channel_bw(t, _DEFAULT_CHANNEL, txpwr_pg=self._txpwr_pg,
-                                    rfe_type=self._rfe_type, cut=self._cut, is_scan=True)
+            def init_hw_mlme_ext(t):
+                """rtw_mlme_ext.c:1299-1300: HW_VAR_ENABLE_RX_BAR (hal_com.c:13618-13624), set_channel_bwmode."""
+                val16 = t.read16(REG_RXFLTMAP1)
+                val16 |= 1 << 8
+                t.write16(REG_RXFLTMAP1, val16)
+                chan.set_channel_bw(t, cur_channel, txpwr_pg=t.txpwr_pg,
+                                    rfe_type=self._rfe_type, cut=self._cut)
 
-            await loop.run_in_executor(None, _initial_tune, self.transport)
-            self._channel = _DEFAULT_CHANNEL
-            await self._dbg_rx_state(f"post-initial-tune ch{_DEFAULT_CHANNEL}")
+            await loop.run_in_executor(None, init_hw_mlme_ext, self.transport)
+            await loop.run_in_executor(None, mac.set_opmode_port0, self.transport)   # rtw_hal_init_opmode
+            self.transport.dynamic_rrsr_en = True    # rtw_phydm_dyn_rrsr_en(en_dyn_rrsr=1) (hal_intf.c:641, os_intfs.c:1017)
+            self._channel = cur_channel
 
-            # Start the bulk-IN reader before opening the RX gate (an undrained pipe wedges RX FIFO).
-            self._reader = RxReaderThread(
-                loop, self._read_once, self._dispatch, name="8822bu-dkms-rx",
-                on_fatal=lambda e: self._on_lost and self._on_lost(e))
-            self._reader.start()
-            # The airmon monitor RX-enable (gate-verified vs the capture's monitor switch):
-            # MSR no-link, RCR=AAP|APP_PHYSTS|APP_FCS, DRVINFO sniffer-mode, RXFLTMAP0/1/2=0xFFFF.
+            # The monitor entry: MSR no-link, RCR=AAP|APP_PHYSTS|APP_FCS, DRVINFO sniffer-mode, RXFLTMAP0/1/2=0xFFFF but the ACK bit.
             await loop.run_in_executor(None, mac.enable_monitor, self.transport)
-            await loop.run_in_executor(None, led.enable_tx_blink, self.transport)
-            await loop.run_in_executor(None, self._heal_cold_synth, self.transport)
-            await self._dbg_rx_state(f"post-enable-monitor ch{_DEFAULT_CHANNEL}")
 
-            # Seed the DIG state from the chip and start the runtime PHYDM watchdog (~2 s cadence): the
-            # dig_init IGI is only a seed, so without this loop the RX gain never tracks the channel's
-            # false-alarm rate. Reads FA counters, adapts IGI (0xC50/0xE50), resets the counters.
-            def _seed_dig(tr):
-                return dm_watchdog.DigState(
-                    cur_ig_value=sipi.get_bb_reg(tr, 0x0C50, 0x7F),
-                    big_jump_step1=sipi.get_bb_reg(tr, 0x08C8, 0xE),
-                    cck_new_agc=bool(sipi.get_bb_reg(tr, 0x0A9C, 1 << 17)))
-
-            self._dig_st = await loop.run_in_executor(None, _seed_dig, self.transport)
+            # The runtime PHYDM watchdog (~2 s cadence) carries t.dm_dig_table from the AGC load, dig_init
+            # and the tune. Reads FA counters, adapts IGI (0xC50/0xE50), resets the counters.
+            self.bup = True                         # os_intfs.c:4074, before the dynamic_chk_timer :4086
             self._watchdog_task = loop.create_task(self._watchdog_loop())
 
             if progress_cb:
-                progress_cb(1.0, f"Tuned to channel {_DEFAULT_CHANNEL} @ 20 MHz (monitor)")
+                progress_cb(1.0, f"Tuned to channel {cur_channel} @ 20 MHz (monitor)")
             return True
-        except (IOError, usb.core.USBError, NotImplementedError) as e:
+        except (IOError, usb.core.USBError, RuntimeError, ValueError) as e:
             raise BringUpError("bring-up", str(e)) from e
 
     def _log_detected_config(self, info, e) -> None:
         """One-line log of the EFUSE/chip-cut burn at connect. rfe/cut burns not in the
-        hardware-verified set are tagged; rfe 15/18 also warns because their OEM pinmux is not ported."""
+        hardware-verified set are tagged."""
         untested = (e.rfe_type, info.chip_ver) not in _HARDWARE_VERIFIED_RFE_CUTS
         logger.info(
-            "RTL8822BU board: rfe_type=%d cut=%d rf=2T2R crystal_cap=0x%02x thermal=0x%02x "
+            "RTL8822BU board: rfe_type=%d cut=%d rf_type=%d crystal_cap=0x%02x thermal=0x%02x "
             "id_valid=%d usb_switch=%d eeprom_vidpid=%04x:%04x regulatory=%d interface=%d "
             "bt_raw=%d bt_coexist=%d bt_ant=%d bt_path=%s board_type=0x%02x "
             "pa_lna=2g:%d/%d 5g:%d/%d type=gpa%d/apa%d/glna%d/alna%d mac=%s%s",
-            e.rfe_type, info.chip_ver, e.crystal_cap, e.thermal_meter, int(e.eeprom_id_valid),
+            e.rfe_type, info.chip_ver, self.transport.rf_type, e.crystal_cap, e.thermal_meter, int(e.eeprom_id_valid),
             int(e.usb_mode_switch), e.eeprom_vid, e.eeprom_pid, e.regulatory,
-            e.interface_sel, int(e.bt_coexist_raw), int(e.bt_coexist), 2 if e.bt_ant_num else 1,
+            e.interface_sel, int(e.bt_coexist_raw), int(e.bt_coexist), 2 if e.bt_ant_num == Ant_x2 else 1,
             "B" if e.bt_ant_path else "A", e.board_type, int(e.external_pa_2g),
             int(e.external_lna_2g), int(e.external_pa_5g), int(e.external_lna_5g), e.type_gpa,
-            e.type_apa, e.type_glna, e.type_alna, e.mac_address or "<none>",
+            e.type_apa, e.type_glna, e.type_alna, e.mac_address.hex(":"),
             "  [untested variant]" if untested else "")
-        if e.rfe_type in _RFE_PINMUX_UNPORTED:
-            logger.warning("RTL8822BU: untested variant: rfe_type=%d RFE pinmux "
-                           "(phydm_8822b_type%d_rfe) is not ported — running the iFEM fallback; "
-                           "antenna routing may be wrong.", e.rfe_type, e.rfe_type)
 
     async def _watchdog_loop(self) -> None:
-        """Run `phydm_watchdog` every ~2 s (the vendor cadence) — read the FA counters, adapt the RX
-        IGI, reset the counters. Serialized with `set_channel` via `_io_lock`; control I/O only, never
-        802.11 TX. A transient USB hiccup skips the tick rather than killing the loop."""
+        """rtw_dynamic_check_timer_handlder (rtw_mlme.c:4101-4130): `rtw_dynamic_chk_wk_hdl` every 2 s, waiting
+        for `_io_lock` as the C's cmd thread serialises it. A transient USB hiccup skips the tick rather than
+        killing the loop."""
         loop = asyncio.get_running_loop()
         while True:
             await asyncio.sleep(2.0)
-            if self._io_lock.locked():
-                continue
             try:
                 async with self._io_lock:
-                    fa = await loop.run_in_executor(
-                        None, dm_watchdog.phydm_watchdog, self.transport, self._dig_st)
-                if logger.isEnabledFor(logging.DEBUG) and self._dig_st is not None:
+                    fa = await loop.run_in_executor(None, rtw_dynamic_chk_wk_hdl, self.transport)
+                if logger.isEnabledFor(logging.DEBUG):
+                    dig_t = self.transport.dm_dig_table
                     logger.debug(
                         "[WATCHDOG] fa=%d cca=%d cck=%d ofdm=%d igi=0x%02x cckpd=%d cck_ma=%s",
                         fa.cnt_all, fa.cnt_cca_all, fa.cck_fail, fa.ofdm_fail,
-                        self._dig_st.cur_ig_value, self._dig_st.cck_pd_lv,
-                        "reset" if self._dig_st.cck_fa_ma == dm_watchdog.CCK_FA_MA_RESET
-                        else self._dig_st.cck_fa_ma)
+                        dig_t.cur_ig_value, dig_t.cck_pd_lv,
+                        "reset" if dig_t.cck_fa_ma == dm_watchdog.CCK_FA_MA_RESET
+                        else dig_t.cck_fa_ma)
             except asyncio.CancelledError:
                 raise
             except Exception as e:
@@ -296,12 +234,10 @@ class Rtl8822buDkmsDriver(Driver):
         return self.transport.bulk_in()
 
     def _dispatch(self, buf: bytes) -> None:
-        if logger.isEnabledFor(logging.DEBUG):
-            self._add_rx_debug_stats(_rx_desc_stats(buf))
         cb = self._rx_cb
         if cb is None and not self._ack_detect_on:
             return
-        for frame, rssi in iter_frames(buf):
+        for frame, rssi in iter_frames(self.transport, buf):
             # A 10-byte 0xD4 frame is an ACK (the parser drops control frames); the base tallies it
             # iff the ACK tap is armed and RA=frame[4:10] is a MAC we inject as.
             if len(frame) == 10 and frame[0] == 0xD4:
@@ -316,111 +252,94 @@ class Rtl8822buDkmsDriver(Driver):
                     self._dbg_beacons += 1
                 cb(parsed)
 
-    def _add_rx_debug_stats(self, st: _RxDebugStats) -> None:
-        self._dbg_rx.bufs += st.bufs
-        self._dbg_rx.bytes += st.bytes
-        self._dbg_rx.desc += st.desc
-        self._dbg_rx.good += st.good
-        self._dbg_rx.crc_err += st.crc_err
-        self._dbg_rx.icv_err += st.icv_err
-        self._dbg_rx.c2h += st.c2h
-        self._dbg_rx.runt += st.runt
-        self._dbg_rx.zero_len += st.zero_len
-        self._dbg_rx.truncated += st.truncated
-
-    def _rx_debug_line(self) -> str:
-        st = self._dbg_rx
-        return (
-            f"rxbuf={st.bufs}/{st.bytes}B desc={st.desc} good={st.good} "
-            f"crc={st.crc_err} icv={st.icv_err} c2h={st.c2h} runt={st.runt} "
-            f"zero={st.zero_len} trunc={st.truncated}"
-        )
-
     def _reset_rx_debug_stats(self) -> None:
         self._dbg_frames = 0
         self._dbg_beacons = 0
-        self._dbg_rx = _RxDebugStats()
 
-    async def _enable_rx_acks(self) -> None:
-        """No-op: enable_monitor already accept-alls RXFLTMAP1 (all ctrl subtypes incl. ACK are
-        admitted), so the recipient's ACK control frames already reach RX. Nothing to enable on
-        the chip (the base arms the tally). Not enter_active_monitor, which makes the chip emit ACKs."""
-        return
-
-    async def _disable_rx_acks(self) -> None:
-        """No-op, matching ``_enable_rx_acks``: the monitor RX filter is left untouched."""
-        return
-
-    def _heal_cold_synth(self, t) -> None:
-        """Recover the intermittent cold-boot 2.4 GHz synth wedge (~20% of cold boots).
-
-        Symptom: the cold->2.4 GHz tune leaves the synth unlocked (RF18 bit15 set) and 2.4 GHz RX
-        is deaf until a band re-cycle. The bring-up wire is byte-for-byte (verify_pcap /
-        verify_channels green), so this is a HW synth-lock fault the kernel's tight transfer pacing
-        avoids and userland USB intermittently hits — not a missing op. The chip's own recovery is a
-        5->2.4 GHz re-cycle, but HW-measured it only re-locks once the synth has SETTLED: an immediate
-        bounce right after the stuck tune does nothing, a short settle first makes it take. So settle,
-        bounce through 5 GHz and back, re-check; repeat a few times. No-op on the 80% of boots that
-        lock cleanly (bit15 clear -> returns immediately)."""
-        for attempt in range(4):
-            if not (sipi.read_rf_reg(t, sipi.RF_PATH_A, 0x18) & (1 << 15)):
-                return
-            logger.warning("8822bu cold 2.4 GHz synth unlocked (RF18 bit15) — settle + re-cycle "
-                           "5->2.4 GHz (try %d)", attempt + 1)
-            time.sleep(0.3)
-            chan.set_channel_bw(t, _HEAL_5G_CHANNEL, prev_ch=_DEFAULT_CHANNEL,
-                                txpwr_pg=self._txpwr_pg, rfe_type=self._rfe_type, cut=self._cut)
-            chan.set_channel_bw(t, _DEFAULT_CHANNEL, prev_ch=_HEAL_5G_CHANNEL,
-                                txpwr_pg=self._txpwr_pg, rfe_type=self._rfe_type, cut=self._cut)
-        if sipi.read_rf_reg(t, sipi.RF_PATH_A, 0x18) & (1 << 15):
-            logger.error("8822bu 2.4 GHz synth still unlocked after re-cycles — RX may be deaf on 2.4 GHz")
-
-    async def _dbg_rx_state(self, ctx: str) -> None:
-        """Log the decoded RX-path register read-back (DEBUG only) — the cold-wedge probe."""
-        if not logger.isEnabledFor(logging.DEBUG):
-            return
+    async def _set_rx_acks(self, enabled: bool) -> None:
+        """RXFLTMAP1 BIT_CTRLFLT13EN (ACK subtype) on or off; enable_monitor leaves it off."""
+        def _update() -> None:
+            value = self.transport.read16(REG_RXFLTMAP1)
+            if enabled:
+                value |= BIT_CTRLFLT13EN
+            else:
+                value &= ~BIT_CTRLFLT13EN
+            self.transport.write16(REG_RXFLTMAP1, value)
         loop = asyncio.get_running_loop()
         async with self._io_lock:
-            line = await loop.run_in_executor(None, _rx_state_line, self.transport)
-        logger.debug("[RXSTATE %s] %s", ctx, line)
+            await loop.run_in_executor(None, _update)
 
-    async def set_channel(self, channel: int, scan: bool = False) -> bool:
+    async def _enable_rx_acks(self) -> None:
+        await self._set_rx_acks(True)
+
+    async def _disable_rx_acks(self) -> None:
+        await self._set_rx_acks(False)
+
+    async def set_channel(self, channel: int, scan: bool = False) -> None:
+        if channel not in self.SUPPORTED_CHANNELS:
+            raise SetChannelError(f"RTL8822BU: channel {channel} not supported")
+        if channel == self._channel:                # same channel and BW: nothing to set (rtl8822b_phy.c:1056)
+            return
         loop = asyncio.get_running_loop()
         prev = self._channel
-        # Report the dwell we're leaving — exposes the "ch1..13 caught 0, ch36 caught N"
-        # signature of the intermittent cold-boot 2.4 GHz silence — then reset for the next.
-        prev_5g = prev is not None and prev > 14
-        band_change = prev is None or prev_5g != (channel > 14)
         if logger.isEnabledFor(logging.DEBUG):
-            logger.debug(
-                "[HOP] ch%s->%d band_change=%s | ch%s dwell: frames=%d beacons=%d | %s",
-                prev, channel, band_change, prev, self._dbg_frames, self._dbg_beacons,
-                self._rx_debug_line())
+            logger.debug("[HOP] ch%s->%d | ch%s dwell: frames=%d beacons=%d",
+                         prev, channel, prev, self._dbg_frames, self._dbg_beacons)
         self._reset_rx_debug_stats()
 
         def _tune(t):
-            chan.set_channel_bw(t, channel, prev_ch=prev, txpwr_pg=self._txpwr_pg,
-                                rfe_type=self._rfe_type, cut=self._cut, is_scan=True)
+            chan.set_channel_bw(t, channel, prev_ch=prev, txpwr_pg=t.txpwr_pg,
+                                rfe_type=self._rfe_type, cut=self._cut)
 
         async with self._io_lock:
             await loop.run_in_executor(None, _tune, self.transport)
         self._channel = channel
-        if band_change:
-            await self._dbg_rx_state(f"post-tune ch{channel} (band change)")
-        return True
 
-    async def _inject_frame(self, frame_bytes: bytes) -> bool:
-        """Build the fill_fake_txdesc descriptor (`tx.build_inject_txdesc`, HW ACK-retry limit
-        12) and bulk-OUT the frame once. Live TX is the user's explicit
-        action — the agent never calls this; the descriptor build is unit-tested in test_tx.py (no
-        TX in the passive capture to pcap-diff)."""
-        hw_rate, rate_id = ((DESC_RATE6M, RATEID_IDX_G) if self._channel is not None and self._channel > 14
-                            else (DESC_RATE1M, RATEID_IDX_B))
-        payload = tx.build_inject_txdesc(bytes(frame_bytes), hw_rate=hw_rate, rate_id=rate_id)
+    async def _inject_frame(self, frame_bytes: bytes) -> None:
+        """rtw_monitor_xmit_entry (rtw_xmit.c:4871-4952) -> dump_mgntframe -> rtw_dump_xframe
+        (rtl8822bu_xmit.c:373-457)."""
+        pframe = bytes(frame_bytes)
+        frame_ctl = int.from_bytes(pframe[0:2], "little")
+        if (frame_ctl & RTW_IEEE80211_FCTL_FTYPE) == RTW_IEEE80211_FTYPE_DATA:
+            # update_monitor_frame_attrib (rtw_mlme_ext.c:7628-7686), CONFIG_80211AC_VHT: raid by pHalData->rf_type,
+            # rate MGN_VHT1SS_MCS9.
+            rf_type = self.transport.rf_type
+            if rf_type == RF_1T1R:
+                raid = RATEID_IDX_VHT_1SS
+            elif rf_type == RF_2T2R or rf_type == RF_2T4R:
+                raid = RATEID_IDX_VHT_2SS
+            elif rf_type == RF_3T3R:
+                raid = RATEID_IDX_VHT_3SS
+            else:
+                raid = RATEID_IDX_BGN_40M_1SS
+            hw_rate = DESC_RATEVHTSS1MCS9                  # MRateToHwRate(MGN_VHT1SS_MCS9)
+            if pframe[16:22] == b"\xff" * 6 or pframe[4:10] == b"\xff" * 6:   # is_broadcast_mac_addr(addr3 / addr1)
+                hw_rate = DESC_RATE24M                     # MRateToHwRate(MGN_24M)
+        else:
+            # update_mgntframe_attrib (rtw_mlme_ext.c:7760-7765): tx_rate is init_mlme_ext_priv's CCK 1M on every
+            # band (rtw_mlme_ext.c:1362-1365, rtw_channel 1, 11B in the wireless mode); monitor mode never updates it.
+            raid = RATEID_IDX_B                            # rtw_get_mgntframe_raid(WIRELESS_11B)
+            hw_rate = DESC_RATE1M                          # MRateToHwRate(MGN_1M)
+        payload = tx.build_inject_txdesc(self.transport, pframe, hw_rate=hw_rate, rate_id=raid)
+        bulkout_id = rtw_halmac_usb_get_bulkout_id(self.transport, payload)    # rtl8822bu_xmit.c:428
         loop = asyncio.get_running_loop()
         async with self._io_lock:
-            await loop.run_in_executor(None, self.transport.bulk_out, payload)
-        return True
+            await loop.run_in_executor(None, self.transport.usb_write_port, bulkout_id, payload)
+        if self._tx_led_task is None or self._tx_led_task.done():
+            self._tx_led_task = loop.create_task(self._blink_tx_led())
+
+    async def _blink_tx_led(self) -> None:
+        """LED on for LED_BLINK_FASTER_INTERVAL_ALPHA, then off: SwLedControlMode9's LED_CTL_TX blink
+        (hal_usb_led.c:3240-3257). wont-fix.md: LED lights on TX only."""
+        loop = asyncio.get_running_loop()
+        try:
+            async with self._io_lock:
+                await loop.run_in_executor(None, led.swledon, self.transport)
+            await asyncio.sleep(led.LED_BLINK_FASTER_INTERVAL_ALPHA / 1000)
+            async with self._io_lock:
+                await loop.run_in_executor(None, led.swledoff, self.transport)
+        except usb.core.USBError as e:
+            logger.debug("8822bu TX LED: %s", e)
 
     def _stamp_tx_seq(self, frame_bytes: bytes) -> bytes:
         """Realtek HW assigns the 802.11 sequence number (the txdesc sets EN_HWSEQ), so the
@@ -444,14 +363,29 @@ class Rtl8822buDkmsDriver(Driver):
             await loop.run_in_executor(None, mac.set_mac_addr, self.transport, mac_str)
 
     async def close(self) -> None:
-        if self._watchdog_task is not None:
-            self._watchdog_task.cancel()
-            self._watchdog_task = None
-        if self._reader is not None:
-            await self._reader.stop()
-            self._reader = None
+        """rtw_dev_remove on rmmod (usb_intf.c:1378-1437); netdev_close and LeaveAllPowerSaveMode do no IO in monitor
+        mode. The RX reader stops before drv_stopped, on which bulk_in raises ENODEV (usb_read_port returns quietly)."""
+        loop = asyncio.get_running_loop()
+        if self._tx_led_task is not None:
+            await self._tx_led_task
+            self._tx_led_task = None
+        async with self._io_lock:
+            if self._reader is not None:                # rtw_intf_stop (os_intfs.c:4850)
+                await self._reader.stop()
+                self._reader = None
+            self.transport.drv_stopped = True           # rtw_set_drv_stopped (usb_intf.c:1414)
+            if self._watchdog_task is not None:         # rtw_stop_cmd_thread (usb_intf.c:1415)
+                self._watchdog_task.cancel()
+                await asyncio.wait([self._watchdog_task])
+                self._watchdog_task = None
+            if self.bup:
+                try:
+                    await loop.run_in_executor(None, rtw_dev_unload, self.transport, self._cut)
+                except usb.core.USBError as e:
+                    logger.debug("rtw_dev_unload: %s", e)
+                self.bup = False
         try:
-            usb.util.release_interface(self.transport.dev, 0)
+            usb.util.release_interface(self.transport.dev, self._wifi_interface_number)
         except usb.core.USBError as e:
-            logger.debug("release_interface(0): %s", e)
+            logger.debug("release_interface(%d): %s", self._wifi_interface_number, e)
         self.transport.close()

@@ -2,14 +2,21 @@
 credentials) by diffing AP state across polls."""
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass, replace
 from typing import AbstractSet, Dict, Iterable, List, NamedTuple, Optional, Set
 
 from wifit3.crack import handshake as wpa
+from wifit3.crack.sae_recovery import recover_sae_capture
 from wifit3.models import AccessPoint, Handshake, HandshakeMessage
 from wifit3.persist.config import Config
+from wifit3.dot11.mac import mac_to_str
+from wifit3.dot11.sae import SaeCommitStatus
+from wifit3.persist.save import SaveResult
 from wifit3.persist.vault import HashlineSaveResult, Vault
 from wifit3.wlan.array import WlanArray
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -34,7 +41,7 @@ class EapolFrameSeen(ApEvent):
 @dataclass(frozen=True)
 class HandshakeCaptured(ApEvent):
     client_mac: str
-    pair_label: str              # "M1+M2", "M2+M3", ...
+    messages_label: str          # "M1+M2", "M1+M2+M3+M4", ...
     authorized: bool             # M3/M4 in the pair: the AP confirmed the client's PSK
     save_result: Optional[HashlineSaveResult] = None   # None when not saved (no SSID yet)
 
@@ -52,6 +59,14 @@ class PmkidCaptured(ApEvent):
 
 
 @dataclass(frozen=True)
+class SaeCommitCaptured(ApEvent):
+    client_mac: str
+    method: SaeCommitStatus
+    scalar_hex: str
+    save_result: Optional[SaveResult] = None    # None when not saved (no SSID yet, or no PWE)
+
+
+@dataclass(frozen=True)
 class ApDecloaked(ApEvent):
     method: Optional[str]        # AccessPoint.decloak_method
 
@@ -59,6 +74,12 @@ class ApDecloaked(ApEvent):
 @dataclass(frozen=True)
 class PbcWindowOpened(ApEvent):
     pass
+
+
+@dataclass(frozen=True)
+class ChannelSwitchAnnounced(ApEvent):
+    new_channel: int
+    count: int
 
 
 @dataclass(frozen=True)
@@ -90,7 +111,7 @@ class ApWatcher:
         self._vault = vault
         self._array: Optional[WlanArray] = None
         self._detector = CaptureEventDetector()
-        self._captures_waiting_for_ssid: Dict[str, List[HandshakeCaptured | PmkidCaptured]] = {}
+        self._captures_waiting_for_ssid: Dict[str, List[HandshakeCaptured | PmkidCaptured | SaeCommitCaptured]] = {}
 
     def poll(self, array: WlanArray) -> List[ApEvent]:
         if array is not self._array:
@@ -103,20 +124,26 @@ class ApWatcher:
             if Config.is_silenced(ap.bssid):
                 continue
             for event in self._detector.poll(ap, array.forged_macs):
-                if isinstance(event, (HandshakeCaptured, PmkidCaptured)):
-                    event = self._saved(ap, event)
-                    if event.save_result is None and ap.is_hidden:
+                if isinstance(event, (HandshakeCaptured, PmkidCaptured, SaeCommitCaptured)):
+                    if ap.is_hidden:
                         self._captures_waiting_for_ssid.setdefault(ap.bssid, []).append(event)
+                    else:
+                        event = self._saved(ap, event)
                 events.append(event)
             if not ap.is_hidden and ap.bssid in self._captures_waiting_for_ssid:
                 for event in self._captures_waiting_for_ssid.pop(ap.bssid):
                     events.append(self._saved(ap, replace(event, ssid=ap.ssid)))
         return events
 
-    def _saved(self, ap: AccessPoint,
-               event: HandshakeCaptured | PmkidCaptured) -> HandshakeCaptured | PmkidCaptured:
+    def _saved(self, ap: AccessPoint, event: HandshakeCaptured | PmkidCaptured | SaeCommitCaptured
+               ) -> HandshakeCaptured | PmkidCaptured | SaeCommitCaptured:
         if isinstance(event, HandshakeCaptured):
             return replace(event, save_result=self._vault.save_handshake(ap, event.client_mac))
+        if isinstance(event, SaeCommitCaptured):
+            capture = recover_sae_capture(ap, event.scalar_hex)
+            if capture is None:
+                return event
+            return replace(event, save_result=self._vault.save_sae_commit(capture))
         return replace(event, save_result=self._vault.save_pmkid(ap, event.client_mac))
 
 
@@ -130,6 +157,7 @@ class HandshakeInstance(NamedTuple):
     client_mac: str
     anonce: bytes
     authorized: bool
+    has_m4: bool
 
 
 def _pairing_inputs(handshake: Handshake) -> tuple:
@@ -163,6 +191,8 @@ class EapolFrameDetector:
         self._last_reported_frames: Dict[ApClient, HandshakeMessage] = {}
 
     def poll(self, ap: AccessPoint, client_mac: str, handshake: Handshake) -> List[EapolFrameSeen]:
+        if wpa.handshake_akm_is_sae(handshake):
+            return []       # wifit3 neither saves nor reports an SAE 4-way
         key = ApClient(ap.bssid, client_mac)
         last_reported = self._last_reported_frames.get(key)
         new_frames = []
@@ -192,7 +222,8 @@ class EapolFrameDetector:
 
 
 class HandshakeDetector:
-    """Each crackable handshake instance (ANonce), and again when it becomes authorized."""
+    """Each crackable handshake instance (ANonce), again when it becomes authorized, and
+    again when it gains an M4."""
 
     def __init__(self) -> None:
         self._reported_instances: Set[HandshakeInstance] = set()
@@ -205,8 +236,12 @@ class HandshakeDetector:
             return []
         self._polled_pairing_inputs[key] = pairing_inputs
         events = []
-        for anonce, (first, second) in handshake.valid_pairs_by_instance().items():
-            instance = HandshakeInstance(ap.bssid, client_mac, anonce, authorized=second.msg_num > 2)
+        for anonce, pair in handshake.valid_pairs_by_instance().items():
+            first, second = sorted((pair.anonce_frame.msg_num, pair.mic_frame.msg_num))
+            messages = wpa.handshake_messages(handshake, pair)
+            msg_nums = {m.msg_num for m in messages}
+            instance = HandshakeInstance(ap.bssid, client_mac, anonce,
+                                         authorized=second > 2, has_m4=4 in msg_nums)
             if instance in self._reported_instances:
                 continue
             self._reported_instances.add(instance)
@@ -215,7 +250,7 @@ class HandshakeDetector:
                 ssid=ap.ssid,
                 channel=ap.channel,
                 client_mac=client_mac,
-                pair_label=f"M{first.msg_num}+M{second.msg_num}",
+                messages_label=wpa.messages_label(messages),
                 authorized=instance.authorized,
             ))
         return events
@@ -232,6 +267,8 @@ class UncrackableHandshakeDetector:
              handshake: Handshake) -> List[UncrackableHandshakeSeen]:
         if ap.bssid in self._reported_bssids:
             return []
+        if wpa.handshake_akm_is_sae(handshake):
+            return []       # wifit3 neither saves nor reports an SAE 4-way
         key = ApClient(ap.bssid, client_mac)
         pairing_inputs = _pairing_inputs(handshake)
         if self._polled_pairing_inputs.get(key) == pairing_inputs:
@@ -259,6 +296,30 @@ class PmkidDetector:
         return [PmkidCaptured(bssid=ap.bssid, ssid=ap.ssid, channel=ap.channel, client_mac=client_mac)]
 
 
+class SaeCommitDetector:
+    """An AP's own group-19 SAE Commit, once per scalar. MediaTek only: recovering the PWE breaks
+    its RandomByte() LFSR, so a Commit from any other chipset is not crackable."""
+
+    def __init__(self) -> None:
+        self._reported: Set[tuple[str, str]] = set()
+
+    def poll(self, ap: AccessPoint, forged_macs: AbstractSet[str]) -> List[SaeCommitCaptured]:
+        if ap.chipset != "MediaTek":
+            return []
+        events: List[SaeCommitCaptured] = []
+        for scalar_hex, commit in ap.sae_commits.items():
+            key = (ap.bssid, scalar_hex)
+            if key in self._reported:
+                continue
+            self._reported.add(key)
+            client_mac = mac_to_str(commit.receiver)
+            if client_mac not in forged_macs:
+                events.append(SaeCommitCaptured(
+                    bssid=ap.bssid, ssid=ap.ssid, channel=ap.channel, client_mac=client_mac,
+                    method=commit.method, scalar_hex=scalar_hex))
+        return events
+
+
 class PbcWindowDetector:
     """A WPS Push-Button window opening; again after it closes and reopens."""
 
@@ -277,6 +338,33 @@ class PbcWindowDetector:
     def evict_stale_open_bssids(self, present_bssids: Iterable[str]) -> None:
         """Forget evicted APs that previously had open PBC windows."""
         self._open_bssids.intersection_update(present_bssids)
+
+
+class ChannelSwitchDetector:
+    """An AP announcing a channel switch; again once it stops announcing and announces another."""
+
+    def __init__(self) -> None:
+        self._announced_channels: Dict[str, int] = {}
+
+    def poll(self, ap: AccessPoint) -> List[ChannelSwitchAnnounced]:
+        if ap.channel_switch is None or ap.channel_switch.new_channel == ap.channel:
+            self._announced_channels.pop(ap.bssid, None)
+            return []
+        new_channel = ap.channel_switch.new_channel
+        if self._announced_channels.get(ap.bssid) == new_channel:
+            return []
+        self._announced_channels[ap.bssid] = new_channel
+        logger.info("%s on ch %d announced a switch to ch %d (count %d)",
+                    ap.bssid, ap.channel, new_channel, ap.channel_switch.count)
+        return [ChannelSwitchAnnounced(bssid=ap.bssid, ssid=ap.ssid, channel=ap.channel,
+                                       new_channel=new_channel, count=ap.channel_switch.count)]
+
+    def evict_stale_bssids(self, present_bssids: Iterable[str]) -> None:
+        """Forget evicted APs."""
+        present = set(present_bssids)
+        for bssid in list(self._announced_channels):
+            if bssid not in present:
+                del self._announced_channels[bssid]
 
 
 class WepKeyDetector:
@@ -342,7 +430,9 @@ class CaptureEventDetector:
         self._handshakes = HandshakeDetector()
         self._uncrackable_handshakes = UncrackableHandshakeDetector()
         self._pmkids = PmkidDetector()
+        self._sae_commits = SaeCommitDetector()
         self._pbc_windows = PbcWindowDetector()
+        self._channel_switches = ChannelSwitchDetector()
         self._wep_keys = WepKeyDetector()
         self._wps_pins = WpsPinDetector()
         self._wps_psks = WpsPskDetector()
@@ -351,6 +441,7 @@ class CaptureEventDetector:
     def evict_stale_aps(self, present_bssids: Iterable[str]) -> None:
         """Forget state kept for APs no longer in the array."""
         self._pbc_windows.evict_stale_open_bssids(present_bssids)
+        self._channel_switches.evict_stale_bssids(present_bssids)
 
     def poll(self, ap: AccessPoint, forged_macs: AbstractSet[str]) -> List[ApEvent]:
         events: List[ApEvent] = []
@@ -364,7 +455,9 @@ class CaptureEventDetector:
             events += self._handshakes.poll(ap, client_mac, handshake)
             events += self._uncrackable_handshakes.poll(ap, client_mac, handshake)
             events += self._pmkids.poll(ap, client_mac, handshake)
+        events += self._sae_commits.poll(ap, forged_macs)
         events += self._pbc_windows.poll(ap)
+        events += self._channel_switches.poll(ap)
         events += self._wep_keys.poll(ap)
         events += self._wps_pins.poll(ap)
         events += self._wps_psks.poll(ap)

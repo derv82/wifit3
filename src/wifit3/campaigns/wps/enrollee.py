@@ -21,10 +21,12 @@ import logging
 import os
 import time
 
+from wifit3.campaigns import treelog
 from wifit3.dot11.wsc import messages as M
 from wifit3.dot11.wsc import crypto as wc
+from wifit3.text import displayable_ssid
 from .registrar import (AttemptOutcome, PinResult, WpsTransport, config_error_name,
-                        describe_frame, disassoc_reason)
+                        describe_frame, disassoc_reason, eapol_start_wait)
 
 logger = logging.getLogger(__name__)
 
@@ -76,7 +78,8 @@ class WpsEnrollee:
         if self.tx_ack:
             landed = await self.t.send_until_ack(frame, max_retries=self.ack_resends)
             if landed is False:
-                self.log(f"[WPS] → frame un-ACKed after {self.ack_resends + 1} sends (AP not hearing us)")
+                self.log(treelog.on_orange("No ACK")
+                         + f" [dim](after {self.ack_resends + 1} sends, AP not hearing us)[/dim]")
         else:
             await self.t.send_no_wait(frame)
 
@@ -112,16 +115,23 @@ class WpsEnrollee:
         last_eap_id = None    # None until the AP opens an EAP session; nothing to NACK before
         sent_done = False
         try:
-            phase("→ EAPOL-Start")
-            await self._send_1x(M.eapol_start())
-
             deadline = time.monotonic() + self.overall_timeout
-            timeout = self.eapol_start_timeout
+            start_pending = True
+            timeout = eapol_start_wait(self.wsc_2_0)
             while time.monotonic() < deadline:
                 if self.should_stop():
                     return AttemptOutcome(PinResult.ABORTED, "<PBC>", detail="stopped by user")
                 frame = await self.t.recv(min(timeout, deadline - time.monotonic()))
-                timeout = self.msg_timeout
+                if frame is None and start_pending:
+                    start_pending = False
+                    phase("→ EAPOL-Start")
+                    await self._send_1x(M.eapol_start())
+                    timeout = self.eapol_start_timeout
+                    continue
+                if frame is not None and M.LLC_SNAP_EAPOL in frame:
+                    start_pending = False
+                if not start_pending:
+                    timeout = self.msg_timeout
                 if frame is None:
                     # No frame in the window.
                     if resends_left > 0 and self._last_1x_frame is not None:
@@ -137,9 +147,9 @@ class WpsEnrollee:
                     kind = describe_frame(frame)
                     if kind in ("mgmt/DEAUTH", "mgmt/DISASSOC"):
                         why = disassoc_reason(frame)
-                        self.log(f"[WPS] ← {kind} reason={why} (AP dropped us), abandoning to retry")
+                        self.log(treelog.on_orange("Deauthenticated") + f" [dim](reason {why})[/dim]")
                         last_eap_id = None
-                        return AttemptOutcome(PinResult.TIMEOUT, "<PBC>", detail=f"deauth ({why})")
+                        return AttemptOutcome(PinResult.TIMEOUT, "<PBC>", detail=f"deauth: {why}")
                     continue
                 last_eap_id = p.eap_id
                 self._request_answered = False
@@ -172,7 +182,7 @@ class WpsEnrollee:
                         phase("→ M1")
                         await self._send_1x(M.eap_wsc_response(p.eap_id, M.WSC_MSG, m1))
                         sent_m1 = True
-                        once("m1", "M1: sending enrollee identity + public key")
+                        once("m1", "[cyan bold]M1[/]: sending enrollee identity + public key")
                     continue
 
                 mt = p.wsc_msg_type
@@ -194,7 +204,7 @@ class WpsEnrollee:
                                              authkey, p.raw_wsc_attrs)
                     phase("→ M3")
                     await self._send_1x(M.eap_wsc_response(p.eap_id, M.WSC_MSG, m3))
-                    once("m3", "M2 → M3: E-hash committed")
+                    once("m3", "[cyan bold]M2 → M3[/]: sending E-Hash1 + E-Hash2")
 
                 elif mt == M.WPS_M4:
                     phase("← M4")
@@ -203,17 +213,21 @@ class WpsEnrollee:
                     m5 = M.build_m5_enrollee(nonce_r, e_s1, authkey, keywrapkey, p.raw_wsc_attrs)
                     phase("→ M5")
                     await self._send_1x(M.eap_wsc_response(p.eap_id, M.WSC_MSG, m5))
-                    once("m5", "M4 → M5: revealing E-S1")
+                    once("m5", "[cyan bold]M4 → M5[/]: revealing E-S1")
 
                 elif mt == M.WPS_M6:
                     phase("← M6")
+                    if authkey is None:
+                        return AttemptOutcome(PinResult.PROTO_ERROR, "<PBC>", detail="M6 before keys")
                     m7 = M.build_m7_enrollee(nonce_r, e_s2, authkey, keywrapkey, p.raw_wsc_attrs)
                     phase("→ M7")
                     await self._send_1x(M.eap_wsc_response(p.eap_id, M.WSC_MSG, m7))
-                    once("m7", "M6 → M7: revealing E-S2")
+                    once("m7", "[cyan bold]M6 → M7[/]: revealing E-S2")
 
                 elif mt == M.WPS_M8:
                     phase("← M8")
+                    if authkey is None:
+                        return AttemptOutcome(PinResult.PROTO_ERROR, "<PBC>", detail="M8 before keys")
                     creds = M.extract_m8_credentials(p.attrs.get(M.ATTR_ENCR_SETTINGS, b""), keywrapkey)
                     phase("→ WSC_DONE")
                     await self._send_1x(M.eap_wsc_response(p.eap_id, M.WSC_DONE,
@@ -223,11 +237,11 @@ class WpsEnrollee:
                         return AttemptOutcome(PinResult.PROTO_ERROR, "<PBC>", detail="M8 had no Network Key")
                     ssid = creds.get("ssid")
                     psk = creds["network_key"]
-                    once("m8", "M8 → SUCCESS: credential decrypted")
+                    once("m8", "[cyan bold]M8[/]: PSK decrypted")
                     return AttemptOutcome(
                         PinResult.SUCCESS, "<PBC>",
                         psk=psk.decode("utf-8", "replace"),
-                        ssid=ssid.decode("utf-8", "replace") if ssid else None,
+                        ssid=displayable_ssid(ssid) if ssid else None,
                     )
 
             return AttemptOutcome(PinResult.TIMEOUT, "<PBC>", detail="exchange did not converge")
@@ -247,7 +261,7 @@ class WpsEnrollee:
                     phase("→ WSC_NACK")
                     nack = M.build_wsc_nack(nonce_e, nonce_r or bytes(wc.NONCE_LEN))
                     await self._send_1x(M.eap_wsc_response(eap_id, M.WSC_NACK, nack))
-                    # Stay armed until the AP's EAP-Failure, so it is ACKed before we deauth.
+                    # Stay in active monitor until the AP's EAP-Failure, so it is ACKed before we deauth.
                     deadline = time.monotonic() + 1.0
                     while time.monotonic() < deadline:
                         frame = await self.t.recv(deadline - time.monotonic())

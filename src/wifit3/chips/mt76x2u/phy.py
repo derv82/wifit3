@@ -93,6 +93,8 @@ from .constants import (
     MT_XIFS_TIME_CFG,
     MT_XIFS_TIME_CFG_OFDM_SIFS_MASK,
     MT_XIFS_TIME_CFG_OFDM_SIFS_SHIFT,
+    NL80211_CHAN_WIDTH_40,
+    NL80211_CHAN_WIDTH_80,
 )
 from .eeprom import EE_NIC_CONF_0, EE_NIC_CONF_1, read_u16
 from .mcu import (
@@ -219,37 +221,17 @@ def phy_configure_tx_delay(transport: MT76x2UTransport, ext_pa: bool,
 
 def _adjust_high_lna_gain(transport: MT76x2UTransport, reg: int,
                           offset: int) -> None:
-    """`mt76x2_adjust_high_lna_gain` — [SRC] mt76x2/phy.c:12-21.
-
-    Reads the LNA_HIGH_GAIN field (bits 21:16) of one of the BBP AGC
-    registers, subtracts ``offset / 2``, writes back. The kernel uses C
-    integer division (truncation towards zero), so a negative odd offset
-    rounds towards zero, not towards -inf.
-    """
-    cur = transport.read32(reg)
-    gain = (cur & MT_BBP_AGC_LNA_HIGH_GAIN_MASK) >> MT_BBP_AGC_LNA_HIGH_GAIN_SHIFT
-    # Sign-extend the 6-bit field for signed arithmetic.
-    if gain & 0x20:
-        gain -= 0x40
-    gain -= int(offset / 2)   # C-style truncation towards zero
-    gain &= 0x3F
-    new = (cur & ~MT_BBP_AGC_LNA_HIGH_GAIN_MASK) | (gain << MT_BBP_AGC_LNA_HIGH_GAIN_SHIFT)
-    transport.write32(reg, new)
+    """`mt76x2_adjust_high_lna_gain` — [SRC] mt76x2/phy.c:12-21."""
+    gain = (transport.read32(reg) & MT_BBP_AGC_LNA_HIGH_GAIN_MASK) >> MT_BBP_AGC_LNA_HIGH_GAIN_SHIFT
+    gain -= int(offset / 2)   # C division truncates towards zero
+    transport.rmw32(reg, MT_BBP_AGC_LNA_HIGH_GAIN_MASK, gain << MT_BBP_AGC_LNA_HIGH_GAIN_SHIFT)
 
 
 def _adjust_agc_gain(transport: MT76x2UTransport, reg: int, offset: int) -> None:
-    """`mt76x2_adjust_agc_gain` — [SRC] mt76x2/phy.c:23-31.
-
-    Reads the AGC_GAIN field (bits 14:8), adds ``offset``, writes back.
-    """
-    cur = transport.read32(reg)
-    gain = (cur & MT_BBP_AGC_GAIN_MASK) >> MT_BBP_AGC_GAIN_SHIFT
-    if gain & 0x40:
-        gain -= 0x80
+    """`mt76x2_adjust_agc_gain` — [SRC] mt76x2/phy.c:23-31."""
+    gain = (transport.read32(reg) & MT_BBP_AGC_GAIN_MASK) >> MT_BBP_AGC_GAIN_SHIFT
     gain += offset
-    gain &= 0x7F
-    new = (cur & ~MT_BBP_AGC_GAIN_MASK) | (gain << MT_BBP_AGC_GAIN_SHIFT)
-    transport.write32(reg, new)
+    transport.rmw32(reg, MT_BBP_AGC_GAIN_MASK, gain << MT_BBP_AGC_GAIN_SHIFT)
 
 
 def apply_gain_adj(transport: MT76x2UTransport,
@@ -288,6 +270,9 @@ class Mt76x2CalState:
     tssi_comp_pending: bool = False
     dpd_cal_done: bool = False
     channel_cal_done: bool = False
+    rx_rssi_offset: tuple[int, int] = (0, 0)   # cal.rx.rssi_offset
+    rx_lna_gain: int = 0                      # cal.rx.lna_gain
+    rx_mcu_gain: int = 0                      # cal.rx.mcu_gain
 
 
 def _tx_power_mask(v1: int, v2: int, v3: int, v4: int) -> int:
@@ -321,7 +306,10 @@ def _add_rate_power_offset(rate_power: dict, offset: int) -> None:
     for arr in (rate_power["cck"], rate_power["ofdm"],
                 rate_power["ht"], rate_power["vht"]):
         for i in range(len(arr)):
-            arr[i] += offset
+            val = (arr[i] + offset) & 0xFF
+            if val & 0x80:
+                val -= 0x100
+            arr[i] = val
 
 
 def _limit_rate_power(rate_power: dict, limit: int) -> None:
@@ -336,6 +324,14 @@ def _limit_rate_power(rate_power: dict, limit: int) -> None:
 def _get_max_rate_power(rate_power: dict) -> int:
     """`mt76x02_get_max_rate_power` — [SRC] mt76x02_phy.c:62-71."""
     return max(_rate_power_all_iter(rate_power), default=0)
+
+
+def channel_txpower_conf(rate_power: dict, power_info: dict) -> int:
+    """dev->txpower_conf for the channel: chan->max_power (mt76x2_init_txpower, init.c:180) * 2 - 6
+    (mt76x2u_config, usb_main.c:71). wifit3 has no regulatory limit, so max_power = orig_mpwr."""
+    orig_mpwr = (_get_max_rate_power(rate_power) + power_info["target_power"] + 1) // 2
+    orig_mpwr += 3   # combined output power on 2x2 devices
+    return orig_mpwr * 2 - 6
 
 
 def _get_min_rate_power(rate_power: dict) -> int:
@@ -356,13 +352,9 @@ def phy_set_txpower_low(transport: MT76x2UTransport, rate_power: dict,
                         txp_0: int, txp_1: int) -> None:
     """`mt76x02_phy_set_txpower` — [SRC] mt76x02_phy.c:93-122. The low-level
     register writer used by the per-band `phy_set_txpower` orchestrator."""
-    cur = transport.read32(MT_TX_ALC_CFG_0)
-    cur &= ~MT_TX_ALC_CFG_0_CH_INIT_0_MASK
-    cur |= txp_0 & MT_TX_ALC_CFG_0_CH_INIT_0_MASK
-    cur &= ~MT_TX_ALC_CFG_0_CH_INIT_1_MASK
-    cur |= ((txp_1 << MT_TX_ALC_CFG_0_CH_INIT_1_SHIFT)
-            & MT_TX_ALC_CFG_0_CH_INIT_1_MASK)
-    transport.write32(MT_TX_ALC_CFG_0, cur)
+    transport.rmw32(MT_TX_ALC_CFG_0, MT_TX_ALC_CFG_0_CH_INIT_0_MASK, txp_0)
+    transport.rmw32(MT_TX_ALC_CFG_0, MT_TX_ALC_CFG_0_CH_INIT_1_MASK,
+                    txp_1 << MT_TX_ALC_CFG_0_CH_INIT_1_SHIFT)
 
     cck = rate_power["cck"]
     ofdm = rate_power["ofdm"]
@@ -539,34 +531,43 @@ def phy_dfs_adjust_agc(transport: MT76x2UTransport) -> None:
     transport.write32(MT_BBP_DFS_R32, 0x00040071)
 
 
+def mt76x02_get_rssi_gain_thresh(width: int) -> int:
+    """[SRC] mt76x02_phy.h:12-22"""
+    if width == NL80211_CHAN_WIDTH_80:
+        return -62
+    if width == NL80211_CHAN_WIDTH_40:
+        return -65
+    return -68
+
+
+def mt76x02_get_low_rssi_gain_thresh(width: int) -> int:
+    """[SRC] mt76x02_phy.h:24-35"""
+    if width == NL80211_CHAN_WIDTH_80:
+        return -76
+    if width == NL80211_CHAN_WIDTH_40:
+        return -79
+    return -82
+
+
 def update_channel_gain(
     transport: MT76x2UTransport,
     cal: Mt76x2CalState,
     *,
     band_2g: bool,
-    bw_40plus: bool,
+    width: int,
     has_ext_lna: bool,
     chan_radar: bool,
-    rssi_thresh: int,
-    low_rssi_thresh: int,
-    avg_rssi_all: int = -75,
 ) -> None:
-    """`mt76x2_phy_update_channel_gain` — [SRC] mt76x2/phy.c:274-348.
+    """`mt76x2_phy_update_channel_gain` — [SRC] mt76x2/phy.c:274-348."""
+    # mt76_get_min_avg_rssi is 0 with no station WCID in wcid_mask (monitor mode), so the -75
+    # fallback. [SRC] util.c:67-106, mt76x02_util.c:248, mt76x2/phy.c:283-285
+    cal.avg_rssi_all = -75
+    bw_40plus = width >= NL80211_CHAN_WIDTH_40
 
-    The periodic RX gain adapt loop. Kernel runs this every ~1 s. Wifit3
-    runs in monitor mode without an associated station, so we don't have a
-    real ``avg_rssi`` to feed; the kernel fallback is -75 which we mirror
-    by default. The function still re-issues the BBP gain writes the
-    kernel does — the static defaults are not great for arbitrary RSSI.
-
-    `bw_40plus` = True only when chandef.width >= 40 MHz. We're 20 MHz so
-    this is always False — kept as a parameter for kernel-fidelity.
-    """
-    if avg_rssi_all == 0:
-        avg_rssi_all = -75
-    cal.avg_rssi_all = avg_rssi_all
-
-    low_gain = (avg_rssi_all > rssi_thresh) + (avg_rssi_all > low_rssi_thresh)
+    low_gain = (
+        (cal.avg_rssi_all > mt76x02_get_rssi_gain_thresh(width))
+        + (cal.avg_rssi_all > mt76x02_get_low_rssi_gain_thresh(width))
+    )
     gain_change = (
         cal.low_gain < 0 or ((cal.low_gain & 2) ^ (low_gain & 2))
     )
@@ -585,7 +586,7 @@ def update_channel_gain(
             )
         return
 
-    if bw_40plus:
+    if width == NL80211_CHAN_WIDTH_80:
         transport.write32(MT_BBP_RXO_R14, 0x00560211)
         val = transport.read32(MT_BBP_AGC_R26) & ~0xF
         val |= 0x3 if low_gain == 2 else 0x5
@@ -600,7 +601,7 @@ def update_channel_gain(
         agc_35 = 0x11111516
     elif low_gain == 2:
         agc_35 = agc_37 = 0x08080808
-    elif bw_40plus:
+    elif width == NL80211_CHAN_WIDTH_80:
         agc_35 = 0x10101014
     else:
         agc_35 = 0x11111116
@@ -747,19 +748,14 @@ def phy_set_band(transport: MT76x2UTransport, band_5g: bool,
                  primary_upper: bool = False) -> None:
     """[SRC] mt76x02_phy.c:150."""
     if not band_5g:
-        # 2.4 GHz: set 2G, clear 5G.
-        cur = transport.read32(MT_TX_BAND_CFG)
-        cur = (cur | MT_TX_BAND_CFG_2G) & ~MT_TX_BAND_CFG_5G
+        transport.rmw32(MT_TX_BAND_CFG, MT_TX_BAND_CFG_2G, MT_TX_BAND_CFG_2G)
+        transport.rmw32(MT_TX_BAND_CFG, MT_TX_BAND_CFG_5G, 0)
     else:
-        # 5 GHz: clear 2G, set 5G.
-        cur = transport.read32(MT_TX_BAND_CFG)
-        cur = (cur | MT_TX_BAND_CFG_5G) & ~MT_TX_BAND_CFG_2G
+        transport.rmw32(MT_TX_BAND_CFG, MT_TX_BAND_CFG_2G, 0)
+        transport.rmw32(MT_TX_BAND_CFG, MT_TX_BAND_CFG_5G, MT_TX_BAND_CFG_5G)
 
-    if primary_upper:
-        cur |= MT_TX_BAND_CFG_UPPER_40M
-    else:
-        cur &= ~MT_TX_BAND_CFG_UPPER_40M
-    transport.write32(MT_TX_BAND_CFG, cur)
+    transport.rmw32(MT_TX_BAND_CFG, MT_TX_BAND_CFG_UPPER_40M,
+                    MT_TX_BAND_CFG_UPPER_40M if primary_upper else 0)
 
 
 def phy_set_bw_20mhz(transport: MT76x2UTransport, ctrl: int = 0) -> None:
@@ -788,7 +784,7 @@ def phy_set_bw_20mhz(transport: MT76x2UTransport, ctrl: int = 0) -> None:
 # ---------------------------------------------------------------------------
 # MCU-side commands.
 # ---------------------------------------------------------------------------
-async def mcu_load_cr(mcu: McuChannel, cr_type: int = 2,
+async def mcu_load_cr(mcu: McuChannel, eeprom: bytes, cr_type: int = 2,
                       temp_level: int = 0, channel: int = 0) -> bool:
     """`mt76x2_mcu_load_cr` — [SRC] mt76x2/mcu.c:47. Called at init as
     `mt76x2_mcu_load_cr(MT_RF_BBP_CR, 0, 0)` ([SRC] usb_init.c:180), where
@@ -797,15 +793,14 @@ async def mcu_load_cr(mcu: McuChannel, cr_type: int = 2,
     Payload struct (8 bytes): { u8 cr_mode; u8 temp; u8 ch; u8 _pad;
     __le32 cfg }, where the chip selects the CR table from
     `cfg = BIT(31) | ((NIC_CONF_0 >> 8) & 0xff) | ((NIC_CONF_1 << 8) & 0xff00)`
-    read live from EEPROM. Sent with wait_resp=true.
+    from the EEPROM copy. Sent with wait_resp=true.
     """
-    nic_conf_0 = read_u16(mcu.transport, EE_NIC_CONF_0)
-    nic_conf_1 = read_u16(mcu.transport, EE_NIC_CONF_1)
+    nic_conf_0 = read_u16(eeprom, EE_NIC_CONF_0)
+    nic_conf_1 = read_u16(eeprom, EE_NIC_CONF_1)
     cfg = (1 << 31) | ((nic_conf_0 >> 8) & 0x00FF) | ((nic_conf_1 << 8) & 0xFF00)
     payload = struct.pack("<BBBBI", cr_type, temp_level, channel, 0,
                           cfg & 0xFFFFFFFF)
-    return await mcu.send(CMD_LOAD_CR, payload, wait_resp=True,
-                          resp_timeout_ms=1000)
+    return await mcu.send(CMD_LOAD_CR, payload, wait_resp=True)
 
 
 async def mcu_set_channel(mcu: McuChannel, channel: int, bw: int,
@@ -838,12 +833,9 @@ async def mcu_set_channel(mcu: McuChannel, channel: int, bw: int,
             0,
         )
 
-    if not await mcu.send(CMD_SWITCH_CHANNEL_OP, _pack(0), wait_resp=True,
-                          resp_timeout_ms=1000):
-        return False
+    await mcu.send(CMD_SWITCH_CHANNEL_OP, _pack(0), wait_resp=True)   # return ignored [SRC] mcu.c:36-37
     await asyncio.sleep(0.005)   # kernel usleep_range(5000, 10000)
-    return await mcu.send(CMD_SWITCH_CHANNEL_OP, _pack(0xE0 + bw_index),
-                          wait_resp=True, resp_timeout_ms=1000)
+    return await mcu.send(CMD_SWITCH_CHANNEL_OP, _pack(0xE0 + bw_index), wait_resp=True)
 
 
 async def mcu_init_gain(mcu: McuChannel, channel: int,
@@ -854,5 +846,4 @@ async def mcu_init_gain(mcu: McuChannel, channel: int,
     """
     chan_field = channel | (1 << 31) if force else channel
     payload = struct.pack("<II", chan_field & 0xFFFFFFFF, gain & 0xFFFFFFFF)
-    return await mcu.send(CMD_INIT_GAIN_OP, payload, wait_resp=True,
-                          resp_timeout_ms=1000)
+    return await mcu.send(CMD_INIT_GAIN_OP, payload, wait_resp=True)

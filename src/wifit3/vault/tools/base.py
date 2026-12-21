@@ -3,7 +3,7 @@ from pathlib import Path
 from typing import Any, Optional, Sequence
 
 from wifit3.crack.hc22000_format import Hc22000Line, read_hc22000
-from wifit3.models import PersistedCapture, ToolCapability, ToolName, ToolResult
+from wifit3.models import CaptureType, PersistedCapture, ToolCapability, ToolName, ToolResult
 from wifit3.models.jobs import JobAction, JobState
 from wifit3.persist.config import Config
 
@@ -29,6 +29,7 @@ class VaultTool(ABC):
     name: ToolName
     label: str                  # what the UI calls the tool, e.g. "Hashcat"
     capabilities: ToolCapability
+    capture_types: frozenset[CaptureType]   # the capture kinds its button is offered for
 
     @abstractmethod
     def can_crack(self, lines: Sequence[Hc22000Line]) -> bool:

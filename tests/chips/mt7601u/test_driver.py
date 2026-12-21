@@ -14,6 +14,7 @@ import pytest
 import usb.core
 
 from wifit3.chips.driver import Driver, FakeMacSupport
+from wifit3.errors import SetChannelError
 from wifit3.chips.mt7601u import SUPPORTED_IDS, import_driver
 from wifit3.chips.mt7601u.constants import (
     MT_MAC_ADDR_DW0,
@@ -92,7 +93,7 @@ class TestContract:
         assert len(SUPPORTED_IDS) == 17
 
     def test_the_dongle_under_test_is_claimed(self) -> None:
-        assert DeviceID(0x148F, 0x7601, "MT7601U") in SUPPORTED_IDS
+        assert (0x148F, 0x7601) in [(entry.vid, entry.pid) for entry in SUPPORTED_IDS]
 
     def test_all_2ghz_channels_including_14(self) -> None:
         assert MT7601UDriver.SUPPORTED_CHANNELS == list(range(1, 15))
@@ -132,19 +133,6 @@ class TestConstruction:
     def test_reading_the_eeprom_does_not_replace_the_shared_record(self,
                                                                    driver: MT7601UDriver) -> None:
         assert driver.eeprom_dev.ee is driver.ee
-
-    def test_product_name_falls_back_to_the_supported_ids_label(self) -> None:
-        """The MT7601U ids carry only a chipset name, so product_name stays None and
-        the UI uses the SUPPORTED_IDS label -- the contract's documented fallback."""
-        drv = MT7601UDriver.from_usb_device(
-            None, DeviceID(0x148F, 0x7601, "MT7601U"))   # type: ignore[arg-type]
-        assert drv.product_name is None
-
-    def test_product_name_is_taken_from_a_vendor_named_entry(self) -> None:
-        drv = MT7601UDriver.from_usb_device(
-            None, DeviceID(0x148F, 0x7601, "MT7601U", vendor="ALFA",
-                           product_name="ALFA MT7601U"))  # type: ignore[arg-type]
-        assert drv.product_name == "ALFA MT7601U"
 
 
 FRAME = b"\x08\x00" + b"\xaa" * 20
@@ -235,13 +223,14 @@ class TestTransmitSubmits:
     def test_inject_frame_submits_to_the_queue(self, driver: MT7601UDriver) -> None:
         queue = RecordingQueues()
         driver._tx_queues = queue
-        assert asyncio.run(driver.inject_frame(FRAME)) is True
+        asyncio.run(driver.inject_frame(FRAME))
         assert queue.submitted == [FRAME]
 
-    def test_a_rejected_send_reports_false(self, driver: MT7601UDriver) -> None:
+    def test_a_rejected_send_is_not_queued(self, driver: MT7601UDriver) -> None:
         queue = RecordingQueues(accepts=False)
         driver._tx_queues = queue
-        assert asyncio.run(driver.inject_frame(FRAME)) is False
+        asyncio.run(driver.inject_frame(FRAME))
+        assert queue.submitted == []
 
     def test_a_frame_the_queue_rejects_raises_rather_than_reporting_failure(
             self, driver: MT7601UDriver) -> None:
@@ -317,10 +306,12 @@ class TestAckTaps:
 
 class TestChannelSelection:
     def test_rejects_a_channel_outside_the_radio(self, driver: MT7601UDriver) -> None:
-        assert asyncio.run(driver.set_channel(36)) is False
+        with pytest.raises(SetChannelError):
+            asyncio.run(driver.set_channel(36))
 
     def test_rejects_channel_zero(self, driver: MT7601UDriver) -> None:
-        assert asyncio.run(driver.set_channel(0)) is False
+        with pytest.raises(SetChannelError):
+            asyncio.run(driver.set_channel(0))
 
     def test_scan_flag_does_not_change_the_channel_set(self) -> None:
         assert MT7601UDriver.SUPPORTED_CHANNELS == list(range(1, 15))
