@@ -3,14 +3,14 @@ import struct
 
 from wifit3.dot11.packet import AuthPacket
 from wifit3.dot11.parser import WlanFrameParser
-from wifit3.dot11.sae import (GROUP_P256, PweMethod, SaeCommit, anti_clogging_token,
+from wifit3.dot11.sae import (SaeGroup, SaeCommitStatus, SaeCommit, anti_clogging_token,
                               build_sae_commit, parse_sae_commit, sae_commit_group)
 
 _STATION = bytes.fromhex("02aabbccddee")
 _BSSID = bytes.fromhex("020000000001")
-_COMMIT = SaeCommit(sender=_STATION, receiver=_BSSID, method=PweMethod.HUNT_AND_PECK,
-                    group=GROUP_P256, scalar=0x1122334455667788 << 192, element_x=3, element_y=4)
-_TOKEN_REQUEST = b"\xb0\x00" + bytes(22) + struct.pack("<HHHH", 3, 1, 76, GROUP_P256)
+_COMMIT = SaeCommit(sender=_STATION, receiver=_BSSID, method=SaeCommitStatus.HUNT_AND_PECK,
+                    group=SaeGroup.P256, scalar=0x1122334455667788 << 192, element_x=3, element_y=4)
+_TOKEN_REQUEST = b"\xb0\x00" + bytes(22) + struct.pack("<HHHH", 3, 1, 76, SaeGroup.P256)
 
 
 def _auth_packet(frame: bytes) -> AuthPacket:
@@ -24,8 +24,8 @@ def test_commit_round_trip_hunting_and_pecking():
 
 
 def test_commit_round_trip_hash_to_element():
-    commit = SaeCommit(sender=_STATION, receiver=_BSSID, method=PweMethod.HASH_TO_ELEMENT,
-                       group=GROUP_P256, scalar=5, element_x=6, element_y=7)
+    commit = SaeCommit(sender=_STATION, receiver=_BSSID, method=SaeCommitStatus.HASH_TO_ELEMENT,
+                       group=SaeGroup.P256, scalar=5, element_x=6, element_y=7)
     assert parse_sae_commit(_auth_packet(build_sae_commit(commit))) == commit
 
 
@@ -41,8 +41,8 @@ def test_hunting_and_pecking_token_precedes_the_scalar():
 
 
 def test_hash_to_element_token_is_a_trailing_container():
-    commit = SaeCommit(sender=_STATION, receiver=_BSSID, method=PweMethod.HASH_TO_ELEMENT,
-                       group=GROUP_P256, scalar=5, element_x=6, element_y=7)
+    commit = SaeCommit(sender=_STATION, receiver=_BSSID, method=SaeCommitStatus.HASH_TO_ELEMENT,
+                       group=SaeGroup.P256, scalar=5, element_x=6, element_y=7)
     assert build_sae_commit(commit, b"TOKEN").endswith(bytes([255, 6, 93]) + b"TOKEN")
 
 

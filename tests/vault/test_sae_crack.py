@@ -8,7 +8,7 @@ from wifit3.crack.passwords import all_ssid_variants
 from wifit3.crack.sae_recovery import store_recovered_state
 from wifit3.crack.state_search import rand_and_mask, scalar_of
 from wifit3.dot11.mac import str_to_mac
-from wifit3.dot11.sae import PweMethod
+from wifit3.dot11.sae import SaeCommitStatus
 from wifit3.models import CaptureType, PersistedCapture, ToolStatus
 from wifit3.models.jobs import JobAction, JobState, ToolName
 from wifit3.persist.exhaustion import read_exhaustion
@@ -34,7 +34,7 @@ def _capture_with_pwe(status: int, passphrase: str = _PASSPHRASE) -> SaeCapture:
                                                  str_to_mac(_CLIENT))
     element_x, element_y = sae.point_negate(sae.point_multiply(mask, pwe))
     capture = SaeCapture(bssid=_BSSID, ssid="example", ssid_bytes=_SSID, client_mac=_CLIENT,
-                         method=PweMethod(status), group=19, captured_at=1765900000,
+                         method=SaeCommitStatus(status), group=19, captured_at=1765900000,
                          scalar=scalar_of(rand, mask),
                          element_x=element_x, element_y=element_y)
     assert store_recovered_state(capture, _STATE)

@@ -15,7 +15,7 @@ from wifit3.crack.state_search import recover_state
 from wifit3.dot11.mac import mac_to_str
 from wifit3.dot11.packet import AuthPacket
 from wifit3.dot11.parser import WlanFrameParser
-from wifit3.dot11.sae import GROUP_P256, PweMethod, parse_sae_commit, sae_commit_group
+from wifit3.dot11.sae import SaeGroup, SaeCommitStatus, parse_sae_commit, sae_commit_group
 from wifit3.persist.pcap import read_access_points, read_pcap
 from wifit3.persist.sae_capture import SaeCapture, hc49800_line
 
@@ -72,7 +72,7 @@ def main() -> None:
         commit = parse_sae_commit(packet)
         if commit is None:
             group = sae_commit_group(packet)
-            if group is not None and group != GROUP_P256 and ap.bssid not in other_group_bssids:
+            if group is not None and group != SaeGroup.P256 and ap.bssid not in other_group_bssids:
                 other_group_bssids.add(ap.bssid)
                 print(f"[-] {ap_name}: group {group} SAE Commit, only group 19 (P-256) is supported")
             continue
@@ -80,7 +80,7 @@ def main() -> None:
             continue                      # a retransmission
         searched_scalars.add(commit.scalar)
         sae_commits += 1
-        if commit.method == PweMethod.HASH_TO_ELEMENT:
+        if commit.method == SaeCommitStatus.HASH_TO_ELEMENT:
             hash_to_element_commits += 1
             print(f"[-] {ap_name}: hash-to-element (H2E) Commit, not supported")
             continue

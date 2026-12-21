@@ -8,7 +8,7 @@ from wifit3.chips.driver import FakeMacSupport
 from wifit3.dot11.mac import str_to_mac
 from wifit3.dot11.parser import WlanFrameParser
 from wifit3.dot11.rsn import AKM_PSK, AKM_SAE
-from wifit3.dot11.sae import PweMethod
+from wifit3.dot11.sae import SaeCommitStatus
 from wifit3.models import AccessPoint
 from wifit3.wlan.array import WlanArray
 
@@ -172,8 +172,8 @@ async def test_a_hunting_and_pecking_commit_is_kept_and_the_session_is_torn_down
 
     assert campaign.commit_key is not None
     assert campaign.refusal_status is None
-    assert target.sae_commits[campaign.commit_key].method == PweMethod.HUNT_AND_PECK
-    assert _statuses_sent(simulated_ap) == [PweMethod.HUNT_AND_PECK]
+    assert target.sae_commits[campaign.commit_key].method == SaeCommitStatus.HUNT_AND_PECK
+    assert _statuses_sent(simulated_ap) == [SaeCommitStatus.HUNT_AND_PECK]
     assert len(_deauths(simulated_ap)) == 3
 
 
@@ -184,7 +184,7 @@ async def test_silence_resends_hunting_and_pecking():
     await campaign._loop()
 
     assert campaign.commit_key is not None
-    assert _statuses_sent(simulated_ap) == [PweMethod.HUNT_AND_PECK] * 3
+    assert _statuses_sent(simulated_ap) == [SaeCommitStatus.HUNT_AND_PECK] * 3
 
 
 async def test_an_h2e_only_beacon_sends_hash_to_element():
@@ -194,8 +194,8 @@ async def test_an_h2e_only_beacon_sends_hash_to_element():
     campaign = _campaign(array, target, simulated_ap)
     await campaign._loop()
 
-    assert target.sae_commits[campaign.commit_key or ""].method == PweMethod.HASH_TO_ELEMENT
-    assert _statuses_sent(simulated_ap) == [PweMethod.HASH_TO_ELEMENT]
+    assert target.sae_commits[campaign.commit_key or ""].method == SaeCommitStatus.HASH_TO_ELEMENT
+    assert _statuses_sent(simulated_ap) == [SaeCommitStatus.HASH_TO_ELEMENT]
 
 
 async def test_a_beacon_without_the_h2e_only_selector_sends_hunting_and_pecking():
@@ -205,7 +205,7 @@ async def test_a_beacon_without_the_h2e_only_selector_sends_hunting_and_pecking(
     campaign = _campaign(array, target, simulated_ap)
     await campaign._loop()
 
-    assert _statuses_sent(simulated_ap) == [PweMethod.HUNT_AND_PECK]
+    assert _statuses_sent(simulated_ap) == [SaeCommitStatus.HUNT_AND_PECK]
 
 
 async def test_an_anti_clogging_token_is_sent_back():

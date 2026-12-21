@@ -6,7 +6,7 @@ from textual.content import Content
 from textual.events import MouseMove
 from textual.widgets import OptionList
 
-from wifit3.dot11.sae import PweMethod
+from wifit3.dot11.sae import SaeCommitStatus
 from wifit3.persist.ap_state import SaeCommitFile
 from wifit3.persist.exhaustion import ExhaustedWordlist
 from wifit3.ui.screens.vault.hashlines import exhausted_tooltip
@@ -43,7 +43,7 @@ def pwe_tooltip(commit: SaeCommitFile) -> str:
 def sae_commit_prompt(commit: SaeCommitFile, show_client: bool, exhausted_count: str,
                       exhausted_width: int) -> Content:
     """One row: date, algorithm, client, whether the PWE has been recovered, wordlists exhausted."""
-    algorithm = "H2E" if commit.method == PweMethod.HASH_TO_ELEMENT else "H&P"
+    algorithm = "H2E" if commit.method == SaeCommitStatus.HASH_TO_ELEMENT else "H&P"
     trailing = []
     if exhausted_width:
         trailing.append((exhausted_count.ljust(exhausted_width), "italic $text-accent"))

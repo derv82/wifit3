@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Optional
 
 from wifit3.dot11.mac import str_to_mac
-from wifit3.dot11.sae import GROUP_P256, PweMethod
+from wifit3.dot11.sae import SaeGroup, SaeCommitStatus
 from wifit3.persist.common import bssid_to_colon
 from wifit3.persist.config import Config
 from wifit3.persist.save import SaveResult, existing_captures, fresh_path
@@ -26,7 +26,7 @@ class SaeCapture:
     ssid: Optional[str]
     ssid_bytes: Optional[bytes]
     client_mac: str
-    method: PweMethod
+    method: SaeCommitStatus
     group: int
     captured_at: int
     scalar: int
@@ -50,7 +50,7 @@ def _optional_int(value: Optional[str]) -> Optional[int]:
 def hc49800_line(capture: SaeCapture) -> Optional[str]:
     """The SAE*01 hashcat line of a recovered hunting-and-pecking group-19 PWE, else None."""
     if (capture.pwe_x is None or capture.ssid_bytes is None
-            or capture.method == PweMethod.HASH_TO_ELEMENT or capture.group != GROUP_P256):
+            or capture.method == SaeCommitStatus.HASH_TO_ELEMENT or capture.group != SaeGroup.P256):
         return None
     return (f"SAE*01*{capture.pwe_x:0{_HEX_LENGTH}x}*{str_to_mac(capture.bssid).hex()}"
             f"*{str_to_mac(capture.client_mac).hex()}*{capture.ssid_bytes.hex()}")
@@ -90,8 +90,8 @@ def read_sae_capture(path: Path) -> Optional[SaeCapture]:
             ssid=document.get("ssid"),
             ssid_bytes=None if stored_ssid_bytes is None else bytes.fromhex(stored_ssid_bytes),
             client_mac=document["client_mac"],
-            method=PweMethod(int(document["status"])),
-            group=int(document.get("group", GROUP_P256)),
+            method=SaeCommitStatus(int(document["status"])),
+            group=int(document.get("group", SaeGroup.P256)),
             captured_at=int(document.get("captured_at", 0)),
             scalar=int(document["scalar"], 16),
             element_x=int(document["element_x"], 16),

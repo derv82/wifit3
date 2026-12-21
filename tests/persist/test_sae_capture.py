@@ -1,7 +1,7 @@
 from pathlib import Path
 from typing import Optional
 
-from wifit3.dot11.sae import PweMethod
+from wifit3.dot11.sae import SaeCommitStatus
 from wifit3.persist.config import Config
 from wifit3.persist.sae_capture import (
     SAE_SUFFIX,
@@ -20,7 +20,7 @@ _ELEMENT_Y = 0xdeadbeef00000000000000000000000000000000000000000000000000000001
 
 
 def _capture(ssid: Optional[str] = "example", ssid_bytes: Optional[bytes] = b"example",
-             method: PweMethod = PweMethod.HASH_TO_ELEMENT,
+             method: SaeCommitStatus = SaeCommitStatus.HASH_TO_ELEMENT,
              captured_at: int = 1765900000, scalar: int = _SCALAR,
              lfsr_state: Optional[int] = None, mask: Optional[int] = None,
              pwe_x: Optional[int] = None, pwe_y: Optional[int] = None) -> SaeCapture:
@@ -44,14 +44,14 @@ def test_sae_capture_round_trips_a_recovered_pwe(tmp_path: Path):
 
 
 def test_hc49800_line_of_a_recovered_hunting_and_pecking_capture():
-    capture = _capture(method=PweMethod.HUNT_AND_PECK, pwe_x=_ELEMENT_X, pwe_y=_ELEMENT_Y)
+    capture = _capture(method=SaeCommitStatus.HUNT_AND_PECK, pwe_x=_ELEMENT_X, pwe_y=_ELEMENT_Y)
     assert hc49800_line(capture) == (
         "SAE*01*00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff"
         "*020000000001*020000000002*6578616d706c65")
 
 
 def test_a_hash_to_element_capture_has_no_hc49800_line():
-    capture = _capture(method=PweMethod.HASH_TO_ELEMENT, pwe_x=_ELEMENT_X, pwe_y=_ELEMENT_Y)
+    capture = _capture(method=SaeCommitStatus.HASH_TO_ELEMENT, pwe_x=_ELEMENT_X, pwe_y=_ELEMENT_Y)
     assert hc49800_line(capture) is None
 
 
