@@ -11,7 +11,8 @@ from wifit3.campaigns import treelog
 from wifit3.wlan.array import WlanArray
 
 from .colors import PASSWORD_MISMATCH_COLOR
-from .encryption_format import format_encryption_markup, wep_key_hex_and_ascii
+from .encryption_format import (format_encryption_markup, sae_commit_status_label, sae_pwe_label,
+                                wep_key_hex_and_ascii)
 from ..campaigns.campaign import Campaign
 from ..campaigns.pmkid import PmkidHarvestAttack
 from ..campaigns.wep import WepCampaign
@@ -193,6 +194,18 @@ def eap_methods_markup(ap: AccessPoint) -> str | None:
     return "[dim]EAP:[/dim] " + " · ".join(labels)
 
 
+def sae_markup(ap: AccessPoint) -> str | None:
+    """The SAE PWE derivations an SAE AP advertises, then the Commit statuses seen, for the Focus
+    footer; None for an AP without an SAE AKM."""
+    if not SAE_AKM_SUITES.intersection(ap.akm_suites):
+        return None
+    markup = f"[dim]SAE:[/dim] {sae_pwe_label(ap.sae_pwe)}"
+    if ap.observed_sae_methods:
+        seen = "/".join(sae_commit_status_label(status) for status in sorted(ap.observed_sae_methods))
+        markup += f" [dim](seen {seen})[/dim]"
+    return markup
+
+
 def pmf_status_markup(ap: AccessPoint) -> str:
     """PMF status for the Focus footer, off the 802.11w posture.
     Disabled (dim) → Optional (orange) → Required (red); Invalid (red) = MFPR without MFPC."""
@@ -263,6 +276,9 @@ def status_under_dash(ap: AccessPoint, array: WlanArray, now: float) -> list[str
         lock = "[red]🔒[/red]" if ap.wps_locked else "[green]🔓[/green]"
         ver = f"{ap.wps_version} " if ap.wps_version else ""
         parts.append(f"[dim]WPS:[/dim] {ver}{lock}")
+    sae = sae_markup(ap)
+    if sae:
+        parts.append(sae)
     eap = eap_methods_markup(ap)
     if eap:
         parts.append(eap)

@@ -22,10 +22,11 @@ from wifit3.models import HASHLINE_CAPTURE_TYPES, CaptureType, PersistedCapture
 from wifit3.persist.ap_state import ApState, DatedHashline, Key, PasswordStatus
 from wifit3.persist.pcap import FourWayHandshake
 from wifit3.ui.colors import KEY_CHIP_STYLE, PASSWORD_MISMATCH_COLOR
+from wifit3.ui.encryption_format import sae_commit_status_label
 from wifit3.ui.screens.vault.breakpoints import NARROW, SHORT, TALL, TINY, WIDE
 from wifit3.ui.screens.vault.handshakes import UncrackedHandshakeList, captures_count_markup, handshake_prompt
 from wifit3.ui.screens.vault.sae_commits import (
-    SaeCommitList, algorithm_label, is_crackable, pwe_tooltip, sae_commit_prompt, sae_commits_count_markup,
+    SaeCommitList, is_crackable, pwe_tooltip, sae_commit_prompt, sae_commits_count_markup,
 )
 from wifit3.ui.screens.vault.hashlines import (CrackerButton, UncrackedHashlineList, exhausted_count_text,
                                                hashline_groups, hashline_prompt, hashlines_count_markup,
@@ -369,7 +370,7 @@ class _ApStatePanel(VerticalGroup):
         exhausted = state.exhausted_wordlists
         exhausted_counts = [exhausted_count_text([c.capture_id], exhausted) for c in commits]
         exhausted_width = max(map(len, exhausted_counts), default=0)
-        algorithm_width = max((len(algorithm_label(c.method)) for c in commits), default=0)
+        algorithm_width = max((len(sae_commit_status_label(c.method)) for c in commits), default=0)
         self._sae_list.show(commits, [sae_commit_prompt(c, show_client, count, exhausted_width, algorithm_width)
                                       for c, count in zip(commits, exhausted_counts)], exhausted)
         self._show_sae_buttons()

@@ -9,6 +9,7 @@ from textual.widgets import OptionList
 from wifit3.dot11.sae import SaeCommitStatus
 from wifit3.persist.ap_state import SaeCommitFile
 from wifit3.persist.exhaustion import ExhaustedWordlist
+from wifit3.ui.encryption_format import sae_commit_status_label
 from wifit3.ui.screens.vault.hashlines import exhausted_tooltip
 from wifit3.ui.screens.vault.rows import row_content
 
@@ -27,14 +28,6 @@ def sae_commits_count_markup(count: int, total: int) -> str:
 def is_crackable(commit: SaeCommitFile) -> bool:
     """The PWE is stored and the password is not an SAE-PK one."""
     return commit.target is not None and commit.method != SaeCommitStatus.HASH_TO_ELEMENT_PUBLIC_KEY
-
-
-def algorithm_label(method: SaeCommitStatus) -> str:
-    if method == SaeCommitStatus.HUNT_AND_PECK:
-        return "H&P"
-    if method == SaeCommitStatus.HASH_TO_ELEMENT:
-        return "H2E"
-    return "H2E+PK"
 
 
 def pwe_column(commit: SaeCommitFile) -> tuple[str, str]:
@@ -62,7 +55,7 @@ def pwe_tooltip(commit: SaeCommitFile) -> str:
 def sae_commit_prompt(commit: SaeCommitFile, show_client: bool, exhausted_count: str,
                       exhausted_width: int, algorithm_width: int) -> Content:
     """One row: date, algorithm, client, whether the PWE has been recovered, wordlists exhausted."""
-    algorithm = algorithm_label(commit.method).ljust(algorithm_width)
+    algorithm = sae_commit_status_label(commit.method).ljust(algorithm_width)
     trailing = []
     if exhausted_width:
         trailing.append((exhausted_count.ljust(exhausted_width), "italic $text-accent"))
