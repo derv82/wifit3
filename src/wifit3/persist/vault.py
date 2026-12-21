@@ -18,6 +18,7 @@ from wifit3.crack.hc22000_format import Hc22000Line
 from wifit3.crack.sae_recovery import passphrase_matches, sae_target, store_recovered_state
 from wifit3.crack.state_search import recover_state
 from wifit3.crack.wpa_psk import RAW_PMK_RE, psk_matches, psk_verdict
+from wifit3.dot11.sae import SaeCommitStatus
 from wifit3.id.ssid import strip_suffix
 from wifit3.models import WPS_CAPTURE_TYPES, CaptureType, PersistedCapture, ToolName
 from wifit3.persist import ap_state, save
@@ -421,7 +422,8 @@ class Vault:
                 if target is not None and passphrase_matches(target, psk.encode()):
                     self.save_wpa_psk(capture.ssid, capture.bssid, psk)
                     break
-            self._auto_crack_sae(persisted)
+            if capture.method != SaeCommitStatus.HASH_TO_ELEMENT_PUBLIC_KEY:
+                self._auto_crack_sae(persisted)
         return result
 
     def _auto_crack_sae(self, capture: PersistedCapture) -> None:

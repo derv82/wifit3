@@ -148,6 +148,13 @@ def test_a_new_commit_is_auto_cracked(mocker):
     assert vault.manager.submit_job.call_args.kwargs == {"hashlines": [], "auto_crack": True}
 
 
+def test_a_public_key_commit_is_not_auto_cracked(mocker):
+    vault = Vault()
+    mocker.patch.object(vault.manager, "submit_job")
+    vault.save_sae_commit(replace(_sae_capture(), method=SaeCommitStatus.HASH_TO_ELEMENT_PUBLIC_KEY))
+    vault.manager.submit_job.assert_not_called()
+
+
 def test_a_commit_is_not_auto_cracked_when_auto_crack_is_off(mocker, monkeypatch):
     monkeypatch.setattr(Config, "auto_crack", None)
     vault = Vault()

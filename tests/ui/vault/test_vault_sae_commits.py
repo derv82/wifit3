@@ -16,7 +16,8 @@ from wifit3.persist.sae_capture import SaeCapture, read_sae_capture, sae_capture
 from wifit3.persist.vault import Vault
 from wifit3.ui.screens.vault.item import _ApStatePanel
 from wifit3.ui.screens.vault.hashlines import exhausted_count_text, exhausted_tooltip
-from wifit3.ui.screens.vault.sae_commits import SaeCommitList, pwe_tooltip, sae_commit_prompt
+from wifit3.ui.screens.vault.sae_commits import (PUBLIC_KEY_TOOLTIP, SaeCommitList, is_crackable,
+                                                 pwe_tooltip, sae_commit_prompt)
 from textual.app import App
 from textual.widgets import Checkbox, Label
 
@@ -84,14 +85,24 @@ def test_an_unreadable_commit_file_is_skipped():
 
 
 def test_a_row_names_the_algorithm_and_the_pwe_state():
-    hash_to_element = sae_commit_prompt(_commit_file(126), show_client=True, exhausted_count="", exhausted_width=0).plain
+    hash_to_element = sae_commit_prompt(_commit_file(126), show_client=True, exhausted_count="", exhausted_width=0, algorithm_width=0).plain
     assert "H2E" in hash_to_element and "maybe crackable?" in hash_to_element
     assert "55:66" in hash_to_element
     target = SaeTarget(SaeCommitStatus.HUNT_AND_PECK, b"example", b"", b"", pwe_x=8)
-    hunting = sae_commit_prompt(_commit_file(0, target=target), show_client=True, exhausted_count="", exhausted_width=0).plain
+    hunting = sae_commit_prompt(_commit_file(0, target=target), show_client=True, exhausted_count="", exhausted_width=0, algorithm_width=0).plain
     assert "H&P" in hunting and "crackable" in hunting and "maybe" not in hunting
-    searched = sae_commit_prompt(_commit_file(126, state_search_failed=True), show_client=True, exhausted_count="", exhausted_width=0).plain
+    searched = sae_commit_prompt(_commit_file(126, state_search_failed=True), show_client=True, exhausted_count="", exhausted_width=0, algorithm_width=0).plain
     assert "uncrackable" in searched
+
+
+def test_a_public_key_commit_is_never_crackable():
+    target = SaeTarget(SaeCommitStatus.HASH_TO_ELEMENT_PUBLIC_KEY, b"example", b"", b"", pwe_x=8)
+    commit = _commit_file(127, target=target)
+    row = sae_commit_prompt(commit, show_client=True, exhausted_count="", exhausted_width=0,
+                            algorithm_width=6).plain
+    assert "H2E+PK" in row and "uncrackable" in row
+    assert not is_crackable(commit)
+    assert pwe_tooltip(commit) == PUBLIC_KEY_TOOLTIP
 
 
 def test_a_commits_exhaustion_record_stays_out_of_the_hashline_lists():
@@ -170,7 +181,7 @@ def test_launching_files_the_job_under_the_commit_and_sends_no_hashlines():
 
     commit = _commit_file()
     sae_list = SaeCommitList(classes="uncracked")
-    sae_list.show((commit,), [sae_commit_prompt(commit, show_client=False, exhausted_count="", exhausted_width=0)], {})
+    sae_list.show((commit,), [sae_commit_prompt(commit, show_client=False, exhausted_count="", exhausted_width=0, algorithm_width=0)], {})
     panel = SimpleNamespace(
         _state=SimpleNamespace(bssid=_BSSID), _sae_list=sae_list,
         notify=lambda _: None,

@@ -16,15 +16,32 @@ CRACKABLE_TOOLTIP = "Commit is [bold $text-success]crackable[/bold $text-success
 MAYBE_CRACKABLE_TOOLTIP = "Commit [bold $text-warning]may not be crackable[/bold $text-warning]\nClick [bold $primary]check[/bold $primary] to check."
 UNCRACKABLE_TOOLTIP = ("Commit is [bold $text-error]not crackable[/bold $text-error]\n"
                        "AP is not vulnerable to weak PRNG")
+PUBLIC_KEY_TOOLTIP = ("Commit is [bold $text-error]not crackable[/bold $text-error]\n"
+                      "SAE-PK: the password is a random string, not in wordlists")
 
 
 def sae_commits_count_markup(count: int, total: int) -> str:
     return f"[dim]({count}/{total} commits)[/]"
 
 
+def is_crackable(commit: SaeCommitFile) -> bool:
+    """The PWE is stored and the password is not an SAE-PK one."""
+    return commit.target is not None and commit.method != SaeCommitStatus.HASH_TO_ELEMENT_PUBLIC_KEY
+
+
+def algorithm_label(method: SaeCommitStatus) -> str:
+    if method == SaeCommitStatus.HUNT_AND_PECK:
+        return "H&P"
+    if method == SaeCommitStatus.HASH_TO_ELEMENT:
+        return "H2E"
+    return "H2E+PK"
+
+
 def pwe_column(commit: SaeCommitFile) -> tuple[str, str]:
-    """The verdict column's (text, style): the PWE is stored, an old capture saved without it has not
-    been checked yet, or its check (or the old state search) found no PWE."""
+    """The verdict column's (text, style): SAE-PK, the PWE is stored, an old capture saved without it
+    has not been checked yet, or its check (or the old state search) found no PWE."""
+    if commit.method == SaeCommitStatus.HASH_TO_ELEMENT_PUBLIC_KEY:
+        return "uncrackable", "$text-error"
     if commit.target is not None:
         return "crackable", "$text-success"
     if commit.state_search_failed:
@@ -33,6 +50,8 @@ def pwe_column(commit: SaeCommitFile) -> tuple[str, str]:
 
 
 def pwe_tooltip(commit: SaeCommitFile) -> str:
+    if commit.method == SaeCommitStatus.HASH_TO_ELEMENT_PUBLIC_KEY:
+        return PUBLIC_KEY_TOOLTIP
     if commit.target is not None:
         return CRACKABLE_TOOLTIP
     if commit.state_search_failed:
@@ -41,14 +60,9 @@ def pwe_tooltip(commit: SaeCommitFile) -> str:
 
 
 def sae_commit_prompt(commit: SaeCommitFile, show_client: bool, exhausted_count: str,
-                      exhausted_width: int) -> Content:
+                      exhausted_width: int, algorithm_width: int) -> Content:
     """One row: date, algorithm, client, whether the PWE has been recovered, wordlists exhausted."""
-    if commit.method == SaeCommitStatus.HUNT_AND_PECK:
-        algorithm = "H&P"
-    elif commit.method == SaeCommitStatus.HASH_TO_ELEMENT:
-        algorithm = "H2E"
-    else:
-        algorithm = "H2E+PK"
+    algorithm = algorithm_label(commit.method).ljust(algorithm_width)
     trailing = []
     if exhausted_width:
         trailing.append((exhausted_count.ljust(exhausted_width), "italic $text-accent"))
