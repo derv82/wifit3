@@ -7,10 +7,10 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Dict, List, Optional, Set
 
-from wifit3.dot11.ie import ChannelSwitchAnnouncement
+from wifit3.dot11.ie import ChannelSwitchAnnouncement, SaePwe
 from wifit3.dot11.pmf import PmfPosture
 from wifit3.dot11.rsn import AKM_OWE, ENTERPRISE_AKM_SUITES, SAE_AKM_SUITES
-from wifit3.dot11.sae import SaeCommit
+from wifit3.dot11.sae import SaeCommit, SaeCommitStatus
 from wifit3.text import displayable_ssid
 
 from .handshake import Handshake
@@ -85,12 +85,15 @@ class AccessPoint:
     last_seen: float = field(default_factory=time.time)
     wpa3: bool = False
     transition_mode: bool = False
+    sae_pwe: SaePwe = SaePwe.HUNT_AND_PECK_ONLY
     pmf_capable: bool = False
     pmf_required: bool = False
     beacon_protection: bool = False
     channel_switch: Optional[ChannelSwitchAnnouncement] = None   # from the latest beacon / probe response
     # Passively observed EAP method Type numbers (EAPOL-Type-0), aggregated across clients.
     observed_eap_methods: Set[int] = field(default_factory=set)
+    # Passively observed SAE Commit statuses, to or from the AP.
+    observed_sae_methods: Set[SaeCommitStatus] = field(default_factory=set)
 
     chipset: Optional[str] = None  # from a chipset driver's vendor IE
 
@@ -124,7 +127,7 @@ class AccessPoint:
     # Per-client handshake captures, keyed by client MAC (clients can capture simultaneously).
     handshakes: Dict[str, Handshake] = field(default_factory=dict)
 
-    # The AP's own group-19 SAE Commits, keyed by scalar hex so retransmits collapse into one.
+    # The AP's own SAE Commits, keyed by scalar hex so retransmits collapse into one.
     sae_commits: Dict[str, SaeCommit] = field(default_factory=dict)
 
     # WEP IV counters, populated for WEP APs on the first encrypted Data frame (None otherwise).

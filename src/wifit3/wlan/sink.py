@@ -18,6 +18,7 @@ from wifit3.chips.log_trace import TRACE   # registers the level name
 from wifit3.models import AccessPoint, Client, Handshake, HandshakeMessage, IdSource
 from wifit3.text import displayable_ssid
 from wifit3.dot11.eapol import AES_128_CMAC, HMAC_SHA1_AES, KEY_DESCRIPTOR_VERSION_MASK
+from wifit3.dot11.ie import SaePwe
 from wifit3.dot11.mac import mac_to_str
 from wifit3.dot11.parser import WlanFrameParser
 from wifit3.dot11.rsn import AKM_FT_PSK, AKM_PSK, AKM_PSK_SHA256
@@ -203,6 +204,7 @@ class WlanSink:
                 pmf_required=pmf_required,
                 beacon_protection=beacon_protection,
                 channel_switch=elements.channel_switch,
+                sae_pwe=elements.sae_pwe,
                 chipset=elements.chipset,
                 last_seen=timestamp,
             )
@@ -257,6 +259,9 @@ class WlanSink:
                 ap.beacon_protection = beacon_protection
             if elements.chipset:
                 ap.chipset = elements.chipset
+            # Only a frame that shows H2E updates it: one cut off before its RSNXE reads H&P only.
+            if elements.sae_pwe != SaePwe.HUNT_AND_PECK_ONLY:
+                ap.sae_pwe = elements.sae_pwe
             # Only refresh WPS when this frame carried the IE.
             if wps is not None:
                 ap.wps = True
@@ -377,17 +382,19 @@ class WlanSink:
         return True
 
     def _on_sae_auth_frame(self, pkt: Packet) -> None:
-        """Keep the AP's own SAE Commit: its scalar is the key, so a retransmit of the
-        same Commit collapses onto the one already stored."""
+        """Note the status of any SAE Commit to or from the AP but our own; keep the AP's own Commit,
+        keyed by scalar so a retransmit collapses onto the one already stored."""
         if not isinstance(pkt, AuthPacket):
             return
         ap = self.access_points.get(pkt.bssid)
         if ap is None:
             return
-        if pkt.source != pkt.bssid:
-            return
         commit = parse_sae_commit(pkt)
         if commit is None:
+            return
+        if pkt.source not in self.own_macs and pkt.dest not in self.own_macs:
+            ap.observed_sae_methods.add(commit.method)
+        if pkt.source != pkt.bssid:
             return
         # The cap bounds what other clients' Commits can pile up; one we elicited is the whole point.
         if len(ap.sae_commits) >= self.SAE_COMMITS_MAX and pkt.dest not in self.own_macs:

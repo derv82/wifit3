@@ -6,7 +6,7 @@ by ``d["type"]``. Dict keys use the parser's old internal dialect, including the
 ``eapol_``/``wep_`` prefixes, kept here as a compact construction shorthand for the many
 call sites, even though the parser itself now builds the subclasses directly.
 """
-from wifit3.dot11.ie import Elements
+from wifit3.dot11.ie import Elements, SaePwe
 from wifit3.dot11.packet import (
     AssocRequestPacket, AssocRespPacket, BeaconPacket, EapolPacket, Packet, ProbeReqPacket, ProbeResponsePacket,
     WepDataPacket,
@@ -54,7 +54,8 @@ def _elements(r: dict) -> Elements:
         ssid=r.get("ssid"), ssid_bytes=r.get("ssid_bytes"), channel=r.get("channel"),
         encryption=r.get("encryption", "OPEN"), rsn=rsn, rsn_element_raw=r.get("rsn_ie_raw"), wpa=wpa,
         wps=wps, chipset=r.get("chipset"), beacon_protection=r.get("beacon_protection", False),
-        wpa3=r.get("wpa3", False), transition_mode=r.get("transition_mode", False))
+        wpa3=r.get("wpa3", False), transition_mode=r.get("transition_mode", False),
+        sae_pwe=r.get("sae_pwe", SaePwe.HUNT_AND_PECK_ONLY))
 
 
 def pkt(d: dict) -> Packet:
