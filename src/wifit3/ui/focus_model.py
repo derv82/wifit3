@@ -195,14 +195,16 @@ def eap_methods_markup(ap: AccessPoint) -> str | None:
 
 
 def sae_markup(ap: AccessPoint) -> str | None:
-    """The SAE PWE derivations an SAE AP advertises, then the Commit statuses seen, for the Focus
-    footer; None for an AP without an SAE AKM."""
+    """The SAE PWE derivations an SAE AP advertises, the Commit statuses seen, then its SAE AKMs, for
+    the Focus status lines; None for an AP without an SAE AKM."""
     if not SAE_AKM_SUITES.intersection(ap.akm_suites):
         return None
-    markup = f"[dim]SAE:[/dim] {sae_pwe_label(ap.sae_pwe)}"
+    markup = f"[dim]PWE:[/dim] {sae_pwe_label(ap.sae_pwe)}"
     if ap.observed_sae_methods:
         seen = "/".join(sae_commit_status_label(status) for status in sorted(ap.observed_sae_methods))
         markup += f" [dim](seen {seen})[/dim]"
+    sae_akms = ", ".join(name for name in ap.akms if "SAE" in name)
+    markup += f" · [dim]AKMs:[/dim] {sae_akms}"
     return markup
 
 
@@ -276,14 +278,14 @@ def status_under_dash(ap: AccessPoint, array: WlanArray, now: float) -> list[str
         lock = "[red]🔒[/red]" if ap.wps_locked else "[green]🔓[/green]"
         ver = f"{ap.wps_version} " if ap.wps_version else ""
         parts.append(f"[dim]WPS:[/dim] {ver}{lock}")
-    sae = sae_markup(ap)
-    if sae:
-        parts.append(sae)
     eap = eap_methods_markup(ap)
     if eap:
         parts.append(eap)
     if parts:
         lines.append("  ·  ".join(parts))
+    sae = sae_markup(ap)
+    if sae:
+        lines.append(sae)
     return lines
 
 

@@ -471,15 +471,16 @@ def test_status_footer_wpa_shows_encryption_and_pmf():
 
 def test_status_footer_shows_advertised_and_seen_sae_for_an_sae_ap():
     ap = _rsn_ap(encryption="WPA3", akms=("SAE",), wpa3=True, pmf_required=True, pmf_capable=True)
-    assert "[dim]SAE:[/dim] H&P" in fm.status_under_dash(ap, None, 0)[1]
+    assert "[dim]PWE:[/dim] H&P" in fm.status_under_dash(ap, None, 0)[2]
     ap.sae_pwe = SaePwe.BOTH
     ap.observed_sae_methods.update({SaeCommitStatus.HASH_TO_ELEMENT_PUBLIC_KEY,
                                     SaeCommitStatus.HUNT_AND_PECK})
-    assert "[dim]SAE:[/dim] H&P+H2E [dim](seen H&P/H2E+PK)[/dim]" in fm.status_under_dash(ap, None, 0)[1]
+    assert "[dim]PWE:[/dim] H&P+H2E [dim](seen H&P/H2E+PK)[/dim]" in fm.status_under_dash(ap, None, 0)[2]
+    assert "[dim]AKMs:[/dim] SAE" in fm.status_under_dash(ap, None, 0)[2]
 
 
 def test_status_footer_has_no_sae_item_without_an_sae_akm():
-    assert "SAE:" not in " ".join(fm.status_under_dash(_rsn_ap(), None, 0))
+    assert "PWE:" not in " ".join(fm.status_under_dash(_rsn_ap(), None, 0))
 
 
 def test_status_footer_combines_pmf_and_wps():
