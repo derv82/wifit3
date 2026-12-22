@@ -17,6 +17,15 @@ def job_file(job_id: str, suffix: str) -> Path:
     return jobs_dir() / f"{job_id}{suffix}"
 
 
+# hashcat 7.1.2 rejects FT-PSK (WPA*03/04) under 22000; a server-side agent fails on them.
+SERVER_CRACKABLE_KINDS = ("01", "02")
+
+
+def server_crackable_hashlines(lines: list[tuple[str, Hc22000Line]]) -> list[str]:
+    """The distinct WPA*01/WPA*02 lines, in file order: what a cracking server is sent."""
+    return list(dict.fromkeys(raw for raw, line in lines if line.kind in SERVER_CRACKABLE_KINDS))
+
+
 def require_hashlines(path: str) -> list[tuple[str, Hc22000Line]]:
     """The file's hashlines; ValueError when it is missing or holds none."""
     lines = read_hc22000(path)

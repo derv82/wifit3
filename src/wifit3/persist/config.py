@@ -47,7 +47,18 @@ class HashtopolisSettings:
     access_group_name: str | None = None
 
 
-SettingsT = TypeVar("SettingsT", CpuCrackSettings, HashcatSettings, HashtopolisSettings)
+@dataclass
+class FlamejobSettings:
+    url: str | None = None
+    api_key: str | None = None
+    wordlist_id: str | None = None
+    wordlist_name: str | None = None
+    sensitive: bool = True              # flamejob keeps a sensitive hashlist off cloud GPUs
+    ca_bundle: str | None = None        # PEM file for a server behind a private CA
+
+
+SettingsT = TypeVar("SettingsT", CpuCrackSettings, HashcatSettings, HashtopolisSettings,
+                    FlamejobSettings)
 
 
 class Config:
@@ -69,6 +80,7 @@ class Config:
     cpu_crack: CpuCrackSettings = CpuCrackSettings()
     hashcat: HashcatSettings = HashcatSettings()
     hashtopolis: HashtopolisSettings = HashtopolisSettings()
+    flamejob: FlamejobSettings = FlamejobSettings()
 
     @classmethod
     def is_silenced(cls, bssid: str) -> bool:
@@ -150,6 +162,7 @@ class Config:
                               for name, value in data.items() if name.startswith("hashtopolis_")}
         cls.hashtopolis = _load_table({**legacy_hashtopolis, **_table(data, "hashtopolis")},
                                       cls.hashtopolis)
+        cls.flamejob = _load_table(_table(data, "flamejob"), cls.flamejob)
 
     @classmethod
     def save(cls) -> None:
@@ -171,6 +184,7 @@ class Config:
         text += _table_text("cpu_crack", cls.cpu_crack)
         text += _table_text("hashcat", cls.hashcat)
         text += _table_text("hashtopolis", cls.hashtopolis)
+        text += _table_text("flamejob", cls.flamejob)
         if cls.decloaked_ssids:
             text += "\n[decloak]\n"
             for bssid, ssid in sorted(cls.decloaked_ssids.items()):

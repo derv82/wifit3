@@ -11,6 +11,7 @@ from wifit3.models import CaptureType, PersistedCapture
 from wifit3.models.jobs import JobAction, JobState, ToolCapability, ToolStatus, ToolResult
 from wifit3.vault.tools.base import VaultTool, job_file, jobs_dir
 from wifit3.vault.tools.cpu_crack import CpuCrackTool
+from wifit3.vault.tools.flamejob import FlamejobTool
 from wifit3.vault.tools.hashcat import HashcatTool
 from wifit3.vault.tools.hashtopolis import HashtopolisTool
 from wifit3.vault.tools.sae_crack import SaeCpuCrackTool
@@ -50,6 +51,7 @@ class JobManager:
         self.register_tool(HashcatTool())
         self.register_tool(CpuCrackTool())
         self.register_tool(HashtopolisTool())
+        self.register_tool(FlamejobTool())
         self.register_tool(SaeCpuCrackTool())
         self._load()
 

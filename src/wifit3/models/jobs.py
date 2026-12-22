@@ -7,6 +7,7 @@ class ToolName(StrEnum):
     SAE_CPU_CRACK = "sae_cpu_crack"
     HASHCAT = "hashcat"
     HASHTOPOLIS = "hashtopolis"
+    FLAMEJOB = "flamejob"
 
 class ToolCapability(IntFlag):
     NONE = 0

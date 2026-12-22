@@ -6,6 +6,7 @@ from textual.screen import ModalScreen
 from wifit3.models import ToolName
 from wifit3.persist.ap_state import DatedHashline
 from wifit3.ui.vault.modals.cpu_crack import CpuCrackConfigModal
+from wifit3.ui.vault.modals.flamejob import FlamejobConfigModal
 from wifit3.ui.vault.modals.hashcat import HashcatConfigModal
 from wifit3.ui.vault.modals.hashtopolis import HashtopolisConfigModal
 from wifit3.ui.vault.modals.sae_crack import SaeCrackConfigModal
@@ -24,5 +25,6 @@ UI_TOOLS: Dict[ToolName, LaunchModalConstructor] = {
     ToolName.HASHCAT: HashcatConfigModal,
     ToolName.CPU_CRACK: CpuCrackConfigModal,
     ToolName.HASHTOPOLIS: HashtopolisConfigModal,
+    ToolName.FLAMEJOB: FlamejobConfigModal,
     ToolName.SAE_CPU_CRACK: SaeCrackConfigModal,
 }

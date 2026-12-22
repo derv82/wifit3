@@ -4,8 +4,8 @@ import pytest
 
 import wifit3.persist.config as cfg
 from wifit3.models import ToolName
-from wifit3.persist.config import (Config, ConfigError, CpuCrackSettings, HashcatSettings,
-                                   HashtopolisSettings)
+from wifit3.persist.config import (Config, ConfigError, CpuCrackSettings, FlamejobSettings,
+                                   HashcatSettings, HashtopolisSettings)
 
 _DEFAULTS = {n: copy.deepcopy(getattr(Config, n))
              for n in (
@@ -13,7 +13,7 @@ _DEFAULTS = {n: copy.deepcopy(getattr(Config, n))
                  "silenced_bssids", "hide_silenced", "log_level", "captures_dir", "save_pcap",
                  "save_probed_ssids",
                  "decloaked_ssids", "nicknames", "wps_auto_pbc", "enable_dfs_channels", "auto_crack", "cpu_crack", "hashcat",
-                 "hashtopolis")}
+                 "hashtopolis", "flamejob")}
 
 
 @pytest.fixture(autouse=True)
@@ -288,6 +288,25 @@ def test_hashtopolis_settings_save_load_roundtrip(config_path):
     Config.hashtopolis = HashtopolisSettings()
     Config.load()
     assert Config.hashtopolis == saved
+
+
+def test_flamejob_settings_save_load_roundtrip(config_path):
+    saved = FlamejobSettings(url="https://flamejob.lan:8443", api_key="fj_key",
+                             wordlist_id="0b6e3c1e-6d0e-4c5f-9a43-3f3b8c5e1a01",
+                             wordlist_name="rockyou.txt", sensitive=False,
+                             ca_bundle="/etc/ssl/flamejob-ca.pem")
+    Config.flamejob = copy.deepcopy(saved)
+    Config.save()
+    assert "\n[flamejob]\nurl = " in config_path.read_text()
+    Config.flamejob = FlamejobSettings()
+    Config.load()
+    assert Config.flamejob == saved
+
+
+def test_flamejob_hashlists_are_sensitive_unless_turned_off(config_path):
+    config_path.write_text("[flamejob]\nurl = 'http://server:8443'\n")
+    Config.load()
+    assert Config.flamejob.sensitive is True
 
 
 def test_a_value_of_the_wrong_type_keeps_the_default(config_path):

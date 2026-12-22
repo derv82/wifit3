@@ -8,7 +8,8 @@ from wifit3.crack.hc22000_format import Hc22000Line
 from wifit3.models import HASHLINE_CAPTURE_TYPES, PersistedCapture, ToolCapability, ToolResult, ToolStatus
 from wifit3.models.jobs import JobAction, JobState, ToolName
 from wifit3.persist.config import Config
-from wifit3.vault.tools.base import VaultTool, require_hashlines
+from wifit3.vault.tools.base import (SERVER_CRACKABLE_KINDS, VaultTool, require_hashlines,
+                                     server_crackable_hashlines)
 from wifit3.vault.tools.hashtopolis_api import (HashtopolisApi, HashtopolisUnreachable,
                                                 ServerFile, api_endpoint)
 
@@ -16,8 +17,6 @@ from wifit3.vault.tools.hashtopolis_api import (HashtopolisApi, HashtopolisUnrea
 logger = logging.getLogger(__name__)
 
 POLL_SECONDS = 5.0
-# hashcat 7.1.2 rejects FT-PSK (WPA*03/04) under 22000, and a failed benchmark deactivates the agent.
-_UPLOADED_KINDS = ("01", "02")
 
 
 @dataclass
@@ -33,10 +32,6 @@ class _ServerRun:
     thread: threading.Thread = field(init=False)
 
 
-def uploadable_hashlines(lines: list[tuple[str, Hc22000Line]]) -> list[str]:
-    return list(dict.fromkeys(raw for raw, line in lines if line.kind in _UPLOADED_KINDS))
-
-
 class HashtopolisTool(VaultTool):
     name = ToolName.HASHTOPOLIS
     label = "Hashtopolis"
@@ -49,7 +44,7 @@ class HashtopolisTool(VaultTool):
         self._runs: Dict[str, _ServerRun] = {}
 
     def can_crack(self, lines: Sequence[Hc22000Line]) -> bool:
-        return any(line.kind in _UPLOADED_KINDS for line in lines)
+        return any(line.kind in SERVER_CRACKABLE_KINDS for line in lines)
 
     def auto_crack_config(self) -> Optional[dict[str, Any]]:
         settings = Config.hashtopolis
@@ -62,7 +57,7 @@ class HashtopolisTool(VaultTool):
     def launch(self, job: JobState, capture: PersistedCapture) -> None:
         if not (Config.hashtopolis.url and Config.hashtopolis.access_key):
             raise ValueError("Hashtopolis server URL and access key are not set")
-        hashlines = uploadable_hashlines(require_hashlines(job.hashlines_path))
+        hashlines = server_crackable_hashlines(require_hashlines(job.hashlines_path))
         if not hashlines:
             raise ValueError(f"No WPA*01/WPA*02 hashlines in {job.hashlines_path}")
         job.tool_state["server"] = _configured_server()
