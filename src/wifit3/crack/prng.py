@@ -88,9 +88,11 @@ def find_glibc_nonce_seed(e_nonce: bytes, start: int, end: int) -> Optional[int]
 
 # --- Ralink / MediaTek: a 32-bit Galois LFSR, run forwards to generate and backwards to recover
 
-# Feedback mask, not a polynomial: the step force-sets bit 31, so this is not a maximal-length
-# LFSR. Published as LFSR_MASK in Ralink's own GPLv2 driver (Linux v2.6.29,
-# drivers/staging/rt2860/mlme.h:49, used by RandomByte() in common/mlme.c) and named in Bongard,
+# Feedback mask, not a polynomial. In 32 bits the step's `| 0x80000000` equals `^ 0x80000000`: a Galois
+# LFSR with toggle mask 0xC000002B. Not maximal-length: its connection polynomial
+# x^32 + x^31 + x^6 + x^4 + x^2 + x + 1 factors into irreducibles of degree 14 and 18.
+# Published as LFSR_MASK in Ralink's own GPLv2 driver (Linux v2.6.29,
+# drivers/staging/rt2860/mlme.h:47, used by RandomByte() in common/mlme.c) and named in Bongard,
 # "Offline bruteforce attack on WiFi Protected Setup", Hack.lu 2014, slide 60.
 _RALINK_TAP = 0x80000057
 _RALINK_TOP_BIT = 0x80000000
