@@ -2,7 +2,9 @@
 it runs, the firmware's AFE element (phy.c:1968), the page counts read back (mac.c:1000, 1053), cut B's RMAC setup
 (mac.c:2967), the bulk size at each USB speed (usb.c:901), the BB and RF table parser (phy.c:1402-2101) and the coex
 setup of each antenna layout and mode (rtw8852a.c:1836-1935, fw.c:6205, 7403, coex.c:5936-6111, mac.c:6505-6661), and
-the coex policy, role and report H2Cs with the firmware's report (coex.c:1878-3096, 5094, 6952-7167, fw.c:6491-6660)."""
+the coex policy, role and report H2Cs with the firmware's report (coex.c:1878-3096, 5094, 6952-7167, fw.c:6491-6660),
+and rtw89_phy_dm_init on other cuts, bands and EFUSE crystal caps (phy.c:5165, 5904, 7249, 7361-7806,
+rtw8852a.c:1317, 1819)."""
 import asyncio
 import errno
 import struct
@@ -16,11 +18,13 @@ import usb.util
 from wifit3.chips.rtl8852au import core, driver as driver_module, mac
 from wifit3.chips.rtl8852au.coex import rtw89_btc_init, rtw89_btc_ntfy_init
 from wifit3.chips.rtl8852au.constants import (
-    BTC_MODE_BT, BTC_MODE_COTX, BTC_MODE_NORMAL, BTC_MODE_WL, BTC_MODE_WLOFF, CHIP_CBV, CHIP_CCV,
-    RTW89_FLAG_CMAC0_FUNC, RTW89_FLAG_DMAC_FUNC, RTW89_FLAG_POWERON, RTW89_FLAG_PROBE_DONE, RTW89_FLAG_RUNNING,
+    BTC_MODE_BT, BTC_MODE_COTX, BTC_MODE_NORMAL, BTC_MODE_WL, BTC_MODE_WLOFF, CHIP_CBV, CHIP_CCV, CHIP_CDV,
+    IEEE80211_CONF_MONITOR, RTW89_BAND_2G, RTW89_BAND_5G, RTW89_CHANCTX_0, RTW89_FLAG_CMAC0_FUNC,
+    RTW89_FLAG_DMAC_FUNC, RTW89_FLAG_POWERON, RTW89_FLAG_PROBE_DONE, RTW89_FLAG_RUNNING,
 )
 from wifit3.chips.rtl8852au.driver import RTL8852AUDriver
 from wifit3.chips.rtl8852au.firmware import rtw89_coex_recognize_ver
+from wifit3.chips.rtl8852au.phy import rtw89_phy_dig_dyn_pd_th, rtw89_phy_stat_thermal_update
 from wifit3.chips.rtl8852au.state import rtw89_phy_table
 from wifit3.chips.rx_reader import RxReaderThread
 from wifit3.errors import BringUpError
@@ -49,6 +53,9 @@ SET_REPORT_EN, SET_CX_POLICY = 0, 3        # enum rtw89_btc_btf_set
 LTE_CTRL, LTE_WDATA, WL_PRI_MSK, TDMA_MODE = 0xDAF0, 0xDAF4, 0xDA10, 0xDA4C
 CTRL_PATH, BT_PLT = 0x73, 0xC67C
 LUTWA, LUTWD0, LUTWE = 0x33, 0x3F, 0xEF     # RF registers
+RR_TM = 0x42                                # reg.h:8657
+XTAL_ON_CTRL0 = 0x0280
+PHY_STS_BITMAP_START = 0x73C                # reg.h, page 0
 EPIPE = usb.core.USBError("Pipe error", errno=errno.EPIPE)
 
 
@@ -257,6 +264,14 @@ async def _load_tables(bb=((0x100, 0),), rf_b=((0x18, 0),)):
     return card
 
 
+def _rf_b_writes(card):
+    """RF path B's writes, without the three that start rtw89_phy_dm_init's thermal reading."""
+    writes = [(addr, int.from_bytes(data, "little")) for addr, data in card.writes
+              if RF_BASE[1] <= addr < RF_BASE[1] + 0x400]
+    assert [addr for addr, _ in writes[-3:]] == [RF_BASE[1] + RR_TM * 4] * 3
+    return writes[:-3]
+
+
 def _table_writes(card, *addrs):
     return [(addr - CR_BASE, int.from_bytes(data, "little")) for addr, data in card.writes if addr - CR_BASE in addrs]
 
@@ -316,16 +331,13 @@ async def test_table_delays_and_the_bb_bypass(sleeps):
     card = await _load_tables([*delays, (0x200, 0xBABECAFE), (0x204, 1)], [*delays, (0x19, 2)])
     assert [seconds for seconds in sleeps if seconds in (0.05, 0.005, 0.001)] == [0.05, 0.005, 0.001] * 2
     assert _table_writes(card, *(addr for addr, _ in delays), 0x200, 0x204) == [(0x204, 1)]
-    assert [(addr, data) for addr, data in card.writes if RF_BASE[1] <= addr < RF_BASE[1] + 0x400] == [
-        (RF_BASE[1] + 0x19 * 4, b"\x02\x00\x00\x00")]
+    assert _rf_b_writes(card) == [(RF_BASE[1] + 0x19 * 4, 2)]
 
 
 async def test_the_rf_registers_go_to_the_chip_and_in_pages_to_the_firmware(caplog):
     regs = [(0x100 + i % 0x80, i) for i in range(3 * RF_PAGE_SIZE + 1)]
     card = await _load_tables(rf_b=regs)
-    written = [(addr, int.from_bytes(data, "little")) for addr, data in card.writes
-               if RF_BASE[1] <= addr < RF_BASE[1] + 0x400]
-    assert written == [(RF_BASE[1] + (addr & 0xFF) * 4, data) for addr, data in regs]
+    assert _rf_b_writes(card) == [(RF_BASE[1] + (addr & 0xFF) * 4, data) for addr, data in regs]
     pages = []
     for call in card.dev.write.call_args_list:
         h2c = call.args[1][24:]                 # after struct rtw89_txwd_body
@@ -483,3 +495,137 @@ async def test_radio_off_disables_every_report():
     card.dev.write.reset_mock()
     rtw89_btc_ntfy_init(card.driver.rtwdev, BTC_MODE_WLOFF)
     assert _btc_h2cs(card, SET_REPORT_EN) == [struct.pack("<BII", 1, i, 0) for i in range(14)]
+
+
+@pytest.mark.parametrize("tssi_mode, thermal_a, thermal_b, averages, highest", [
+    (False, 40, 50, [40 << 4, 50 << 4], 50),
+    (False, 0, 50, [0, 50 << 4], 50),           # a reading of 0 isn't averaged
+    (True, 30, 20, [30 << 4, 20 << 4], 30),
+])
+async def test_the_thermal_reading_follows_the_tssi_mode(tssi_mode, thermal_a, thermal_b, averages, highest):
+    card = _card()
+    rtwdev = card.driver.rtwdev
+    rtwdev.is_tssi_mode[:2] = [tssi_mode] * 2
+    for path, thermal in enumerate((thermal_a, thermal_b)):
+        if tssi_mode:
+            _set32(card, CR_BASE + 0x1C10 + (path << 13), thermal << 24)
+        else:
+            _set32(card, RF_BASE[path] + RR_TM * 4, thermal << 1)
+    await card.driver._bringup()
+    assert [average.internal for average in rtwdev.phystat.avg_thermal[:2]] == averages
+    assert rtwdev.phystat.last_thermal_max == highest
+    triggers = [data[2] >> 3 for addr, data in card.writes if addr == RF_BASE[1] + RR_TM * 4]
+    assert triggers == ([] if tssi_mode else [1, 0, 1])         # RR_TM_TRI, BIT(19)
+
+
+async def test_the_thermal_average_gives_a_new_reading_a_quarter():
+    card = _card()
+    rtwdev = card.driver.rtwdev
+    _set32(card, RF_BASE[0] + RR_TM * 4, 40 << 1)
+    await card.driver._bringup()
+    _set32(card, RF_BASE[0] + RR_TM * 4, 47 << 1)
+    rtw89_phy_stat_thermal_update(rtwdev)
+    assert rtwdev.phystat.avg_thermal[0].internal == (3 * (40 << 4) + (47 << 4)) // 4
+
+
+@pytest.mark.parametrize("cv, resets", [
+    (CHIP_CBV, [(0xDC0, 0x864FA000), (0xDC4, 0x43F), (0xDC8, 0x7FFF)]),
+    (CHIP_CDV, []),
+])
+async def test_only_cuts_up_to_c_set_up_the_async_resets(cv, resets):
+    card = _card(cv)
+    await card.driver._bringup()
+    assert _table_writes(card, 0xDC0, 0xDC4, 0xDC8) == resets
+    assert _table_writes(card, 0x000C) == ([(0x000C, 1)] if resets else [])     # R_RSTB_WATCH_DOG
+
+
+@pytest.mark.parametrize("flags, mu, su", [
+    (0, 1 << 13, 1 << 20),
+    (IEEE80211_CONF_MONITOR, 1 << 13 | 1 << 9 | 1 << 10, 1 << 20 | 1 << 9),
+])
+async def test_monitor_mode_adds_the_sig_a_and_sig_b_to_the_phy_status(flags, mu, su):
+    card = _card()
+    card.driver.rtwdev.conf.flags = flags
+    for page in range(15):
+        _set32(card, CR_BASE + PHY_STS_BITMAP_START + page * 4, 0xFFFFFFFF if page in (0, 11) else 0)
+    await card.driver._bringup()
+    everything = 0x337CFF3F                     # B_PHY_STS_BITMAP_MSK_52A
+    pages = [everything, 0, 0, 0, 0, 0, mu, mu, 0,
+             1 << 13 | 1 << 1,                  # trigger-based: enum value 10
+             1 << 1,                            # CCK
+             everything & ~0xF0,                # legacy OFDM, without IE04-IE07
+             1 << 20, su, su]                   # HT, VHT, HE
+    bitmaps = [PHY_STS_BITMAP_START + page * 4 for page in range(15)]
+    assert _table_writes(card, *bitmaps) == list(zip(bitmaps, pages))
+
+
+@pytest.mark.parametrize("band, force_gaincode, lna_gain, tia_gain", [
+    # 0x462C all ones: a 6-bit field reads as -1. Its neighbours are 0. LNA steps from -24, TIA from 16 (2G) or 12 (5G).
+    (RTW89_BAND_2G, False, [-25, -16, -8, 0, 8, 16, 24], [16 + 7, 24]),
+    (RTW89_BAND_5G, True, [-25, -17, -8, 0, 8, 16, 24], [12, 20 - 8]),
+])
+async def test_cut_b_reads_the_gain_tables_and_sets_the_initial_gain(band, force_gaincode, lna_gain, tia_gain):
+    card = _card(CHIP_CBV)
+    rtwdev = card.driver.rtwdev
+    core.rtw89_core_setup_phycap(rtwdev)
+    rtwdev.hal.chanctx[RTW89_CHANCTX_0].chan.band_type = band
+    _set32(card, CR_BASE + 0x462C, 0xFFFFFFFF)
+    _set32(card, CR_BASE + 0x4640, 0x1C << 18)
+    _set32(card, CR_BASE + 0x4644, 0x20)
+    _set32(card, CR_BASE + 0x4628, 0x3F << 6)
+    _set32(card, CR_BASE + 0x4650, 0x15 << 10)
+    await card.driver._bringup()
+    dig = rtwdev.bbs[0].dig
+    assert (dig.lna_gain, dig.tia_gain, dig.force_gaincode_idx_en) == (lna_gain, tia_gain, force_gaincode)
+    assert (dig.ib_pkpwr, dig.ib_pbk) == (0xF, 0x15)
+    assert _table_writes(card, 0x4668, 0x473C, 0x4674, 0x4748, 0x4658, 0x472C) == [
+        (0x4668, 6 << 24), (0x473C, 6 << 24), (0x4674, 1 << 17), (0x4748, 1 << 17), (0x4658, 31 << 5),
+        (0x472C, 31 << 5)]
+    assert _table_writes(card, 0x4B74, 0x4B64) == []
+
+
+async def test_cut_c_sets_the_cck_threshold_instead_of_the_gain():
+    card = _card()
+    core.rtw89_core_setup_phycap(card.driver.rtwdev)
+    await card.driver._bringup()
+    assert _table_writes(card, 0x4668, 0x4B74, 0x4B64) == [(0x4B74, 0), (0x4B64, 0x80000000)]     # -18 - 110
+
+
+@pytest.mark.parametrize("igi_rssi, rssi, enable, pd_val, cck", [
+    (60, 80, True, (60 - 23 - 8) >> 1, 60 - 23 - 110),
+    (110, 70, True, (70 - 23 - 8) >> 1, 70 - 23 - 110),
+    (2, 80, True, 0, -18 - 110),                # clamped to 8 + 23 and to -18
+    (110, 110, True, (93 - 23 - 8) >> 1, 110 - 23 - 110),       # clamped to 70 + 23
+    (60, 80, False, 0, 60 - 23 - 110),
+])
+async def test_the_packet_detection_threshold_follows_the_rssi(igi_rssi, rssi, enable, pd_val, cck):
+    card = _card()
+    rtwdev = card.driver.rtwdev
+    core.rtw89_core_setup_phycap(rtwdev)
+    await card.driver._bringup()
+    card.writes.clear()
+    rtwdev.bbs[0].dig.igi_rssi = igi_rssi
+    rtw89_phy_dig_dyn_pd_th(rtwdev, rtwdev.bbs[0], rssi, enable)
+    assert _table_writes(card, 0x481C)[-1] == (0x481C, pd_val << 6 | enable << 29)
+    assert _table_writes(card, 0x4B74, 0x4B64) == [(0x4B74, enable << 30), (0x4B64, (cck & 0xFF) << 24)]
+    assert rtwdev.bbs[0].dig.dyn_pd_th_max == igi_rssi
+
+
+@pytest.mark.parametrize("xtal_cap, crystal_cap, bounds", [
+    (0xFF, 0x7F, (0x3F, 0x7F)),                 # a blank EFUSE
+    (0x00, 0x00, (0x01, 0x40)),
+    (0x40, 0x40, (0x01, 0x7F)),
+    (0xCA, 0x4A, (0x0A, 0x7F)),
+])
+async def test_the_crystal_cap_comes_from_the_efuse(xtal_cap, crystal_cap, bounds):
+    card = _card()
+    rtwdev = card.driver.rtwdev
+    rtwdev.efuse.xtal_cap = xtal_cap
+    _set32(card, XTAL_ON_CTRL0, 0xFF0003FF)
+    await card.driver._bringup()
+    writes = [int.from_bytes(data, "little") for addr, data in card.writes if addr == XTAL_ON_CTRL0]
+    xo = 0xFF0003FF & ~0xFE0000 | crystal_cap << 17
+    assert writes[-2:] == [xo, xo | crystal_cap << 10]
+    cfo = rtwdev.cfo_tracking
+    assert (cfo.crystal_cap, cfo.crystal_cap_default, cfo.def_x_cap) == (crystal_cap,) * 3
+    assert (cfo.x_cap_lb, cfo.x_cap_ub) == bounds

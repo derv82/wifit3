@@ -8,11 +8,12 @@ from typing import Callable, NamedTuple, Optional
 import usb.core
 
 from .constants import (
-    BTC_ALL_BT, BTC_ALL_BT_EZL, BTC_NCNT_NUM, BTC_RF_NUM, CFO_TRACK_MAX_USER, CXTD_OFF, NUM_OF_RTW89_CHANCTX,
-    RF_PATH_MAX, RTW89_BAND_2G, RTW89_BAND_NUM, RTW89_BE_BTC_WL_MAX_ROLE_NUMBER, RTW89_BYR_BW_NUM, RTW89_DMA_CH_NUM,
-    RTW89_FW_TXPWR_TRK_TYPE_NR, RTW89_HCI_DLE_TYPE_USB2, RTW89_MAC_NUM, RTW89_NSS_HEDCM_NUM, RTW89_NSS_NUM,
-    RTW89_OFDMA_NUM, RTW89_PHY_0, RTW89_PHY_1, RTW89_PHY_NUM, RTW89_QTA_SCC, RTW89_RATE_CCK_NUM, RTW89_RATE_HEDCM_NUM,
-    RTW89_RATE_OFDM_NUM, TSSI_CCK_CH_GROUP_NUM, TSSI_MCS_CH_GROUP_NUM, TSSI_TRIM_CH_GROUP_NUM,
+    BTC_ALL_BT, BTC_ALL_BT_EZL, BTC_NCNT_NUM, BTC_RF_NUM, CFO_TRACK_MAX_USER, CXTD_OFF, LNA_GAIN_NUM,
+    NUM_OF_RTW89_CHANCTX, RF_PATH_MAX, RTW89_BAND_2G, RTW89_BAND_NUM, RTW89_BE_BTC_WL_MAX_ROLE_NUMBER,
+    RTW89_BYR_BW_NUM, RTW89_DMA_CH_NUM, RTW89_FW_TXPWR_TRK_TYPE_NR, RTW89_HCI_DLE_TYPE_USB2, RTW89_IFS_CLM_NUM,
+    RTW89_MAC_NUM, RTW89_NSS_HEDCM_NUM, RTW89_NSS_NUM, RTW89_OFDMA_NUM, RTW89_PHY_0, RTW89_PHY_1, RTW89_PHY_NUM,
+    RTW89_QTA_SCC, RTW89_RATE_CCK_NUM, RTW89_RATE_HEDCM_NUM, RTW89_RATE_OFDM_NUM, TIA_GAIN_NUM, TSSI_CCK_CH_GROUP_NUM,
+    TSSI_MCS_CH_GROUP_NUM, TSSI_TRIM_CH_GROUP_NUM,
 )
 # Renamed: a class body mangles names that start with two underscores.
 from .constants import __RTW89_RATE_MCS_NUM as RTW89_RATE_MCS_NUM, __RTW89_RATE_OFFSET_NUM as RTW89_RATE_OFFSET_NUM
@@ -32,6 +33,11 @@ class cfg80211_chan_def:
 
 
 @dataclass
+class rtw89_chan:
+    band_type: int = RTW89_BAND_2G
+
+
+@dataclass
 class rtw89_chan_rcd:
     prev_primary_channel: int = 0
     prev_band_type: int = RTW89_BAND_2G
@@ -39,8 +45,9 @@ class rtw89_chan_rcd:
 
 @dataclass
 class rtw89_chanctx:
-    """chandef: until the first tune, what rtw89_config_default_chandef (chan.c:298) sets."""
+    """chandef: until the first tune, what rtw89_config_default_chandef (chan.c:298) sets; chan is all zeros then."""
     chandef: cfg80211_chan_def = field(default_factory=lambda: cfg80211_chan_def(rtw89_channels_2ghz[0]))
+    chan: rtw89_chan = field(default_factory=rtw89_chan)
     rcd: rtw89_chan_rcd = field(default_factory=rtw89_chan_rcd)
 
 
@@ -57,6 +64,7 @@ class rtw89_hal:
     support_cckpd: bool = False
     support_igi: bool = False
     thermal_prot_th: int = 0
+    thermal_prot_lv: int = 0
     thermal_prot_vlv: int = 0
     entity_active: list[bool] = field(default_factory=lambda: [False] * RTW89_PHY_NUM)
     chanctx: list[rtw89_chanctx] = field(
@@ -446,8 +454,83 @@ class rtw89_btc:
 
 
 @dataclass
+class ewma_thermal:
+    internal: int = 0
+
+
+def ewma_thermal_add(e: ewma_thermal, val: int) -> None:
+    """DECLARE_EWMA(thermal, 4, 4), linux/average.h: 4 fraction bits, a new value weighs 1/4."""
+    e.internal = (e.internal * 3 + (val << 4)) >> 2 if e.internal else val << 4
+
+
+@dataclass
+class rtw89_phy_stat:
+    """No tx_rate_cnt or bcn_stat: per-station rates and the associated AP's beacons."""
+    avg_thermal: list[ewma_thermal] = field(default_factory=lambda: [ewma_thermal() for _ in range(RF_PATH_MAX)])
+    last_thermal_max: int = 0
+
+
+@dataclass
+class rtw89_env_monitor_info:
+    """No nhm_*: only the firmware's scan offload measures noise (mac.c:5360, 5391)."""
+    ccx_ongoing: bool = False
+    ccx_rac_lv: int = 0         # enum rtw89_env_racing_lv
+    ccx_manual_ctrl: bool = False
+    ccx_period: int = 0
+    ccx_unit_idx: int = 0       # enum rtw89_ccx_unit
+    ifs_clm_mntr_time: int = 0
+    ifs_clm_app: int = 0        # enum rtw89_ifs_clm_application
+    ifs_clm_th_l: list[int] = field(default_factory=lambda: [0] * RTW89_IFS_CLM_NUM)
+    ifs_clm_th_h: list[int] = field(default_factory=lambda: [0] * RTW89_IFS_CLM_NUM)
+
+
+@dataclass
+class rtw89_agc_gaincode_set:
+    lna_idx: int = 0
+    tia_idx: int = 0
+    rxb_idx: int = 0
+
+
+@dataclass
+class rtw89_dig_info:
+    """The gains are s8. lna_gain, tia_gain: the current band's lists. No dyn_pd_max_cnt: only debugfs shows it."""
+    cur_gaincode: rtw89_agc_gaincode_set = field(default_factory=rtw89_agc_gaincode_set)
+    force_gaincode_idx_en: bool = False
+    force_gaincode: rtw89_agc_gaincode_set = field(default_factory=rtw89_agc_gaincode_set)
+    igi_rssi_th: tuple[int, ...] = ()
+    fa_th: tuple[int, ...] = ()
+    igi_rssi: int = 0
+    dyn_igi_max: int = 0
+    dyn_igi_min: int = 0
+    dyn_pd_th_en: bool = False
+    dyn_pd_th_max: int = 0
+    pd_low_th_ofst: int = 0
+    ib_pbk: int = 0
+    ib_pkpwr: int = 0           # s8
+    lna_gain_a: list[int] = field(default_factory=lambda: [0] * LNA_GAIN_NUM)
+    lna_gain_g: list[int] = field(default_factory=lambda: [0] * LNA_GAIN_NUM)
+    lna_gain: list[int] = field(default_factory=list)
+    tia_gain_a: list[int] = field(default_factory=lambda: [0] * TIA_GAIN_NUM)
+    tia_gain_g: list[int] = field(default_factory=lambda: [0] * TIA_GAIN_NUM)
+    tia_gain: list[int] = field(default_factory=list)
+    is_linked_pre: bool = False
+    bypass_dig: bool = False
+
+
+@dataclass
+class rtw89_edcca_bak:
+    """No a, p or ppdu: only a mac80211 scan saves and restores them (phy.c:8733)."""
+    th_old: int = 0
+
+
+@dataclass
 class rtw89_bb_ctx:
+    """No diag: only debugfs shows it. No bcn_rssi, packet statistics or path_diff: the associated AP's beacons, debugfs
+    and other chips."""
     phy_idx: int
+    env_monitor: rtw89_env_monitor_info = field(default_factory=rtw89_env_monitor_info)
+    dig: rtw89_dig_info = field(default_factory=rtw89_dig_info)
+    edcca_bak: rtw89_edcca_bak = field(default_factory=rtw89_edcca_bak)
 
 
 @dataclass
@@ -521,10 +604,30 @@ class rtw89_ppdu_sts_info:
 
 @dataclass
 class rtw89_cfo_tracking_info:
-    """cfo_tail, cfo_cnt: per mac_id."""
+    """cfo_tail, cfo_cnt: per mac_id. No x_cap_ofst, apply_compensation or residual_cfo_acc: the C never reads them."""
+    cfo_timer_ms: int = 0
+    cfo_trig_by_timer_en: bool = False
+    phy_cfo_status: int = 0             # enum rtw89_phy_cfo_status
+    cfo_ul_ofdma_acc_mode: int = 0      # enum rtw89_phy_cfo_ul_ofdma_acc_mode
+    phy_cfo_trk_cnt: int = 0
+    is_adjust: bool = False
+    rtw89_multi_cfo_mode: int = 0       # enum rtw89_multi_cfo_mode
+    crystal_cap: int = 0
+    crystal_cap_default: int = 0
+    def_x_cap: int = 0
     cfo_tail: list[int] = field(default_factory=lambda: [0] * CFO_TRACK_MAX_USER)
     cfo_cnt: list[int] = field(default_factory=lambda: [0] * CFO_TRACK_MAX_USER)
     packet_count: int = 0
+    divergence_lock_en: bool = False
+    x_cap_lb: int = 0
+    x_cap_ub: int = 0
+    lock_cnt: int = 0
+
+
+@dataclass
+class ieee80211_conf:
+    """hw->conf. flags: mac80211 sets IEEE80211_CONF_MONITOR after rtw89_ops_start (iface.c, ieee80211_do_open)."""
+    flags: int = 0
 
 
 class rtw89_fw_c2h_attr(NamedTuple):
@@ -543,6 +646,7 @@ class rtw89_dev(RTL8852AUTransport):
         self.chip = chip
         self.quirks = 0         # bitmap of enum rtw89_quirks
         self.flags: set[int] = set()    # enum rtw89_flags; RTW89_FLAG_UNPLUGGED is self.unplugged
+        self.conf = ieee80211_conf()
         self.hal = rtw89_hal()
         self.hci = rtw89_hci_info()
         self.mac = rtw89_mac_info()
@@ -561,6 +665,8 @@ class rtw89_dev(RTL8852AUTransport):
         self.bbs = (rtw89_bb_ctx(RTW89_PHY_0), rtw89_bb_ctx(RTW89_PHY_1))
         self.ppdu_sts = rtw89_ppdu_sts_info()
         self.stats = rtw89_traffic_stats()
+        self.phystat = rtw89_phy_stat()
+        self.is_tssi_mode = [False] * RF_PATH_MAX
         self.cfo_tracking = rtw89_cfo_tracking_info()
         # hw->wiphy's mutex. RTL8852AUDriver holds it around each executor step that the C runs under it.
         self.wiphy_lock = asyncio.Lock()

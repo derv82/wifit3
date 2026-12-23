@@ -14,7 +14,11 @@ from .firmware import rtw89_early_fw_feature_recognize
 from .mac import (
     rtw89_chip_reset_bb_rf, rtw89_mac_init, rtw89_mac_partial_init, rtw89_mac_pwr_on, rtw89_mac_setup_phycap,
 )
-from .phy import rtw89_phy_init_bb_afe, rtw89_phy_init_bb_reg, rtw89_phy_init_rf_reg
+from .phy import (
+    rtw8852a_bb_sethw, rtw89_phy_cfo_init, rtw89_phy_dig_init, rtw89_phy_edcca_init, rtw89_phy_env_monitor_init,
+    rtw89_phy_init_bb_afe, rtw89_phy_init_bb_reg, rtw89_phy_init_rf_reg, rtw89_phy_nhm_setting_init,
+    rtw89_phy_stat_init, rtw89_physts_parsing_init,
+)
 from .regd import rtw89_regd_init_hint
 from .state import rtw89_dev
 from .tables import rtw8852a_chip_info, rtw8852a_usb_info
@@ -122,9 +126,23 @@ def rtw89_core_register(rtwdev: rtw89_dev) -> None:
     rtw89_btc_init(rtwdev)
 
 
+def rtw89_phy_dm_init(rtwdev: rtw89_dev) -> None:
+    """phy.c:8327. No rtw89_phy_diag_init: only debugfs shows its counters. The other steps left out do nothing on the
+    8852A: bb_wrap, ch_info, ul_tb, antdiv (one RF path only, mac.c:3264), rfe_gpio, rfk_hw_init, cfg_txrx_path.
+    TODO: phy.c:8348-8351 is unported."""
+    rtw89_phy_stat_init(rtwdev)
+    rtw8852a_bb_sethw(rtwdev)
+    rtw89_phy_env_monitor_init(rtwdev)
+    rtw89_phy_nhm_setting_init(rtwdev)
+    rtw89_physts_parsing_init(rtwdev)
+    rtw89_phy_dig_init(rtwdev)
+    rtw89_phy_cfo_init(rtwdev)
+    rtw89_phy_edcca_init(rtwdev)
+
+
 def rtw89_core_start(rtwdev: rtw89_dev) -> int:
     """rtw89_mac_preinit is rtw89_mac_pwr_on: AX chips have no mac_func_en (mac.c:7501). The 8852A has no bb_preinit
-    or bb_postinit. TODO: core.c:6770-6786 and 6790-6795 are unported."""
+    or bb_postinit. TODO: core.c:6772-6786 and 6790-6795 are unported."""
     ret = rtw89_mac_pwr_on(rtwdev)
     if ret:
         logger.error("mac preinit fail, ret: %d", ret)
@@ -144,6 +162,8 @@ def rtw89_core_start(rtwdev: rtw89_dev) -> int:
     rtw89_phy_init_rf_reg(rtwdev)
 
     rtw89_btc_ntfy_init(rtwdev, BTC_MODE_NORMAL)
+
+    rtw89_phy_dm_init(rtwdev)
 
     rtwdev.flags.add(RTW89_FLAG_RUNNING)
     return 0

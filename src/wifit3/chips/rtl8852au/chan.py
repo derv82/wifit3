@@ -1,6 +1,6 @@
 """Channel contexts of the rtw89 driver (chan.c, chan.h)."""
 from .constants import NL80211_BAND_2GHZ
-from .state import cfg80211_chan_def, rtw89_dev
+from .state import cfg80211_chan_def, rtw89_chan, rtw89_dev
 
 
 def rtw89_set_entity_state(rtwdev: rtw89_dev, phy_idx: int, active: bool) -> None:
@@ -10,6 +10,10 @@ def rtw89_set_entity_state(rtwdev: rtw89_dev, phy_idx: int, active: bool) -> Non
 def rtw89_chandef_get(rtwdev: rtw89_dev, idx: int) -> cfg80211_chan_def:
     """No roc_chandef: wifit3 has no remain-on-channel."""
     return rtwdev.hal.chanctx[idx].chandef
+
+
+def rtw89_chan_get(rtwdev: rtw89_dev, idx: int) -> rtw89_chan:
+    return rtwdev.hal.chanctx[idx].chan
 
 
 def ieee80211_channel_to_frequency(chan: int, band: int) -> int:
