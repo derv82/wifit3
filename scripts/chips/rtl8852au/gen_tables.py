@@ -49,6 +49,8 @@ TABLES = (
     Table("rtw89_physts_regs_ax"),
     Table("rtw89_cfo_regs_ax"),
     Table("rtw89_phy_gen_ax"),
+    Table("rtw89_rs_idx_num_ax"),
+    Table("rtw89_rs_nss_num_ax"),
     Table("igi_rssi_th"),
     Table("fa_th_2g"),
     Table("fa_th_5g"),

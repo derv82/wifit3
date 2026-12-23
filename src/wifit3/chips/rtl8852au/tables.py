@@ -1391,6 +1391,10 @@ rtw89_phy_gen_ax = rtw89_phy_gen_def(
     cfo=rtw89_cfo_regs_ax,
 )
 
+rtw89_rs_idx_num_ax: tuple[int, ...] = (4, 8, 12, 4, 5)
+
+rtw89_rs_nss_num_ax: tuple[int, ...] = (1, 1, 4, 2, 1)
+
 igi_rssi_th: tuple[int, ...] = (68, 84, 90, 98, 104)
 
 fa_th_2g: tuple[int, ...] = (22, 44, 66, 88)

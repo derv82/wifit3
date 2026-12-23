@@ -22,13 +22,14 @@ from .constants import (
     PD_TH_SB_FLTR_CMP_VAL, PHY_COND_BRANCH_ELIF, PHY_COND_BRANCH_ELSE, PHY_COND_BRANCH_END, PHY_COND_BRANCH_IF,
     PHY_COND_CHECK, PHY_COND_DONT_CARE, PHY_HEADLINE_VALID, RFREG_MASK, RF_PATH_A, RF_PATH_B, RF_PATH_NUM_8852A,
     RR_BIASA, RR_BIASA_TXA, RR_BIASA_TXG, RR_CFGCH, RR_TM, RR_TM2, RR_TM2_OFF, RR_TM_TRI, RR_TM_VAL, RTW89_BAND_2G,
-    RTW89_CCK_PKT, RTW89_CCX_32_US, RTW89_CCX_EDCCA_BW20_0, RTW89_CFO_UL_OFDMA_ACC_ENABLE, RTW89_CHANCTX_0,
-    RTW89_DIG_GAIN_LNA_A, RTW89_DIG_GAIN_LNA_G, RTW89_DIG_GAIN_MAX, RTW89_DIG_GAIN_TIA_G,
-    RTW89_EHT_PKT, RTW89_FW_AFE_ACTION_DELAY, RTW89_FW_AFE_ACTION_POLL, RTW89_FW_AFE_ACTION_WRITE,
-    RTW89_FW_AFE_CAT_AFEDIG, RTW89_FW_AFE_CAT_AFEDIG1, RTW89_FW_AFE_CAT_BB, RTW89_FW_AFE_CAT_BB1, RTW89_FW_AFE_CAT_MAC,
-    RTW89_FW_AFE_CAT_MAC1, RTW89_FW_AFE_CLASS_CMN, RTW89_FW_AFE_CLASS_P0, RTW89_FW_AFE_CLASS_P1, RTW89_H2C_RF_PAGE_NUM,
-    RTW89_H2C_RF_PAGE_SIZE, RTW89_HE_MU, RTW89_HE_PKT, RTW89_HT_PKT, RTW89_IFS_CLM_BACKGROUND, RTW89_IFS_CLM_INIT,
-    RTW89_IFS_CLM_NUM, RTW89_PHYSTS_BITMAP_NUM, RTW89_PHYSTS_IE01_CMN_OFDM, RTW89_PHYSTS_IE04_CMN_EXT_PATH_A,
+    RTW89_BF_NUM, RTW89_CCK_PKT, RTW89_CCX_32_US, RTW89_CCX_EDCCA_BW20_0, RTW89_CFO_UL_OFDMA_ACC_ENABLE,
+    RTW89_CHANCTX_0, RTW89_CHANNEL_WIDTH_20, RTW89_CHANNEL_WIDTH_40, RTW89_DIG_GAIN_LNA_A, RTW89_DIG_GAIN_LNA_G,
+    RTW89_DIG_GAIN_MAX, RTW89_DIG_GAIN_TIA_G, RTW89_EHT_PKT, RTW89_FW_AFE_ACTION_DELAY, RTW89_FW_AFE_ACTION_POLL,
+    RTW89_FW_AFE_ACTION_WRITE, RTW89_FW_AFE_CAT_AFEDIG, RTW89_FW_AFE_CAT_AFEDIG1, RTW89_FW_AFE_CAT_BB,
+    RTW89_FW_AFE_CAT_BB1, RTW89_FW_AFE_CAT_MAC, RTW89_FW_AFE_CAT_MAC1, RTW89_FW_AFE_CLASS_CMN, RTW89_FW_AFE_CLASS_P0,
+    RTW89_FW_AFE_CLASS_P1, RTW89_H2C_RF_PAGE_NUM, RTW89_H2C_RF_PAGE_SIZE, RTW89_HE_MU, RTW89_HE_PKT, RTW89_HT_PKT,
+    RTW89_IFS_CLM_BACKGROUND, RTW89_IFS_CLM_INIT, RTW89_IFS_CLM_NUM, RTW89_NON_OFDMA, RTW89_NSS_1,
+    RTW89_PHYSTS_BITMAP_NUM, RTW89_PHYSTS_IE01_CMN_OFDM, RTW89_PHYSTS_IE04_CMN_EXT_PATH_A,
     RTW89_PHYSTS_IE07_CMN_EXT_PATH_D, RTW89_PHYSTS_IE09_FTR_0, RTW89_PHYSTS_IE10_FTR_PLCP_EXT,
     RTW89_PHYSTS_IE13_DL_MU_DEF, RTW89_PHYSTS_IE20_DBG_OFDM_FD_USER_SEG_0, RTW89_PHY_0, RTW89_PHY_C2H_CLASS_DM,
     RTW89_PHY_C2H_CLASS_RA, RTW89_PHY_C2H_DM_FUNC_ENV_MNTR, RTW89_PHY_C2H_DM_FUNC_FW_SCAN,
@@ -38,20 +39,24 @@ from .constants import (
     RTW89_PHY_C2H_RFK_LOG_FUNC_RXDCK, RTW89_PHY_C2H_RFK_LOG_FUNC_TAS_PWR, RTW89_PHY_C2H_RFK_LOG_FUNC_TSSI,
     RTW89_PHY_C2H_RFK_LOG_FUNC_TXGAPK, RTW89_PHY_C2H_RFK_LOG_FUNC_TXIQK, RTW89_PHY_C2H_RFK_REPORT,
     RTW89_PHY_C2H_RFK_REPORT_FUNC_STATE, RTW89_PHY_C2H_RFK_REPORT_FUNC_TAS_PWR, RTW89_PHY_DCFO_STATE_NORMAL,
-    RTW89_RAC_RELEASE, RTW89_RFK_F_WC, RTW89_RFK_F_WM, RTW89_RFK_F_WRF, RTW89_RFK_F_WS, RTW89_RSVD_9,
-    RTW89_TP_BASED_AVG_MODE, RTW89_TRIG_BASE_PPDU, RTW89_VHT_MU, RTW89_VHT_PKT, RXB_IDX_MAX, R_ADC_FIFO,
-    R_AX_PWR_COEXT_CTRL, R_AX_PWR_MACID_LMT_TABLE0, R_AX_PWR_MACID_LMT_TABLE127, R_AX_PWR_RATE_CTRL, R_AX_PWR_UL_CTRL0,
-    R_AX_PWR_UL_CTRL2, R_BANDEDGE, R_BRK_ASYNC_RST_EN_1, R_BRK_ASYNC_RST_EN_2, R_BRK_ASYNC_RST_EN_3, R_CFO_TRK0,
-    R_CFO_TRK1, R_CHBW_MOD, R_DCFO, R_FC0_BW, R_GNT_BT_WGT_EN, R_IOQ_IQK_DPK, R_MAC_PIN_SEL, R_MAC_SEL, R_NCTL_CFG,
-    R_NDP_BRK0, R_NDP_BRK1, R_P0_EN_SOUND_WO_NDP, R_P0_NBIIDX, R_P0_PATH_RST, R_P0_TSSI_TRK, R_P0_TXPW_RSTB,
-    R_P1_EN_SOUND_WO_NDP, R_P1_MODE, R_P1_NBIIDX, R_P1_PATH_RST, R_P1_TSSI_TRK, R_P1_TXPW_RSTB, R_PATH0_IB_PBK,
-    R_PATH0_IB_PKPW, R_PATH0_TIA_ERR_G1, R_PLCP_HISTOGRAM, R_RSTB_ASYNC, R_RSTB_WATCH_DOG, R_RXCCA, R_RXSCOBC,
-    R_RXSCOCCK, R_SEG0CSI, R_SEG0CSI_EN, R_SPOOF_ASYNC_RST, R_TXFIR0, R_TXFIR2, R_TXFIR4, R_TXFIR6, R_TXFIR8, R_TXFIRA,
-    R_TXFIRC, R_TXFIRE, R_UPD_P0, TIA0_GAIN_A, TIA0_GAIN_G, TIA_IDX_MAX, U4_MAX_BIT, U8_MAX_BIT,
+    RTW89_RAC_RELEASE, RTW89_RATE_OFFSET_NUM_AX, RTW89_RFK_F_WC, RTW89_RFK_F_WM, RTW89_RFK_F_WRF, RTW89_RFK_F_WS,
+    RTW89_RSVD_9, RTW89_RS_CCK, RTW89_RS_HEDCM, RTW89_RS_MCS, RTW89_RS_OFDM, RTW89_RS_OFFSET, RTW89_RU106, RTW89_RU26,
+    RTW89_RU52, RTW89_RU_SEC_NUM_AX, RTW89_TP_BASED_AVG_MODE, RTW89_TRIG_BASE_PPDU, RTW89_TXPWR_LMT_PAGE_SIZE_AX,
+    RTW89_VHT_MU, RTW89_VHT_PKT, RTW89_WW, RXB_IDX_MAX, R_ADC_FIFO, R_AX_PWR_BY_RATE, R_AX_PWR_COEXT_CTRL, R_AX_PWR_LMT,
+    R_AX_PWR_MACID_LMT_TABLE0, R_AX_PWR_MACID_LMT_TABLE127, R_AX_PWR_RATE_CTRL, R_AX_PWR_RATE_OFST_CTRL,
+    R_AX_PWR_RU_LMT, R_AX_PWR_UL_CTRL0, R_AX_PWR_UL_CTRL2, R_BANDEDGE, R_BRK_ASYNC_RST_EN_1, R_BRK_ASYNC_RST_EN_2,
+    R_BRK_ASYNC_RST_EN_3, R_CFO_TRK0, R_CFO_TRK1, R_CHBW_MOD, R_DCFO, R_FC0_BW, R_GNT_BT_WGT_EN, R_IOQ_IQK_DPK,
+    R_MAC_PIN_SEL, R_MAC_SEL, R_NCTL_CFG, R_NDP_BRK0, R_NDP_BRK1, R_P0_EN_SOUND_WO_NDP, R_P0_NBIIDX, R_P0_PATH_RST,
+    R_P0_TSSI_TRK, R_P0_TXPW_RSTB, R_P1_EN_SOUND_WO_NDP, R_P1_MODE, R_P1_NBIIDX, R_P1_PATH_RST, R_P1_TSSI_TRK,
+    R_P1_TXPW_RSTB, R_PATH0_IB_PBK, R_PATH0_IB_PKPW, R_PATH0_TIA_ERR_G1, R_PLCP_HISTOGRAM, R_RSTB_ASYNC,
+    R_RSTB_WATCH_DOG, R_RXCCA, R_RXSCOBC, R_RXSCOCCK, R_SEG0CSI, R_SEG0CSI_EN, R_SPOOF_ASYNC_RST, R_TXFIR0, R_TXFIR2,
+    R_TXFIR4, R_TXFIR6, R_TXFIR8, R_TXFIRA, R_TXFIRC, R_TXFIRE, R_UPD_P0, TIA0_GAIN_A, TIA0_GAIN_G, TIA_IDX_MAX,
+    U4_MAX_BIT, U8_MAX_BIT,
 )
 from .firmware import rtw89_fw_c2h_dummy_handler, rtw89_fw_h2c_rf_reg, rtw89_fw_h2c_rf_reg_info
 from .iopoll import read_poll_timeout
 from .mac import rtw89_mac_txpwr_write32, rtw89_mac_txpwr_write32_mask
+from .regd import rtw89_regd_get
 from .rfk_tables import rtw89_reg5_def
 from .state import (
     ewma_thermal, ewma_thermal_add, rtw89_agc_gaincode_set, rtw89_bb_ctx, rtw89_chan, rtw89_dev, rtw89_edcca_bak,
@@ -59,9 +64,11 @@ from .state import (
 )
 from .tables import (
     dynamic_igi_min, dynamic_pd_threshold_max, fa_th_2g, fa_th_5g, fa_th_nolink, igi_max_performance_mode, igi_rssi_th,
-    pd_low_th_offset, rssi_nolink, rtw89_phy_reg3_tbl, rtw8852a_btc_preagc_dis_defs_tbl,
-    rtw8852a_btc_preagc_en_defs_tbl, rtw8852a_sco_barker_threshold, rtw8852a_sco_cck_threshold,
+    pd_low_th_offset, rssi_nolink, rtw89_phy_reg3_tbl, rtw89_rs_idx_num_ax, rtw89_rs_nss_num_ax,
+    rtw8852a_btc_preagc_dis_defs_tbl, rtw8852a_btc_preagc_en_defs_tbl, rtw8852a_sco_barker_threshold,
+    rtw8852a_sco_cck_threshold,
 )
+from .txpwr import rtw89_phy_raw_byr_seek, rtw89_rate_desc
 
 logger = logging.getLogger(__name__)
 
@@ -488,6 +495,116 @@ def rtw89_rfk_parser(rtwdev: rtw89_dev, defs: tuple[rtw89_reg5_def, ...]) -> Non
             rtwdev.phy_write32_set(addr, mask)
         elif flag == RTW89_RFK_F_WC:
             rtwdev.phy_write32_clr(addr, mask)
+
+
+def rtw89_phy_txpwr_rf_to_mac(rtwdev: rtw89_dev, txpwr_rf: int) -> int:
+    """s8 in 0.25 dBm to s8 in 0.5 dBm, rounded down."""
+    return txpwr_rf >> (rtwdev.chip.txpwr_factor_rf - rtwdev.chip.txpwr_factor_mac)
+
+
+def rtw89_phy_read_txpwr_byrate(rtwdev: rtw89_dev, band: int, bw: int, rate_desc: rtw89_rate_desc) -> int:
+    if rate_desc.rs == RTW89_RS_CCK:
+        band = RTW89_BAND_2G
+    byr, idx = rtw89_phy_raw_byr_seek(rtwdev.byr[band][bw], rate_desc)
+    return rtw89_phy_txpwr_rf_to_mac(rtwdev, byr[idx])
+
+
+def rtw89_channel_to_idx(channel: int) -> int:
+    if 1 <= channel <= 14:
+        return channel - 1
+    if 36 <= channel <= 64:
+        return (channel - 36) // 2
+    if 100 <= channel <= 144:
+        return (channel - 100) // 2 + 15
+    if 149 <= channel <= 177:
+        return (channel - 149) // 2 + 38
+    logger.warning("unknown channel: %d", channel)
+    return 0
+
+
+def rtw89_phy_read_txpwr_limit(rtwdev: rtw89_dev, band: int, bw: int, ntx: int, rs: int, bf: int, ch: int) -> int:
+    """No SAR or 6 GHz TPE limit: without a source for them both are 63 (sar.c:288, phy.c:2546), which no s8 table value
+    exceeds after rf_to_mac. No antenna gain: the 8852A doesn't support it (rtw8852a.c:2416)."""
+    rule = rtwdev.rfe_parms.rule_2ghz if band == RTW89_BAND_2G else rtwdev.rfe_parms.rule_5ghz
+    ch_idx = rtw89_channel_to_idx(ch)
+    lmt = rule.lmt[bw][ntx][rs][bf]
+    return rtw89_phy_txpwr_rf_to_mac(rtwdev, lmt[rtw89_regd_get(rtwdev, band)][ch_idx] or lmt[RTW89_WW][ch_idx])
+
+
+def rtw89_phy_fill_txpwr_limit_ax(rtwdev: rtw89_dev, chan: rtw89_chan, ntx: int) -> list[int]:
+    """struct rtw89_txpwr_limit_ax, with rtw89_phy_fill_txpwr_limit_20m_ax. At 20 MHz the members after mcs_20m[0]
+    stay 0."""
+    lmt = [rtw89_phy_read_txpwr_limit(rtwdev, chan.band_type, bw, ntx, rs, bf, chan.channel)
+           for bw, rs in ((RTW89_CHANNEL_WIDTH_20, RTW89_RS_CCK),       # cck_20m
+                          (RTW89_CHANNEL_WIDTH_40, RTW89_RS_CCK),       # cck_40m
+                          (RTW89_CHANNEL_WIDTH_20, RTW89_RS_OFDM),      # ofdm
+                          (RTW89_CHANNEL_WIDTH_20, RTW89_RS_MCS))       # mcs_20m[0]
+           for bf in range(RTW89_BF_NUM)]
+    return lmt + [0] * (RTW89_TXPWR_LMT_PAGE_SIZE_AX - len(lmt))
+
+
+def rtw89_phy_read_txpwr_limit_ru(rtwdev: rtw89_dev, band: int, ru: int, ntx: int, ch: int) -> int:
+    """No SAR, TPE or antenna gain, as rtw89_phy_read_txpwr_limit."""
+    rule = rtwdev.rfe_parms.rule_2ghz if band == RTW89_BAND_2G else rtwdev.rfe_parms.rule_5ghz
+    ch_idx = rtw89_channel_to_idx(ch)
+    lmt_ru = rule.lmt_ru[ru][ntx]
+    return rtw89_phy_txpwr_rf_to_mac(rtwdev,
+                                     lmt_ru[rtw89_regd_get(rtwdev, band)][ch_idx] or lmt_ru[RTW89_WW][ch_idx])
+
+
+def rtw89_phy_fill_txpwr_limit_ru_ax(rtwdev: rtw89_dev, chan: rtw89_chan, ntx: int) -> list[int]:
+    """struct rtw89_txpwr_limit_ru_ax: ru26, ru52, ru106. At 20 MHz only the first section of each is set."""
+    lmt_ru = []
+    for ru in RTW89_RU26, RTW89_RU52, RTW89_RU106:
+        lmt_ru.append(rtw89_phy_read_txpwr_limit_ru(rtwdev, chan.band_type, ru, ntx, chan.channel))
+        lmt_ru += [0] * (RTW89_RU_SEC_NUM_AX - 1)
+    return lmt_ru
+
+
+def rtw89_phy_set_txpwr_byrate_ax(rtwdev: rtw89_dev, chan: rtw89_chan) -> None:
+    addr = R_AX_PWR_BY_RATE
+    for nss in range(rtwdev.chip.rf_path_num):
+        for rs in RTW89_RS_CCK, RTW89_RS_OFDM, RTW89_RS_MCS, RTW89_RS_HEDCM:
+            if nss >= rtw89_rs_nss_num_ax[rs]:
+                continue
+            v = [rtw89_phy_read_txpwr_byrate(rtwdev, chan.band_type, 0, rtw89_rate_desc(nss, rs, RTW89_NON_OFDMA, idx))
+                 for idx in range(rtw89_rs_idx_num_ax[rs])]
+            for val, in struct.iter_unpack("<I", struct.pack(f"{len(v)}b", *v)):
+                rtw89_mac_txpwr_write32(rtwdev, addr, val)
+                addr += 4
+
+
+def rtw89_phy_set_txpwr_offset_ax(rtwdev: rtw89_dev, chan: rtw89_chan) -> None:
+    val = 0
+    for idx in range(RTW89_RATE_OFFSET_NUM_AX):
+        desc = rtw89_rate_desc(RTW89_NSS_1, RTW89_RS_OFFSET, RTW89_NON_OFDMA, idx)
+        val |= (rtw89_phy_read_txpwr_byrate(rtwdev, chan.band_type, 0, desc) & 0xF) << 4 * idx
+    rtw89_mac_txpwr_write32_mask(rtwdev, R_AX_PWR_RATE_OFST_CTRL, 0xFFFFF, val)
+
+
+def rtw89_phy_set_txpwr_limit_ax(rtwdev: rtw89_dev, chan: rtw89_chan) -> None:
+    addr = R_AX_PWR_LMT
+    for ntx in range(rtwdev.chip.rf_path_num):
+        lmt = rtw89_phy_fill_txpwr_limit_ax(rtwdev, chan, ntx)
+        for val, in struct.iter_unpack("<I", struct.pack(f"{len(lmt)}b", *lmt)):
+            rtw89_mac_txpwr_write32(rtwdev, addr, val)
+            addr += 4
+
+
+def rtw89_phy_set_txpwr_limit_ru_ax(rtwdev: rtw89_dev, chan: rtw89_chan) -> None:
+    addr = R_AX_PWR_RU_LMT
+    for ntx in range(rtwdev.chip.rf_path_num):
+        lmt_ru = rtw89_phy_fill_txpwr_limit_ru_ax(rtwdev, chan, ntx)
+        for val, in struct.iter_unpack("<I", struct.pack(f"{len(lmt_ru)}b", *lmt_ru)):
+            rtw89_mac_txpwr_write32(rtwdev, addr, val)
+            addr += 4
+
+
+def rtw8852a_set_txpwr(rtwdev: rtw89_dev, chan: rtw89_chan) -> None:
+    rtw89_phy_set_txpwr_byrate_ax(rtwdev, chan)
+    rtw89_phy_set_txpwr_offset_ax(rtwdev, chan)
+    rtw89_phy_set_txpwr_limit_ax(rtwdev, chan)
+    rtw89_phy_set_txpwr_limit_ru_ax(rtwdev, chan)
 
 
 def rtw8852a_bb_cal_txpwr_ref(ref: int) -> int:

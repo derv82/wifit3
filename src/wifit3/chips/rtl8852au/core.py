@@ -19,10 +19,10 @@ from .mac import (
 )
 from .phy import (
     rtw8852a_adc_en, rtw8852a_bb_reset_en, rtw8852a_bb_sethw, rtw8852a_dfs_en, rtw8852a_power_trim,
-    rtw8852a_set_channel_bb, rtw8852a_set_txpwr_ctrl, rtw8852a_tssi_cont_en_phyidx, rtw89_phy_cfo_init,
-    rtw89_phy_dig_init, rtw89_phy_edcca_init, rtw89_phy_env_monitor_init, rtw89_phy_init_bb_afe, rtw89_phy_init_bb_reg,
-    rtw89_phy_init_rf_nctl, rtw89_phy_init_rf_reg, rtw89_phy_nhm_setting_init, rtw89_phy_stat_init,
-    rtw89_physts_parsing_init,
+    rtw8852a_set_channel_bb, rtw8852a_set_txpwr, rtw8852a_set_txpwr_ctrl, rtw8852a_tssi_cont_en_phyidx,
+    rtw89_phy_cfo_init, rtw89_phy_dig_init, rtw89_phy_edcca_init, rtw89_phy_env_monitor_init, rtw89_phy_init_bb_afe,
+    rtw89_phy_init_bb_reg, rtw89_phy_init_rf_nctl, rtw89_phy_init_rf_reg, rtw89_phy_nhm_setting_init,
+    rtw89_phy_stat_init, rtw89_physts_parsing_init,
 )
 from .regd import rtw89_regd_init_hint
 from .rfk import rtw8852a_rfk_init
@@ -207,7 +207,8 @@ def __rtw89_set_channel(rtwdev: rtw89_dev) -> None:
 
     rtw8852a_set_channel_help(rtwdev, True, bak)
     rtw8852a_set_channel(rtwdev, chan)
-    raise NotImplementedError("core.c:594-605, the end of the channel change, is unported")
+    rtw8852a_set_txpwr(rtwdev, chan)
+    raise NotImplementedError("core.c:596-605, the end of the channel change, is unported")
 
 
 def rtw89_set_channel(rtwdev: rtw89_dev) -> None:
