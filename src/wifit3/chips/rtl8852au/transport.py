@@ -66,6 +66,9 @@ class RTL8852AUTransport:
             raise ValueError("no bulk in endpoints found")
         if not out_pipe:
             raise ValueError("no bulk out endpoints found")
+        if len(out_pipe) <= max(self.info.bulkout_id):
+            # The C sends to endpoint 0 instead (usb.c:282), where every transfer fails.
+            raise ValueError(f"found {len(out_pipe)} bulk out endpoints, expected {max(self.info.bulkout_id) + 1}")
         self.in_pipe = in_pipe
         self.out_pipe = out_pipe
         self.out_maxpacket = out_maxpacket
@@ -169,9 +172,6 @@ class RTL8852AUTransport:
     def read8_mask(self, addr: int, mask: int) -> int:
         return u32_get_bits(self.read8(addr), mask)
 
-    def read16_mask(self, addr: int, mask: int) -> int:
-        return u32_get_bits(self.read16(addr), mask)
-
     def read32_mask(self, addr: int, mask: int) -> int:
         return u32_get_bits(self.read32(addr), mask)
 
@@ -263,12 +263,13 @@ class RTL8852AUTransport:
 
     def read_port(self) -> Optional[bytes]:
         """One bulk-IN transfer: rtw89_usb_rx_resubmit and rtw89_usb_read_port_complete. None if nothing arrived in
-        100 ms or the transfer is shorter than an RX descriptor. An error is raised for the RX reader, which stops
+        1 s or the transfer is shorter than an RX descriptor. An error is raised for the RX reader, which stops
         after 5 in a row, and isn't counted in continual_io_error, which the C shares with register I/O."""
         if self.unplugged:
             raise usb.core.USBError("device unplugged", errno=errno.ENODEV)
         try:
-            data = bytes(self.udev.read(self.in_pipe[0], RTW89_USB_RECVBUF_SZ, 100))
+            # A timeout in the middle of a transfer cuts it in two and loses packets: a longer one rarely hits.
+            data = bytes(self.udev.read(self.in_pipe[0], RTW89_USB_RECVBUF_SZ, 1000))
         except usb.core.USBTimeoutError:
             return None
         except usb.core.USBError as e:

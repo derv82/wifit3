@@ -67,7 +67,7 @@ async def _receive(monkeypatch, *reads):
     card.dev.read.side_effect = read
     card.driver.rtwdev.parse(Interface(
         SimpleNamespace(bEndpointAddress=ep, bmAttributes=usb.util.ENDPOINT_TYPE_BULK, wMaxPacketSize=512)
-        for ep in (0x84, 0x85, 0x05)))
+        for ep in (0x84, 0x85, 5, 6, 7, 9, 10, 11, 12)))
     card.driver.register_disconnect_callback(stopped.set_result)
     await card.driver._bringup()
     error = await asyncio.wait_for(stopped, 10)

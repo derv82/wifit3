@@ -1,8 +1,7 @@
 """Channel contexts of the rtw89 driver (chan.c, chan.h)."""
 from .constants import (
-    NL80211_BAND_2GHZ, NL80211_BAND_5GHZ, RFSI_CTRL_BAND_2GHZ, RFSI_CTRL_BAND_5_6GHZ, RTW89_BAND_2G, RTW89_BAND_5G,
-    RTW89_CHANCTX_0, RTW89_CHANNEL_WIDTH_20, RTW89_CH_2G, RTW89_CH_5G_BAND_1, RTW89_CH_5G_BAND_3, RTW89_CH_5G_BAND_4,
-    RTW89_SC_DONT_CARE, RTW89_TX_COMP_BAND_2GHZ, RTW89_TX_COMP_BAND_5GHZ_H, RTW89_TX_COMP_BAND_5GHZ_L,
+    NL80211_BAND_2GHZ, NL80211_BAND_5GHZ, RTW89_BAND_2G, RTW89_BAND_5G, RTW89_CHANCTX_0, RTW89_CHANNEL_WIDTH_20,
+    RTW89_CH_2G, RTW89_CH_5G_BAND_1, RTW89_CH_5G_BAND_3, RTW89_CH_5G_BAND_4,
 )
 from .state import cfg80211_chan_def, rtw89_chan, rtw89_chan_rcd, rtw89_dev
 
@@ -53,24 +52,12 @@ def rtw89_get_subband_type(band: int, center_chan: int) -> int:
     return RTW89_CH_5G_BAND_1
 
 
-def rtw89_get_tx_comp_band(band: int, center_chan: int) -> int:
-    if band == RTW89_BAND_2G:
-        return RTW89_TX_COMP_BAND_2GHZ
-    if center_chan < 149:
-        return RTW89_TX_COMP_BAND_5GHZ_L
-    return RTW89_TX_COMP_BAND_5GHZ_H
-
-
 def rtw89_chan_create(center_chan: int, band: int) -> rtw89_chan:
-    """At 20 MHz the primary channel is the center channel, so rtw89_get_primary_chan_idx gives RTW89_SC_DONT_CARE and
-    rtw89_get_primary_sb_idx gives 0."""
+    """At 20 MHz the primary channel is the center channel."""
     return rtw89_chan(
         channel=center_chan, primary_channel=center_chan, band_type=band, band_width=RTW89_CHANNEL_WIDTH_20,
         freq=ieee80211_channel_to_frequency(center_chan, rtw89_hw_to_nl80211_band(band)),
-        subband_type=rtw89_get_subband_type(band, center_chan),
-        tx_comp_band=rtw89_get_tx_comp_band(band, center_chan),
-        pri_ch_idx=RTW89_SC_DONT_CARE, pri_sb_idx=0,
-        rfsi_band=RFSI_CTRL_BAND_2GHZ if band == RTW89_BAND_2G else RFSI_CTRL_BAND_5_6GHZ)
+        subband_type=rtw89_get_subband_type(band, center_chan))
 
 
 def rtw89_get_channel_params(chandef: cfg80211_chan_def) -> rtw89_chan:

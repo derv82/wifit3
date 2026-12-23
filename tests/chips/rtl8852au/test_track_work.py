@@ -48,9 +48,9 @@ async def test_the_steps_of_a_tick_depend_on_the_last_tune(channel, scan, track,
     await card.driver.set_channel(channel, scan=scan)
     await card.driver._track_work()
     assert [ewma.internal for ewma in card.rtwdev.phystat.avg_thermal[:2]] == [24 << 4] * 2
-    assert _written(card) >= ({CCX, IFS_COUNTER, SEG0R_PD, EDCCA_LVL} if track else set())
+    assert _written(card) >= ({CCX, IFS_COUNTER, SEG0R_PD, EDCCA_LVL} if track else {EDCCA_LVL})
     assert bool(_written(card) & set(DPD_BND)) == dpk_track
-    assert bool(card.writes) == track
+    assert (_written(card) == {EDCCA_LVL}) == scan
 
 
 async def test_a_noisy_channel_raises_the_receive_threshold_and_a_quiet_one_leaves_it(card):
@@ -88,11 +88,13 @@ async def test_the_first_dig_run_after_scan_tunes_is_skipped(card):
     assert runs == [(12, False), (18, True)]
 
 
-async def test_only_the_first_tick_writes_the_edcca_threshold(card):
-    await card.driver.set_channel(6)
+@pytest.mark.parametrize("scan", [True, False])
+async def test_only_the_first_tick_writes_the_edcca_threshold(scan, card):
+    await card.driver.set_channel(6, scan=scan)
     await card.driver._track_work()
     assert [val for _, val in card.phy_writes(EDCCA_LVL)][-1] & 0xFF00FFFF == 0xF900F9F9      # EDCCA_MAX: phy.h:149
     card.writes.clear()
+    await card.driver.set_channel(6)
     await card.driver._track_work()
     assert card.phy_writes(EDCCA_LVL) == []
 

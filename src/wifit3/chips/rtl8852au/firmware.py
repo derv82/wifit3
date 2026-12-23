@@ -60,7 +60,7 @@ from .state import (
     RTW89_FW_SUIT_VER_CODE, rtw89_dev, rtw89_fw_c2h_attr, rtw89_fw_suit, rtw89_fw_txpwr_track_cfg, rtw89_phy_table,
     rtw89_txpwr_conf, rtw89_vif_link,
 )
-from .tables import fw_feat_tbl, rtw89_btc_ver_defs, rtw89_chip_info
+from .tables import rtw89_btc_ver_defs, rtw89_chip_info
 from .tx import rtw89_h2c_tx
 
 logger = logging.getLogger(__name__)
@@ -111,7 +111,6 @@ class rtw89_fw_hdr_section_info:
     ignore: bool = False
     key_addr: int = 0
     key_len: int = 0
-    key_idx: int = 0
 
 
 @dataclass
@@ -133,8 +132,8 @@ def rtw89_fw_get_filename(fw_basename: str, fw_format: int) -> str:
     return f"{fw_basename}-{fw_format}.bin"
 
 
-def rtw89_early_fw_feature_recognize(chip: rtw89_chip_info) -> tuple[Optional[bytes], int]:
-    """The firmware file and its fw_format. The early feature bits only pick mac80211 ops (core.c:7766-7802)."""
+def rtw89_early_fw_feature_recognize(chip: rtw89_chip_info) -> Optional[bytes]:
+    """The firmware file. The early feature bits only pick mac80211 ops (core.c:7766-7802)."""
     for fw_format in range(chip.fw_def.fw_format_max, -1, -1):
         fw_name = rtw89_fw_get_filename(chip.fw_def.fw_basename, fw_format)
         try:
@@ -142,9 +141,9 @@ def rtw89_early_fw_feature_recognize(chip: rtw89_chip_info) -> tuple[Optional[by
         except FileNotFoundError:
             continue
         logger.info("loaded firmware %s", fw_name)
-        return firmware, fw_format
+        return firmware
     logger.error("failed to early request firmware")
-    return None, -1
+    return None
 
 
 def rtw89_wait_firmware_completion(rtwdev: rtw89_dev) -> int:
@@ -245,18 +244,6 @@ def rtw89_fw_update_ver(type: int, fw_suit: rtw89_fw_suit) -> int:
     return 0
 
 
-def rtw89_fw_recognize_features(rtwdev: rtw89_dev) -> None:
-    """With rtw89_fw_iterate_feature_cfg (fw.c:1051)."""
-    suit_ver_code = RTW89_FW_SUIT_VER_CODE(rtwdev.fw.normal)
-    for ent in fw_feat_tbl:
-        if ent.chip_id != rtwdev.chip.chip_id or not ent.cond(suit_ver_code, ent.ver_code):
-            continue
-        if ent.disable:
-            rtwdev.fw.feature_map -= set(range(ent.feature, ent.feature + ent.size))
-        else:
-            rtwdev.fw.feature_map.add(ent.feature)
-
-
 def rtw89_coex_recognize_ver(rtwdev: rtw89_dev) -> None:
     """coex.c:14445; here because coex.py imports this module. The default row (coex.c:362) has chip_id 0 (RTL8852A) and
     version 0, so a row always matches."""
@@ -267,7 +254,8 @@ def rtw89_coex_recognize_ver(rtwdev: rtw89_dev) -> None:
 
 def rtw89_fw_recognize(rtwdev: rtw89_dev) -> int:
     """Only the NORMAL suit: the C reads the WOWLAN one for WoWLAN and the LOGFMT one for debugfs. The 8852A
-    has no CE or B firmware (rtw8852a.c:2359-2361) and no minimum version (rtw8852au.c:34)."""
+    has no CE or B firmware (rtw8852a.c:2359-2361) and no minimum version (rtw8852au.c:34). No
+    rtw89_fw_recognize_features: nothing here reads the feature_map it fills."""
     fw_suit = rtwdev.fw.normal
     ret = rtw89_mfw_recognize(rtwdev, RTW89_FW_NORMAL, fw_suit)
     if ret:
@@ -275,7 +263,6 @@ def rtw89_fw_recognize(rtwdev: rtw89_dev) -> int:
     ret = rtw89_fw_update_ver(RTW89_FW_NORMAL, fw_suit)
     if ret:
         return ret
-    rtw89_fw_recognize_features(rtwdev)
     rtw89_coex_recognize_ver(rtwdev)
     return 0
 
@@ -591,7 +578,6 @@ def __parse_formatted_mssc(rtwdev: rtw89_dev, fw: bytes, info: rtw89_fw_bin_info
             return 0, mssc_len
         section_info.key_addr = mss_hdr + key_raw_offset + key_sign_len * real_key_idx
         section_info.key_len = key_sign_len
-        section_info.key_idx = real_key_idx
 
     if info.secure_section_exist:
         section_info.ignore = True
@@ -820,7 +806,7 @@ def rtw89_fw_h2c_join_info(rtwdev: rtw89_dev, rtwvif_link: rtw89_vif_link, dis_c
 
 
 def rtw89_fw_h2c_macid_pause(rtwdev: rtw89_dev, sh: int, grp: int, pause: bool) -> int:
-    """struct rtw89_fw_macid_pause_grp: no 8852A firmware has the MACID_PAUSE_SLEEP feature (fw_feat_tbl)."""
+    """struct rtw89_fw_macid_pause_grp: no 8852A firmware has the MACID_PAUSE_SLEEP feature (fw.c, fw_feat_tbl)."""
     pause_grp, mask_grp = [0] * 4, [0] * 4
     mask_grp[grp] = 1 << sh
     if pause:

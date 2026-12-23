@@ -10,12 +10,12 @@ import usb.core
 from .constants import (
     BTC_ALL_BT, BTC_ALL_BT_EZL, BTC_NCNT_NUM, BTC_RF_NUM, CXTD_OFF, LNA_GAIN_NUM, NUM_OF_RTW89_CHANCTX, RF_PATH_MAX,
     RF_PATH_NUM_8852A, RTW89_BAND_2G, RTW89_BAND_NUM, RTW89_BE_BTC_WL_MAX_ROLE_NUMBER, RTW89_BYR_BW_NUM,
-    RTW89_CHANNEL_WIDTH_20, RTW89_DACK_IDX_NR, RTW89_DACK_MSBK_NR, RTW89_DACK_PATH_NR, RTW89_DMA_CH_NUM,
-    RTW89_DPK_BKUP_NUM, RTW89_FW_TXPWR_TRK_TYPE_NR, RTW89_HCI_DLE_TYPE_USB2, RTW89_IFS_CLM_NUM, RTW89_IQK_PATH_NR,
-    RTW89_MAC_0, RTW89_MAC_NUM, RTW89_NET_TYPE_NO_LINK, RTW89_NSS_HEDCM_NUM, RTW89_NSS_NUM, RTW89_OFDMA_NUM,
-    RTW89_PHY_0, RTW89_PHY_1, RTW89_PHY_NUM, RTW89_QTA_SCC, RTW89_RATE_CCK_NUM, RTW89_RATE_HEDCM_NUM,
-    RTW89_RATE_OFDM_NUM, RTW89_SELF_ROLE_CLIENT, RTW89_WIFI_ROLE_NONE, TIA_GAIN_NUM, TSSI_CCK_CH_GROUP_NUM,
-    TSSI_MCS_CH_GROUP_NUM, TSSI_TRIM_CH_GROUP_NUM,
+    RTW89_CHANNEL_WIDTH_20, RTW89_DACK_IDX_NR, RTW89_DACK_MSBK_NR, RTW89_DACK_PATH_NR, RTW89_DPK_BKUP_NUM,
+    RTW89_FW_TXPWR_TRK_TYPE_NR, RTW89_HCI_DLE_TYPE_USB2, RTW89_IFS_CLM_NUM, RTW89_IQK_PATH_NR, RTW89_MAC_0,
+    RTW89_MAC_NUM, RTW89_NET_TYPE_NO_LINK, RTW89_NSS_HEDCM_NUM, RTW89_NSS_NUM, RTW89_OFDMA_NUM, RTW89_PHY_0,
+    RTW89_PHY_1, RTW89_PHY_NUM, RTW89_QTA_SCC, RTW89_RATE_CCK_NUM, RTW89_RATE_HEDCM_NUM, RTW89_RATE_OFDM_NUM,
+    RTW89_SELF_ROLE_CLIENT, RTW89_WIFI_ROLE_NONE, TIA_GAIN_NUM, TSSI_CCK_CH_GROUP_NUM, TSSI_MCS_CH_GROUP_NUM,
+    TSSI_TRIM_CH_GROUP_NUM,
 )
 # Renamed: a class body mangles names that start with two underscores.
 from .constants import __RTW89_RATE_MCS_NUM as RTW89_RATE_MCS_NUM, __RTW89_RATE_OFFSET_NUM as RTW89_RATE_OFFSET_NUM
@@ -36,17 +36,14 @@ class cfg80211_chan_def:
 
 @dataclass
 class rtw89_chan:
-    """All zeros until the first tune, then from rtw89_chan_create."""
+    """All zeros until the first tune, then from rtw89_chan_create. No tx_comp_band, pri_ch_idx, pri_sb_idx or
+    rfsi_band: nothing reads them."""
     channel: int = 0
     primary_channel: int = 0
     band_type: int = RTW89_BAND_2G
     band_width: int = RTW89_CHANNEL_WIDTH_20
     freq: int = 0               # MHz
     subband_type: int = 0       # enum rtw89_subband
-    tx_comp_band: int = 0       # enum rtw89_tx_comp_band
-    pri_ch_idx: int = 0         # enum rtw89_sc_offset
-    pri_sb_idx: int = 0
-    rfsi_band: int = 0          # enum rtw89_rfsi_ctrl_band
 
 
 @dataclass
@@ -81,9 +78,6 @@ class rtw89_hal:
     tx_path_diversity: bool = False
     support_cckpd: bool = False
     support_igi: bool = False
-    thermal_prot_th: int = 0
-    thermal_prot_lv: int = 0
-    thermal_prot_vlv: int = 0
     entity_active: list[bool] = field(default_factory=lambda: [False] * RTW89_PHY_NUM)
     chanctx: list[rtw89_chanctx] = field(
         default_factory=lambda: [rtw89_chanctx() for _ in range(NUM_OF_RTW89_CHANCTX)])
@@ -104,32 +98,13 @@ class rtw89_dle_info:
 
 
 @dataclass
-class rtw89_hfc_ch_info:
-    aval: int = 0
-    used: int = 0
-
-
-@dataclass
-class rtw89_hfc_pub_info:
-    g0_used: int = 0
-    g1_used: int = 0
-    g0_aval: int = 0
-    g1_aval: int = 0
-    pub_aval: int = 0
-    wp_aval: int = 0
-
-
-@dataclass
 class rtw89_hfc_param:
     """The cfg members are None until hfc_reset_param."""
     en: bool = False
     h2c_en: bool = False
     mode: int = 0
     ch_cfg: Optional[tuple[rtw89_hfc_ch_cfg, ...]] = None
-    ch_info: list[rtw89_hfc_ch_info] = field(
-        default_factory=lambda: [rtw89_hfc_ch_info() for _ in range(RTW89_DMA_CH_NUM)])
     pub_cfg: Optional[rtw89_hfc_pub_cfg] = None
-    pub_info: rtw89_hfc_pub_info = field(default_factory=rtw89_hfc_pub_info)
     prec_cfg: Optional[rtw89_hfc_prec_cfg] = None
 
 
@@ -198,13 +173,11 @@ class rtw89_fw_elm_info:
 @dataclass
 class rtw89_fw_info:
     req: rtw89_fw_req_info = field(default_factory=rtw89_fw_req_info)
-    fw_format: int = -1
     h2c_seq: int = 0
     h2c_counter: int = 0
     c2h_counter: int = 0
     normal: rtw89_fw_suit = field(default_factory=rtw89_fw_suit)
     sec: rtw89_fw_secure = field(default_factory=rtw89_fw_secure)
-    feature_map: set[int] = field(default_factory=set)      # enum rtw89_fw_feature
     elm_info: rtw89_fw_elm_info = field(default_factory=rtw89_fw_elm_info)
 
 
@@ -218,8 +191,6 @@ class rtw89_efuse:
 
 @dataclass
 class rtw89_fem_info:
-    elna_2g: bool = False
-    elna_5g: bool = False
     epa_2g: bool = False
     epa_5g: bool = False
 
@@ -373,14 +344,7 @@ class rtw89_btc_wl_info:
 class rtw89_btc_cx:
     wl: rtw89_btc_wl_info = field(default_factory=rtw89_btc_wl_info)
     bt0: rtw89_btc_bt_info = field(default_factory=rtw89_btc_bt_info)
-    bt1: rtw89_btc_bt_info = field(default_factory=rtw89_btc_bt_info)
     bt_ext: rtw89_btc_extsoc_info = field(default_factory=rtw89_btc_extsoc_info)
-
-
-@dataclass
-class rtw89_btc_wl_tx_limit_para:
-    tx_time: int = 0
-    tx_retry: int = 0
 
 
 @dataclass
@@ -434,14 +398,8 @@ class rtw89_btc_dm:
     tdma: rtw89_btc_fbtc_tdma = t_def[CXTD_OFF]
     tdma_now: rtw89_btc_fbtc_tdma = t_def[CXTD_OFF]
     init_info: rtw89_btc_init_info = field(default_factory=rtw89_btc_init_info)
-    wl_tx_limit: rtw89_btc_wl_tx_limit_para = field(default_factory=rtw89_btc_wl_tx_limit_para)
-    sir_thres: int = 0
-    wl_btg_rx_rb: int = 0
-    wl_pre_agc_rb: int = 0
     run_reason: int = 0
-    run_action: int = 0
     set_ant_path: int = 0
-    tdd_bind: rtw89_btc_bind_info = field(default_factory=rtw89_btc_bind_info)
     fdd_bind: rtw89_btc_bind_info = field(default_factory=rtw89_btc_bind_info)
     cnt_notify: list[int] = field(default_factory=lambda: [0] * BTC_NCNT_NUM)
     ant_xmap: list[list[int]] = field(default_factory=lambda: [[0] * BTC_ALL_BT_EZL for _ in range(BTC_RF_NUM)])
@@ -492,7 +450,6 @@ def ewma_thermal_read(e: ewma_thermal) -> int:
 class rtw89_phy_stat:
     """No tx_rate_cnt or bcn_stat: per-station rates and the associated AP's beacons."""
     avg_thermal: list[ewma_thermal] = field(default_factory=lambda: [ewma_thermal() for _ in range(RF_PATH_MAX)])
-    last_thermal_max: int = 0
 
 
 @dataclass
@@ -544,7 +501,6 @@ class rtw89_dig_info:
     tia_gain_a: list[int] = field(default_factory=lambda: [0] * TIA_GAIN_NUM)
     tia_gain_g: list[int] = field(default_factory=lambda: [0] * TIA_GAIN_NUM)
     tia_gain: list[int] = field(default_factory=list)
-    is_linked_pre: bool = False
     bypass_dig: bool = False
 
 
@@ -676,22 +632,10 @@ class rtw89_ppdu_sts_info:
 
 @dataclass
 class rtw89_cfo_tracking_info:
-    """No cfo_tail, cfo_cnt or packet_count: only read with a station. No x_cap_ofst, apply_compensation or
-    residual_cfo_acc: the C never reads them."""
-    cfo_timer_ms: int = 0
-    cfo_trig_by_timer_en: bool = False
-    phy_cfo_status: int = 0             # enum rtw89_phy_cfo_status
-    cfo_ul_ofdma_acc_mode: int = 0      # enum rtw89_phy_cfo_ul_ofdma_acc_mode
-    phy_cfo_trk_cnt: int = 0
-    is_adjust: bool = False
-    rtw89_multi_cfo_mode: int = 0       # enum rtw89_multi_cfo_mode
+    """Left out: what is only read with a station, or never."""
     crystal_cap: int = 0
     crystal_cap_default: int = 0
     def_x_cap: int = 0
-    divergence_lock_en: bool = False
-    x_cap_lb: int = 0
-    x_cap_ub: int = 0
-    lock_cnt: int = 0
 
 
 @dataclass

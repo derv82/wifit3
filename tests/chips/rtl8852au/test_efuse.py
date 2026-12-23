@@ -5,8 +5,7 @@ import time
 import pytest
 
 from wifit3.chips.rtl8852au.constants import (
-    CHIP_CAV, CHIP_CBV, CHIP_CCV, RF_B, RTW89_QUIRK_1ANT, RTW89_QUIRK_THERMAL_PROT_110C,
-    RTW89_QUIRK_THERMAL_PROT_120C,
+    CHIP_CAV, CHIP_CBV, CHIP_CCV, RF_B, RTW89_QUIRK_1ANT,
 )
 from wifit3.chips.rtl8852au.core import rtw89_core_setup_phycap
 from wifit3.chips.rtl8852au.state import rtw89_efuse, rtw89_power_trim_info
@@ -205,13 +204,8 @@ async def test_a_missing_phycap_reply_fails_after_4000_tries_of_1_us(caplog):
 @pytest.mark.parametrize("cv, support_cckpd, support_igi", [
     (CHIP_CAV, False, True), (CHIP_CBV, False, True), (CHIP_CCV, True, False),
 ])
-@pytest.mark.parametrize("quirks, thermal_prot_th", [
-    (0, 0), (1 << RTW89_QUIRK_THERMAL_PROT_110C, 0x32), (1 << RTW89_QUIRK_THERMAL_PROT_120C, 0x35),
-])
-def test_cckpd_igi_and_thermal_limit_by_cut_and_quirk(cv, support_cckpd, support_igi, quirks, thermal_prot_th):
+def test_cckpd_and_igi_by_cut(cv, support_cckpd, support_igi):
     rtwdev = FwCard().driver.rtwdev
     rtwdev.hal.cv = cv
-    rtwdev.quirks = quirks
     rtw89_core_setup_phycap(rtwdev)
     assert (rtwdev.hal.support_cckpd, rtwdev.hal.support_igi) == (support_cckpd, support_igi)
-    assert rtwdev.hal.thermal_prot_th == thermal_prot_th

@@ -8,7 +8,7 @@ from .constants import (
     BTC_MODE_NORMAL, BTC_RFCTRL_WL_OFF, BTC_RFCTRL_WL_ON, B_AX_CHIP_VER_MASK, CHIP_CAV, CHIP_CBV, DEFAULT_AX_RX_FLTR,
     MLO_DBCC_NOT_SUPPORT, RFREG_MASK, RF_PATH_NUM_8852A, RR_CFGCH, RR_CFGCH_BAND0, RR_CFGCH_CH, RR_SYNFB, RR_VCO,
     RR_VCO_SEL, RR_VCO_STS, RTL8852A, RTW89_CHANCTX_0, RTW89_FLAG_RUNNING, RTW89_PHY_0, RTW89_PHY_NUM, RTW89_QTA_SCC,
-    RTW89_QUIRK_THERMAL_PROT_110C, RTW89_QUIRK_THERMAL_PROT_120C, RTW89_R32_DEAD, R_AX_GPIO0_7_FUNC_SEL, R_AX_SYS_CFG1,
+    RTW89_R32_DEAD, R_AX_GPIO0_7_FUNC_SEL, R_AX_SYS_CFG1,
 )
 from .coex import (
     rtw89_btc_init, rtw89_btc_ntfy_init, rtw89_btc_ntfy_poweroff, rtw89_btc_ntfy_poweron, rtw89_btc_ntfy_radio_state,
@@ -23,7 +23,7 @@ from .mac import (
     rtw89_mac_stop_sch_tx, rtw89_mac_update_rts_threshold,
 )
 from .phy import (
-    rtw8852a_adc_en, rtw8852a_bb_reset_all, rtw8852a_bb_reset_en, rtw8852a_bb_sethw, rtw8852a_dfs_en,
+    rtw8852a_adc_en, rtw8852a_bb_reset_en, rtw8852a_bb_sethw, rtw8852a_bbrst_for_rfk, rtw8852a_dfs_en,
     rtw8852a_power_trim, rtw8852a_set_channel_bb, rtw8852a_set_txpwr, rtw8852a_set_txpwr_ctrl,
     rtw8852a_tssi_cont_en_phyidx, rtw89_phy_cfo_init, rtw89_phy_cfo_track, rtw89_phy_dig, rtw89_phy_dig_init,
     rtw89_phy_edcca_init, rtw89_phy_edcca_track, rtw89_phy_env_monitor_init, rtw89_phy_env_monitor_track,
@@ -42,10 +42,9 @@ logger = logging.getLogger(__name__)
 
 def rtw89_alloc_ieee80211_hw(udev: usb.core.Device) -> rtw89_dev:
     """With rtw89_usb_probe's rtwusb / hci setup (usb.c:1267-1278)."""
-    firmware, fw_format = rtw89_early_fw_feature_recognize(rtw8852a_chip_info)
+    firmware = rtw89_early_fw_feature_recognize(rtw8852a_chip_info)
     rtwdev = rtw89_dev(udev, rtw8852a_chip_info, rtw8852a_usb_info)
     rtwdev.fw.req.firmware = firmware
-    rtwdev.fw.fw_format = fw_format
     rtwdev.hci.tx_rpt_enabled = True
     return rtwdev
 
@@ -76,14 +75,9 @@ def rtw89_read_chip_ver(rtwdev: rtw89_dev) -> None:
 
 
 def rtw89_core_setup_phycap(rtwdev: rtw89_dev) -> None:
+    """No thermal_prot_th: thermal protection is off, see rtw89_track_work."""
     rtwdev.hal.support_cckpd = rtwdev.hal.cv > CHIP_CBV
     rtwdev.hal.support_igi = rtwdev.hal.cv <= CHIP_CBV
-    if rtwdev.quirks & 1 << RTW89_QUIRK_THERMAL_PROT_120C:
-        rtwdev.hal.thermal_prot_th = rtwdev.chip.thermal_th[1]
-    elif rtwdev.quirks & 1 << RTW89_QUIRK_THERMAL_PROT_110C:
-        rtwdev.hal.thermal_prot_th = rtwdev.chip.thermal_th[0]
-    else:
-        rtwdev.hal.thermal_prot_th = 0
 
 
 def rtw89_core_setup_rfe_parms(rtwdev: rtw89_dev) -> None:
@@ -115,10 +109,8 @@ def rtw8852a_fem_setup(rtwdev: rtw89_dev) -> None:
     rfe_type = rtwdev.efuse.rfe_type
     if rfe_type in (11, 12, 17, 18, 51, 53):
         rtwdev.fem.epa_2g = True
-        rtwdev.fem.elna_2g = True
     if rfe_type in (11, 12, 17, 18, 51, 53, 9, 10, 15, 16):
         rtwdev.fem.epa_5g = True
-        rtwdev.fem.elna_5g = True
 
 
 def rtw89_chip_board_info_setup(rtwdev: rtw89_dev) -> None:
@@ -208,9 +200,9 @@ def rtw89_core_stop(rtwdev: rtw89_dev) -> None:
 
 def rtw89_track_work(rtwdev: rtw89_dev, scan: bool, skip_rfk: bool) -> None:
     """scan, skip_rfk: those of the last tune. The C has neither: it runs every step on every channel.
-    - While scan-hopping, only the temperature: a measurement would span several channels, and rtw89_phy_dig never takes
-      back what a noisy one raised. It skips its first run after the hops for the same reason (bypass_dig). The next
-      calibration needs the temperature (_dpk_get_thermal).
+    - While scan-hopping, only the temperature and the EDCCA threshold: a measurement would span several channels, and
+      rtw89_phy_dig never takes back what a noisy one raised. It skips its first run after the hops for the same reason
+      (bypass_dig). The next calibration needs the temperature (_dpk_get_thermal).
     - No rtw8852a_dpk_track after a tune that skipped the calibrations: its base values are another channel's.
     Left out, because without a station they change nothing:
     - rtw89_traffic_stats_track, and the counting in RX and TX: feeds rtw89_btc_ntfy_wl_sta,
@@ -222,6 +214,7 @@ def rtw89_track_work(rtwdev: rtw89_dev, scan: bool, skip_rfk: bool) -> None:
     - _tssi_track: see rtw8852a_tssi. rtw89_core_rfkill_poll: wifit3 never reads the radio switch."""
     rtw89_phy_stat_thermal_update(rtwdev)
     if scan:
+        rtw89_phy_edcca_track(rtwdev)   # or TX right after the hops waits on the firmware table's lower threshold
         return
     rtw89_phy_env_monitor_track(rtwdev)
     rtw89_phy_dig(rtwdev)
@@ -296,7 +289,7 @@ def __rtw89_set_channel(rtwdev: rtw89_dev, scan: bool) -> None:
         # Not in the C: without the calibrations or this reset, RX is often deaf on 5 GHz.
         _, tx_en = rtw89_mac_stop_sch_tx(rtwdev)
         _wait_rx_mode(rtwdev)
-        rtw8852a_bb_reset_all(rtwdev)
+        rtw8852a_bbrst_for_rfk(rtwdev)
         rtw89_mac_resume_sch_tx(rtwdev, tx_en)
     else:
         rtw89_chip_rfk_channel_for_pure_mon_vif(rtwdev)

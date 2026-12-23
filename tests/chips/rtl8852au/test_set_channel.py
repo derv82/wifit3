@@ -21,18 +21,18 @@ from .test_rfk import CMAC_FUNC_EN, CTN_TXEN, PMAC_TX_PRD, TX_PAUSE_RPT, RfkCard
 PPDU_STAT, PHY = 0xCE40, 0x10000            # PHY: cr_base, phy.c:9134
 UPD_P0, RSTB_ASYNC, ADC_FIFO, RSTB_ASYNC_ALL = 0x0000, 0x0704, 0x20FC, 1 << 1
 BAND_2G, BAND_5G = 0, 1                     # enum rtw89_band
-# Printed by rtw89_get_channel_params compiled from the C: channel: (freq, subband_type, tx_comp_band).
+# Printed by rtw89_get_channel_params compiled from the C: channel: (freq, subband_type).
 CHANNELS_2G = {
-    1: (2412, 0, 0), 2: (2417, 0, 0), 3: (2422, 0, 0), 4: (2427, 0, 0), 5: (2432, 0, 0), 6: (2437, 0, 0),
-    7: (2442, 0, 0), 8: (2447, 0, 0), 9: (2452, 0, 0), 10: (2457, 0, 0), 11: (2462, 0, 0), 12: (2467, 0, 0),
-    13: (2472, 0, 0), 14: (2484, 0, 0),
+    1: (2412, 0), 2: (2417, 0), 3: (2422, 0), 4: (2427, 0), 5: (2432, 0), 6: (2437, 0),
+    7: (2442, 0), 8: (2447, 0), 9: (2452, 0), 10: (2457, 0), 11: (2462, 0), 12: (2467, 0),
+    13: (2472, 0), 14: (2484, 0),
 }
 CHANNELS_5G = {
-    36: (5180, 1, 1), 40: (5200, 1, 1), 44: (5220, 1, 1), 48: (5240, 1, 1), 52: (5260, 1, 1), 56: (5280, 1, 1),
-    60: (5300, 1, 1), 64: (5320, 1, 1), 100: (5500, 3, 1), 104: (5520, 3, 1), 108: (5540, 3, 1), 112: (5560, 3, 1),
-    116: (5580, 3, 1), 120: (5600, 3, 1), 124: (5620, 3, 1), 128: (5640, 3, 1), 132: (5660, 3, 1), 136: (5680, 3, 1),
-    140: (5700, 3, 1), 144: (5720, 3, 1), 149: (5745, 4, 2), 153: (5765, 4, 2), 157: (5785, 4, 2), 161: (5805, 4, 2),
-    165: (5825, 4, 2),
+    36: (5180, 1), 40: (5200, 1), 44: (5220, 1), 48: (5240, 1), 52: (5260, 1), 56: (5280, 1),
+    60: (5300, 1), 64: (5320, 1), 100: (5500, 3), 104: (5520, 3), 108: (5540, 3), 112: (5560, 3),
+    116: (5580, 3), 120: (5600, 3), 124: (5620, 3), 128: (5640, 3), 132: (5660, 3), 136: (5680, 3),
+    140: (5700, 3), 144: (5720, 3), 149: (5745, 4), 153: (5765, 4), 157: (5785, 4), 161: (5805, 4),
+    165: (5825, 4),
 }
 
 
@@ -58,13 +58,12 @@ def driver(tuned):
 async def test_the_parameters_of_every_channel(driver):
     assert sorted(CHANNELS_2G | CHANNELS_5G) == sorted(RTL8852AUDriver.SUPPORTED_CHANNELS)
     for band, channels in (BAND_2G, CHANNELS_2G), (BAND_5G, CHANNELS_5G):
-        for channel, (freq, subband_type, tx_comp_band) in channels.items():
+        for channel, (freq, subband_type) in channels.items():
             await driver.set_channel(channel)
             chanctx = driver.rtwdev.hal.chanctx[0]
             assert chanctx.chan == rtw89_chan(
                 channel=channel, primary_channel=channel, band_type=band, band_width=0, freq=freq,
-                subband_type=subband_type, tx_comp_band=tx_comp_band, pri_ch_idx=0, pri_sb_idx=0,
-                rfsi_band=int(band == BAND_2G))
+                subband_type=subband_type)
             assert (chanctx.chandef.chan.center_freq, chanctx.chandef.chan.band) == (freq, band)
 
 
@@ -182,7 +181,10 @@ async def test_a_scan_tune_gives_tx_and_the_baseband_back(c2h_id, cmac, h2cregs,
         assert (ends[addr][0], ends[addr][-1]) == (1 << 30, 0)
     in_reset = 0xFFFFFFFF & ~RSTB_ASYNC_ALL
     assert ends[RSTB_ASYNC][0] == in_reset
-    assert ends[RSTB_ASYNC][-3:] == [0xFFFFFFFF, in_reset, 0xFFFFFFFF]      # the BB reset that ends a scan tune
+    # The BB reset that ends a scan tune, with TSSI tracking paused around it: rtw8852a_bbrst_for_rfk, rtw8852a.c:1342.
+    assert card.phy_writes(0x5818, 0x7818, RSTB_ASYNC)[-7:] == [
+        (0x5818, 1 << 30), (0x7818, 1 << 30), (RSTB_ASYNC, 0xFFFFFFFF), (RSTB_ASYNC, in_reset),
+        (RSTB_ASYNC, 0xFFFFFFFF), (0x5818, 0), (0x7818, 0)]
 
 
 @pytest.mark.parametrize("channel, scan, calibrates", [(36, True, False), (36, False, True), (52, False, False)])

@@ -241,21 +241,6 @@ async def test_the_afe_element_runs_before_the_firmware_download(sleeps, caplog)
     assert 0.002 in sleeps
 
 
-async def test_the_page_counts_are_read_back():
-    card = _card()
-    _set32(card, ACH_PAGE_INFO + 2 * 4, 5 << 16 | 7)
-    _set32(card, PUB_PAGE_INFO1, 2 << 16 | 1)
-    _set32(card, PUB_PAGE_INFO3, 4 << 16 | 3)
-    _set32(card, PUB_PAGE_INFO2, 6)
-    _set32(card, WP_PAGE_INFO1, 8 << 16)
-    await card.driver._bringup()
-    param = card.driver.rtwdev.mac.hfc_param
-    assert param.en and param.h2c_en
-    assert (param.ch_info[2].aval, param.ch_info[2].used) == (5, 7)
-    info = param.pub_info
-    assert (info.g0_used, info.g1_used, info.g0_aval, info.g1_aval, info.pub_aval, info.wp_aval) == (1, 2, 3, 4, 6, 8)
-
-
 async def _load_tables(bb=((0x100, 0),), rf_b=((0x18, 0),)):
     """Starts a cut C card with these tables."""
     card = _card()
@@ -539,12 +524,12 @@ async def test_radio_off_disables_every_report():
     assert _btc_h2cs(card, SET_REPORT_EN) == [struct.pack("<BII", 1, i, 0) for i in range(14)]
 
 
-@pytest.mark.parametrize("tssi_mode, thermal_a, thermal_b, averages, highest", [
-    (False, 40, 50, [40 << 4, 50 << 4], 50),
-    (False, 0, 50, [0, 50 << 4], 50),           # a reading of 0 isn't averaged
-    (True, 30, 20, [30 << 4, 20 << 4], 30),
+@pytest.mark.parametrize("tssi_mode, thermal_a, thermal_b, averages", [
+    (False, 40, 50, [40 << 4, 50 << 4]),
+    (False, 0, 50, [0, 50 << 4]),       # a reading of 0 isn't averaged
+    (True, 30, 20, [30 << 4, 20 << 4]),
 ])
-async def test_the_thermal_reading_follows_the_tssi_mode(tssi_mode, thermal_a, thermal_b, averages, highest):
+async def test_the_thermal_reading_follows_the_tssi_mode(tssi_mode, thermal_a, thermal_b, averages):
     card = _card()
     rtwdev = card.driver.rtwdev
     rtwdev.is_tssi_mode[:2] = [tssi_mode] * 2
@@ -555,7 +540,6 @@ async def test_the_thermal_reading_follows_the_tssi_mode(tssi_mode, thermal_a, t
             _set32(card, RF_BASE[path] + RR_TM * 4, thermal << 1)
     await card.driver._bringup()
     assert [average.internal for average in rtwdev.phystat.avg_thermal[:2]] == averages
-    assert rtwdev.phystat.last_thermal_max == highest
     triggers = [data[2] >> 3 for addr, data in card.writes if addr == RF_BASE[1] + RR_TM * 4]
     assert triggers == ([] if tssi_mode else [1, 0, 1])         # RR_TM_TRI, BIT(19)
 
@@ -653,13 +637,13 @@ async def test_the_packet_detection_threshold_follows_the_rssi(igi_rssi, rssi, e
     assert rtwdev.bbs[0].dig.dyn_pd_th_max == igi_rssi
 
 
-@pytest.mark.parametrize("xtal_cap, crystal_cap, bounds", [
-    (0xFF, 0x7F, (0x3F, 0x7F)),                 # a blank EFUSE
-    (0x00, 0x00, (0x01, 0x40)),
-    (0x40, 0x40, (0x01, 0x7F)),
-    (0xCA, 0x4A, (0x0A, 0x7F)),
+@pytest.mark.parametrize("xtal_cap, crystal_cap", [
+    (0xFF, 0x7F),       # a blank EFUSE
+    (0x00, 0x00),
+    (0x40, 0x40),
+    (0xCA, 0x4A),
 ])
-async def test_the_crystal_cap_comes_from_the_efuse(xtal_cap, crystal_cap, bounds):
+async def test_the_crystal_cap_comes_from_the_efuse(xtal_cap, crystal_cap):
     card = _card()
     rtwdev = card.driver.rtwdev
     rtwdev.efuse.xtal_cap = xtal_cap
@@ -670,7 +654,6 @@ async def test_the_crystal_cap_comes_from_the_efuse(xtal_cap, crystal_cap, bound
     assert writes[-2:] == [xo, xo | crystal_cap << 10]
     cfo = rtwdev.cfo_tracking
     assert (cfo.crystal_cap, cfo.crystal_cap_default, cfo.def_x_cap) == (crystal_cap,) * 3
-    assert (cfo.x_cap_lb, cfo.x_cap_ub) == bounds
 
 
 @pytest.mark.parametrize("answers", [True, False])

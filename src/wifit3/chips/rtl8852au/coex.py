@@ -5,28 +5,26 @@ import struct
 
 from .chan import rtw89_chan_get
 from .constants import (
-    BTC_ACT_BT_OFF, BTC_ACT_FREERUN, BTC_ACT_NONE, BTC_ACT_WL_INIT, BTC_ACT_WL_NC, BTC_ACT_WL_OFF, BTC_ACT_WL_ONLY,
-    BTC_ACT_WL_RFK, BTC_ALL_BT, BTC_ALL_BT_EZL, BTC_ANT_DEDICATED, BTC_ANT_FREERUN, BTC_ANT_SHARED, BTC_ANT_W2G,
-    BTC_ANT_WINIT, BTC_ANT_WOFF, BTC_ANT_WONLY, BTC_ANT_WRFK, BTC_ANT_WRFK2, BTC_BREAK_PARAM, BTC_BSCB_ON,
-    BTC_BSCB_PATCH_CODE, BTC_BTGCTRL_BB_GNT_NOTFOUND, BTC_BT_1ST, BTC_BT_2ND, BTC_BT_ALONE, BTC_BT_BTG, BTC_BT_SS_GROUP,
-    BTC_BT_TX_GROUP, BTC_CTRL_BY_BT, BTC_CTRL_BY_WL, BTC_CXP_OFF_BT, BTC_CXP_OFF_EQ0, BTC_CXP_OFF_WL, BTC_CXP_OFF_WL2,
-    BTC_DEFAULT_SIR_THRES, BTC_GNT_HW, BTC_GNT_SW_HI, BTC_GNT_SW_LO, BTC_H2C_MAXLEN, BTC_MAX_TX_RETRY_DEF,
-    BTC_MAX_TX_TIME_DEF, BTC_MODE_BT, BTC_MODE_COTX, BTC_MODE_NORMAL, BTC_MODE_WL, BTC_MODE_WLOFF, BTC_NCNT_INIT_COEX,
+    BTC_ALL_BT, BTC_ALL_BT_EZL, BTC_ANT_DEDICATED, BTC_ANT_FREERUN, BTC_ANT_SHARED, BTC_ANT_W2G, BTC_ANT_WINIT,
+    BTC_ANT_WOFF, BTC_ANT_WONLY, BTC_ANT_WRFK, BTC_ANT_WRFK2, BTC_BREAK_PARAM, BTC_BSCB_ON, BTC_BSCB_PATCH_CODE,
+    BTC_BT_1ST, BTC_BT_2ND, BTC_BT_ALONE, BTC_BT_BTG, BTC_BT_SS_GROUP, BTC_BT_TX_GROUP, BTC_CTRL_BY_BT, BTC_CTRL_BY_WL,
+    BTC_CXP_OFF_BT, BTC_CXP_OFF_EQ0, BTC_CXP_OFF_WL, BTC_CXP_OFF_WL2, BTC_GNT_HW, BTC_GNT_SW_HI, BTC_GNT_SW_LO,
+    BTC_H2C_MAXLEN, BTC_MODE_BT, BTC_MODE_COTX, BTC_MODE_NORMAL, BTC_MODE_WL, BTC_MODE_WLOFF, BTC_NCNT_INIT_COEX,
     BTC_NCNT_POWER_OFF, BTC_NCNT_POWER_ON, BTC_NCNT_RADIO_STATE, BTC_NCNT_ROLE_INFO, BTC_NCNT_SWITCH_BAND,
-    BTC_NCNT_WL_RFK, BTC_PHY_0, BTC_PHY_ALL, BTC_PLT_GNT_WL, BTC_PREAGC_NOTFOUND, BTC_PRI_MASK_BEACON,
-    BTC_PRI_MASK_TX_RESP, BTC_RESET_ALL, BTC_RESET_BTINFO, BTC_RESET_BTINFO2, BTC_RESET_CTRL, BTC_RESET_CX,
-    BTC_RESET_DM, BTC_RESET_MDINFO, BTC_RFCTRL_WL_OFF, BTC_RF_NUM, BTC_RF_S1, BTC_RPT_HDR_SIZE, BTC_RPT_TYPE_CTRL,
-    BTC_RSN_NONE, BTC_RSN_NTFY_INIT, BTC_RSN_NTFY_POWEROFF, BTC_RSN_NTFY_RADIO_STATE, BTC_RSN_NTFY_SWBAND,
-    BTC_RSN_NTFY_WL_RFK, BTC_SWITCH_INTERNAL, BTC_WRFK_START, BTC_WRFK_STOP, BTC_WSCB_ACTIVE, BTC_WSCB_ALL,
-    BTC_WSCB_BTLOG, BTC_WSCB_CTCODE, BTC_WSCB_ON, BTC_WSCB_RXGAIN, BTC_WSCB_RXGAIN_56G, BTC_WSCB_RXSCAN_PRI,
-    BTC_WSCB_TDMA, BTC_WSCB_WLRFK, BTFC_FW_EVENT, BTFC_SET, BTF_EVNT_RPT, BTF_SET_SLOT_TABLE_VER, BT_C2H_FUNC_BT2ND,
-    B_AX_BT_CNT_RST, B_AX_PTA_WL_PRI_MASK_BCNQ, B_AX_STATIS_BT_EN, B_BTC_PRI_MASK_TX_RESP_V1, CXDRVINFO_CTRL,
-    CXDRVINFO_INIT, CXDRVINFO_ROLE, CXMREG_MAX, CXPOLICY_SLOT, CXPOLICY_TDMA, CXST_MAX, CXST_OFF, CXTD_OFF, FCXDEF_STEP,
-    RF_PATH_A, RF_PATH_B, RPT_EN_BT_AFH_MAP, RPT_EN_BT_AFH_MAP_LE, RPT_EN_BT_DEVICE_INFO, RPT_EN_BT_SCAN_INFO,
-    RPT_EN_BT_TX_PWR_LVL, RPT_EN_BT_VER_INFO, RPT_EN_CYCLE, RPT_EN_MONITER, RPT_EN_MREG, RPT_EN_TDMA, RR_LUTWA,
-    RR_LUTWD0, RR_LUTWE, RR_WLSEL, RTW89_BTC_BT_DEF_BR_TX_PWR, RTW89_BTC_BT_DEF_LE_TX_PWR, RTW89_BTC_DEFAULT_ANISO,
-    RTW89_C2H_HEADER_LEN, RTW89_CHANCTX_0, RTW89_MAC_0, R_AX_CSR_MODE, R_AX_WL_PRI_MSK, R_BTC_BREAK_TABLE,
-    R_BTC_BT_COEX_MSK_TABLE, SET_CX_POLICY, SET_MREG_TABLE, SET_REPORT_EN, SET_SLOT_TABLE, __BTC_RPT_TYPE_V0_MAX,
+    BTC_NCNT_WL_RFK, BTC_PHY_0, BTC_PHY_ALL, BTC_PLT_GNT_WL, BTC_PRI_MASK_BEACON, BTC_PRI_MASK_TX_RESP, BTC_RESET_ALL,
+    BTC_RESET_BTINFO, BTC_RESET_CTRL, BTC_RESET_CX, BTC_RESET_DM, BTC_RESET_MDINFO, BTC_RFCTRL_WL_OFF, BTC_RF_NUM,
+    BTC_RF_S1, BTC_RPT_HDR_SIZE, BTC_RPT_TYPE_CTRL, BTC_RSN_NONE, BTC_RSN_NTFY_INIT, BTC_RSN_NTFY_POWEROFF,
+    BTC_RSN_NTFY_RADIO_STATE, BTC_RSN_NTFY_SWBAND, BTC_RSN_NTFY_WL_RFK, BTC_SWITCH_INTERNAL, BTC_WRFK_START,
+    BTC_WRFK_STOP, BTC_WSCB_ACTIVE, BTC_WSCB_ALL, BTC_WSCB_BTLOG, BTC_WSCB_CTCODE, BTC_WSCB_ON, BTC_WSCB_RXGAIN,
+    BTC_WSCB_RXGAIN_56G, BTC_WSCB_RXSCAN_PRI, BTC_WSCB_TDMA, BTC_WSCB_WLRFK, BTFC_FW_EVENT, BTFC_SET, BTF_EVNT_RPT,
+    BTF_SET_SLOT_TABLE_VER, BT_C2H_FUNC_BT2ND, B_AX_BT_CNT_RST, B_AX_PTA_WL_PRI_MASK_BCNQ, B_AX_STATIS_BT_EN,
+    B_BTC_PRI_MASK_TX_RESP_V1, CXDRVINFO_CTRL, CXDRVINFO_INIT, CXDRVINFO_ROLE, CXMREG_MAX, CXPOLICY_SLOT, CXPOLICY_TDMA,
+    CXST_MAX, CXST_OFF, CXTD_OFF, FCXDEF_STEP, RF_PATH_A, RF_PATH_B, RPT_EN_BT_AFH_MAP, RPT_EN_BT_AFH_MAP_LE,
+    RPT_EN_BT_DEVICE_INFO, RPT_EN_BT_SCAN_INFO, RPT_EN_BT_TX_PWR_LVL, RPT_EN_BT_VER_INFO, RPT_EN_CYCLE, RPT_EN_MONITER,
+    RPT_EN_MREG, RPT_EN_TDMA, RR_LUTWA, RR_LUTWD0, RR_LUTWE, RR_WLSEL, RTW89_BTC_BT_DEF_BR_TX_PWR,
+    RTW89_BTC_BT_DEF_LE_TX_PWR, RTW89_BTC_DEFAULT_ANISO, RTW89_C2H_HEADER_LEN, RTW89_CHANCTX_0, RTW89_MAC_0,
+    R_AX_CSR_MODE, R_AX_WL_PRI_MSK, R_BTC_BREAK_TABLE, R_BTC_BT_COEX_MSK_TABLE, SET_CX_POLICY, SET_MREG_TABLE,
+    SET_REPORT_EN, SET_SLOT_TABLE, __BTC_RPT_TYPE_V0_MAX,
 )
 from .firmware import (
     rtw89_fw_h2c_cxdrv_ctrl, rtw89_fw_h2c_cxdrv_init, rtw89_fw_h2c_cxdrv_role, rtw89_fw_h2c_raw_with_hdr,
@@ -38,8 +36,7 @@ from .mac import (
 from .phy import rtw8852a_ctrl_nbtg_bt_tx, rtw89_write_rf
 from .state import (
     rtw89_btc_ant_info, rtw89_btc_bind_info, rtw89_btc_bt_info, rtw89_btc_ctrl, rtw89_btc_cx, rtw89_btc_dm,
-    rtw89_btc_extsoc_info, rtw89_btc_init_info, rtw89_btc_module, rtw89_btc_wl_tx_limit_para, rtw89_dev,
-    rtw89_fw_c2h_attr,
+    rtw89_btc_extsoc_info, rtw89_btc_init_info, rtw89_btc_module, rtw89_dev, rtw89_fw_c2h_attr,
 )
 from .tables import cxtbl, s_def, t_def
 
@@ -70,29 +67,23 @@ def _send_fw_cmd(rtwdev: rtw89_dev, h2c_func: int, param: bytes) -> int:
 
 
 def _reset_btc_var(rtwdev: rtw89_dev, type: int) -> None:
-    """Left out: coex_info_map (debugfs), bt_slot_flood (checked in BT reports), fddr_info and fddt_info (never
-    read)."""
+    """Left out: coex_info_map (debugfs), bt_slot_flood (checked in BT reports), and what nothing reads: fddr_info,
+    fddt_info, bt1, wl_tx_limit, sir_thres, wl_btg_rx_rb and wl_pre_agc_rb."""
     btc = rtwdev.btc
     if type & BTC_RESET_CX:
         btc.cx = rtw89_btc_cx(bt_ext=rtw89_btc_extsoc_info(max_tx_pwr=RTW89_BTC_BT_DEF_LE_TX_PWR,
                                                            ant_iso_to_wl=RTW89_BTC_DEFAULT_ANISO))
-    if type & (BTC_RESET_BTINFO | BTC_RESET_BTINFO2):
+    if type & BTC_RESET_BTINFO:
         bt = rtw89_btc_bt_info(ant_iso_to_wl=RTW89_BTC_DEFAULT_ANISO)
         for link_info in (bt.link_info, bt.link_info_56g):
             link_info.bt_txpwr_desc.br_dbm = RTW89_BTC_BT_DEF_BR_TX_PWR
             link_info.bt_txpwr_desc.le_dbm = RTW89_BTC_BT_DEF_LE_TX_PWR
-        if type & BTC_RESET_BTINFO:
-            btc.cx.bt0 = bt
-        else:       # so BTC_RESET_ALL leaves bt1 zeroed, as in the C
-            btc.cx.bt1 = bt
+        btc.cx.bt0 = bt
     if type & BTC_RESET_CTRL:
         btc.ctrl = rtw89_btc_ctrl(trace_step=FCXDEF_STEP)
     if type & BTC_RESET_DM:
         btc.dm = rtw89_btc_dm(
-            slot=list(s_def), slot_now=list(s_def), tdma=t_def[CXTD_OFF], tdma_now=t_def[CXTD_OFF],
-            wl_tx_limit=rtw89_btc_wl_tx_limit_para(tx_time=BTC_MAX_TX_TIME_DEF, tx_retry=BTC_MAX_TX_RETRY_DEF),
-            sir_thres=BTC_DEFAULT_SIR_THRES, wl_btg_rx_rb=BTC_BTGCTRL_BB_GNT_NOTFOUND,
-            wl_pre_agc_rb=BTC_PREAGC_NOTFOUND)
+            slot=list(s_def), slot_now=list(s_def), tdma=t_def[CXTD_OFF], tdma_now=t_def[CXTD_OFF])
     if type & BTC_RESET_MDINFO:
         btc.mdinfo = rtw89_btc_module(ant=rtw89_btc_ant_info(isolation=RTW89_BTC_DEFAULT_ANISO))
 
@@ -195,11 +186,10 @@ def btc_fw_set_monreg(rtwdev: rtw89_dev) -> None:
     _send_fw_cmd(rtwdev, SET_MREG_TABLE, bytes((rtwdev.btc.ver.fcxmreg, n)) + regs)
 
 
-def _fw_set_policy(rtwdev: rtw89_dev, action: int) -> None:
+def _fw_set_policy(rtwdev: rtw89_dev) -> None:
     """No update_policy_force: only policies left out of rtw89_btc_set_policy set it. No btc_ctrl_lps: wifit3 has no
     power save."""
     dm = rtwdev.btc.dm
-    dm.run_action = action
     policy = _append_tdma(rtwdev) + _append_slot_v1(rtwdev)
     if not policy:
         return
@@ -230,9 +220,9 @@ def rtw89_btc_set_policy(rtwdev: rtw89_dev, policy_type: int) -> None:
     _set_tdma_bind(rtwdev, False)
 
 
-def _set_policy(rtwdev: rtw89_dev, policy_type: int, action: int) -> None:
+def _set_policy(rtwdev: rtw89_dev, policy_type: int) -> None:
     rtw89_btc_set_policy(rtwdev, policy_type)
-    _fw_set_policy(rtwdev, action)
+    _fw_set_policy(rtwdev)
 
 
 def _set_gnt(rtwdev: rtw89_dev, wl_state: int, bt_state: int) -> None:
@@ -286,47 +276,47 @@ def _set_ant(rtwdev: rtw89_dev, force_exec: bool, phy_map: int, type: int) -> No
 
 def _action_wl_only(rtwdev: rtw89_dev) -> None:
     _set_ant(rtwdev, True, BTC_PHY_ALL, BTC_ANT_WONLY)
-    _set_policy(rtwdev, BTC_CXP_OFF_BT, BTC_ACT_WL_ONLY)
+    _set_policy(rtwdev, BTC_CXP_OFF_BT)
 
 
 def _action_wl_init(rtwdev: rtw89_dev) -> None:
     _set_ant(rtwdev, True, BTC_PHY_ALL, BTC_ANT_WINIT)
-    _set_policy(rtwdev, BTC_CXP_OFF_BT, BTC_ACT_WL_INIT)
+    _set_policy(rtwdev, BTC_CXP_OFF_BT)
 
 
 def _action_wl_off(rtwdev: rtw89_dev) -> None:
     """No BTC_ANT_PTA: that is for power save and Bluetooth's test mode. out_of_band is 1: see _set_coex_binding."""
     _set_ant(rtwdev, False, BTC_PHY_ALL, BTC_ANT_WOFF)
-    _set_policy(rtwdev, BTC_CXP_OFF_EQ0, BTC_ACT_WL_OFF)
+    _set_policy(rtwdev, BTC_CXP_OFF_EQ0)
 
 
 def _action_freerun(rtwdev: rtw89_dev) -> None:
     _set_ant(rtwdev, True, BTC_PHY_ALL, BTC_ANT_FREERUN)
-    _set_policy(rtwdev, BTC_CXP_OFF_BT, BTC_ACT_FREERUN)
+    _set_policy(rtwdev, BTC_CXP_OFF_BT)
 
 
 def _action_bt_off(rtwdev: rtw89_dev) -> None:
     _set_ant(rtwdev, True, BTC_PHY_ALL, BTC_ANT_WONLY)
-    _set_policy(rtwdev, BTC_CXP_OFF_BT, BTC_ACT_BT_OFF)
+    _set_policy(rtwdev, BTC_CXP_OFF_BT)
 
 
 def _action_wl_nc(rtwdev: rtw89_dev) -> None:
     _set_ant(rtwdev, False, BTC_PHY_ALL, BTC_ANT_W2G)
-    _set_policy(rtwdev, BTC_CXP_OFF_BT, BTC_ACT_WL_NC)
+    _set_policy(rtwdev, BTC_CXP_OFF_BT)
 
 
 def _action_wl_rfk(rtwdev: rtw89_dev) -> None:
     """rfk_info.state is BTC_WRFK_START: nothing sets the ONESHOT states."""
     if rtwdev.btc.ant_type == BTC_ANT_SHARED:
         _set_ant(rtwdev, True, BTC_PHY_ALL, BTC_ANT_WRFK2)
-        _set_policy(rtwdev, BTC_CXP_OFF_WL2, BTC_ACT_WL_RFK)
+        _set_policy(rtwdev, BTC_CXP_OFF_WL2)
     else:
         _set_ant(rtwdev, True, BTC_PHY_ALL, BTC_ANT_WRFK)
-        _set_policy(rtwdev, BTC_CXP_OFF_WL, BTC_ACT_WL_RFK)
+        _set_policy(rtwdev, BTC_CXP_OFF_WL)
 
 
 def _set_wl_preagc_ctrl(rtwdev: rtw89_dev) -> None:
-    """Always BTC_PREAGC_DISABLE without a link. In BTC_MODE_NORMAL each run writes it: wl_pre_agc_rb stays
+    """Always BTC_PREAGC_DISABLE without a link. In BTC_MODE_NORMAL each run writes it: the C's wl_pre_agc_rb stays
     BTC_PREAGC_NOTFOUND, because the 8852A's mon_reg doesn't have the register it comes from (coex.c:1322). For the
     same reason there is no readback (coex.c:6628)."""
     if rtwdev.btc.cx.wl.coex_mode == BTC_MODE_NORMAL:
@@ -487,7 +477,6 @@ def _set_coex_binding(rtwdev: rtw89_dev) -> None:
     rf_band_map (coex.c:8635), but none runs between a radio-off and the next rtw89_btc_init."""
     dm = rtwdev.btc.dm
     link_mode = rtwdev.btc.cx.wl.role_info.link_mode[RTW89_MAC_0]
-    dm.tdd_bind = rtw89_btc_bind_info(wl_hwb_sel=1 << RTW89_MAC_0, wl_link_mode=link_mode)
     dm.fdd_bind = rtw89_btc_bind_info(wl_hwb_sel=1 << RTW89_MAC_0, wl_link_mode=link_mode)
 
 
@@ -535,7 +524,6 @@ def _run_coex(rtwdev: rtw89_dev, reason: int) -> None:
 def rtw89_btc_init(rtwdev: rtw89_dev) -> None:
     _reset_btc_var(rtwdev, BTC_RESET_ALL)
     rtwdev.btc.dm.run_reason = BTC_RSN_NONE
-    rtwdev.btc.dm.run_action = BTC_ACT_NONE
     rtwdev.btc.cx.wl.status.init_ok = True
 
 

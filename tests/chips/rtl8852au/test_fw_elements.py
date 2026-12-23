@@ -83,14 +83,12 @@ def _txpwr(id, entries, rfe_type=0, aid=0):
 @pytest.mark.parametrize("cv", [CHIP_CAV, CHIP_CBV, CHIP_CCV])
 async def test_the_probe_ends_with_the_power_off_entries_of_the_cut(cv):
     card = FwCard(SUIT, cv=cv)
-    card.driver.rtwdev.hal.thermal_prot_vlv = 3
     await card.driver._bringup()
     power = card.byte_writes()
     assert power[:len(ON[cv]) + 1] == ON[cv] + [SCOREBOARD_3]
     assert power[-len(OFF[cv]) - 1:] == OFF[cv] + [SCOREBOARD_3]
     assert card.writes[-1] == (SCOREBOARD_3, b"\x80")
     assert card.driver.rtwdev.flags == {RTW89_FLAG_PROBE_DONE}
-    assert card.driver.rtwdev.hal.thermal_prot_vlv == 0
 
 
 async def test_a_cancelled_step_is_not_joined_by_the_power_off(monkeypatch):
@@ -273,8 +271,8 @@ async def test_an_incomplete_power_tracking_table_fails(bitmap, rows, error, mes
 
 
 @pytest.mark.parametrize("rfe_types, fem", [
-    ((11, 12, 17, 18, 51, 53), rtw89_fem_info(True, True, True, True)),
-    ((9, 10, 15, 16), rtw89_fem_info(elna_5g=True, epa_5g=True)),
+    ((11, 12, 17, 18, 51, 53), rtw89_fem_info(epa_2g=True, epa_5g=True)),
+    ((9, 10, 15, 16), rtw89_fem_info(epa_5g=True)),
     ((0, 1, 8, 13, 14, 19, 50, 52, 54, 0xFF), rtw89_fem_info()),
 ])
 async def test_the_rfe_type_tells_the_external_amplifiers(rfe_types, fem):

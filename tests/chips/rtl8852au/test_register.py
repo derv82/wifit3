@@ -57,12 +57,10 @@ async def test_the_probe_leaves_the_mac_address_and_the_coex_defaults():
     assert card.driver.rtwdev.flags == {RTW89_FLAG_PROBE_DONE}
     assert btc.cx.wl.status.init_ok
     assert btc.cx.bt0.link_info.bt_txpwr_desc.br_dbm == btc.cx.bt0.link_info_56g.bt_txpwr_desc.le_dbm == 10
-    assert (btc.cx.bt0.ant_iso_to_wl, btc.cx.bt1.ant_iso_to_wl) == (10, 0)      # bt1 is in the else of bt0
+    assert btc.cx.bt0.ant_iso_to_wl == 10
     assert (btc.cx.bt_ext.max_tx_pwr, btc.cx.bt_ext.ant_iso_to_wl) == (10, 10)
     assert btc.dm.slot == btc.dm.slot_now and btc.dm.slot is not btc.dm.slot_now
     assert btc.dm.slot[CXST_W1] == rtw89_btc_fbtc_slot(dur=70, cxtbl=0xEA5A5A5A, cxtype=1)
     assert btc.dm.slot[CXST_E2G].dur == 5
-    assert (btc.dm.wl_tx_limit.tx_time, btc.dm.wl_tx_limit.tx_retry) == (5280, 31)
-    assert (btc.dm.sir_thres, btc.dm.wl_btg_rx_rb, btc.dm.wl_pre_agc_rb) == (51, 3, 3)
-    assert (btc.dm.run_reason, btc.dm.run_action) == (0, 100)
+    assert btc.dm.run_reason == 0
     assert (btc.ctrl.trace_step, btc.mdinfo.ant.isolation) == (50, 10)

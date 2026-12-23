@@ -32,7 +32,7 @@ class Interface(list):
         return len(self)
 
 
-def _device(ctrl_transfer, speed=usb.util.SPEED_HIGH, address=5, endpoints=(0x84, 0x05, 0x06, 0x07)):
+def _device(ctrl_transfer, speed=usb.util.SPEED_HIGH, address=5, endpoints=(0x84, 5, 6, 7, 9, 10, 11, 12)):
     dev = MagicMock(bus=1, address=address, speed=speed)
     dev.ctrl_transfer.side_effect = ctrl_transfer
     dev.is_kernel_driver_active.return_value = False
@@ -126,6 +126,7 @@ async def test_cuts_up_to_b_are_told_apart_by_the_gpio_register(cut, func_sel, c
     ((0x84, 5, 6, 7, 8, 9, 10, 11, 12), "found more than 7 bulk out endpoints"),
     ((5, 6), "no bulk in endpoints found"),
     ((0x84,), "no bulk out endpoints found"),
+    ((0x84, 5, 6, 7, 9, 10, 11), "found 6 bulk out endpoints, expected 7"),
 ])
 async def test_connect_fails_on_unexpected_endpoints(endpoints, error):
     driver = _driver(_device([], endpoints=endpoints))
@@ -138,7 +139,7 @@ async def test_connect_keeps_the_bulk_endpoints_in_descriptor_order():
     driver = _driver(_device([CUT_C]))
     await driver.connect()
     assert driver.rtwdev.in_pipe == [0x84]
-    assert driver.rtwdev.out_pipe == [0x05, 0x06, 0x07]
+    assert driver.rtwdev.out_pipe == [5, 6, 7, 9, 10, 11, 12]
 
 
 async def test_the_mode_switch_reacquires_the_card_at_superspeed(monkeypatch):

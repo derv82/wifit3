@@ -5,15 +5,10 @@ import pytest
 
 from wifit3.chips.rtl8852au import SUPPORTED_IDS, driver as driver_module
 from wifit3.chips.rtl8852au.constants import (
-    CHIP_CAV, CHIP_CBV, CHIP_CCV, CHIP_CDV, RTW89_FW_FEATURE_CRASH_TRIGGER_TYPE_0, RTW89_FW_FEATURE_NO_PACKET_DROP,
-    RTW89_FW_FEATURE_NO_WOW_CPU_IO_RX, RTW89_FW_FEATURE_OLD_HT_RA_FORMAT, RTW89_FW_FEATURE_SCAN_OFFLOAD,
-    RTW89_FW_FEATURE_TX_WAKE, RTW89_FW_NORMAL, RTW89_FW_WOWLAN,
+    CHIP_CAV, CHIP_CBV, CHIP_CCV, CHIP_CDV, RTW89_FW_NORMAL, RTW89_FW_WOWLAN,
 )
 from wifit3.chips.rtl8852au.driver import RTL8852AUDriver
 from wifit3.errors import BringUpError
-
-ALWAYS_LT_37 = {RTW89_FW_FEATURE_NO_WOW_CPU_IO_RX, RTW89_FW_FEATURE_NO_PACKET_DROP}
-
 
 def _suit(version=(0, 13, 36, 2), hdr_ver=0, w7=0) -> bytes:
     """w0-w7 of struct rtw89_fw_hdr (fw.h:605)."""
@@ -95,7 +90,7 @@ async def test_a_broken_file_fails_the_bring_up(bringup, firmware, error):
 
 
 async def test_a_missing_file_fails_the_bring_up(bringup, monkeypatch):
-    monkeypatch.setattr("wifit3.chips.rtl8852au.core.rtw89_early_fw_feature_recognize", lambda chip: (None, -1))
+    monkeypatch.setattr("wifit3.chips.rtl8852au.core.rtw89_early_fw_feature_recognize", lambda chip: None)
     with pytest.raises(BringUpError, match="failed to wait firmware completion: EINVAL"):
         await bringup()
 
@@ -107,17 +102,9 @@ async def test_the_command_version_field_depends_on_the_header_version(bringup, 
     assert (suit.hdr_ver, suit.commitid, suit.cmd_ver) == (hdr_ver, 0xABCD, cmd_ver)
 
 
-@pytest.mark.parametrize("version, features, btc_ver", [
-    ((0, 12, 0, 0), {RTW89_FW_FEATURE_OLD_HT_RA_FORMAT} | ALWAYS_LT_37, 0),
-    ((0, 13, 29, 0), {RTW89_FW_FEATURE_OLD_HT_RA_FORMAT} | ALWAYS_LT_37, 0x000D0000),
-    ((0, 13, 29, 1), ALWAYS_LT_37, 0x000D0000),
-    ((0, 13, 35, 0), {RTW89_FW_FEATURE_SCAN_OFFLOAD, RTW89_FW_FEATURE_TX_WAKE} | ALWAYS_LT_37, 0x000D0000),
-    ((0, 13, 37, 0), {RTW89_FW_FEATURE_SCAN_OFFLOAD, RTW89_FW_FEATURE_TX_WAKE,
-                      RTW89_FW_FEATURE_CRASH_TRIGGER_TYPE_0, RTW89_FW_FEATURE_NO_PACKET_DROP}, 0x000D2500),
-    ((0, 13, 38, 0), {RTW89_FW_FEATURE_SCAN_OFFLOAD, RTW89_FW_FEATURE_TX_WAKE,
-                      RTW89_FW_FEATURE_CRASH_TRIGGER_TYPE_0}, 0x000D2500),
+@pytest.mark.parametrize("version, btc_ver", [
+    ((0, 12, 0, 0), 0), ((0, 13, 29, 0), 0x000D0000), ((0, 13, 35, 0), 0x000D0000), ((0, 13, 37, 0), 0x000D2500),
+    ((0, 13, 38, 0), 0x000D2500),
 ])
-async def test_features_and_coex_version_follow_the_firmware_version(bringup, version, features, btc_ver):
-    rtwdev = await bringup(_suit(version))
-    assert rtwdev.fw.feature_map == features
-    assert rtwdev.btc.ver.fw_ver_code == btc_ver
+async def test_the_coex_version_follows_the_firmware_version(bringup, version, btc_ver):
+    assert (await bringup(_suit(version))).btc.ver.fw_ver_code == btc_ver
