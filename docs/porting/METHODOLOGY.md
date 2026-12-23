@@ -18,6 +18,7 @@ FINAL-CHECKLIST.md (before calling the port done).
 - **Every channel the silicon tunes:** 2.4 GHz 1-14 (channel 14 for users in Japan) and 5 GHz including DFS
   (users in Europe), whether or not a capture covers them. Build `SUPPORTED_CHANNELS` from `Driver.CHANNELS_*`
   (`chips/driver.py`); the app hops DFS with the DFS pref on.
+- If the device sends calibration packets on `set_channel`, don't send them on DFS channels (`Driver.CHANNELS_DFS`).
 - **`inject_frame()` is the app's only TX path.** It takes a raw 802.11 MPDU without FCS (the chip appends it) and
   sends it once; the chip's hardware retry is the only retransmission. Stamp a sequence number unless the
   hardware assigns one (`_stamp_tx_seq`).
