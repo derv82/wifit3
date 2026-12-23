@@ -5,35 +5,40 @@ import time
 from typing import Callable, NamedTuple, Optional
 
 from .bitfield import u32_encode_bits, u32_get_bits, u32_replace_bits
+from .cam import rtw89_cam_init
 from .chan import rtw89_set_entity_state
 from .constants import (
-    B_AX_ADDR_CAM_CLR, B_AX_ADDR_CAM_EN, B_AX_ADDR_CAM_RANGE_MASK, B_AX_AMPDU_MAX_LEN_VHT_MASK, B_AX_APFN_ONMAC,
-    B_AX_APPEND_FCS, B_AX_APPEND_ICV, B_AX_APPEND_MIC, B_AX_APP_MAC_INFO_RPT, B_AX_APP_PLCP_HDR_RPT, B_AX_AUTO_WLPON,
-    B_AX_AVAL_PG_MASK, B_AX_A_ICV_ERR, B_AX_BACAM_RST_MASK, B_AX_BBRPT_CHINFO_IMR_CLR, B_AX_BBRPT_CLK_EN,
-    B_AX_BBRPT_COM_NULL_PLPKTID_ERR_INT_EN, B_AX_BBRPT_DFS_TO_ERR_INT_EN, B_AX_BC_DEC, B_AX_BOOT_MODE,
-    B_AX_BTCCA_BRK_TXOP_EN, B_AX_BTCCA_EN, B_AX_BTMODE_MASK, B_AX_BT_CNT_RST, B_AX_BT_RPT_SAMPLE_RATE_MASK,
-    B_AX_CCK_CRC_CHK, B_AX_CCK_SIG_CHK, B_AX_CH_EN_MASK, B_AX_CLK_EN_CGCMP, B_AX_CLK_EN_WAPI, B_AX_CLK_EN_WEP_TKIP,
-    B_AX_CMAC1_FEN, B_AX_CMAC_CKEN, B_AX_CMAC_CRPRT, B_AX_CMAC_DMA_CKEN, B_AX_CMAC_DMA_EN, B_AX_CMAC_EN, B_AX_CMAC_RXEN,
-    B_AX_CMAC_TXEN, B_AX_CMAC_TX_MODE_0, B_AX_CMAC_TX_MODE_1, B_AX_CPUIO_IMR_CLR, B_AX_CPUIO_IMR_SET,
-    B_AX_CTN_CHK_BASIC_NAV, B_AX_CTN_CHK_BTCCA, B_AX_CTN_CHK_CCA_P20, B_AX_CTN_CHK_CCA_S20, B_AX_CTN_CHK_CCA_S40,
-    B_AX_CTN_CHK_CCA_S80, B_AX_CTN_CHK_EDCCA, B_AX_CTN_CHK_INTRA_NAV, B_AX_CTN_CHK_TXNAV, B_AX_CTN_TXEN_ALL_MASK,
-    B_AX_DISPATCHER_CLK_EN, B_AX_DISPATCHER_EN, B_AX_DLE_CPUIO_CLK_EN, B_AX_DLE_CPUIO_EN, B_AX_DLE_PLE_CLK_EN,
-    B_AX_DLE_PLE_EN, B_AX_DLE_WDE_CLK_EN, B_AX_DLE_WDE_EN, B_AX_DMAC_CRPRT, B_AX_DMAC_FUNC_EN, B_AX_DMAC_TBL_EN,
-    B_AX_ENBT, B_AX_FEN_BBRSTB, B_AX_FEN_BB_GLB_RSTN, B_AX_FSM_TIMEOUT_ERR_INT_EN, B_AX_FWD_PPDU_STAT_MASK,
-    B_AX_G0_AVAL_PG_MASK, B_AX_G0_USE_PG_MASK, B_AX_G1_AVAL_PG_MASK, B_AX_G1_USE_PG_MASK, B_AX_GETPKTID_ERR_INT_EN,
-    B_AX_GNT_BT_BB_S0_SW_CTRL, B_AX_GNT_BT_BB_S0_SW_VAL, B_AX_GNT_BT_BB_S1_SW_CTRL, B_AX_GNT_BT_BB_S1_SW_VAL,
-    B_AX_GNT_BT_POLARITY, B_AX_GNT_BT_RFC_S0_SW_CTRL, B_AX_GNT_BT_RFC_S0_SW_VAL, B_AX_GNT_BT_RFC_S1_SW_CTRL,
-    B_AX_GNT_BT_RFC_S1_SW_VAL, B_AX_GNT_WL_BB_S0_SW_CTRL, B_AX_GNT_WL_BB_S0_SW_VAL, B_AX_GNT_WL_BB_S1_SW_CTRL,
-    B_AX_GNT_WL_BB_S1_SW_VAL, B_AX_GNT_WL_RFC_S0_SW_CTRL, B_AX_GNT_WL_RFC_S0_SW_VAL, B_AX_GNT_WL_RFC_S1_SW_CTRL,
-    B_AX_GNT_WL_RFC_S1_SW_VAL, B_AX_GRP, B_AX_HCI_FC_CH12_EN, B_AX_HCI_FC_CH12_FULL_COND_MASK, B_AX_HCI_FC_EN,
-    B_AX_HCI_FC_MODE_MASK, B_AX_HCI_FC_WD_FULL_COND_MASK, B_AX_HCI_FC_WP_CH07_FULL_COND_MASK,
-    B_AX_HCI_FC_WP_CH811_FULL_COND_MASK, B_AX_HCI_RXDMA_EN, B_AX_HCI_TXDMA_EN, B_AX_HE_SIGB_CRC_CHK,
-    B_AX_LA_IMR_DATA_LOSS_ERR, B_AX_LSIG_PARITY_CHK_EN, B_AX_LTE_MUX_CTRL_PATH, B_AX_MACLBK_EN, B_AX_MAC_FUNC_EN,
-    B_AX_MAC_SEC_CLK_EN, B_AX_MAC_SEC_EN, B_AX_MAX_PG_MASK, B_AX_MC_DEC, B_AX_MHDRLEN_ERR_INT_EN, B_AX_MIN_PG_MASK,
-    B_AX_MPDU_PROC_EN, B_AX_OCP_L1_MASK, B_AX_PHYINTF_CKEN, B_AX_PHYINTF_EN, B_AX_PKTIN_GETPKTID_ERR_INT_EN,
-    B_AX_PKT_BUF_EN, B_AX_PKT_IN_CLK_EN, B_AX_PKT_IN_EN, B_AX_PLCP_SRC_EN, B_AX_PLE_B_PKTID_ERR_INT_EN,
-    B_AX_PLE_FREE_PAGE_NUM_MASK, B_AX_PLE_MAX_SIZE_MASK, B_AX_PLE_MIN_SIZE_MASK, B_AX_PLE_PAGE_SEL_MASK,
-    B_AX_PLE_START_BOUND_MASK, B_AX_PLT_EN, B_AX_PPDU_STAT_RPT_CRC32, B_AX_PPDU_STAT_RPT_EN, B_AX_PREBKF_TIME_MASK,
+    BCN_ERLY_DEF, BCN_HOLD_DEF, BCN_INTERVAL, BCN_MASK_DEF, BCN_SETUP_DEF, B_AX_ADDR_CAM_CLR, B_AX_ADDR_CAM_EN,
+    B_AX_ADDR_CAM_RANGE_MASK, B_AX_AMPDU_MAX_LEN_VHT_MASK, B_AX_APFN_ONMAC, B_AX_APPEND_FCS, B_AX_APPEND_ICV,
+    B_AX_APPEND_MIC, B_AX_APP_MAC_INFO_RPT, B_AX_APP_PLCP_HDR_RPT, B_AX_AUTO_WLPON, B_AX_AVAL_PG_MASK, B_AX_A_ICV_ERR,
+    B_AX_BACAM_RST_MASK, B_AX_BBRPT_CHINFO_IMR_CLR, B_AX_BBRPT_CLK_EN, B_AX_BBRPT_COM_NULL_PLPKTID_ERR_INT_EN,
+    B_AX_BBRPT_DFS_TO_ERR_INT_EN, B_AX_BCAID_P0_MASK, B_AX_BCNERLY_MASK, B_AX_BCNTX_EN, B_AX_BCN_MSK_AREA_MASK,
+    B_AX_BCN_SPACE_MASK, B_AX_BC_DEC, B_AX_BOOT_MODE, B_AX_BRK_SETUP, B_AX_BSS_COLOB_AX_PORT_0_MASK,
+    B_AX_BSS_COLOB_AX_PORT_1_MASK, B_AX_BSS_COLOB_AX_PORT_2_MASK, B_AX_BSS_COLOB_AX_PORT_3_MASK,
+    B_AX_BSS_COLOB_AX_PORT_4_MASK, B_AX_BTCCA_BRK_TXOP_EN, B_AX_BTCCA_EN, B_AX_BTMODE_MASK, B_AX_BT_CNT_RST,
+    B_AX_BT_RPT_SAMPLE_RATE_MASK, B_AX_CCK_CRC_CHK, B_AX_CCK_SIG_CHK, B_AX_CH_EN_MASK, B_AX_CLK_EN_CGCMP,
+    B_AX_CLK_EN_WAPI, B_AX_CLK_EN_WEP_TKIP, B_AX_CMAC1_FEN, B_AX_CMAC_CKEN, B_AX_CMAC_CRPRT, B_AX_CMAC_DMA_CKEN,
+    B_AX_CMAC_DMA_EN, B_AX_CMAC_EN, B_AX_CMAC_RXEN, B_AX_CMAC_TXEN, B_AX_CMAC_TX_MODE_0, B_AX_CMAC_TX_MODE_1,
+    B_AX_CPUIO_IMR_CLR, B_AX_CPUIO_IMR_SET, B_AX_CTN_CHK_BASIC_NAV, B_AX_CTN_CHK_BTCCA, B_AX_CTN_CHK_CCA_P20,
+    B_AX_CTN_CHK_CCA_S20, B_AX_CTN_CHK_CCA_S40, B_AX_CTN_CHK_CCA_S80, B_AX_CTN_CHK_EDCCA, B_AX_CTN_CHK_INTRA_NAV,
+    B_AX_CTN_CHK_TXNAV, B_AX_CTN_TXEN_ALL_MASK, B_AX_DISPATCHER_CLK_EN, B_AX_DISPATCHER_EN, B_AX_DLE_CPUIO_CLK_EN,
+    B_AX_DLE_CPUIO_EN, B_AX_DLE_PLE_CLK_EN, B_AX_DLE_PLE_EN, B_AX_DLE_WDE_CLK_EN, B_AX_DLE_WDE_EN, B_AX_DMAC_CRPRT,
+    B_AX_DMAC_FUNC_EN, B_AX_DMAC_TBL_EN, B_AX_DTIM_NUM_MASK, B_AX_ENBT, B_AX_FEN_BBRSTB, B_AX_FEN_BB_GLB_RSTN,
+    B_AX_FSM_TIMEOUT_ERR_INT_EN, B_AX_FWD_PPDU_STAT_MASK, B_AX_G0_AVAL_PG_MASK, B_AX_G0_USE_PG_MASK,
+    B_AX_G1_AVAL_PG_MASK, B_AX_G1_USE_PG_MASK, B_AX_GETPKTID_ERR_INT_EN, B_AX_GNT_BT_BB_S0_SW_CTRL,
+    B_AX_GNT_BT_BB_S0_SW_VAL, B_AX_GNT_BT_BB_S1_SW_CTRL, B_AX_GNT_BT_BB_S1_SW_VAL, B_AX_GNT_BT_POLARITY,
+    B_AX_GNT_BT_RFC_S0_SW_CTRL, B_AX_GNT_BT_RFC_S0_SW_VAL, B_AX_GNT_BT_RFC_S1_SW_CTRL, B_AX_GNT_BT_RFC_S1_SW_VAL,
+    B_AX_GNT_WL_BB_S0_SW_CTRL, B_AX_GNT_WL_BB_S0_SW_VAL, B_AX_GNT_WL_BB_S1_SW_CTRL, B_AX_GNT_WL_BB_S1_SW_VAL,
+    B_AX_GNT_WL_RFC_S0_SW_CTRL, B_AX_GNT_WL_RFC_S0_SW_VAL, B_AX_GNT_WL_RFC_S1_SW_CTRL, B_AX_GNT_WL_RFC_S1_SW_VAL,
+    B_AX_GRP, B_AX_HCI_FC_CH12_EN, B_AX_HCI_FC_CH12_FULL_COND_MASK, B_AX_HCI_FC_EN, B_AX_HCI_FC_MODE_MASK,
+    B_AX_HCI_FC_WD_FULL_COND_MASK, B_AX_HCI_FC_WP_CH07_FULL_COND_MASK, B_AX_HCI_FC_WP_CH811_FULL_COND_MASK,
+    B_AX_HCI_RXDMA_EN, B_AX_HCI_TXDMA_EN, B_AX_HE_SIGB_CRC_CHK, B_AX_LA_IMR_DATA_LOSS_ERR, B_AX_LSIG_PARITY_CHK_EN,
+    B_AX_LTE_MUX_CTRL_PATH, B_AX_MACLBK_EN, B_AX_MAC_FUNC_EN, B_AX_MAC_SEC_CLK_EN, B_AX_MAC_SEC_EN, B_AX_MAX_PG_MASK,
+    B_AX_MC_DEC, B_AX_MHDRLEN_ERR_INT_EN, B_AX_MIN_PG_MASK, B_AX_MPDU_PROC_EN, B_AX_NET_TYPE_MASK, B_AX_OCP_L1_MASK,
+    B_AX_P0MB_ALL_MASK, B_AX_PHYINTF_CKEN, B_AX_PHYINTF_EN, B_AX_PKTIN_GETPKTID_ERR_INT_EN, B_AX_PKT_BUF_EN,
+    B_AX_PKT_IN_CLK_EN, B_AX_PKT_IN_EN, B_AX_PLCP_SRC_EN, B_AX_PLE_B_PKTID_ERR_INT_EN, B_AX_PLE_FREE_PAGE_NUM_MASK,
+    B_AX_PLE_MAX_SIZE_MASK, B_AX_PLE_MIN_SIZE_MASK, B_AX_PLE_PAGE_SEL_MASK, B_AX_PLE_START_BOUND_MASK, B_AX_PLT_EN,
+    B_AX_PORT_DROP_4_0_MASK, B_AX_PORT_FUNC_EN, B_AX_PPDU_STAT_RPT_CRC32, B_AX_PPDU_STAT_RPT_EN, B_AX_PREBKF_TIME_MASK,
     B_AX_PREC_PAGE_CH011_MASK, B_AX_PREC_PAGE_CH12_MASK, B_AX_PREC_PAGE_WP_CH07_MASK, B_AX_PREC_PAGE_WP_CH811_MASK,
     B_AX_PTA_WL_TX_EN, B_AX_PTCLTOP_CKEN, B_AX_PTCLTOP_EN, B_AX_PTCL_TRIGGER_SS_EN_0, B_AX_PTCL_TRIGGER_SS_EN_1,
     B_AX_PTCL_TRIGGER_SS_EN_UL, B_AX_PUBPG_ALL_MASK, B_AX_PUBPG_G0_MASK, B_AX_PUBPG_G1_MASK, B_AX_PUB_AVAL_PG_MASK,
@@ -41,35 +46,38 @@ from .constants import (
     B_AX_RPT_ERR_INT_EN, B_AX_RPT_HANG_TIMEOUT_INT_EN, B_AX_RRSR_RATE_EN_MASK, B_AX_RSP_CHK_BASIC_NAV,
     B_AX_RSP_CHK_BTCCA, B_AX_RSP_CHK_CCA, B_AX_RSP_CHK_EDCCA, B_AX_RSP_CHK_INTRA_NAV, B_AX_RSP_CHK_SEC_CCA_20,
     B_AX_RSP_CHK_SEC_CCA_40, B_AX_RSP_CHK_SEC_CCA_80, B_AX_RSP_CHK_TXNAV, B_AX_RTK_BT_ENABLE, B_AX_RTS_LEN_TH_MASK,
-    B_AX_RTS_TXTIME_TH_MASK, B_AX_RXTRIG_FCSCHK_EN, B_AX_RX_DLK_CCA_TIME_MASK, B_AX_RX_DLK_DATA_TIME_MASK,
-    B_AX_RX_MPDU_MAX_LEN_MASK, B_AX_RX_PLT_GNT_BT_RX, B_AX_RX_PLT_GNT_BT_TX, B_AX_RX_PLT_GNT_LTE_RX, B_AX_RX_PLT_GNT_WL,
-    B_AX_R_DIS_PRST, B_AX_SCHEDULER_CKEN, B_AX_SCHEDULER_EN, B_AX_SEARCH_HANG_TIMEOUT_INT_EN, B_AX_SEC_RX_DEC,
-    B_AX_SEC_TX_ENC, B_AX_SIFS_CHK_BTCCA, B_AX_SIFS_CHK_CCA_P20, B_AX_SIFS_CHK_CCA_S20, B_AX_SIFS_CHK_CCA_S40,
-    B_AX_SIFS_CHK_CCA_S80, B_AX_SIFS_CHK_EDCCA, B_AX_SIFS_MACTXEN_T1_MASK, B_AX_SIGA_CRC_CHK,
-    B_AX_SORT_NON_IDLE_ERR_INT_EN, B_AX_SPE_RPT_PATH_MASK, B_AX_SR_EN, B_AX_SSN_SEL, B_AX_SS_EN, B_AX_SS_INIT_DONE_1,
-    B_AX_SS_NONEMPTY_SS2FINFO_EN, B_AX_SS_WARM_INIT_FLG, B_AX_STATIS_BT_EN, B_AX_STA_SCH_CLK_EN, B_AX_STA_SCH_EN,
-    B_AX_TB_CHK_BASIC_NAV, B_AX_TB_CHK_BTCCA, B_AX_TB_CHK_CCA_P20, B_AX_TB_CHK_CCA_S20, B_AX_TB_CHK_CCA_S40,
-    B_AX_TB_CHK_CCA_S80, B_AX_TB_CHK_EDCCA, B_AX_TB_CHK_TX_NAV, B_AX_TCR_UDF_THSD_MASK, B_AX_TMAC_CKEN, B_AX_TMAC_EN,
-    B_AX_TOGGLE, B_AX_TXDFIFO_HIGH_MCS_THRE_MASK, B_AX_TXDFIFO_LOW_MCS_THRE_MASK, B_AX_TXPKT_CTRL_CLK_EN,
-    B_AX_TXPKT_CTRL_EN, B_AX_TXSC_20M_MASK, B_AX_TXSC_40M_MASK, B_AX_TXSC_80M_MASK, B_AX_TX_GET_ERRPKTID_INT_EN,
+    B_AX_RTS_TXTIME_TH_MASK, B_AX_RXBCN_RPT_EN, B_AX_RXTRIG_FCSCHK_EN, B_AX_RX_BSSID_FIT_EN, B_AX_RX_DLK_CCA_TIME_MASK,
+    B_AX_RX_DLK_DATA_TIME_MASK, B_AX_RX_MPDU_MAX_LEN_MASK, B_AX_RX_PLT_GNT_BT_RX, B_AX_RX_PLT_GNT_BT_TX,
+    B_AX_RX_PLT_GNT_LTE_RX, B_AX_RX_PLT_GNT_WL, B_AX_R_DIS_PRST, B_AX_SCHEDULER_CKEN, B_AX_SCHEDULER_EN,
+    B_AX_SEARCH_HANG_TIMEOUT_INT_EN, B_AX_SEC_RX_DEC, B_AX_SEC_TX_ENC, B_AX_SIFS_CHK_BTCCA, B_AX_SIFS_CHK_CCA_P20,
+    B_AX_SIFS_CHK_CCA_S20, B_AX_SIFS_CHK_CCA_S40, B_AX_SIFS_CHK_CCA_S80, B_AX_SIFS_CHK_EDCCA, B_AX_SIFS_MACTXEN_T1_MASK,
+    B_AX_SIGA_CRC_CHK, B_AX_SORT_NON_IDLE_ERR_INT_EN, B_AX_SPE_RPT_PATH_MASK, B_AX_SR_EN, B_AX_SSN_SEL, B_AX_SS_EN,
+    B_AX_SS_INIT_DONE_1, B_AX_SS_NONEMPTY_SS2FINFO_EN, B_AX_SS_WARM_INIT_FLG, B_AX_STATIS_BT_EN, B_AX_STA_SCH_CLK_EN,
+    B_AX_STA_SCH_EN, B_AX_TBTTERLY_MASK, B_AX_TBTT_AGG_NUM_MASK, B_AX_TBTT_HOLD_MASK, B_AX_TBTT_PROHIB_EN,
+    B_AX_TBTT_SETUP_MASK, B_AX_TB_CHK_BASIC_NAV, B_AX_TB_CHK_BTCCA, B_AX_TB_CHK_CCA_P20, B_AX_TB_CHK_CCA_S20,
+    B_AX_TB_CHK_CCA_S40, B_AX_TB_CHK_CCA_S80, B_AX_TB_CHK_EDCCA, B_AX_TB_CHK_TX_NAV, B_AX_TCR_UDF_THSD_MASK,
+    B_AX_TMAC_CKEN, B_AX_TMAC_EN, B_AX_TOGGLE, B_AX_TSFTR_RST, B_AX_TSF_UDT_EN, B_AX_TXBCN_RPT_EN,
+    B_AX_TXDFIFO_HIGH_MCS_THRE_MASK, B_AX_TXDFIFO_LOW_MCS_THRE_MASK, B_AX_TXPKT_CTRL_CLK_EN, B_AX_TXPKT_CTRL_EN,
+    B_AX_TXSC_20M_MASK, B_AX_TXSC_40M_MASK, B_AX_TXSC_80M_MASK, B_AX_TX_GET_ERRPKTID_INT_EN,
     B_AX_TX_HDR3_SIZE_ERR_INT_EN, B_AX_TX_MPDU_SIZE_ZERO_INT_EN, B_AX_TX_NXT_ERRPKTID_INT_EN, B_AX_TX_OFFSET_ERR_INT_EN,
     B_AX_TX_PARTIAL_MODE, B_AX_TX_PLT_GNT_BT_RX, B_AX_TX_PLT_GNT_BT_TX, B_AX_TX_PLT_GNT_LTE_RX, B_AX_TX_PLT_GNT_WL,
-    B_AX_USE_PG_MASK, B_AX_VHT_MU_SIGB_CRC_CHK, B_AX_VHT_SU_SIGB_CRC_CHK, B_AX_WDE_FREE_PAGE_NUM_MASK,
-    B_AX_WDE_MAX_SIZE_MASK, B_AX_WDE_MIN_SIZE_MASK, B_AX_WDE_PAGE_SEL_MASK, B_AX_WDE_START_BOUND_MASK,
-    B_AX_WDRLS_IMR_EN_CLR, B_AX_WDRLS_MODE_MASK, B_AX_WD_RLS_CLK_EN, B_AX_WD_RLS_EN, B_AX_WLMAC_PWR_STE_MASK,
-    B_AX_WLRF1_CTRL_1, B_AX_WLRF1_CTRL_7, B_AX_WLRF_CTRL_1, B_AX_WLRF_CTRL_7, B_AX_WL_ACT_MSK, B_AX_WL_RX_CTRL,
-    B_AX_WMAC_NAV_UPPER_EN, B_AX_WMAC_NAV_UPPER_MASK, B_AX_WMAC_PLCP_UP_NAV_EN, B_AX_WMAC_SPEC_SIFS_CCK_MASK,
-    B_AX_WMAC_SPEC_SIFS_OFDM_MASK, B_AX_WMAC_TF_UP_NAV_EN, B_AX_WP_AVAL_PG_MASK, B_AX_WP_THRD_MASK,
-    B_MAC_AX_BTGS1_NOTIFY, B_MAC_AX_SB_DRV_MASK, B_MAC_AX_SB_FW_MASK, CHIP_CBV, CMAC0_ERR_IMR_EN, CMAC1_END_ADDR_AX,
-    CMAC1_ERR_IMR_EN, CMAC1_START_ADDR_AX, DLE_BOUND_UNIT, DMAC_ERR_IMR_EN, FWD_TO_WLCPU, MAC_AX_BT_MODE_0_3,
-    MAC_AX_LEN_TH_DEF, MAC_AX_LEN_TH_MAX, MAC_AX_LEN_TH_SH, MAC_AX_MAC_ON, MAC_AX_NOTIFY_PWR_MAJOR,
-    MAC_AX_NOTIFY_TP_MAJOR, MAC_AX_RTK_RATE, MAC_AX_TIME_TH_DEF, MAC_AX_TIME_TH_MAX, MAC_AX_TIME_TH_SH, NAV_25MS,
-    PHYREG_SET_ALL_CYCLE, PLD_RLS_MAX_PG, PLE_MGN_INI_RDY, PWR_CMD_DELAY, PWR_CMD_END, PWR_CMD_POLL, PWR_CMD_WRITE,
-    PWR_DELAY_US, PWR_INTF_MSK_USB, PWR_POLL_CNT, RF_B, RRSR_OFDM_CCK_EN, RTW89_C2HREG_PHYCAP_W0_RX_NSS,
-    RTW89_C2HREG_PHYCAP_W1_TX_NSS, RTW89_C2HREG_PHYCAP_W3_ANT_RX_NUM, RTW89_C2HREG_PHYCAP_W3_ANT_TX_NUM, RTW89_CMAC_SEL,
-    RTW89_CTRL, RTW89_DATA, RTW89_DMAC_SEL, RTW89_DMA_ACH0, RTW89_DMA_CH_NUM, RTW89_DMA_H2C, RTW89_FLAG_CMAC0_FUNC,
-    RTW89_FLAG_CMAC0_PWR, RTW89_FLAG_CMAC1_FUNC, RTW89_FLAG_CMAC1_PWR, RTW89_FLAG_DMAC_FUNC, RTW89_FLAG_FW_RDY,
-    RTW89_FLAG_POWERON, RTW89_FLAG_PROBE_DONE, RTW89_FWCMD_C2HREG_FUNC_PHY_CAP, RTW89_FWCMD_C2HREG_FUNC_TX_PAUSE_RPT,
+    B_AX_UPD_HGQMD, B_AX_UPD_TIMIE, B_AX_USE_PG_MASK, B_AX_VHT_MU_SIGB_CRC_CHK, B_AX_VHT_SU_SIGB_CRC_CHK,
+    B_AX_WDE_FREE_PAGE_NUM_MASK, B_AX_WDE_MAX_SIZE_MASK, B_AX_WDE_MIN_SIZE_MASK, B_AX_WDE_PAGE_SEL_MASK,
+    B_AX_WDE_START_BOUND_MASK, B_AX_WDRLS_IMR_EN_CLR, B_AX_WDRLS_MODE_MASK, B_AX_WD_RLS_CLK_EN, B_AX_WD_RLS_EN,
+    B_AX_WLMAC_PWR_STE_MASK, B_AX_WLRF1_CTRL_1, B_AX_WLRF1_CTRL_7, B_AX_WLRF_CTRL_1, B_AX_WLRF_CTRL_7, B_AX_WL_ACT_MSK,
+    B_AX_WL_RX_CTRL, B_AX_WMAC_NAV_UPPER_EN, B_AX_WMAC_NAV_UPPER_MASK, B_AX_WMAC_PLCP_UP_NAV_EN,
+    B_AX_WMAC_SPEC_SIFS_CCK_MASK, B_AX_WMAC_SPEC_SIFS_OFDM_MASK, B_AX_WMAC_TF_UP_NAV_EN, B_AX_WP_AVAL_PG_MASK,
+    B_AX_WP_THRD_MASK, B_MAC_AX_BTGS1_NOTIFY, B_MAC_AX_SB_DRV_MASK, B_MAC_AX_SB_FW_MASK, CCTL_INFO_SIZE, CHIP_CBV,
+    CMAC0_ERR_IMR_EN, CMAC1_END_ADDR_AX, CMAC1_ERR_IMR_EN, CMAC1_START_ADDR_AX, CMAC_TBL_BASE_ADDR, DLE_BOUND_UNIT,
+    DMAC_ERR_IMR_EN, DMAC_TBL_BASE_ADDR, FWD_TO_WLCPU, MAC_AX_BT_MODE_0_3, MAC_AX_LEN_TH_DEF, MAC_AX_LEN_TH_MAX,
+    MAC_AX_LEN_TH_SH, MAC_AX_MAC_ON, MAC_AX_NOTIFY_PWR_MAJOR, MAC_AX_NOTIFY_TP_MAJOR, MAC_AX_RTK_RATE,
+    MAC_AX_TIME_TH_DEF, MAC_AX_TIME_TH_MAX, MAC_AX_TIME_TH_SH, NAV_25MS, PHYREG_SET_ALL_CYCLE, PLD_RLS_MAX_PG,
+    PLE_MGN_INI_RDY, PWR_CMD_DELAY, PWR_CMD_END, PWR_CMD_POLL, PWR_CMD_WRITE, PWR_DELAY_US, PWR_INTF_MSK_USB,
+    PWR_POLL_CNT, RF_B, RRSR_OFDM_CCK_EN, RTW89_C2HREG_PHYCAP_W0_RX_NSS, RTW89_C2HREG_PHYCAP_W1_TX_NSS,
+    RTW89_C2HREG_PHYCAP_W3_ANT_RX_NUM, RTW89_C2HREG_PHYCAP_W3_ANT_TX_NUM, RTW89_CMAC_SEL, RTW89_CTRL, RTW89_DATA,
+    RTW89_DMAC_SEL, RTW89_DMA_ACH0, RTW89_DMA_CH_NUM, RTW89_DMA_H2C, RTW89_FLAG_CMAC0_FUNC, RTW89_FLAG_CMAC0_PWR,
+    RTW89_FLAG_CMAC1_FUNC, RTW89_FLAG_CMAC1_PWR, RTW89_FLAG_DMAC_FUNC, RTW89_FLAG_FW_RDY, RTW89_FLAG_POWERON,
+    RTW89_FLAG_PROBE_DONE, RTW89_FWCMD_C2HREG_FUNC_PHY_CAP, RTW89_FWCMD_C2HREG_FUNC_TX_PAUSE_RPT,
     RTW89_FWCMD_H2CREG_FUNC_GET_FEATURE, RTW89_FWCMD_H2CREG_FUNC_SCH_TX_EN, RTW89_FWD_DONT_CARE, RTW89_FWD_TO_HOST,
     RTW89_FWD_TO_WLAN_CPU, RTW89_H2CREG_HDR_LEN, RTW89_H2CREG_SCH_TX_EN_W0_EN, RTW89_H2CREG_SCH_TX_EN_W1_MASK,
     RTW89_MAC_0, RTW89_MAC_1, RTW89_MAC_AX_PLT_GNT_BT_RX, RTW89_MAC_AX_PLT_GNT_BT_TX, RTW89_MAC_AX_PLT_GNT_WL,
@@ -83,41 +91,44 @@ from .constants import (
     RTW89_MAC_C2H_FUNC_MRC_STATUS_RPT, RTW89_MAC_C2H_FUNC_MRC_TSF_RPT, RTW89_MAC_C2H_FUNC_PKT_OFLD_RSP,
     RTW89_MAC_C2H_FUNC_PWR_INT_NOTIFY, RTW89_MAC_C2H_FUNC_REC_ACK, RTW89_MAC_C2H_FUNC_SCANOFLD_RSP,
     RTW89_MAC_C2H_FUNC_TSF32_TOGL_RPT, RTW89_MAC_C2H_FUNC_TX_DUTY_RPT, RTW89_MAC_C2H_FUNC_TX_REPORT, RTW89_MGNT,
-    RTW89_PHY_0, RTW89_PHY_1, RTW89_PLE_PG_128, RTW89_PLE_PG_256, RTW89_PRPT_DEST_HOST, RTW89_QTA_DLFW,
-    RTW89_QTA_INVALID, RTW89_QTA_SCC, RTW89_QUIRK_1ANT, RTW89_R32_DEAD, RTW89_R32_EA, RTW89_RPR_MODE_STF,
-    RTW89_WDE_PG_128, RTW89_WDE_PG_256, RX_FLTR_FRAME_DROP, RX_FLTR_FRAME_TO_HOST, RX_FLTR_FRAME_TO_WLCPU,
-    RX_MAX_LEN_UNIT, RX_SPEC_MAX_LEN, R_AX_ACTION_FWD0, R_AX_ADDR_CAM_CTRL, R_AX_AGG_LEN_HT_0, R_AX_AGG_LEN_VHT_0,
-    R_AX_BSSID_SRC_CTRL, R_AX_BTC_FUNC_EN, R_AX_BT_COEX_CFG_2, R_AX_BT_COEX_CFG_5, R_AX_BT_PLT, R_AX_CCA_CFG_0,
-    R_AX_CCA_CONTROL, R_AX_CK_EN, R_AX_CMAC_ERR_IMR, R_AX_CMAC_ERR_IMR_C1, R_AX_CMAC_FUNC_EN, R_AX_CPUIO_ERR_IMR,
-    R_AX_CPU_DISPATCHER_ERR_IMR, R_AX_CSR_MODE, R_AX_CTN_TXEN, R_AX_CTRL_FLTR, R_AX_CUT_AMSDU_CTRL, R_AX_DATA_FLTR,
-    R_AX_DLK_PROTECT_CTL, R_AX_DMAC_CLK_EN, R_AX_DMAC_ERR_IMR, R_AX_DMAC_FUNC_EN, R_AX_GPIO_MUXCFG,
-    R_AX_HOST_DISPATCHER_ERR_IMR, R_AX_HW_RPT_FWD, R_AX_IC_PWR_STATE, R_AX_LA_ERRFLAG, R_AX_LTE_CTRL, R_AX_LTE_RDATA,
-    R_AX_LTE_SW_CFG_1, R_AX_LTE_SW_CFG_2, R_AX_LTE_WDATA, R_AX_MAC_LOOPBACK, R_AX_MGNT_FLTR, R_AX_MPDU_PROC,
-    R_AX_MPDU_RX_ERR_IMR, R_AX_MPDU_TX_ERR_IMR, R_AX_OTHER_DISPATCHER_ERR_IMR, R_AX_PHYREG_SET, R_AX_PKTIN_ERR_IMR,
-    R_AX_PLCP_HDR_FLTR, R_AX_PLE_ERR_IMR, R_AX_PLE_INI_STATUS, R_AX_PLE_PKTBUF_CFG, R_AX_PLE_QTA0_CFG,
-    R_AX_PLE_QTA10_CFG, R_AX_PLE_QTA1_CFG, R_AX_PLE_QTA2_CFG, R_AX_PLE_QTA3_CFG, R_AX_PLE_QTA4_CFG, R_AX_PLE_QTA5_CFG,
-    R_AX_PLE_QTA6_CFG, R_AX_PLE_QTA7_CFG, R_AX_PLE_QTA8_CFG, R_AX_PLE_QTA9_CFG, R_AX_PPDU_STAT, R_AX_PREBKF_CFG_0,
-    R_AX_PREBKF_CFG_1, R_AX_PTCLRPT_FULL_HDL, R_AX_PTCL_COMMON_SETTING_0, R_AX_PTCL_IMR0, R_AX_PTCL_RRSR1,
-    R_AX_PWR_RATE_CTRL, R_AX_RCR, R_AX_RESPBA_CAM_CTRL, R_AX_RLSRPT0_CFG0, R_AX_RLSRPT0_CFG1, R_AX_RSP_CHK_SIG,
-    R_AX_RSV_CTRL, R_AX_RXTRIG_TEST_USER_2, R_AX_RX_FLTR_OPT, R_AX_RX_SR_CTRL, R_AX_SCHEDULE_ERR_IMR, R_AX_SEC_ENG_CTRL,
-    R_AX_SEC_MPDU_PROC, R_AX_SPS_DIG_ON_CTRL0, R_AX_SS_CTRL, R_AX_STA_SCHEDULER_ERR_IMR, R_AX_SYS_FUNC_EN,
-    R_AX_SYS_ISO_CTRL_EXTEND, R_AX_SYS_PW_CTRL, R_AX_SYS_SDIO_CTRL, R_AX_SYS_STATUS1, R_AX_TCR0, R_AX_TDMA_MODE,
-    R_AX_TF_FWD, R_AX_TRXPTCL_RESP_0, R_AX_TXD_FIFO_CTRL, R_AX_TX_SUB_CARRIER_VALUE, R_AX_WDE_ERR_IMR,
-    R_AX_WDE_INI_STATUS, R_AX_WDE_PKTBUF_CFG, R_AX_WDE_QTA0_CFG, R_AX_WDE_QTA1_CFG, R_AX_WDE_QTA3_CFG,
-    R_AX_WDE_QTA4_CFG, R_AX_WDRLS_CFG, R_AX_WDRLS_ERR_IMR, R_AX_WLRF_CTRL, R_AX_WMAC_NAV_CTL, SCH_PREBKF_24US,
-    SIFS_MACTXEN_T1, S_AX_BACAM_RST_ALL, S_AX_PLE_PAGE_SEL_128, S_AX_PLE_PAGE_SEL_256, S_AX_WDE_PAGE_SEL_128,
-    S_AX_WDE_PAGE_SEL_64, TCR_UDF_THSD, TRXCFG_MPDU_PROC_ACT_FRWD, TRXCFG_MPDU_PROC_CUT_CTRL, TRXCFG_MPDU_PROC_TF_FRWD,
-    TRXCFG_RMAC_CCA_TO, TRXCFG_RMAC_DATA_TO, TRXCFG_WAIT_CNT, TXDFIFO_HIGH_MCS_THRE, TXDFIFO_LOW_MCS_THRE,
-    WDE_MGN_INI_RDY, WMAC_SPEC_SIFS_CCK, WMAC_SPEC_SIFS_OFDM_52A, grp_num,
+    RTW89_NET_TYPE_AD_HOC, RTW89_NET_TYPE_AP_MODE, RTW89_NET_TYPE_INFRA, RTW89_NET_TYPE_NO_LINK, RTW89_PHY_0,
+    RTW89_PHY_1, RTW89_PLE_PG_128, RTW89_PLE_PG_256, RTW89_PORT_0, RTW89_PORT_NUM, RTW89_PRPT_DEST_HOST, RTW89_QTA_DLFW,
+    RTW89_QTA_INVALID, RTW89_QTA_SCC, RTW89_QUIRK_1ANT, RTW89_R32_DEAD, RTW89_R32_EA, RTW89_ROLE_CREATE,
+    RTW89_RPR_MODE_STF, RTW89_WDE_PG_128, RTW89_WDE_PG_256, RX_FLTR_FRAME_DROP, RX_FLTR_FRAME_TO_HOST,
+    RX_FLTR_FRAME_TO_WLCPU, RX_MAX_LEN_UNIT, RX_SPEC_MAX_LEN, R_AX_ACTION_FWD0, R_AX_ADDR_CAM_CTRL, R_AX_AGG_LEN_HT_0,
+    R_AX_AGG_LEN_VHT_0, R_AX_BSSID_SRC_CTRL, R_AX_BTC_FUNC_EN, R_AX_BT_COEX_CFG_2, R_AX_BT_COEX_CFG_5, R_AX_BT_PLT,
+    R_AX_CCA_CFG_0, R_AX_CCA_CONTROL, R_AX_CK_EN, R_AX_CMAC_ERR_IMR, R_AX_CMAC_ERR_IMR_C1, R_AX_CMAC_FUNC_EN,
+    R_AX_CPUIO_ERR_IMR, R_AX_CPU_DISPATCHER_ERR_IMR, R_AX_CSR_MODE, R_AX_CTN_TXEN, R_AX_CTRL_FLTR, R_AX_CUT_AMSDU_CTRL,
+    R_AX_DATA_FLTR, R_AX_DLK_PROTECT_CTL, R_AX_DMAC_CLK_EN, R_AX_DMAC_ERR_IMR, R_AX_DMAC_FUNC_EN,
+    R_AX_FILTER_MODEL_ADDR, R_AX_GPIO_MUXCFG, R_AX_HOST_DISPATCHER_ERR_IMR, R_AX_HW_RPT_FWD, R_AX_IC_PWR_STATE,
+    R_AX_INDIR_ACCESS_ENTRY, R_AX_LA_ERRFLAG, R_AX_LTE_CTRL, R_AX_LTE_RDATA, R_AX_LTE_SW_CFG_1, R_AX_LTE_SW_CFG_2,
+    R_AX_LTE_WDATA, R_AX_MAC_LOOPBACK, R_AX_MGNT_FLTR, R_AX_MPDU_PROC, R_AX_MPDU_RX_ERR_IMR, R_AX_MPDU_TX_ERR_IMR,
+    R_AX_OTHER_DISPATCHER_ERR_IMR, R_AX_PHYREG_SET, R_AX_PKTIN_ERR_IMR, R_AX_PLCP_HDR_FLTR, R_AX_PLE_ERR_IMR,
+    R_AX_PLE_INI_STATUS, R_AX_PLE_PKTBUF_CFG, R_AX_PLE_QTA0_CFG, R_AX_PLE_QTA10_CFG, R_AX_PLE_QTA1_CFG,
+    R_AX_PLE_QTA2_CFG, R_AX_PLE_QTA3_CFG, R_AX_PLE_QTA4_CFG, R_AX_PLE_QTA5_CFG, R_AX_PLE_QTA6_CFG, R_AX_PLE_QTA7_CFG,
+    R_AX_PLE_QTA8_CFG, R_AX_PLE_QTA9_CFG, R_AX_PPDU_STAT, R_AX_PREBKF_CFG_0, R_AX_PREBKF_CFG_1, R_AX_PTCLRPT_FULL_HDL,
+    R_AX_PTCL_COMMON_SETTING_0, R_AX_PTCL_IMR0, R_AX_PTCL_RRSR1, R_AX_PWR_RATE_CTRL, R_AX_RCR, R_AX_RESPBA_CAM_CTRL,
+    R_AX_RLSRPT0_CFG0, R_AX_RLSRPT0_CFG1, R_AX_RSP_CHK_SIG, R_AX_RSV_CTRL, R_AX_RXTRIG_TEST_USER_2, R_AX_RX_FLTR_OPT,
+    R_AX_RX_SR_CTRL, R_AX_SCHEDULE_ERR_IMR, R_AX_SEC_ENG_CTRL, R_AX_SEC_MPDU_PROC, R_AX_SPS_DIG_ON_CTRL0, R_AX_SS_CTRL,
+    R_AX_STA_SCHEDULER_ERR_IMR, R_AX_SYS_FUNC_EN, R_AX_SYS_ISO_CTRL_EXTEND, R_AX_SYS_PW_CTRL, R_AX_SYS_SDIO_CTRL,
+    R_AX_SYS_STATUS1, R_AX_TCR0, R_AX_TDMA_MODE, R_AX_TF_FWD, R_AX_TRXPTCL_RESP_0, R_AX_TXD_FIFO_CTRL,
+    R_AX_TX_SUB_CARRIER_VALUE, R_AX_WDE_ERR_IMR, R_AX_WDE_INI_STATUS, R_AX_WDE_PKTBUF_CFG, R_AX_WDE_QTA0_CFG,
+    R_AX_WDE_QTA1_CFG, R_AX_WDE_QTA3_CFG, R_AX_WDE_QTA4_CFG, R_AX_WDRLS_CFG, R_AX_WDRLS_ERR_IMR, R_AX_WLRF_CTRL,
+    R_AX_WMAC_NAV_CTL, SCH_PREBKF_24US, SIFS_MACTXEN_T1, S_AX_BACAM_RST_ALL, S_AX_PLE_PAGE_SEL_128,
+    S_AX_PLE_PAGE_SEL_256, S_AX_WDE_PAGE_SEL_128, S_AX_WDE_PAGE_SEL_64, TBTT_AGG_DEF, TBTT_ERLY_DEF, TCR_UDF_THSD,
+    TRXCFG_MPDU_PROC_ACT_FRWD, TRXCFG_MPDU_PROC_CUT_CTRL, TRXCFG_MPDU_PROC_TF_FRWD, TRXCFG_RMAC_CCA_TO,
+    TRXCFG_RMAC_DATA_TO, TRXCFG_WAIT_CNT, TXDFIFO_HIGH_MCS_THRE, TXDFIFO_LOW_MCS_THRE, WDE_MGN_INI_RDY,
+    WMAC_SPEC_SIFS_CCK, WMAC_SPEC_SIFS_OFDM_52A, grp_num,
 )
 from .efuse import rtw89_efuse_read_fw_secure_ax
 from .firmware import (
-    rtw89_fw_c2h_dummy_handler, rtw89_fw_download, rtw89_fw_h2c_set_ofld_cfg, rtw89_fw_log_dump, rtw89_fw_msg_reg,
-    rtw89_mac_c2h_info, rtw89_mac_h2c_info,
+    rtw89_fw_c2h_dummy_handler, rtw89_fw_download, rtw89_fw_h2c_cam, rtw89_fw_h2c_default_cmac_tbl,
+    rtw89_fw_h2c_join_info, rtw89_fw_h2c_macid_pause, rtw89_fw_h2c_role_maintain, rtw89_fw_h2c_set_ofld_cfg,
+    rtw89_fw_log_dump, rtw89_fw_msg_reg, rtw89_mac_c2h_info, rtw89_mac_h2c_info,
 )
 from .iopoll import read_poll_timeout, read_poll_timeout_atomic
 from .state import rtw89_dev, rtw89_fw_c2h_attr, rtw89_hfc_ch_info, rtw89_hfc_pub_info, rtw89_info_once, rtw89_vif_link
-from .tables import rtw89_dle_mem, rtw89_ple_quota, rtw89_pwr_cfg, rtw89_wde_quota
+from .tables import rtw89_dle_mem, rtw89_ple_quota, rtw89_port_base_ax, rtw89_pwr_cfg, rtw89_wde_quota
 
 logger = logging.getLogger(__name__)
 
@@ -1337,9 +1348,259 @@ def rtw89_mac_txpwr_write32_mask(rtwdev: rtw89_dev, reg_base: int, mask: int, va
     return 0
 
 
-def rtw89_mac_add_vif(rtwdev: rtw89_dev, rtwvif_link: rtw89_vif_link) -> int:
-    """rtw89_mac_vif_init (mac.c:5051). TODO: its steps are unported."""
+def rtw89_mac_dmac_tbl_init(rtwdev: rtw89_dev, macid: int) -> None:
+    if rtwdev.fw.sec.secure_boot:
+        return
+    for i in range(4):
+        rtwdev.write32(R_AX_FILTER_MODEL_ADDR, DMAC_TBL_BASE_ADDR + (macid << 4) + (i << 2))
+        rtwdev.write32(R_AX_INDIR_ACCESS_ENTRY, 0)
+
+
+def rtw89_mac_cmac_tbl_init(rtwdev: rtw89_dev, macid: int) -> None:
+    if rtwdev.fw.sec.secure_boot:
+        return
+    rtwdev.write32(R_AX_FILTER_MODEL_ADDR, CMAC_TBL_BASE_ADDR + macid * CCTL_INFO_SIZE)
+    rtwdev.write32(R_AX_INDIR_ACCESS_ENTRY, 0x4)
+    rtwdev.write32(R_AX_INDIR_ACCESS_ENTRY + 4, 0x400A0004)
+    rtwdev.write32(R_AX_INDIR_ACCESS_ENTRY + 8, 0)
+    rtwdev.write32(R_AX_INDIR_ACCESS_ENTRY + 12, 0)
+    rtwdev.write32(R_AX_INDIR_ACCESS_ENTRY + 16, 0)
+    rtwdev.write32(R_AX_INDIR_ACCESS_ENTRY + 20, 0xE43000B)
+    rtwdev.write32(R_AX_INDIR_ACCESS_ENTRY + 24, 0)
+    rtwdev.write32(R_AX_INDIR_ACCESS_ENTRY + 28, 0xB8109)
+
+
+def rtw89_mac_set_macid_pause(rtwdev: rtw89_dev, macid: int, pause: bool) -> int:
+    """No RTW89_FLAG_CHANGING_INTERFACE: wifit3 never changes an interface's type."""
+    ret = rtw89_mac_check_mac_en_ax(rtwdev, RTW89_MAC_0, RTW89_CMAC_SEL)
+    if ret:
+        return ret
+    rtw89_fw_h2c_macid_pause(rtwdev, macid & 0x1F, macid >> 5, pause)
     return 0
+
+
+def rtw89_mac_reg_by_port(base: int, port: int) -> int:
+    """For RTW89_MAC_0: no DBCC."""
+    return base + port * 0x40
+
+
+def rtw89_mac_port_cfg_func_sw(rtwdev: rtw89_dev, rtwvif_link: rtw89_vif_link) -> None:
+    """No rtw89_mac_bcn_drop: only for an AP."""
+    port = rtwvif_link.port
+    port_cfg = rtw89_mac_reg_by_port(rtw89_port_base_ax.port_cfg, port)
+    tbtt_prohib = rtw89_mac_reg_by_port(rtw89_port_base_ax.tbtt_prohib, port)
+    if not rtwdev.read32_mask(port_cfg, B_AX_PORT_FUNC_EN):
+        return
+
+    if port != RTW89_PORT_0:
+        backup_val = rtwdev.read32(tbtt_prohib)
+
+    rtwdev.write32_clr(tbtt_prohib, B_AX_TBTT_SETUP_MASK)
+    rtwdev.write32_mask(tbtt_prohib, B_AX_TBTT_HOLD_MASK, 1)
+    rtwdev.write16_clr(rtw89_mac_reg_by_port(rtw89_port_base_ax.tbtt_early, port), B_AX_TBTTERLY_MASK)
+    rtwdev.write16_clr(rtw89_mac_reg_by_port(rtw89_port_base_ax.bcn_early, port), B_AX_BCNERLY_MASK)
+
+    time.sleep(0.001)       # beacon_int + 1 ms: a monitor has no beacon interval
+    rtwdev.write32_clr(port_cfg, B_AX_PORT_FUNC_EN | B_AX_BRK_SETUP)
+    rtwdev.write32_set(port_cfg, B_AX_TSFTR_RST)
+    rtwdev.write32(rtw89_mac_reg_by_port(rtw89_port_base_ax.bcn_cnt_tmr, port), 0)
+
+    if port != RTW89_PORT_0:
+        rtwdev.write32(tbtt_prohib, backup_val)
+
+
+def rtw89_mac_port_cfg_tx_rpt(rtwdev: rtw89_dev, rtwvif_link: rtw89_vif_link, en: bool) -> None:
+    port_cfg = rtw89_mac_reg_by_port(rtw89_port_base_ax.port_cfg, rtwvif_link.port)
+    if en:
+        rtwdev.write32_set(port_cfg, B_AX_TXBCN_RPT_EN)
+    else:
+        rtwdev.write32_clr(port_cfg, B_AX_TXBCN_RPT_EN)
+
+
+def rtw89_mac_port_cfg_rx_rpt(rtwdev: rtw89_dev, rtwvif_link: rtw89_vif_link, en: bool) -> None:
+    port_cfg = rtw89_mac_reg_by_port(rtw89_port_base_ax.port_cfg, rtwvif_link.port)
+    if en:
+        rtwdev.write32_set(port_cfg, B_AX_RXBCN_RPT_EN)
+    else:
+        rtwdev.write32_clr(port_cfg, B_AX_RXBCN_RPT_EN)
+
+
+def rtw89_mac_port_cfg_net_type(rtwdev: rtw89_dev, rtwvif_link: rtw89_vif_link) -> None:
+    rtwdev.write32_mask(rtw89_mac_reg_by_port(rtw89_port_base_ax.port_cfg, rtwvif_link.port), B_AX_NET_TYPE_MASK,
+                        rtwvif_link.net_type)
+
+
+def rtw89_mac_port_cfg_bcn_prct(rtwdev: rtw89_dev, rtwvif_link: rtw89_vif_link) -> None:
+    port_cfg = rtw89_mac_reg_by_port(rtw89_port_base_ax.port_cfg, rtwvif_link.port)
+    bits = B_AX_TBTT_PROHIB_EN | B_AX_BRK_SETUP
+    if rtwvif_link.net_type != RTW89_NET_TYPE_NO_LINK:
+        rtwdev.write32_set(port_cfg, bits)
+    else:
+        rtwdev.write32_clr(port_cfg, bits)
+
+
+def rtw89_mac_port_cfg_rx_sw(rtwdev: rtw89_dev, rtwvif_link: rtw89_vif_link) -> None:
+    port_cfg = rtw89_mac_reg_by_port(rtw89_port_base_ax.port_cfg, rtwvif_link.port)
+    if rtwvif_link.net_type in (RTW89_NET_TYPE_INFRA, RTW89_NET_TYPE_AD_HOC):
+        rtwdev.write32_set(port_cfg, B_AX_RX_BSSID_FIT_EN)
+    else:
+        rtwdev.write32_clr(port_cfg, B_AX_RX_BSSID_FIT_EN)
+
+
+def rtw89_mac_port_cfg_rx_sync_by_nettype(rtwdev: rtw89_dev, rtwvif_link: rtw89_vif_link) -> None:
+    """With rtw89_mac_port_cfg_rx_sync."""
+    port_cfg = rtw89_mac_reg_by_port(rtw89_port_base_ax.port_cfg, rtwvif_link.port)
+    if rtwvif_link.net_type in (RTW89_NET_TYPE_INFRA, RTW89_NET_TYPE_AD_HOC):
+        rtwdev.write32_set(port_cfg, B_AX_TSF_UDT_EN)
+    else:
+        rtwdev.write32_clr(port_cfg, B_AX_TSF_UDT_EN)
+
+
+def rtw89_mac_port_cfg_tx_sw_by_nettype(rtwdev: rtw89_dev, rtwvif_link: rtw89_vif_link) -> None:
+    """With rtw89_mac_port_cfg_tx_sw."""
+    port_cfg = rtw89_mac_reg_by_port(rtw89_port_base_ax.port_cfg, rtwvif_link.port)
+    if rtwvif_link.net_type in (RTW89_NET_TYPE_AP_MODE, RTW89_NET_TYPE_AD_HOC):
+        rtwdev.write32_set(port_cfg, B_AX_BCNTX_EN)
+    else:
+        rtwdev.write32_clr(port_cfg, B_AX_BCNTX_EN)
+
+
+def rtw89_mac_port_cfg_bcn_intv(rtwdev: rtw89_dev, rtwvif_link: rtw89_vif_link) -> None:
+    rtwdev.write32_mask(rtw89_mac_reg_by_port(rtw89_port_base_ax.bcn_space, rtwvif_link.port), B_AX_BCN_SPACE_MASK,
+                        BCN_INTERVAL)
+
+
+def rtw89_mac_port_cfg_hiq_win(rtwdev: rtw89_dev, rtwvif_link: rtw89_vif_link) -> None:
+    win = 16 if rtwvif_link.net_type == RTW89_NET_TYPE_AP_MODE else 0
+    rtwdev.write8(rtw89_port_base_ax.hiq_win[rtwvif_link.port], win)
+
+
+def rtw89_mac_port_cfg_hiq_dtim(rtwdev: rtw89_dev, rtwvif_link: rtw89_vif_link) -> None:
+    """The DTIM period is 0 without a BSS."""
+    rtwdev.write8_set(rtw89_port_base_ax.md_tsft, B_AX_UPD_HGQMD | B_AX_UPD_TIMIE)
+    rtwdev.write16_mask(rtw89_mac_reg_by_port(rtw89_port_base_ax.dtim_ctrl, rtwvif_link.port), B_AX_DTIM_NUM_MASK, 0)
+
+
+def rtw89_mac_port_cfg_hiq_drop(rtwdev: rtw89_dev, rtwvif_link: rtw89_vif_link) -> None:
+    val = rtwdev.read32(rtw89_port_base_ax.mbssid_drop)
+    val &= ~u32_encode_bits(1 << rtwvif_link.port, B_AX_PORT_DROP_4_0_MASK)
+    if rtwvif_link.port == RTW89_PORT_0:
+        val &= ~1
+    rtwdev.write32(rtw89_port_base_ax.mbssid_drop, val)
+
+
+def rtw89_mac_port_cfg_bcn_setup_time(rtwdev: rtw89_dev, rtwvif_link: rtw89_vif_link) -> None:
+    rtwdev.write32_mask(rtw89_mac_reg_by_port(rtw89_port_base_ax.tbtt_prohib, rtwvif_link.port), B_AX_TBTT_SETUP_MASK,
+                        BCN_SETUP_DEF)
+
+
+def rtw89_mac_port_cfg_bcn_hold_time(rtwdev: rtw89_dev, rtwvif_link: rtw89_vif_link) -> None:
+    rtwdev.write32_mask(rtw89_mac_reg_by_port(rtw89_port_base_ax.tbtt_prohib, rtwvif_link.port), B_AX_TBTT_HOLD_MASK,
+                        BCN_HOLD_DEF)
+
+
+def rtw89_mac_port_cfg_bcn_mask_area(rtwdev: rtw89_dev, rtwvif_link: rtw89_vif_link) -> None:
+    rtwdev.write32_mask(rtw89_mac_reg_by_port(rtw89_port_base_ax.bcn_area, rtwvif_link.port), B_AX_BCN_MSK_AREA_MASK,
+                        BCN_MASK_DEF)
+
+
+def rtw89_mac_port_cfg_tbtt_early(rtwdev: rtw89_dev, rtwvif_link: rtw89_vif_link) -> None:
+    rtwdev.write16_mask(rtw89_mac_reg_by_port(rtw89_port_base_ax.tbtt_early, rtwvif_link.port), B_AX_TBTTERLY_MASK,
+                        TBTT_ERLY_DEF)
+
+
+def rtw89_mac_port_cfg_tbtt_agg(rtwdev: rtw89_dev, rtwvif_link: rtw89_vif_link) -> None:
+    rtwdev.write16_mask(rtw89_mac_reg_by_port(rtw89_port_base_ax.tbtt_agg, rtwvif_link.port), B_AX_TBTT_AGG_NUM_MASK,
+                        TBTT_AGG_DEF)
+
+
+def rtw89_mac_port_cfg_bss_color(rtwdev: rtw89_dev, rtwvif_link: rtw89_vif_link) -> None:
+    """The BSS colour is 0 without a BSS."""
+    masks = (B_AX_BSS_COLOB_AX_PORT_0_MASK, B_AX_BSS_COLOB_AX_PORT_1_MASK, B_AX_BSS_COLOB_AX_PORT_2_MASK,
+             B_AX_BSS_COLOB_AX_PORT_3_MASK, B_AX_BSS_COLOB_AX_PORT_4_MASK)
+    port = rtwvif_link.port
+    reg = rtw89_port_base_ax.bss_color + 4 if port >= 4 else rtw89_port_base_ax.bss_color
+    rtwdev.write32_mask(reg, masks[port], 0)
+
+
+def rtw89_mac_port_cfg_mbssid(rtwdev: rtw89_dev, rtwvif_link: rtw89_vif_link) -> None:
+    if rtwvif_link.net_type == RTW89_NET_TYPE_AP_MODE:
+        return
+    if rtwvif_link.port == RTW89_PORT_0:
+        rtwdev.write32_clr(rtw89_port_base_ax.mbssid, B_AX_P0MB_ALL_MASK)
+
+
+def rtw89_mac_port_cfg_func_en(rtwdev: rtw89_dev, rtwvif_link: rtw89_vif_link, enable: bool) -> None:
+    port_cfg = rtw89_mac_reg_by_port(rtw89_port_base_ax.port_cfg, rtwvif_link.port)
+    if enable:
+        rtwdev.write32_set(port_cfg, B_AX_PORT_FUNC_EN)
+    else:
+        rtwdev.write32_clr(port_cfg, B_AX_PORT_FUNC_EN)
+
+
+def rtw89_mac_port_cfg_bcn_early(rtwdev: rtw89_dev, rtwvif_link: rtw89_vif_link) -> None:
+    rtwdev.write32_mask(rtw89_mac_reg_by_port(rtw89_port_base_ax.bcn_early, rtwvif_link.port), B_AX_BCNERLY_MASK,
+                        BCN_ERLY_DEF)
+
+
+def rtw89_mac_port_cfg_bcn_psr_rpt(rtwdev: rtw89_dev, rtwvif_link: rtw89_vif_link) -> None:
+    """The BSSID index is 0 without a BSS."""
+    rtwdev.write32_mask(rtw89_port_base_ax.bcn_psr_rpt + rtwvif_link.port * 4, B_AX_BCAID_P0_MASK, 0)
+
+
+def rtw89_mac_port_update(rtwdev: rtw89_dev, rtwvif_link: rtw89_vif_link) -> int:
+    """No rtw89_mac_port_tsf_resync_all: it returns when no interface is an AP. No 20 us wait after it (mac.c:5137): the
+    next USB access takes longer."""
+    if rtwvif_link.port >= RTW89_PORT_NUM:
+        return -errno.EINVAL
+    rtw89_mac_port_cfg_func_sw(rtwdev, rtwvif_link)
+    rtw89_mac_port_cfg_tx_rpt(rtwdev, rtwvif_link, False)
+    rtw89_mac_port_cfg_rx_rpt(rtwdev, rtwvif_link, False)
+    rtw89_mac_port_cfg_net_type(rtwdev, rtwvif_link)
+    rtw89_mac_port_cfg_bcn_prct(rtwdev, rtwvif_link)
+    rtw89_mac_port_cfg_rx_sw(rtwdev, rtwvif_link)
+    rtw89_mac_port_cfg_rx_sync_by_nettype(rtwdev, rtwvif_link)
+    rtw89_mac_port_cfg_tx_sw_by_nettype(rtwdev, rtwvif_link)
+    rtw89_mac_port_cfg_bcn_intv(rtwdev, rtwvif_link)
+    rtw89_mac_port_cfg_hiq_win(rtwdev, rtwvif_link)
+    rtw89_mac_port_cfg_hiq_dtim(rtwdev, rtwvif_link)
+    rtw89_mac_port_cfg_hiq_drop(rtwdev, rtwvif_link)
+    rtw89_mac_port_cfg_bcn_setup_time(rtwdev, rtwvif_link)
+    rtw89_mac_port_cfg_bcn_hold_time(rtwdev, rtwvif_link)
+    rtw89_mac_port_cfg_bcn_mask_area(rtwdev, rtwvif_link)
+    rtw89_mac_port_cfg_tbtt_early(rtwdev, rtwvif_link)
+    rtw89_mac_port_cfg_tbtt_agg(rtwdev, rtwvif_link)
+    rtw89_mac_port_cfg_bss_color(rtwdev, rtwvif_link)
+    rtw89_mac_port_cfg_mbssid(rtwdev, rtwvif_link)
+    rtw89_mac_port_cfg_func_en(rtwdev, rtwvif_link, True)
+    rtw89_mac_port_cfg_bcn_early(rtwdev, rtwvif_link)
+    rtw89_mac_port_cfg_bcn_psr_rpt(rtwdev, rtwvif_link)
+    return 0
+
+
+def rtw89_mac_add_vif(rtwdev: rtw89_dev, rtwvif_link: rtw89_vif_link) -> int:
+    """rtw89_mac_vif_init (mac.c:5051). The 8852A has no h2c_default_dmac_tbl."""
+    ret = rtw89_mac_port_update(rtwdev, rtwvif_link)
+    if ret:
+        return ret
+    rtw89_mac_dmac_tbl_init(rtwdev, rtwvif_link.mac_id)
+    rtw89_mac_cmac_tbl_init(rtwdev, rtwvif_link.mac_id)
+    ret = rtw89_mac_set_macid_pause(rtwdev, rtwvif_link.mac_id, False)
+    if ret:
+        return ret
+    ret = rtw89_fw_h2c_role_maintain(rtwdev, rtwvif_link, RTW89_ROLE_CREATE)
+    if ret:
+        return ret
+    ret = rtw89_fw_h2c_join_info(rtwdev, rtwvif_link, True)
+    if ret:
+        return ret
+    ret = rtw89_cam_init(rtwdev, rtwvif_link)
+    if ret:
+        return ret
+    ret = rtw89_fw_h2c_cam(rtwdev, rtwvif_link)
+    if ret:
+        return ret
+    return rtw89_fw_h2c_default_cmac_tbl(rtwdev, rtwvif_link)
 
 
 def rtw89_mac_cfg_ppdu_status_ax(rtwdev: rtw89_dev, enable: bool) -> int:

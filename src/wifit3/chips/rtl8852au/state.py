@@ -537,6 +537,33 @@ class rtw89_bb_ctx:
 
 
 @dataclass
+class rtw89_addr_cam_entry:
+    """No offset, addr_mask or mask_sel: always 0. No wapi, sec_cam_map, sec_ent_keyid or sec_ent: no hardware keys."""
+    addr_cam_idx: int = 0
+    len: int = 0
+    valid: bool = False
+    bssid_cam_idx: int = 0
+    sec_ent_mode: int = 0       # enum rtw89_add_cam_sec_mode
+
+
+@dataclass
+class rtw89_bssid_cam_entry:
+    """No offset: always 0. No num: the C never reads it."""
+    bssid: bytes = bytes(6)
+    phy_idx: int = 0
+    bssid_cam_idx: int = 0
+    len: int = 0
+    valid: bool = False
+
+
+@dataclass
+class rtw89_cam_info:
+    """The CAM indices in use."""
+    addr_cam_map: set[int] = field(default_factory=set)
+    bssid_cam_map: set[int] = field(default_factory=set)
+
+
+@dataclass
 class rtw89_vif_link:
     """With its struct rtw89_vif, which has this one link: no MLO. A monitor interface keeps net_type and self_role."""
     mac_id: int
@@ -544,9 +571,12 @@ class rtw89_vif_link:
     mac_idx: int = RTW89_MAC_0
     phy_idx: int = RTW89_PHY_0
     mac_addr: bytes = bytes(6)
+    bssid: bytes = bytes(6)
     net_type: int = RTW89_NET_TYPE_NO_LINK      # enum rtw89_net_type
     wifi_role: int = RTW89_WIFI_ROLE_NONE       # enum rtw89_wifi_role
     self_role: int = RTW89_SELF_ROLE_CLIENT     # enum rtw89_self_role
+    addr_cam: rtw89_addr_cam_entry = field(default_factory=rtw89_addr_cam_entry)
+    bssid_cam: rtw89_bssid_cam_entry = field(default_factory=rtw89_bssid_cam_entry)
 
 
 @dataclass
@@ -712,6 +742,8 @@ class rtw89_dev(RTL8852AUTransport):
         self.mac_id_map: set[int] = set()       # the mac_ids in use
         self.hw_port: set[int] = set()          # the ports in use
         self.rtwvifs_list: list[rtw89_vif_link] = []
+        self.pure_monitor_mode_vif: Optional[rtw89_vif_link] = None
+        self.cam_info = rtw89_cam_info()
 
     # phy.h:709-802. rtw89_phy_write32 resolves to rtw89_raw_phy_write32 (fw.c:13329).
 

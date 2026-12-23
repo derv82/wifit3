@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Callable, NamedTuple, Optional
 
 from .bitfield import u32_encode_bits, u32_get_bits, u32_replace_bits
+from .cam import rtw89_cam_fill_addr_cam_info, rtw89_cam_fill_bssid_cam_info
 from .constants import (
     BTFC_SET, B_AX_BOOT_REASON_MASK, B_AX_CPU_CLK_EN, B_AX_DBG_SEL0, B_AX_DBG_SEL1, B_AX_FS_WDT_INT,
     B_AX_FS_WDT_INT_MSK, B_AX_FWDL_PATH_RDY, B_AX_H2CREG_TRIGGER, B_AX_H2C_PATH_RDY, B_AX_IDMEM_SHARE_MODE_RECORD_MASK,
@@ -23,36 +24,41 @@ from .constants import (
     FW_HDR_V1_W7_PART_SIZE, FW_HDR_W1_MAJOR_VERSION, FW_HDR_W1_MINOR_VERSION, FW_HDR_W1_SUBINDEX, FW_HDR_W1_SUBVERSION,
     FW_HDR_W2_COMMITID, FW_HDR_W3_HDR_VER, FW_HDR_W3_LEN, FW_HDR_W6_SEC_NUM, FW_HDR_W7_CMD_VERSERION, FW_HDR_W7_DYN_HDR,
     FW_HDR_W7_IDMEM_SHARE_MODE, FW_HDR_W7_PART_SIZE, FW_PROG_CNTR_DBG_SEL, H2C_CAT_MAC, H2C_CAT_OUTSRC, H2C_CL_FW_INFO,
-    H2C_CL_MAC_FWDL, H2C_CL_MAC_FW_OFLD, H2C_CL_OUTSRC_RF_REG_A, H2C_CL_OUTSRC_RF_REG_B, H2C_FUNC_LOG_CFG,
-    H2C_FUNC_MAC_FWHDR_DL, H2C_FUNC_OFLD_CFG, H2C_HDR_CAT, H2C_HDR_CLASS, H2C_HDR_DEL_TYPE, H2C_HDR_DONE_ACK,
-    H2C_HDR_FUNC, H2C_HDR_H2C_SEQ, H2C_HDR_REC_ACK, H2C_HDR_TOTAL_LEN, H2C_HEADER_LEN, H2C_LEN_CXDRVHDR, MAC_DBG_SEL,
-    MSS_POOL_RMP_TBL_BITMASK, RF_PATH_A, RF_PATH_B, RTW89_C2HREG_HDR_FUNC_MASK, RTW89_C2HREG_MAX,
-    RTW89_C2H_FW_FORMATTED_LOG_MIN_LEN, RTW89_C2H_FW_LOG_SIGNATURE, RTW89_C2H_HEADER_LEN, RTW89_C2H_TIMEOUT_USB,
-    RTW89_DEFAULT_NEEDED_FW_TXPWR_TRK_2GHZ, RTW89_DEFAULT_NEEDED_FW_TXPWR_TRK_5GHZ, RTW89_FLAG_FW_RDY,
-    RTW89_FWCMD_C2HREG_FUNC_NULL, RTW89_FWDL_CHECKSUM_FAIL, RTW89_FWDL_CV_NOT_MATCH, RTW89_FWDL_INITIAL_STATE,
-    RTW89_FWDL_SECURITY_FAIL, RTW89_FWDL_WCPU_FW_INIT_RDY, RTW89_FW_ELEMENT_ALIGN, RTW89_FW_ELEMENT_ID_AFE_PWR_SEQ,
-    RTW89_FW_ELEMENT_ID_BB_REG, RTW89_FW_ELEMENT_ID_RADIO_A, RTW89_FW_ELEMENT_ID_RADIO_B, RTW89_FW_ELEMENT_ID_RF_NCTL,
-    RTW89_FW_ELEMENT_ID_TXPWR_BYRATE, RTW89_FW_ELEMENT_ID_TXPWR_LMT_2GHZ, RTW89_FW_ELEMENT_ID_TXPWR_LMT_5GHZ,
-    RTW89_FW_ELEMENT_ID_TXPWR_LMT_RU_2GHZ, RTW89_FW_ELEMENT_ID_TXPWR_LMT_RU_5GHZ, RTW89_FW_ELEMENT_ID_TXPWR_TRK,
-    RTW89_FW_LOG_LEVEL_C2H, RTW89_FW_LOG_LEVEL_LOUD, RTW89_FW_MSS_DEV_TYPE_FWSEC_DEF, RTW89_FW_NORMAL,
-    RTW89_H2CREG_HDR_FUNC_MASK, RTW89_H2CREG_HDR_LEN, RTW89_H2CREG_HDR_LEN_MASK, RTW89_H2CREG_MAX,
-    RTW89_H2C_CXINIT_ANT_INFO_BTG_POS, RTW89_H2C_CXINIT_ANT_INFO_DIVERSITY, RTW89_H2C_CXINIT_ANT_INFO_POS,
-    RTW89_H2C_CXINIT_ANT_INFO_STREAM_CNT, RTW89_H2C_CXINIT_INFO_BT_ONLY, RTW89_H2C_CXINIT_INFO_CX_OTHER,
-    RTW89_H2C_CXINIT_INFO_DBCC_EN, RTW89_H2C_CXINIT_INFO_WL_INITOK, RTW89_H2C_CXINIT_INFO_WL_ONLY,
-    RTW89_H2C_CXINIT_MOD_INFO_BT_POS, RTW89_H2C_CXINIT_MOD_INFO_BT_SOLO, RTW89_H2C_CXINIT_MOD_INFO_SW_TYPE,
-    RTW89_H2C_CXINIT_MOD_INFO_WA_TYPE, RTW89_H2C_RF_PAGE_SIZE, RTW89_MAC_0, RTW89_MFW_SIG, RTW89_PORT_NUM,
-    RTW89_TXPWR_CONF_DFLT_RFE_TYPE, R_AX_BOOT_DBG, R_AX_BOOT_REASON, R_AX_DBG_CTRL, R_AX_DBG_PORT_SEL,
-    R_AX_FILTER_MODEL_ADDR, R_AX_HALT_C2H, R_AX_HALT_C2H_CTRL, R_AX_HALT_H2C, R_AX_HALT_H2C_CTRL,
-    R_AX_INDIR_ACCESS_ENTRY, R_AX_PLATFORM_ENABLE, R_AX_SYS_CLK_CTRL, R_AX_SYS_STATUS1, R_AX_UDM1, R_AX_UDM2,
-    R_AX_WCPU_FW_CTRL, R_AX_WDT_CTRL, R_AX_WDT_STATUS, SET_DRV_INFO, WDT_CTRL_ALL_DIS,
-    __RTW89_FW_ELEMENT_ID_INTL_TRANSITION, __RTW89_FW_TXPWR_TRK_TYPE_2GHZ_MAX, __RTW89_FW_TXPWR_TRK_TYPE_2GHZ_START,
-    __RTW89_FW_TXPWR_TRK_TYPE_5GHZ_MAX, __RTW89_FW_TXPWR_TRK_TYPE_5GHZ_START, __RTW89_FW_TXPWR_TRK_TYPE_6GHZ_MAX,
-    __RTW89_FW_TXPWR_TRK_TYPE_6GHZ_START,
+    H2C_CL_MAC_ADDR_CAM_UPDATE, H2C_CL_MAC_FR_EXCHG, H2C_CL_MAC_FWDL, H2C_CL_MAC_FW_OFLD, H2C_CL_MAC_MEDIA_RPT,
+    H2C_CL_OUTSRC_RF_REG_A, H2C_CL_OUTSRC_RF_REG_B, H2C_FUNC_LOG_CFG, H2C_FUNC_MAC_ADDR_CAM_UPD, H2C_FUNC_MAC_FWHDR_DL,
+    H2C_FUNC_MAC_FWROLE_MAINTAIN, H2C_FUNC_MAC_JOININFO, H2C_FUNC_MAC_MACID_PAUSE, H2C_FUNC_OFLD_CFG, H2C_HDR_CAT,
+    H2C_HDR_CLASS, H2C_HDR_DEL_TYPE, H2C_HDR_DONE_ACK, H2C_HDR_FUNC, H2C_HDR_H2C_SEQ, H2C_HDR_REC_ACK,
+    H2C_HDR_TOTAL_LEN, H2C_HEADER_LEN, H2C_LEN_CXDRVHDR, MAC_DBG_SEL, MSS_POOL_RMP_TBL_BITMASK, RF_AB, RF_PATH_A,
+    RF_PATH_B, RTW89_C2HREG_HDR_FUNC_MASK, RTW89_C2HREG_MAX, RTW89_C2H_FW_FORMATTED_LOG_MIN_LEN,
+    RTW89_C2H_FW_LOG_SIGNATURE, RTW89_C2H_HEADER_LEN, RTW89_C2H_TIMEOUT_USB, RTW89_DEFAULT_NEEDED_FW_TXPWR_TRK_2GHZ,
+    RTW89_DEFAULT_NEEDED_FW_TXPWR_TRK_5GHZ, RTW89_FLAG_FW_RDY, RTW89_FWCMD_C2HREG_FUNC_NULL, RTW89_FWDL_CHECKSUM_FAIL,
+    RTW89_FWDL_CV_NOT_MATCH, RTW89_FWDL_INITIAL_STATE, RTW89_FWDL_SECURITY_FAIL, RTW89_FWDL_WCPU_FW_INIT_RDY,
+    RTW89_FW_ELEMENT_ALIGN, RTW89_FW_ELEMENT_ID_AFE_PWR_SEQ, RTW89_FW_ELEMENT_ID_BB_REG, RTW89_FW_ELEMENT_ID_RADIO_A,
+    RTW89_FW_ELEMENT_ID_RADIO_B, RTW89_FW_ELEMENT_ID_RF_NCTL, RTW89_FW_ELEMENT_ID_TXPWR_BYRATE,
+    RTW89_FW_ELEMENT_ID_TXPWR_LMT_2GHZ, RTW89_FW_ELEMENT_ID_TXPWR_LMT_5GHZ, RTW89_FW_ELEMENT_ID_TXPWR_LMT_RU_2GHZ,
+    RTW89_FW_ELEMENT_ID_TXPWR_LMT_RU_5GHZ, RTW89_FW_ELEMENT_ID_TXPWR_TRK, RTW89_FW_LOG_LEVEL_C2H,
+    RTW89_FW_LOG_LEVEL_LOUD, RTW89_FW_MSS_DEV_TYPE_FWSEC_DEF, RTW89_FW_NORMAL, RTW89_H2CREG_HDR_FUNC_MASK,
+    RTW89_H2CREG_HDR_LEN, RTW89_H2CREG_HDR_LEN_MASK, RTW89_H2CREG_MAX, RTW89_H2C_CXINIT_ANT_INFO_BTG_POS,
+    RTW89_H2C_CXINIT_ANT_INFO_DIVERSITY, RTW89_H2C_CXINIT_ANT_INFO_POS, RTW89_H2C_CXINIT_ANT_INFO_STREAM_CNT,
+    RTW89_H2C_CXINIT_INFO_BT_ONLY, RTW89_H2C_CXINIT_INFO_CX_OTHER, RTW89_H2C_CXINIT_INFO_DBCC_EN,
+    RTW89_H2C_CXINIT_INFO_WL_INITOK, RTW89_H2C_CXINIT_INFO_WL_ONLY, RTW89_H2C_CXINIT_MOD_INFO_BT_POS,
+    RTW89_H2C_CXINIT_MOD_INFO_BT_SOLO, RTW89_H2C_CXINIT_MOD_INFO_SW_TYPE, RTW89_H2C_CXINIT_MOD_INFO_WA_TYPE,
+    RTW89_H2C_JOININFO_W0_BAND, RTW89_H2C_JOININFO_W0_MACID, RTW89_H2C_JOININFO_W0_NET_TYPE, RTW89_H2C_JOININFO_W0_OP,
+    RTW89_H2C_JOININFO_W0_PORT_ID, RTW89_H2C_JOININFO_W0_SELF_ROLE, RTW89_H2C_JOININFO_W0_WIFI_ROLE,
+    RTW89_H2C_RF_PAGE_SIZE, RTW89_H2C_ROLE_MAINTAIN_W0_BAND, RTW89_H2C_ROLE_MAINTAIN_W0_MACID,
+    RTW89_H2C_ROLE_MAINTAIN_W0_PORT, RTW89_H2C_ROLE_MAINTAIN_W0_SELF_ROLE, RTW89_H2C_ROLE_MAINTAIN_W0_UPD_MODE,
+    RTW89_H2C_ROLE_MAINTAIN_W0_WIFI_ROLE, RTW89_MAC_0, RTW89_MFW_SIG, RTW89_PORT_NUM, RTW89_TXPWR_CONF_DFLT_RFE_TYPE,
+    R_AX_BOOT_DBG, R_AX_BOOT_REASON, R_AX_DBG_CTRL, R_AX_DBG_PORT_SEL, R_AX_FILTER_MODEL_ADDR, R_AX_HALT_C2H,
+    R_AX_HALT_C2H_CTRL, R_AX_HALT_H2C, R_AX_HALT_H2C_CTRL, R_AX_INDIR_ACCESS_ENTRY, R_AX_PLATFORM_ENABLE,
+    R_AX_SYS_CLK_CTRL, R_AX_SYS_STATUS1, R_AX_UDM1, R_AX_UDM2, R_AX_WCPU_FW_CTRL, R_AX_WDT_CTRL, R_AX_WDT_STATUS,
+    SET_DRV_INFO, WDT_CTRL_ALL_DIS, __RTW89_FW_ELEMENT_ID_INTL_TRANSITION, __RTW89_FW_TXPWR_TRK_TYPE_2GHZ_MAX,
+    __RTW89_FW_TXPWR_TRK_TYPE_2GHZ_START, __RTW89_FW_TXPWR_TRK_TYPE_5GHZ_MAX, __RTW89_FW_TXPWR_TRK_TYPE_5GHZ_START,
+    __RTW89_FW_TXPWR_TRK_TYPE_6GHZ_MAX, __RTW89_FW_TXPWR_TRK_TYPE_6GHZ_START,
 )
 from .iopoll import read_poll_timeout, read_poll_timeout_atomic
 from .state import (
     RTW89_FW_SUIT_VER_CODE, rtw89_dev, rtw89_fw_c2h_attr, rtw89_fw_suit, rtw89_fw_txpwr_track_cfg, rtw89_phy_table,
-    rtw89_txpwr_conf,
+    rtw89_txpwr_conf, rtw89_vif_link,
 )
 from .tables import fw_feat_tbl, rtw89_btc_ver_defs, rtw89_chip_info
 from .tx import rtw89_h2c_tx
@@ -736,6 +742,91 @@ def rtw89_fw_h2c_set_ofld_cfg(rtwdev: rtw89_dev) -> int:
     cfg = bytes((0x09, 0x00, 0x00, 0x00, 0x5e, 0x00, 0x00, 0x00))
     skb = rtw89_h2c_pkt_set_hdr(rtwdev, cfg, FWCMD_TYPE_H2C, H2C_CAT_MAC, H2C_CL_MAC_FW_OFLD, H2C_FUNC_OFLD_CFG,
                                 False, True)
+    ret = rtw89_h2c_tx(rtwdev, skb, False)
+    if ret:
+        logger.error("failed to send h2c")
+    return ret
+
+
+def rtw89_fw_h2c_cam(rtwdev: rtw89_dev, rtwvif_link: rtw89_vif_link) -> int:
+    """No upd_mode: AX chips send struct rtw89_h2c_addr_cam_v0, which has no field for it. No scan_mac_addr: wifit3 has
+    no hardware scan."""
+    h2c = rtw89_cam_fill_addr_cam_info(rtwvif_link) + rtw89_cam_fill_bssid_cam_info(rtwvif_link)
+    skb = rtw89_h2c_pkt_set_hdr(rtwdev, h2c, FWCMD_TYPE_H2C, H2C_CAT_MAC, H2C_CL_MAC_ADDR_CAM_UPDATE,
+                                H2C_FUNC_MAC_ADDR_CAM_UPD, False, True)
+    ret = rtw89_h2c_tx(rtwdev, skb, False)
+    if ret:
+        logger.error("failed to send h2c")
+    return ret
+
+
+def rtw89_fw_h2c_default_cmac_tbl(rtwdev: rtw89_dev, rtwvif_link: rtw89_vif_link) -> int:
+    """With __rtw89_fw_h2c_set_tx_path (fw.c:4008). The SET_CMC_TBL_* fields: fw.h:793-1303."""
+    ntx_path = rtwdev.hal.antenna_tx or RF_AB
+    table = [0] * 17        # H2C_CMC_TBL_LEN
+    table[0] = u32_encode_bits(rtwvif_link.mac_id, 0x7F) | 1 << 7       # SET_CTRL_INFO_MACID, SET_CTRL_INFO_OPERATION
+    for dword, field_mask, val in (
+        (5, 0x7 << 9, 0),                                   # TXPWR_MODE
+        (6, 0xF << 16, ntx_path),                           # NTX_PATH_EN
+        (6, 0x3 << 20, 0),                                  # PATH_MAP_A
+        (6, 0x3 << 22, 1 if ntx_path == RF_AB else 0),      # PATH_MAP_B
+        (6, 0x3 << 24, 0),                                  # PATH_MAP_C
+        (6, 0x3 << 26, 0),                                  # PATH_MAP_D
+        (6, 0xF << 28, 0),                                  # ANTSEL_A, ANTSEL_B, ANTSEL_C, ANTSEL_D
+        (1, 1 << 21, rtwdev.hci.tx_rpt_enabled),            # MGQ_RPT_EN
+        (7, 0x3 << 18, 0),                                  # DOPPLER_CTRL
+        (7, 0xF << 24, 0),                                  # TXPWR_TOLERENCE
+    ):
+        table[dword] |= u32_encode_bits(val, field_mask)
+        table[dword + 8] |= field_mask
+    skb = rtw89_h2c_pkt_set_hdr(rtwdev, struct.pack("<17I", *table), FWCMD_TYPE_H2C, H2C_CAT_MAC, H2C_CL_MAC_FR_EXCHG,
+                                rtwdev.chip.h2c_cctl_func_id, False, True)
+    ret = rtw89_h2c_tx(rtwdev, skb, False)
+    if ret:
+        logger.error("failed to send h2c")
+    return ret
+
+
+def rtw89_fw_h2c_role_maintain(rtwdev: rtw89_dev, rtwvif_link: rtw89_vif_link, upd_mode: int) -> int:
+    w0 = (u32_encode_bits(rtwvif_link.mac_id, RTW89_H2C_ROLE_MAINTAIN_W0_MACID)
+          | u32_encode_bits(rtwvif_link.self_role, RTW89_H2C_ROLE_MAINTAIN_W0_SELF_ROLE)
+          | u32_encode_bits(upd_mode, RTW89_H2C_ROLE_MAINTAIN_W0_UPD_MODE)
+          | u32_encode_bits(rtwvif_link.wifi_role, RTW89_H2C_ROLE_MAINTAIN_W0_WIFI_ROLE)
+          | u32_encode_bits(rtwvif_link.mac_idx, RTW89_H2C_ROLE_MAINTAIN_W0_BAND)
+          | u32_encode_bits(rtwvif_link.port, RTW89_H2C_ROLE_MAINTAIN_W0_PORT))
+    skb = rtw89_h2c_pkt_set_hdr(rtwdev, struct.pack("<I", w0), FWCMD_TYPE_H2C, H2C_CAT_MAC, H2C_CL_MAC_MEDIA_RPT,
+                                H2C_FUNC_MAC_FWROLE_MAINTAIN, False, True)
+    ret = rtw89_h2c_tx(rtwdev, skb, False)
+    if ret:
+        logger.error("failed to send h2c")
+    return ret
+
+
+def rtw89_fw_h2c_join_info(rtwdev: rtw89_dev, rtwvif_link: rtw89_vif_link, dis_conn: bool) -> int:
+    """No wmm or trigger: 0 without a BSS."""
+    w0 = (u32_encode_bits(rtwvif_link.mac_id, RTW89_H2C_JOININFO_W0_MACID)
+          | u32_encode_bits(dis_conn, RTW89_H2C_JOININFO_W0_OP)
+          | u32_encode_bits(rtwvif_link.mac_idx, RTW89_H2C_JOININFO_W0_BAND)
+          | u32_encode_bits(rtwvif_link.port, RTW89_H2C_JOININFO_W0_PORT_ID)
+          | u32_encode_bits(rtwvif_link.net_type, RTW89_H2C_JOININFO_W0_NET_TYPE)
+          | u32_encode_bits(rtwvif_link.wifi_role, RTW89_H2C_JOININFO_W0_WIFI_ROLE)
+          | u32_encode_bits(rtwvif_link.self_role, RTW89_H2C_JOININFO_W0_SELF_ROLE))
+    skb = rtw89_h2c_pkt_set_hdr(rtwdev, struct.pack("<I", w0), FWCMD_TYPE_H2C, H2C_CAT_MAC, H2C_CL_MAC_MEDIA_RPT,
+                                H2C_FUNC_MAC_JOININFO, False, True)
+    ret = rtw89_h2c_tx(rtwdev, skb, False)
+    if ret:
+        logger.error("failed to send h2c")
+    return ret
+
+
+def rtw89_fw_h2c_macid_pause(rtwdev: rtw89_dev, sh: int, grp: int, pause: bool) -> int:
+    """struct rtw89_fw_macid_pause_grp: no 8852A firmware has the MACID_PAUSE_SLEEP feature (fw_feat_tbl)."""
+    pause_grp, mask_grp = [0] * 4, [0] * 4
+    mask_grp[grp] = 1 << sh
+    if pause:
+        pause_grp[grp] = 1 << sh
+    skb = rtw89_h2c_pkt_set_hdr(rtwdev, struct.pack("<8I", *pause_grp, *mask_grp), FWCMD_TYPE_H2C, H2C_CAT_MAC,
+                                H2C_CL_MAC_FW_OFLD, H2C_FUNC_MAC_MACID_PAUSE, True, False)
     ret = rtw89_h2c_tx(rtwdev, skb, False)
     if ret:
         logger.error("failed to send h2c")
