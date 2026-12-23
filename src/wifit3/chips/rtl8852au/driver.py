@@ -27,6 +27,7 @@ from .core import (
 )
 from .firmware import rtw89_fw_recognize, rtw89_fw_recognize_elements, rtw89_wait_firmware_completion
 from .mac import rtw89_mac_pwr_off, rtw89_mac_pwr_on
+from .mac80211 import rtw89_ops_add_interface
 from .rx import rtw89_usb_rx_handler
 from .state import ieee80211_rx_status, rtw89_dev
 
@@ -104,8 +105,8 @@ class RTL8852AUDriver(Driver):
         return await self._bringup(progress_cb)
 
     async def _bringup(self, progress_cb: Optional[ProgressCallback] = None) -> bool:
-        """rtw89_usb_probe (usb.c:1248) after rtw89_usb_intf_init, then rtw89_ops_start (mac80211.c:57): mac80211 calls
-        it when the monitor interface comes up."""
+        """rtw89_usb_probe (usb.c:1248) after rtw89_usb_intf_init, then rtw89_ops_start and
+        rtw89_ops_add_interface (mac80211.c:57, 177): mac80211 calls them when the monitor interface comes up."""
         loop = asyncio.get_running_loop()
         await self._p(progress_cb, 0.05, "USB mode switch")
         await loop.run_in_executor(None, self._switch_usb_mode)
@@ -123,8 +124,11 @@ class RTL8852AUDriver(Driver):
         await self._p(progress_cb, 0.40, "Starting the MAC")
         async with self.rtwdev.wiphy_lock:
             ret = await loop.run_in_executor(None, rtw89_core_start, self.rtwdev)
-        if ret:
-            raise BringUpError("core start", errno.errorcode[-ret])
+            if ret:
+                raise BringUpError("core start", errno.errorcode[-ret])
+            ret = await loop.run_in_executor(None, rtw89_ops_add_interface, self.rtwdev)
+            if ret:
+                raise BringUpError("add interface", errno.errorcode[-ret])
         return True
 
     def _start_rx(self) -> None:

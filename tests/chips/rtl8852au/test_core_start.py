@@ -16,11 +16,11 @@ import usb.core
 import usb.util
 
 from wifit3.chips.rtl8852au import core, driver as driver_module, mac
-from wifit3.chips.rtl8852au.coex import rtw89_btc_init, rtw89_btc_ntfy_init
+from wifit3.chips.rtl8852au.coex import rtw89_btc_init, rtw89_btc_ntfy_init, rtw89_btc_ntfy_radio_state
 from wifit3.chips.rtl8852au.constants import (
-    BTC_MODE_BT, BTC_MODE_COTX, BTC_MODE_NORMAL, BTC_MODE_WL, BTC_MODE_WLOFF, CHIP_CBV, CHIP_CCV, CHIP_CDV,
-    IEEE80211_CONF_MONITOR, RTW89_BAND_2G, RTW89_BAND_5G, RTW89_CHANCTX_0, RTW89_FLAG_CMAC0_FUNC,
-    RTW89_FLAG_DMAC_FUNC, RTW89_FLAG_POWERON, RTW89_FLAG_PROBE_DONE, RTW89_FLAG_RUNNING,
+    BTC_MODE_BT, BTC_MODE_COTX, BTC_MODE_NORMAL, BTC_MODE_WL, BTC_MODE_WLOFF, BTC_RFCTRL_WL_OFF, BTC_RFCTRL_WL_ON,
+    CHIP_CBV, CHIP_CCV, CHIP_CDV, IEEE80211_CONF_MONITOR, RTW89_BAND_2G, RTW89_BAND_5G, RTW89_CHANCTX_0,
+    RTW89_FLAG_CMAC0_FUNC, RTW89_FLAG_DMAC_FUNC, RTW89_FLAG_POWERON, RTW89_FLAG_PROBE_DONE, RTW89_FLAG_RUNNING,
 )
 from wifit3.chips.rtl8852au.driver import RTL8852AUDriver
 from wifit3.chips.rtl8852au.firmware import rtw89_coex_recognize_ver
@@ -52,7 +52,8 @@ BTFC_SET_DRV_INFO = bytes((0x10 << 2 | 2, 5))       # class, category, function:
 SET_REPORT_EN, SET_CX_POLICY = 0, 3        # enum rtw89_btc_btf_set
 LTE_CTRL, LTE_WDATA, WL_PRI_MSK, TDMA_MODE = 0xDAF0, 0xDAF4, 0xDA10, 0xDA4C
 CTRL_PATH, BT_PLT = 0x73, 0xC67C
-LUTWA, LUTWD0, LUTWE = 0x33, 0x3F, 0xEF     # RF registers
+LUTWA, LUTWD0, LUTWE, RR_WLSEL = 0x33, 0x3F, 0xEF, 0x02       # RF registers
+SCOREBOARD = 0x00AC
 RR_TM, RR_TM2, RR_BIASA = 0x42, 0x43, 0x60    # reg.h:8657-8693
 XTAL_ON_CTRL0 = 0x0280
 PHY_STS_BITMAP_START = 0x73C                # reg.h, page 0
@@ -267,11 +268,13 @@ async def _load_tables(bb=((0x100, 0),), rf_b=((0x18, 0),)):
 
 
 def _rf_b_writes(card):
-    """RF path B's writes, without the three that start rtw89_phy_dm_init's thermal reading."""
+    """RF path B's writes, without the three that start rtw89_phy_dm_init's thermal reading and the five of
+    rtw8852a_btc_init_cfg."""
     writes = [(addr, int.from_bytes(data, "little")) for addr, data in card.writes
               if RF_BASE[1] <= addr < RF_BASE[1] + 0x400]
-    assert [addr for addr, _ in writes[-3:]] == [RF_BASE[1] + RR_TM * 4] * 3
-    return writes[:-3]
+    assert [addr for addr, _ in writes[-8:]] == [
+        RF_BASE[1] + reg * 4 for reg in (RR_TM, RR_TM, RR_TM, RR_WLSEL, LUTWE, LUTWA, LUTWD0, LUTWE)]
+    return writes[:-8]
 
 
 def _table_writes(card, *addrs):
@@ -381,7 +384,7 @@ async def test_the_rfe_type_picks_a_shared_or_a_dedicated_antenna(rfe_type, ant_
     lut = {RF_BASE[path] + reg * 4: (path, reg) for path in (0, 1) for reg in (LUTWA, LUTWD0, LUTWE)}
     assert [(*lut[addr], int.from_bytes(data, "little")) for addr, data in card.writes if addr in lut] == [
         (path, reg, val) for path, group, mask in trx_masks
-        for reg, val in ((LUTWE, 0x20000), (LUTWA, group), (LUTWD0, mask), (LUTWE, 0))]
+        for reg, val in ((LUTWE, 0x20000), (LUTWA, group), (LUTWD0, mask), (LUTWE, 0))] * 2       # core.c:6768, 6791
     assert _drv_info(card)[0] == bytes((0, 12, not shared, ant_num, 10, 0, rfe_type, CHIP_CCV, shared << 1, 0, 6, 2, 0,
                                        0))
     assert card.driver.rtwdev.btc.dm.ant_xmap == [[0, 0, 0], [int(shared), 0, 0]]
@@ -398,7 +401,8 @@ async def test_an_lte_block_that_never_gets_ready_only_ends_the_mac_side(caplog)
     assert "Read R_AX_LTE_SW_CFG_2 fail!" in caplog.text
     assert "Write LTE fail!" in caplog.text
     addrs = [addr for addr, _ in card.writes]
-    assert [int.from_bytes(data, "little") for addr, data in card.writes if addr == LTE_CTRL] == [0x800F003C, 0xC00F0038]
+    assert [int.from_bytes(data, "little") for addr, data in card.writes if addr == LTE_CTRL] == [
+        0x800F003C, 0xC00F0038, 0x800F003C]
     assert BT_PLT in addrs
     assert TDMA_MODE not in addrs
     assert WL_PRI_MSK in addrs
@@ -422,11 +426,47 @@ async def test_the_coex_mode_picks_the_grants(mode, gnt, wl_owns_pta):
         (LTE_WDATA, gnt), (CTRL_PATH, 0x86 if wl_owns_pta else 0x82), (BT_PLT, 0x0111)]
 
 
-async def test_no_coex_setup_without_btc_init():
+async def test_without_btc_init_only_the_radio_state_sets_the_coex_registers():
     card = _card()
     await card.driver._bringup()
-    assert WL_PRI_MSK not in [addr for addr, _ in card.writes]
+    assert [addr for addr, _ in card.writes].count(WL_PRI_MSK) == 1
     assert _drv_info(card) == []
+
+
+@pytest.mark.parametrize("scoreboard, gnt", [
+    (0x00000000, 0x77007700),                   # Bluetooth off: _action_bt_off, WL high, BT low
+    (0x40000002, 0x00000000),                   # BTC_BSCB_PATCH_CODE, BTC_BSCB_ON: _action_wl_nc, the hardware decides
+    (0xFFFFFFFF, 0x00000000),                   # invalid: Bluetooth stays as it was
+])
+async def test_a_radio_that_comes_back_on_follows_the_scoreboard(scoreboard, gnt):
+    card = await _start_coex(1)
+    rtwdev = card.driver.rtwdev
+    card.writes.clear()
+    card.dev.write.reset_mock()
+    rtw89_btc_ntfy_radio_state(rtwdev, BTC_RFCTRL_WL_OFF)
+    # BTC_WSCB_ALL cleared at once: only the toggle bit and the firmware's bits stay
+    assert [addr for addr, _ in card.writes][0] == SCOREBOARD
+    assert int.from_bytes(card.writes[0][1], "little") & 0x00FFFFFF == 0
+    assert [int.from_bytes(data, "little") for addr, data in card.writes if addr == LTE_WDATA] == [0xDD00DD00]
+    assert _btc_h2cs(card, SET_CX_POLICY) == [_slot_off(0xFFFFFFFF)]            # BTC_CXP_OFF_EQ0
+
+    bt0 = rtwdev.btc.cx.bt0
+    bt0.enable.now = bt0.run_patch_code = True
+    _set32(card, SCOREBOARD, scoreboard)
+    card.writes.clear()
+    rtw89_btc_ntfy_radio_state(rtwdev, BTC_RFCTRL_WL_ON)
+    assert [int.from_bytes(data, "little") for addr, data in card.writes if addr == LTE_WDATA] == [gnt]
+    assert bt0.run_patch_code is (scoreboard != 0)
+
+
+async def test_a_radio_state_that_did_not_change_runs_no_coex():
+    card = await _start_coex(1)
+    card.writes.clear()
+    card.dev.write.reset_mock()
+    rtw89_btc_ntfy_radio_state(card.driver.rtwdev, BTC_RFCTRL_WL_ON)
+    assert SCOREBOARD not in [addr for addr, _ in card.writes]
+    assert LTE_WDATA not in [addr for addr, _ in card.writes]
+    card.dev.write.assert_not_called()
 
 
 def _slot_off(cxtbl):

@@ -4,15 +4,16 @@ import logging
 import usb.core
 
 from .constants import (
-    BTC_MODE_NORMAL, B_AX_CHIP_VER_MASK, CHIP_CAV, CHIP_CBV, DEFAULT_AX_RX_FLTR, MLO_DBCC_NOT_SUPPORT, RTL8852A,
-    RTW89_FLAG_RUNNING, RTW89_PHY_NUM, RTW89_QTA_SCC, RTW89_QUIRK_THERMAL_PROT_110C, RTW89_QUIRK_THERMAL_PROT_120C,
-    RTW89_R32_DEAD, R_AX_GPIO0_7_FUNC_SEL, R_AX_SYS_CFG1,
+    BTC_MODE_NORMAL, BTC_RFCTRL_WL_ON, B_AX_CHIP_VER_MASK, CHIP_CAV, CHIP_CBV, DEFAULT_AX_RX_FLTR, MLO_DBCC_NOT_SUPPORT,
+    RTL8852A, RTW89_FLAG_RUNNING, RTW89_PHY_NUM, RTW89_QTA_SCC, RTW89_QUIRK_THERMAL_PROT_110C,
+    RTW89_QUIRK_THERMAL_PROT_120C, RTW89_R32_DEAD, R_AX_GPIO0_7_FUNC_SEL, R_AX_SYS_CFG1,
 )
-from .coex import rtw89_btc_init, rtw89_btc_ntfy_init, rtw89_btc_ntfy_poweron
+from .coex import rtw89_btc_init, rtw89_btc_ntfy_init, rtw89_btc_ntfy_poweron, rtw89_btc_ntfy_radio_state
 from .efuse import rtw89_parse_efuse_map_ax, rtw89_parse_phycap_map_ax
-from .firmware import rtw89_early_fw_feature_recognize
+from .firmware import rtw89_early_fw_feature_recognize, rtw89_fw_h2c_fw_log
 from .mac import (
-    rtw89_chip_reset_bb_rf, rtw89_mac_init, rtw89_mac_partial_init, rtw89_mac_pwr_on, rtw89_mac_setup_phycap,
+    rtw89_chip_reset_bb_rf, rtw89_mac_cfg_ppdu_status_ax, rtw89_mac_init, rtw89_mac_partial_init, rtw89_mac_pwr_on,
+    rtw89_mac_setup_phycap, rtw89_mac_update_rts_threshold,
 )
 from .phy import (
     rtw8852a_bb_sethw, rtw8852a_power_trim, rtw8852a_set_txpwr_ctrl, rtw89_phy_cfo_init, rtw89_phy_dig_init,
@@ -146,8 +147,9 @@ def rtw89_phy_dm_init(rtwdev: rtw89_dev) -> None:
 
 
 def rtw89_core_start(rtwdev: rtw89_dev) -> int:
-    """rtw89_mac_preinit is rtw89_mac_pwr_on: AX chips have no mac_func_en (mac.c:7501). The 8852A has no bb_preinit
-    or bb_postinit. TODO: core.c:6772-6786 and 6790-6795 are unported."""
+    """rtw89_mac_preinit is rtw89_mac_pwr_on: AX chips have no mac_func_en (mac.c:7501). The 8852A has no bb_preinit,
+    bb_postinit or rfk_init_late, and AX chips have no set_edcca_mode or cfg_phy_rpt. rtw89_hci_start does nothing on
+    USB, and init_ba_cam is only for RTW89_BACAM_V0_EXT chips. TODO: track_work (core.c:6783) is unported."""
     ret = rtw89_mac_pwr_on(rtwdev)
     if ret:
         logger.error("mac preinit fail, ret: %d", ret)
@@ -170,5 +172,24 @@ def rtw89_core_start(rtwdev: rtw89_dev) -> int:
 
     rtw89_phy_dm_init(rtwdev)
 
+    rtw89_mac_cfg_ppdu_status_ax(rtwdev, True)
+    rtw89_mac_update_rts_threshold(rtwdev)
+
     rtwdev.flags.add(RTW89_FLAG_RUNNING)
+
+    rtw89_btc_ntfy_radio_state(rtwdev, BTC_RFCTRL_WL_ON)
+    rtw89_fw_h2c_fw_log(rtwdev)
     return 0
+
+
+def rtw89_core_acquire_bit_map(addr: set[int], size: int) -> int:
+    """Returns the first free bit, now taken, or size."""
+    bit = next((bit for bit in range(size) if bit not in addr), size)
+    if bit < size:
+        addr.add(bit)
+    return bit
+
+
+def rtw89_acquire_mac_id(rtwdev: rtw89_dev) -> int:
+    """RTW89_MAX_MAC_ID_NUM, which is the 8852A's support_macid_num, if none is free."""
+    return rtw89_core_acquire_bit_map(rtwdev.mac_id_map, rtwdev.chip.support_macid_num)

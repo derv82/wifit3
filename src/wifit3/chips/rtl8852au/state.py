@@ -11,9 +11,10 @@ from .constants import (
     BTC_ALL_BT, BTC_ALL_BT_EZL, BTC_NCNT_NUM, BTC_RF_NUM, CFO_TRACK_MAX_USER, CXTD_OFF, LNA_GAIN_NUM,
     NUM_OF_RTW89_CHANCTX, RF_PATH_MAX, RTW89_BAND_2G, RTW89_BAND_NUM, RTW89_BE_BTC_WL_MAX_ROLE_NUMBER, RTW89_BYR_BW_NUM,
     RTW89_DACK_IDX_NR, RTW89_DACK_MSBK_NR, RTW89_DACK_PATH_NR, RTW89_DMA_CH_NUM, RTW89_FW_TXPWR_TRK_TYPE_NR,
-    RTW89_HCI_DLE_TYPE_USB2, RTW89_IFS_CLM_NUM, RTW89_MAC_NUM, RTW89_NSS_HEDCM_NUM, RTW89_NSS_NUM, RTW89_OFDMA_NUM,
-    RTW89_PHY_0, RTW89_PHY_1, RTW89_PHY_NUM, RTW89_QTA_SCC, RTW89_RATE_CCK_NUM, RTW89_RATE_HEDCM_NUM,
-    RTW89_RATE_OFDM_NUM, TIA_GAIN_NUM, TSSI_CCK_CH_GROUP_NUM, TSSI_MCS_CH_GROUP_NUM, TSSI_TRIM_CH_GROUP_NUM,
+    RTW89_HCI_DLE_TYPE_USB2, RTW89_IFS_CLM_NUM, RTW89_MAC_0, RTW89_MAC_NUM, RTW89_NET_TYPE_NO_LINK, RTW89_NSS_HEDCM_NUM,
+    RTW89_NSS_NUM, RTW89_OFDMA_NUM, RTW89_PHY_0, RTW89_PHY_1, RTW89_PHY_NUM, RTW89_QTA_SCC, RTW89_RATE_CCK_NUM,
+    RTW89_RATE_HEDCM_NUM, RTW89_RATE_OFDM_NUM, RTW89_SELF_ROLE_CLIENT, RTW89_WIFI_ROLE_NONE, TIA_GAIN_NUM,
+    TSSI_CCK_CH_GROUP_NUM, TSSI_MCS_CH_GROUP_NUM, TSSI_TRIM_CH_GROUP_NUM,
 )
 # Renamed: a class body mangles names that start with two underscores.
 from .constants import __RTW89_RATE_MCS_NUM as RTW89_RATE_MCS_NUM, __RTW89_RATE_OFFSET_NUM as RTW89_RATE_OFFSET_NUM
@@ -536,6 +537,19 @@ class rtw89_bb_ctx:
 
 
 @dataclass
+class rtw89_vif_link:
+    """With its struct rtw89_vif, which has this one link: no MLO. A monitor interface keeps net_type and self_role."""
+    mac_id: int
+    port: int
+    mac_idx: int = RTW89_MAC_0
+    phy_idx: int = RTW89_PHY_0
+    mac_addr: bytes = bytes(6)
+    net_type: int = RTW89_NET_TYPE_NO_LINK      # enum rtw89_net_type
+    wifi_role: int = RTW89_WIFI_ROLE_NONE       # enum rtw89_wifi_role
+    self_role: int = RTW89_SELF_ROLE_CLIENT     # enum rtw89_self_role
+
+
+@dataclass
 class rtw89_traffic_stats:
     """Unicast data frames since rtw89_traffic_stats_track last cleared the counters."""
     rx_unicast: int = 0     # bytes
@@ -695,6 +709,9 @@ class rtw89_dev(RTL8852AUTransport):
         self.info_once: set[str] = set()    # the messages rtw89_info_once has logged
         self.ieee80211_rx_napi: Callable[[bytes, ieee80211_rx_status], None]    # set by RTL8852AUDriver._start_rx
         self.total_sta_assoc = 0
+        self.mac_id_map: set[int] = set()       # the mac_ids in use
+        self.hw_port: set[int] = set()          # the ports in use
+        self.rtwvifs_list: list[rtw89_vif_link] = []
 
     # phy.h:709-802. rtw89_phy_write32 resolves to rtw89_raw_phy_write32 (fw.c:13329).
 
