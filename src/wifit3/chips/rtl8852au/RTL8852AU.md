@@ -24,6 +24,8 @@
   the C counts 400,000 tries, about 93 s at the captures' 233 us per read. The slowest capture took 8.5 ms.
 - Firmware download (`tx.py` `rtw89_h2c_tx`, core.c:1417): a chunk that times out or goes out short ends the download
   try, and the 5-try loop starts over; the C sends the remaining chunks and lets the ready poll fail.
+- Firmware elements (`firmware.py` `rtw89_fw_recognize_elements`, fw.c:1822): bring-up fails when the firmware file
+  lacks a table the 8852A needs; the C uses the older one compiled into `rtw8852a_table.c`. The shipped file has all ten.
 
 ## Driver Entry Points
 

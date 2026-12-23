@@ -1,13 +1,17 @@
 """Device state of the rtw89 driver (core.h)."""
 from dataclasses import dataclass, field
-from typing import Optional
+from typing import NamedTuple, Optional
 
 import usb.core
 
 from .constants import (
-    RF_PATH_MAX, RTW89_DMA_CH_NUM, RTW89_HCI_DLE_TYPE_USB2, RTW89_PHY_0, RTW89_PHY_1, RTW89_PHY_NUM, RTW89_QTA_SCC,
+    RF_PATH_MAX, RTW89_BAND_NUM, RTW89_BYR_BW_NUM, RTW89_DMA_CH_NUM, RTW89_FW_TXPWR_TRK_TYPE_NR,
+    RTW89_HCI_DLE_TYPE_USB2, RTW89_NSS_HEDCM_NUM, RTW89_NSS_NUM, RTW89_OFDMA_NUM, RTW89_PHY_0, RTW89_PHY_1,
+    RTW89_PHY_NUM, RTW89_QTA_SCC, RTW89_RATE_CCK_NUM, RTW89_RATE_HEDCM_NUM, RTW89_RATE_OFDM_NUM,
     TSSI_CCK_CH_GROUP_NUM, TSSI_MCS_CH_GROUP_NUM, TSSI_TRIM_CH_GROUP_NUM,
 )
+# Renamed: a class body mangles names that start with two underscores.
+from .constants import __RTW89_RATE_MCS_NUM as RTW89_RATE_MCS_NUM, __RTW89_RATE_OFFSET_NUM as RTW89_RATE_OFFSET_NUM
 from .tables import (
     rtw89_btc_ver, rtw89_chip_info, rtw89_hfc_ch_cfg, rtw89_hfc_prec_cfg, rtw89_hfc_pub_cfg, rtw89_usb_info,
 )
@@ -17,6 +21,7 @@ from .transport import RTL8852AUTransport
 @dataclass
 class rtw89_hal:
     cv: int = 0
+    aid: int = 0                # only read from the chip on BE chips (core.c:7225)
     rx_fltr: int = 0
     antenna_tx: int = 0         # bitmap of enum rtw89_rf_path_bit; 0 means every path
     antenna_rx: int = 0
@@ -26,6 +31,7 @@ class rtw89_hal:
     support_cckpd: bool = False
     support_igi: bool = False
     thermal_prot_th: int = 0
+    thermal_prot_vlv: int = 0
     entity_active: list[bool] = field(default_factory=lambda: [False] * RTW89_PHY_NUM)
 
 
@@ -114,6 +120,29 @@ class rtw89_fw_secure:
 
 
 @dataclass
+class rtw89_phy_table:
+    """regs: (addr, data) of each rtw89_reg2_def. No config: rtw89_phy_config_rf_reg for every 8852A radio table."""
+    regs: list[tuple[int, int]]
+    rf_path: int = 0
+
+
+@dataclass
+class rtw89_fw_txpwr_track_cfg:
+    """delta[type][subband]: DELTA_SWINGIDX_SIZE s8 values. type: enum rtw89_fw_txpwr_trk_type."""
+    delta: list[list[tuple[int, ...]]] = field(default_factory=lambda: [[] for _ in range(RTW89_FW_TXPWR_TRK_TYPE_NR)])
+
+
+@dataclass
+class rtw89_fw_elm_info:
+    bb_tbl: Optional[rtw89_phy_table] = None
+    bb_gain: Optional[rtw89_phy_table] = None
+    rf_radio: list[Optional[rtw89_phy_table]] = field(default_factory=lambda: [None] * RF_PATH_MAX)
+    rf_nctl: Optional[rtw89_phy_table] = None
+    txpwr_trk: Optional[rtw89_fw_txpwr_track_cfg] = None
+    afe: Optional[bytes] = None     # the element's array of struct rtw89_phy_afe_info
+
+
+@dataclass
 class rtw89_fw_info:
     req: rtw89_fw_req_info = field(default_factory=rtw89_fw_req_info)
     fw_format: int = -1
@@ -123,6 +152,7 @@ class rtw89_fw_info:
     normal: rtw89_fw_suit = field(default_factory=rtw89_fw_suit)
     sec: rtw89_fw_secure = field(default_factory=rtw89_fw_secure)
     feature_map: set[int] = field(default_factory=set)      # enum rtw89_fw_feature
+    elm_info: rtw89_fw_elm_info = field(default_factory=rtw89_fw_elm_info)
 
 
 @dataclass
@@ -131,6 +161,55 @@ class rtw89_efuse:
     addr: bytes = bytes(6)
     rfe_type: int = 0
     country_code: bytes = bytes(2)
+
+
+@dataclass
+class rtw89_fem_info:
+    elna_2g: bool = False
+    elna_5g: bool = False
+    epa_2g: bool = False
+    epa_5g: bool = False
+
+
+@dataclass
+class rtw89_txpwr_byrate:
+    """s8 values. mcs and hedcm: [ofdma][nss][idx]."""
+    cck: list[int] = field(default_factory=lambda: [0] * RTW89_RATE_CCK_NUM)
+    ofdm: list[int] = field(default_factory=lambda: [0] * RTW89_RATE_OFDM_NUM)
+    mcs: list[list[list[int]]] = field(default_factory=lambda: [
+        [[0] * RTW89_RATE_MCS_NUM for _ in range(RTW89_NSS_NUM)] for _ in range(RTW89_OFDMA_NUM)])
+    hedcm: list[list[list[int]]] = field(default_factory=lambda: [
+        [[0] * RTW89_RATE_HEDCM_NUM for _ in range(RTW89_NSS_HEDCM_NUM)] for _ in range(RTW89_OFDMA_NUM)])
+    offset: list[int] = field(default_factory=lambda: [0] * RTW89_RATE_OFFSET_NUM)
+    trap: list[int] = field(default_factory=lambda: [0])
+
+
+class rtw89_txpwr_conf(NamedTuple):
+    rfe_type: int
+    ent_sz: int
+    data: bytes     # num_ents entries
+
+
+@dataclass
+class rtw89_txpwr_rule_2ghz:
+    """s8 values. lmt: [bw][ntx][rs][bf][regd][ch_idx]. lmt_ru: [ru][ntx][regd][ch_idx]."""
+    lmt: list[list[list[list[list[list[int]]]]]] = field(default_factory=list)
+    lmt_ru: list[list[list[list[int]]]] = field(default_factory=list)
+
+
+@dataclass
+class rtw89_txpwr_rule_5ghz:
+    """Indexed as rtw89_txpwr_rule_2ghz."""
+    lmt: list[list[list[list[list[list[int]]]]]] = field(default_factory=list)
+    lmt_ru: list[list[list[list[int]]]] = field(default_factory=list)
+
+
+@dataclass
+class rtw89_rfe_parms:
+    """No 6 GHz rules: the 8852A has no such band. No rule_da / has_da: read only when chip->support_ant_gain is
+    set (phy.c:2420), which it isn't. No tx_shape: only other chips read it."""
+    rule_2ghz: rtw89_txpwr_rule_2ghz = field(default_factory=rtw89_txpwr_rule_2ghz)
+    rule_5ghz: rtw89_txpwr_rule_5ghz = field(default_factory=rtw89_txpwr_rule_5ghz)
 
 
 @dataclass
@@ -181,6 +260,10 @@ class rtw89_dev(RTL8852AUTransport):
         self.mac = rtw89_mac_info()
         self.fw = rtw89_fw_info()
         self.efuse = rtw89_efuse()
+        self.fem = rtw89_fem_info()
+        self.rfe_data: dict[int, rtw89_txpwr_conf] = {}     # struct rtw89_rfe_data, by element id
+        self.rfe_parms = rtw89_rfe_parms()
+        self.byr = [[rtw89_txpwr_byrate() for _ in range(RTW89_BYR_BW_NUM)] for _ in range(RTW89_BAND_NUM)]
         self.tssi = rtw89_tssi_info()
         self.pwr_trim = rtw89_power_trim_info()
         self.btc = rtw89_btc()

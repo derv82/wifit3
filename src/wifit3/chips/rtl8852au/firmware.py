@@ -5,7 +5,7 @@ import struct
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import NamedTuple, Optional
+from typing import Callable, NamedTuple, Optional
 
 from .bitfield import u32_encode_bits, u32_get_bits, u32_replace_bits
 from .coex import rtw89_coex_recognize_ver
@@ -13,7 +13,7 @@ from .constants import (
     B_AX_BOOT_REASON_MASK, B_AX_CPU_CLK_EN, B_AX_DBG_SEL0, B_AX_DBG_SEL1, B_AX_FS_WDT_INT, B_AX_FS_WDT_INT_MSK,
     B_AX_FWDL_PATH_RDY, B_AX_H2CREG_TRIGGER, B_AX_H2C_PATH_RDY, B_AX_IDMEM_SHARE_MODE_RECORD_MASK,
     B_AX_IDMEM_SHARE_MODE_RECORD_VALID, B_AX_PLATFORM_EN, B_AX_SEL_0XC0_MASK, B_AX_WCPU_EN, B_AX_WCPU_FWDL_EN,
-    B_AX_WCPU_FWDL_STS_MASK, CPU_LOCAL_BASE_ADDR, FORMATTED_MSSC, FORMATTED_MSSC_MASK, FWCMD_TYPE_H2C,
+    B_AX_WCPU_FWDL_STS_MASK, CPU_LOCAL_BASE_ADDR, DELTA_SWINGIDX_SIZE, FORMATTED_MSSC, FORMATTED_MSSC_MASK, FWCMD_TYPE_H2C,
     FWDL_MSS_POOL_DEFKEYSETS_SIZE, FWDL_SECTION_CHKSUM_LEN, FWDL_SECTION_MAX_NUM, FWDL_SECTION_PER_PKT_LEN,
     FWDL_SECURITY_CHKSUM_LEN, FWDL_SECURITY_SECTION_TYPE, FWDL_SECURITY_SIGLEN,
     FWDL_WAIT_CNT_USB, FWSECTION_HDR_V1_W1_CHECKSUM, FWSECTION_HDR_V1_W1_SECTIONTYPE,
@@ -27,17 +27,30 @@ from .constants import (
     FW_HDR_W7_PART_SIZE, FW_PROG_CNTR_DBG_SEL, H2C_CAT_MAC, H2C_CAT_OUTSRC, H2C_CL_MAC_FWDL,
     H2C_FUNC_MAC_FWHDR_DL, H2C_HDR_CAT, H2C_HDR_CLASS, H2C_HDR_DEL_TYPE, H2C_HDR_DONE_ACK, H2C_HDR_FUNC,
     H2C_HDR_H2C_SEQ, H2C_HDR_REC_ACK, H2C_HDR_TOTAL_LEN, H2C_HEADER_LEN, MAC_DBG_SEL, MSS_POOL_RMP_TBL_BITMASK,
-    RTW89_C2HREG_HDR_FUNC_MASK, RTW89_C2HREG_MAX, RTW89_C2H_TIMEOUT_USB, RTW89_FLAG_FW_RDY,
+    RF_PATH_A, RF_PATH_B, RTW89_C2HREG_HDR_FUNC_MASK, RTW89_C2HREG_MAX, RTW89_C2H_TIMEOUT_USB,
+    RTW89_DEFAULT_NEEDED_FW_TXPWR_TRK_2GHZ, RTW89_DEFAULT_NEEDED_FW_TXPWR_TRK_5GHZ, RTW89_FLAG_FW_RDY,
     RTW89_FWCMD_C2HREG_FUNC_NULL, RTW89_FWDL_CHECKSUM_FAIL, RTW89_FWDL_CV_NOT_MATCH, RTW89_FWDL_INITIAL_STATE,
-    RTW89_FWDL_SECURITY_FAIL, RTW89_FWDL_WCPU_FW_INIT_RDY, RTW89_FW_MSS_DEV_TYPE_FWSEC_DEF, RTW89_FW_NORMAL,
+    RTW89_FWDL_SECURITY_FAIL, RTW89_FWDL_WCPU_FW_INIT_RDY, RTW89_FW_ELEMENT_ALIGN,
+    RTW89_FW_ELEMENT_ID_AFE_PWR_SEQ, RTW89_FW_ELEMENT_ID_BB_GAIN, RTW89_FW_ELEMENT_ID_BB_REG,
+    RTW89_FW_ELEMENT_ID_RADIO_A, RTW89_FW_ELEMENT_ID_RADIO_B, RTW89_FW_ELEMENT_ID_RF_NCTL,
+    RTW89_FW_ELEMENT_ID_TXPWR_BYRATE, RTW89_FW_ELEMENT_ID_TXPWR_LMT_2GHZ, RTW89_FW_ELEMENT_ID_TXPWR_LMT_5GHZ,
+    RTW89_FW_ELEMENT_ID_TXPWR_LMT_RU_2GHZ, RTW89_FW_ELEMENT_ID_TXPWR_LMT_RU_5GHZ, RTW89_FW_ELEMENT_ID_TXPWR_TRK,
+    RTW89_FW_MSS_DEV_TYPE_FWSEC_DEF,
+    RTW89_FW_NORMAL,
     RTW89_H2CREG_HDR_FUNC_MASK, RTW89_H2CREG_HDR_LEN, RTW89_H2CREG_HDR_LEN_MASK, RTW89_H2CREG_MAX, RTW89_MFW_SIG,
+    RTW89_TXPWR_CONF_DFLT_RFE_TYPE,
     R_AX_BOOT_DBG, R_AX_BOOT_REASON, R_AX_DBG_CTRL, R_AX_DBG_PORT_SEL, R_AX_FILTER_MODEL_ADDR,
     R_AX_HALT_C2H, R_AX_HALT_C2H_CTRL, R_AX_HALT_H2C, R_AX_HALT_H2C_CTRL, R_AX_INDIR_ACCESS_ENTRY,
     R_AX_PLATFORM_ENABLE, R_AX_SYS_CLK_CTRL, R_AX_SYS_STATUS1, R_AX_UDM1, R_AX_UDM2, R_AX_WCPU_FW_CTRL,
-    R_AX_WDT_CTRL, R_AX_WDT_STATUS, WDT_CTRL_ALL_DIS,
+    R_AX_WDT_CTRL, R_AX_WDT_STATUS, WDT_CTRL_ALL_DIS, __RTW89_FW_ELEMENT_ID_INTL_TRANSITION,
+    __RTW89_FW_TXPWR_TRK_TYPE_2GHZ_MAX, __RTW89_FW_TXPWR_TRK_TYPE_2GHZ_START, __RTW89_FW_TXPWR_TRK_TYPE_5GHZ_MAX,
+    __RTW89_FW_TXPWR_TRK_TYPE_5GHZ_START, __RTW89_FW_TXPWR_TRK_TYPE_6GHZ_MAX,
+    __RTW89_FW_TXPWR_TRK_TYPE_6GHZ_START,
 )
 from .iopoll import read_poll_timeout, read_poll_timeout_atomic
-from .state import RTW89_FW_SUIT_VER_CODE, rtw89_dev, rtw89_fw_suit
+from .state import (
+    RTW89_FW_SUIT_VER_CODE, rtw89_dev, rtw89_fw_suit, rtw89_fw_txpwr_track_cfg, rtw89_phy_table, rtw89_txpwr_conf,
+)
 from .tables import fw_feat_tbl, rtw89_chip_info
 from .tx import rtw89_h2c_tx
 
@@ -50,6 +63,9 @@ _MFW_INFO = struct.Struct("<BBBxII4x")      # struct rtw89_mfw_info
 _FW_HDR = struct.Struct("<8I")              # struct rtw89_fw_hdr, and w0-w7 of struct rtw89_fw_hdr_v1
 _SIZEOF_FW_HDR_V1 = 48                      # sizeof(struct rtw89_fw_hdr_v1)
 _FW_HDR_SECTION = struct.Struct("<4I")      # struct rtw89_fw_hdr_section and struct rtw89_fw_hdr_section_v1
+_FW_ELEMENT_HDR = struct.Struct("<II4sH10x8s")  # struct rtw89_fw_element_hdr
+_REG2_DEF = struct.Struct("<II")            # struct rtw89_reg2_def
+_DELTA_SWINGIDX = struct.Struct(f"{DELTA_SWINGIDX_SIZE}b")
 _FWCMD_HDR = struct.Struct("<2I")           # struct fwcmd_hdr
 # struct rtw89_fw_mss_pool_hdr: signature, key_raw_offset, defen, rmpfmt, mssdev_max, keypair_num, msscust_max,
 # msskey_num_max
@@ -234,6 +250,201 @@ def rtw89_fw_recognize(rtwdev: rtw89_dev) -> int:
         return ret
     rtw89_fw_recognize_features(rtwdev)
     rtw89_coex_recognize_ver(rtwdev)
+    return 0
+
+
+class rtw89_fw_element_hdr(NamedTuple):
+    """u: the 8 bytes each member of the C's union starts with. contents: the size bytes after them."""
+    id: int
+    size: int
+    ver: bytes
+    aid: int
+    u: bytes
+    contents: bytes
+
+
+def rtw89_mfw_get_size(rtwdev: rtw89_dev) -> int:
+    """The end of the last suit in the file; the elements follow it. rtw89_fw_recognize has validated the header."""
+    firmware = rtwdev.fw.req.firmware
+    fw_nr = rtw89_mfw_get_hdr_ptr(firmware)
+    if fw_nr is None:
+        logger.warning("not mfw format")
+        return 0
+    mfw_info = rtw89_mfw_info(*_MFW_INFO.unpack_from(firmware, _MFW_HDR.size + (fw_nr - 1) * _MFW_INFO.size))
+    return mfw_info.shift + mfw_info.size
+
+
+def rtw89_build_phy_tbl_from_elm(rtwdev: rtw89_dev, elm: rtw89_fw_element_hdr, rf_path: int) -> int:
+    elm_info = rtwdev.fw.elm_info
+    idx = elm.u[0]
+    if elm.id == RTW89_FW_ELEMENT_ID_BB_REG:
+        existing = elm_info.bb_tbl
+    elif elm.id == RTW89_FW_ELEMENT_ID_BB_GAIN:
+        existing = elm_info.bb_gain
+    elif elm.id in (RTW89_FW_ELEMENT_ID_RADIO_A, RTW89_FW_ELEMENT_ID_RADIO_B):
+        existing = elm_info.rf_radio[idx]
+    elif elm.id == RTW89_FW_ELEMENT_ID_RF_NCTL:
+        existing = elm_info.rf_nctl
+    else:
+        return -errno.ENOENT
+
+    if elm.aid and elm.aid != rtwdev.hal.aid:
+        return 1
+    if existing is not None:
+        return 1
+
+    n_regs = elm.size // _REG2_DEF.size
+    tbl = rtw89_phy_table(list(_REG2_DEF.iter_unpack(elm.contents[:n_regs * _REG2_DEF.size])), rf_path)
+
+    if elm.id == RTW89_FW_ELEMENT_ID_BB_REG:
+        elm_info.bb_tbl = tbl
+    elif elm.id == RTW89_FW_ELEMENT_ID_BB_GAIN:
+        elm_info.bb_gain = tbl
+    elif elm.id == RTW89_FW_ELEMENT_ID_RF_NCTL:
+        elm_info.rf_nctl = tbl
+    else:
+        elm_info.rf_radio[idx] = tbl
+    return 0
+
+
+def rtw89_fw_recognize_txpwr_from_elm(rtwdev: rtw89_dev, elm: rtw89_fw_element_hdr, _arg: int) -> int:
+    rfe_type, ent_sz = elm.u[2:4]
+    num_ents = int.from_bytes(elm.u[4:], "little")
+
+    if elm.aid and elm.aid != rtwdev.hal.aid:
+        return 1
+
+    conf = rtwdev.rfe_data.get(elm.id)
+    # The last element for the card's RFE type wins; the default one is taken while there is none.
+    if rfe_type == rtwdev.efuse.rfe_type or rfe_type == RTW89_TXPWR_CONF_DFLT_RFE_TYPE and (
+            conf is None or conf.rfe_type == RTW89_TXPWR_CONF_DFLT_RFE_TYPE):
+        logger.debug("take txpwr element ID %u RFE %u", elm.id, rfe_type)
+        rtwdev.rfe_data[elm.id] = rtw89_txpwr_conf(rfe_type, ent_sz, elm.contents[:num_ents * ent_sz])
+        return 0
+
+    logger.debug("skip txpwr element ID %u RFE %u", elm.id, rfe_type)
+    # 0 in the C (fw.c:1317), which then uses the compiled table: here the element counts as missing.
+    return 1
+
+
+def rtw89_build_txpwr_trk_tbl_from_elm(rtwdev: rtw89_dev, elm: rtw89_fw_element_hdr, _arg: int) -> int:
+    if elm.aid and elm.aid != rtwdev.hal.aid:
+        return 1
+
+    # support_bands of the 8852A: 2 and 5 GHz (rtw8852a.c:2410).
+    needed_bitmap = RTW89_DEFAULT_NEEDED_FW_TXPWR_TRK_5GHZ | RTW89_DEFAULT_NEEDED_FW_TXPWR_TRK_2GHZ
+    bitmap = int.from_bytes(elm.u[:4], "little")
+    if bitmap & needed_bitmap != needed_bitmap:
+        logger.warning("needed txpwr trk bitmap %08x but %08x", needed_bitmap, bitmap)
+        return -errno.ENOENT
+
+    contents = list(_DELTA_SWINGIDX.iter_unpack(elm.contents[:elm.size // DELTA_SWINGIDX_SIZE * DELTA_SWINGIDX_SIZE]))
+    txpwr_trk = rtw89_fw_txpwr_track_cfg()
+    offset = 0
+    for type in range(bitmap.bit_length()):
+        if not bitmap & 1 << type:
+            continue
+        if __RTW89_FW_TXPWR_TRK_TYPE_6GHZ_START <= type <= __RTW89_FW_TXPWR_TRK_TYPE_6GHZ_MAX:
+            subband = 4
+        elif __RTW89_FW_TXPWR_TRK_TYPE_5GHZ_START <= type <= __RTW89_FW_TXPWR_TRK_TYPE_5GHZ_MAX:
+            subband = 3
+        elif __RTW89_FW_TXPWR_TRK_TYPE_2GHZ_START <= type <= __RTW89_FW_TXPWR_TRK_TYPE_2GHZ_MAX:
+            subband = 1
+        else:
+            break
+
+        txpwr_trk.delta[type] = contents[offset:offset + subband]
+        offset += subband
+        if offset * DELTA_SWINGIDX_SIZE > elm.size:
+            logger.warning("unexpected txpwr trk offset %d over size %d", offset, elm.size)
+            rtwdev.fw.elm_info.txpwr_trk = None
+            return -errno.EFAULT
+
+    rtwdev.fw.elm_info.txpwr_trk = txpwr_trk
+    return 0
+
+
+def rtw89_build_afe_pwr_seq_from_elm(rtwdev: rtw89_dev, elm: rtw89_fw_element_hdr, _arg: int) -> int:
+    rtwdev.fw.elm_info.afe = elm.contents
+    return 0
+
+
+class rtw89_fw_element_handler(NamedTuple):
+    """arg: the RF path of a radio table. fn returns 0, -errno, or 1 to ignore the element."""
+    fn: Callable[[rtw89_dev, rtw89_fw_element_hdr, int], int]
+    arg: int
+    name: Optional[str]
+
+
+# Handlers left out, none of whose data an 8852A reads: BBMCU (bbmcu_nr 0), RADIO_C / _D (2 RF paths), the 6 GHz,
+# TXPWR_DA and TX_SHAPE tables (see rtw89_rfe_parms), RFKLOG_FMT and DIAG_MAC (debug prints), TX_COMP (8922D).
+# REGD: wifit3 has no regulatory domain.
+__fw_element_handlers = {
+    RTW89_FW_ELEMENT_ID_BB_REG: rtw89_fw_element_handler(rtw89_build_phy_tbl_from_elm, 0, "BB"),
+    RTW89_FW_ELEMENT_ID_BB_GAIN: rtw89_fw_element_handler(rtw89_build_phy_tbl_from_elm, 0, None),
+    RTW89_FW_ELEMENT_ID_RADIO_A: rtw89_fw_element_handler(rtw89_build_phy_tbl_from_elm, RF_PATH_A, "radio A"),
+    RTW89_FW_ELEMENT_ID_RADIO_B: rtw89_fw_element_handler(rtw89_build_phy_tbl_from_elm, RF_PATH_B, None),
+    RTW89_FW_ELEMENT_ID_RF_NCTL: rtw89_fw_element_handler(rtw89_build_phy_tbl_from_elm, 0, "NCTL"),
+    RTW89_FW_ELEMENT_ID_TXPWR_BYRATE: rtw89_fw_element_handler(rtw89_fw_recognize_txpwr_from_elm, 0, "TXPWR"),
+    RTW89_FW_ELEMENT_ID_TXPWR_LMT_2GHZ: rtw89_fw_element_handler(rtw89_fw_recognize_txpwr_from_elm, 0, None),
+    RTW89_FW_ELEMENT_ID_TXPWR_LMT_5GHZ: rtw89_fw_element_handler(rtw89_fw_recognize_txpwr_from_elm, 0, None),
+    RTW89_FW_ELEMENT_ID_TXPWR_LMT_RU_2GHZ: rtw89_fw_element_handler(rtw89_fw_recognize_txpwr_from_elm, 0, None),
+    RTW89_FW_ELEMENT_ID_TXPWR_LMT_RU_5GHZ: rtw89_fw_element_handler(rtw89_fw_recognize_txpwr_from_elm, 0, None),
+    RTW89_FW_ELEMENT_ID_TXPWR_TRK: rtw89_fw_element_handler(rtw89_build_txpwr_trk_tbl_from_elm, 0, "PWR_TRK"),
+    RTW89_FW_ELEMENT_ID_AFE_PWR_SEQ: rtw89_fw_element_handler(rtw89_build_afe_pwr_seq_from_elm, 0, "AFE"),
+}
+
+
+def ALIGN(x: int, a: int) -> int:
+    return (x + a - 1) & ~(a - 1)
+
+
+def __rtw89_fw_recognize_elements(rtwdev: rtw89_dev, firmware: bytes, offset: int,
+                                  unrecognized_elements: int) -> tuple[int, int]:
+    """Returns (0 or -errno, unrecognized_elements)."""
+    while offset + _FW_ELEMENT_HDR.size < len(firmware):
+        id, size, ver, aid, u = _FW_ELEMENT_HDR.unpack_from(firmware, offset)
+        if offset + size >= len(firmware):
+            logger.warning("firmware element size exceeds")
+            break
+        contents = offset + _FW_ELEMENT_HDR.size
+        offset = ALIGN(contents + size, RTW89_FW_ELEMENT_ALIGN)
+
+        handler = __fw_element_handlers.get(id)
+        if handler is None:
+            continue
+        hdr = rtw89_fw_element_hdr(id, size, ver, aid, u, firmware[contents:contents + size])
+        ret = handler.fn(rtwdev, hdr, handler.arg)
+        if ret == 1:
+            continue
+        if ret:
+            return ret, unrecognized_elements
+
+        if handler.name:
+            logger.info("Firmware element %s version: %s", handler.name, ver.hex(" "))
+        unrecognized_elements &= ~(1 << id)
+    return 0, unrecognized_elements
+
+
+def rtw89_fw_recognize_elements(rtwdev: rtw89_dev) -> int:
+    """No board_elm.bin, so no skipped elements: the 8852AU has no board (rtw8852au.c:35)."""
+    unrecognized_elements = rtwdev.chip.needed_fw_elms & ~(1 << __RTW89_FW_ELEMENT_ID_INTL_TRANSITION)
+
+    offset = ALIGN(rtw89_mfw_get_size(rtwdev), RTW89_FW_ELEMENT_ALIGN)
+    if offset == 0:
+        return -errno.EINVAL
+
+    ret, unrecognized_elements = __rtw89_fw_recognize_elements(rtwdev, rtwdev.fw.req.firmware, offset,
+                                                               unrecognized_elements)
+    if ret:
+        return ret
+
+    if unrecognized_elements:
+        # The C carries on (fw.c:1823, INTL_TRANSITION) with the tables compiled into rtw8852a_table.c. They aren't
+        # ported: rtw8852a_fw-1.bin 0.13.36.2 has every needed element, each with aid 0 and rfe_type 0, which any
+        # 8852A takes.
+        logger.error("Firmware elements 0x%08x are unrecognized", unrecognized_elements)
+        return -errno.ENOENT
     return 0
 
 

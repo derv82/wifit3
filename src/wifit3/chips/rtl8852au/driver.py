@@ -16,10 +16,11 @@ from wifit3.errors import BringUpError
 from ..driver import Driver, DeviceID, ProgressCallback
 from .constants import RTW89_HCI_DLE_TYPE_USB2, RTW89_HCI_DLE_TYPE_USB3
 from .core import (
-    rtw89_alloc_ieee80211_hw, rtw89_chip_efuse_info_setup, rtw89_core_init, rtw89_read_chip_ver,
+    rtw89_alloc_ieee80211_hw, rtw89_chip_board_info_setup, rtw89_chip_efuse_info_setup, rtw89_core_init,
+    rtw89_core_setup_rfe_parms, rtw89_read_chip_ver,
 )
-from .firmware import rtw89_fw_recognize, rtw89_wait_firmware_completion
-from .mac import rtw89_mac_pwr_on
+from .firmware import rtw89_fw_recognize, rtw89_fw_recognize_elements, rtw89_wait_firmware_completion
+from .mac import rtw89_mac_pwr_off, rtw89_mac_pwr_on
 from .state import rtw89_dev
 
 logger = logging.getLogger(__name__)
@@ -102,24 +103,45 @@ class RTL8852AUDriver(Driver):
         else:
             self.rtwdev.hci.dle_type = RTW89_HCI_DLE_TYPE_USB2
         rtw89_core_init(self.rtwdev)
+        await self._chip_info_setup(progress_cb)
+        return True
+
+    async def _chip_info_setup(self, progress_cb: Optional[ProgressCallback]) -> None:
+        """rtw89_chip_info_setup (core.c:7481). Ends with the MAC powered off, whether or not a step failed. Not when
+        it is cancelled: the step's thread is still doing I/O then, and the next rtw89_mac_pwr_on switches the MAC off
+        and on. No chip->ops->data_setup on the 8852A, and no ps_mode: wifit3 has no power save."""
+        loop = asyncio.get_running_loop()
         await self._p(progress_cb, 0.10, "Reading chip version")
         await loop.run_in_executor(None, rtw89_read_chip_ver, self.rtwdev)
         await self._p(progress_cb, 0.15, "Powering on")
         ret = await loop.run_in_executor(None, rtw89_mac_pwr_on, self.rtwdev)
         if ret:
             raise BringUpError("failed to power on", errno.errorcode[-ret])
-        await self._p(progress_cb, 0.20, "Selecting the firmware")
-        ret = rtw89_wait_firmware_completion(self.rtwdev)
-        if ret:
-            raise BringUpError("failed to wait firmware completion", errno.errorcode[-ret])
-        ret = rtw89_fw_recognize(self.rtwdev)
-        if ret:
-            raise BringUpError("failed to recognize firmware", errno.errorcode[-ret])
-        await self._p(progress_cb, 0.25, "Downloading the firmware")
-        ret = await loop.run_in_executor(None, rtw89_chip_efuse_info_setup, self.rtwdev)
-        if ret:
-            raise BringUpError("efuse info setup", errno.errorcode[-ret])
-        return True
+        try:
+            await self._p(progress_cb, 0.20, "Selecting the firmware")
+            ret = rtw89_wait_firmware_completion(self.rtwdev)
+            if ret:
+                raise BringUpError("failed to wait firmware completion", errno.errorcode[-ret])
+            ret = rtw89_fw_recognize(self.rtwdev)
+            if ret:
+                raise BringUpError("failed to recognize firmware", errno.errorcode[-ret])
+            await self._p(progress_cb, 0.25, "Downloading the firmware")
+            ret = await loop.run_in_executor(None, rtw89_chip_efuse_info_setup, self.rtwdev)
+            if ret:
+                raise BringUpError("efuse info setup", errno.errorcode[-ret])
+            await self._p(progress_cb, 0.30, "Loading the firmware's tables")
+            ret = rtw89_fw_recognize_elements(self.rtwdev)
+            if ret:
+                raise BringUpError("failed to recognize firmware elements", errno.errorcode[-ret])
+            rtw89_chip_board_info_setup(self.rtwdev)
+            rtw89_core_setup_rfe_parms(self.rtwdev)
+            logger.info("chip info CV: %x, AID: %x, RFE: %d", self.rtwdev.hal.cv, self.rtwdev.hal.aid,
+                        self.rtwdev.efuse.rfe_type)
+        except Exception:
+            if not self.rtwdev.unplugged:
+                await loop.run_in_executor(None, rtw89_mac_pwr_off, self.rtwdev)
+            raise
+        await loop.run_in_executor(None, rtw89_mac_pwr_off, self.rtwdev)
 
     def _switch_usb_mode(self) -> None:
         """rtw89_usb_switch_mode. The C ends the probe after a switch and the kernel probes the

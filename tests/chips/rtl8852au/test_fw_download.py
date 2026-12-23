@@ -10,10 +10,11 @@ import usb.core
 import usb.util
 
 from wifit3.chips.rtl8852au import firmware
-from wifit3.chips.rtl8852au.constants import RTW89_FLAG_FW_RDY, RTW89_FLAG_POWERON
+from wifit3.chips.rtl8852au.constants import CHIP_CAV, RTW89_FLAG_POWERON, RTW89_FW_NORMAL
 from wifit3.chips.rtl8852au.tx import rtw89_h2c_tx
 from wifit3.errors import BringUpError
 
+from .test_firmware_recognize import _mfw
 from .test_power_on import Card
 from .test_probe import Interface
 
@@ -31,14 +32,15 @@ SECURE_KEY0, SECURE_KEY1 = (0xFF, 0x7F), (0xFF, 0x6E)   # test_power_on.py: secu
 EPIPE = usb.core.USBError("Pipe error", errno=errno.EPIPE)
 ENODEV = usb.core.USBError("No such device", errno=errno.ENODEV)
 TIMEOUT = usb.core.USBTimeoutError("Operation timed out", errno=errno.ETIMEDOUT)
+ELEMENTS = 0x15CB30     # where the elements start in the shipped file: 16-byte aligned, after its last suit
 SHORT = 512     # what pyusb returns when a transfer times out partway
 
 
 class FwCard(Card):
     """A card whose WCPU answers R_AX_WCPU_FW_CTRL byte reads with path_rdy and the download status, and a
-    register H2C with the words in phycap."""
+    register H2C with the words in phycap. A suit comes in a file with elements, by default the shipped ones."""
 
-    def __init__(self, suit=None, status=INIT_RDY, path_rdy=PATH_RDY, maxpacket=512, **kwargs):
+    def __init__(self, suit=None, elements=None, status=INIT_RDY, path_rdy=PATH_RDY, maxpacket=512, **kwargs):
         super().__init__(**kwargs)
         self.regs |= {WDE_INI_STATUS: 3, PLE_INI_STATUS: 3, SYS_WL_EFUSE_CTRL: AUTOLOAD_SUS}
         self.phycap = PHY_CAP_2T2R
@@ -52,7 +54,9 @@ class FwCard(Card):
             SimpleNamespace(bEndpointAddress=ep, bmAttributes=usb.util.ENDPOINT_TYPE_BULK, wMaxPacketSize=maxpacket)
             for ep in (0x84, 0x05, 0x06, 0x07, 0x09, 0x0A, 0x0B, 0x0C)))
         if suit is not None:
-            self.driver.rtwdev.fw.req.firmware = suit
+            req = self.driver.rtwdev.fw.req
+            file = _mfw((CHIP_CAV, RTW89_FW_NORMAL, 0, suit))
+            req.firmware = file + bytes(-len(file) % 16) + (elements or req.firmware[ELEMENTS:])
 
     def _ctrl_transfer(self, reqtype, request, value, index, data, timeout):
         if (reqtype, value, index, data) == (READ, WCPU_FW_CTRL, 0, 1):
@@ -127,7 +131,8 @@ async def test_a_firmware_that_does_not_start_is_downloaded_five_times_then_fail
     assert caplog.text.count(message) == 5
     assert card.pc_reads == 5 * 15
     assert card.fw_ctrl_reads / 5 == pytest.approx(100, abs=5)      # 1 s of the 10 ms clock
-    assert RTW89_FLAG_FW_RDY not in card.driver.rtwdev.flags
+    assert card.driver.rtwdev.flags == set()
+    assert card.writes[-1] == (0x00AF, b"\x80")     # powered off again: MAC_AX_NOTIFY_PWR_MAJOR
 
 
 async def test_the_path_ready_poll_counts_3200_tries_of_1_us():

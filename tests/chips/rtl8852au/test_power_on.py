@@ -78,6 +78,9 @@ def _clock(monkeypatch):
 def _power_on_only(monkeypatch):
     monkeypatch.setattr(driver_module, "rtw89_fw_recognize", lambda rtwdev: 0)
     monkeypatch.setattr(driver_module, "rtw89_chip_efuse_info_setup", lambda rtwdev: 0)
+    monkeypatch.setattr(driver_module, "rtw89_fw_recognize_elements", lambda rtwdev: 0)
+    monkeypatch.setattr(driver_module, "rtw89_core_setup_rfe_parms", lambda rtwdev: None)
+    monkeypatch.setattr(driver_module, "rtw89_mac_pwr_off", lambda rtwdev: None)
 
 
 @pytest.mark.parametrize("cv", [CHIP_CAV, CHIP_CBV, CHIP_CCV])

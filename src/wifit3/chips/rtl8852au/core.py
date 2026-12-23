@@ -11,6 +11,7 @@ from .firmware import rtw89_early_fw_feature_recognize
 from .mac import rtw89_mac_partial_init, rtw89_mac_setup_phycap
 from .state import rtw89_dev
 from .tables import rtw8852a_chip_info, rtw8852a_usb_info
+from .txpwr import rtw89_fw_load_txpwr_byrate, rtw89_load_rfe_data_from_fw
 
 
 def rtw89_alloc_ieee80211_hw(udev: usb.core.Device) -> rtw89_dev:
@@ -59,7 +60,15 @@ def rtw89_core_setup_phycap(rtwdev: rtw89_dev) -> None:
         rtwdev.hal.thermal_prot_th = 0
 
 
+def rtw89_core_setup_rfe_parms(rtwdev: rtw89_dev) -> None:
+    """The 8852A has no rfe_parms_conf (rtw8852a.c:2399), and its dflt_parms are the compiled tables that the
+    firmware's replace: see rtw89_fw_recognize_elements."""
+    rtwdev.rfe_parms = rtw89_load_rfe_data_from_fw(rtwdev)
+    rtw89_fw_load_txpwr_byrate(rtwdev)      # rtw89_load_txpwr_table(rfe_parms->byr_tbl)
+
+
 def rtw89_chip_efuse_info_setup(rtwdev: rtw89_dev) -> int:
+    """No rtw89_hci_mac_pre_deinit at the end: it does nothing on USB (usb.c:824)."""
     ret = rtw89_mac_partial_init(rtwdev)
     if ret:
         return ret
@@ -74,3 +83,17 @@ def rtw89_chip_efuse_info_setup(rtwdev: rtw89_dev) -> int:
         return ret
     rtw89_core_setup_phycap(rtwdev)
     return 0
+
+
+def rtw8852a_fem_setup(rtwdev: rtw89_dev) -> None:
+    rfe_type = rtwdev.efuse.rfe_type
+    if rfe_type in (11, 12, 17, 18, 51, 53):
+        rtwdev.fem.epa_2g = True
+        rtwdev.fem.elna_2g = True
+    if rfe_type in (11, 12, 17, 18, 51, 53, 9, 10, 15, 16):
+        rtwdev.fem.epa_5g = True
+        rtwdev.fem.elna_5g = True
+
+
+def rtw89_chip_board_info_setup(rtwdev: rtw89_dev) -> None:
+    rtw8852a_fem_setup(rtwdev)

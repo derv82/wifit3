@@ -221,6 +221,11 @@ def rtw89_mac_pwr_on(rtwdev: rtw89_dev) -> int:
     return ret
 
 
+def rtw89_mac_pwr_off(rtwdev: rtw89_dev) -> None:
+    rtwdev.hal.thermal_prot_vlv = 0     # rtw89_mac_set_vcore_reset: AX chips have no set_vcore_cfg (mac_gen_ax)
+    rtw89_mac_power_switch(rtwdev, False)
+
+
 def get_dle_mem_cfg(rtwdev: rtw89_dev, mode: int) -> Optional[rtw89_dle_mem]:
     """Also sets mac.dle_info, which hfc_reset_param reads next. The rsvd_qt, dle_input and ple_free_pg of
     the C's dle_info are read on BE chips only."""
