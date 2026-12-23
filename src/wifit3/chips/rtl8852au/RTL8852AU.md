@@ -39,6 +39,10 @@
   control report arrives. Only Bluetooth coexistence and debugfs use them.
 - Calibrations while scan-hopping (`core.py` `__rtw89_set_channel`, core.c:605): `set_channel(scan=True)` skips them;
   the C runs them on every tune. A tune without `scan` runs them all.
+- Periodic work (`core.py` `rtw89_track_work`, core.c:5557): every 2 s, as in the C. While scan-hopping it only reads the
+  chip's temperature: the C also adapts the receiver to false alarms measured across several hops, and
+  `rtw89_phy_cal_igi_fa_rssi` (phy.c:7836) never takes a raise back. On DFS channels it leaves out the DPK correction, whose
+  base values are the last calibrated channel's.
 - No calibrations on DFS channels (`driver.py` `set_channel`): TSSI sends 20 packets on the tuned channel
   (rtw8852a_rfk.c `_tssi_pre_tx`). The C sends them on DFS channels too; the port tunes there as with `scan=True`.
 - TX after a tune without calibrations (scan or DFS): the IQK and DPK results are the last calibrated channel's. The TSSI

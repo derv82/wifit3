@@ -21,14 +21,16 @@ from .mac import (
     rtw89_mac_update_rts_threshold,
 )
 from .phy import (
-    rtw8852a_adc_en, rtw8852a_bb_reset_all, rtw8852a_bb_reset_en, rtw8852a_bb_sethw, rtw8852a_dfs_en, rtw8852a_power_trim,
-    rtw8852a_set_channel_bb, rtw8852a_set_txpwr, rtw8852a_set_txpwr_ctrl, rtw8852a_tssi_cont_en_phyidx,
-    rtw89_phy_cfo_init, rtw89_phy_dig_init, rtw89_phy_edcca_init, rtw89_phy_env_monitor_init, rtw89_phy_init_bb_afe,
-    rtw89_phy_init_bb_reg, rtw89_phy_init_rf_nctl, rtw89_phy_init_rf_reg, rtw89_phy_nhm_setting_init,
-    rtw89_phy_stat_init, rtw89_physts_parsing_init, rtw89_read_rf,
+    rtw8852a_adc_en, rtw8852a_bb_reset_all, rtw8852a_bb_reset_en, rtw8852a_bb_sethw, rtw8852a_dfs_en,
+    rtw8852a_power_trim, rtw8852a_set_channel_bb, rtw8852a_set_txpwr, rtw8852a_set_txpwr_ctrl,
+    rtw8852a_tssi_cont_en_phyidx, rtw89_phy_cfo_init, rtw89_phy_cfo_track, rtw89_phy_dig, rtw89_phy_dig_init,
+    rtw89_phy_edcca_init, rtw89_phy_edcca_track, rtw89_phy_env_monitor_init, rtw89_phy_env_monitor_track,
+    rtw89_phy_init_bb_afe, rtw89_phy_init_bb_reg, rtw89_phy_init_rf_nctl, rtw89_phy_init_rf_reg,
+    rtw89_phy_nhm_setting_init, rtw89_phy_stat_init, rtw89_phy_stat_thermal_update, rtw89_physts_parsing_init,
+    rtw89_read_rf,
 )
 from .regd import rtw89_regd_init_hint
-from .rfk import _wait_rx_mode, rtw8852a_rfk_channel, rtw8852a_rfk_init, rtw8852a_tssi_scan
+from .rfk import _wait_rx_mode, rtw8852a_dpk_track, rtw8852a_rfk_channel, rtw8852a_rfk_init, rtw8852a_tssi_scan
 from .state import rtw89_chan, rtw89_channel_help_params, rtw89_dev
 from .tables import rtw8852a_chip_info, rtw8852a_usb_info
 from .txpwr import rtw89_fw_load_txpwr_byrate, rtw89_load_rfe_data_from_fw
@@ -155,7 +157,7 @@ def rtw89_phy_dm_init(rtwdev: rtw89_dev) -> None:
 def rtw89_core_start(rtwdev: rtw89_dev) -> int:
     """rtw89_mac_preinit is rtw89_mac_pwr_on: AX chips have no mac_func_en (mac.c:7501). The 8852A has no bb_preinit,
     bb_postinit or rfk_init_late, and AX chips have no set_edcca_mode or cfg_phy_rpt. rtw89_hci_start does nothing on
-    USB, and init_ba_cam is only for RTW89_BACAM_V0_EXT chips. TODO: track_work (core.c:6783) is unported."""
+    USB, and init_ba_cam is only for RTW89_BACAM_V0_EXT chips. RTL8852AUDriver.connect() starts track_work."""
     ret = rtw89_mac_pwr_on(rtwdev)
     if ret:
         logger.error("mac preinit fail, ret: %d", ret)
@@ -186,6 +188,31 @@ def rtw89_core_start(rtwdev: rtw89_dev) -> int:
     rtw89_btc_ntfy_radio_state(rtwdev, BTC_RFCTRL_WL_ON)
     rtw89_fw_h2c_fw_log(rtwdev)
     return 0
+
+
+def rtw89_track_work(rtwdev: rtw89_dev, scan: bool, skip_rfk: bool) -> None:
+    """scan, skip_rfk: those of the last tune. The C has neither: it runs every step on every channel.
+    - While scan-hopping, only the temperature: a measurement would span several channels, and rtw89_phy_dig never takes
+      back what a noisy one raised. It skips its first run after the hops for the same reason (bypass_dig). The next
+      calibration needs the temperature (_dpk_get_thermal).
+    - No rtw8852a_dpk_track after a tune that skipped the calibrations: its base values are another channel's.
+    Left out, because without a station they change nothing:
+    - rtw89_traffic_stats_track, and the counting in RX and TX: feeds rtw89_btc_ntfy_wl_sta,
+      rtw89_phy_cfo_track and rtw89_phy_edcca_diag, which do nothing with it, power save, and debugfs.
+    - rtw89_btc_ntfy_wl_sta: goes through the stations. Its own part only clears a scoreboard bit that is never set.
+    - rtw89_phy_stat_track but for the temperature: thermal protection is off (default_quirks), the rest is per station
+      or debugfs.
+    - bf_monitor, bcn, ra, tx_path_div, antdiv, ul_tb, sar, chanctx and mlo: stations, two channels, or other chips.
+    - _tssi_track: see rtw8852a_tssi. rtw89_core_rfkill_poll: wifit3 never reads the radio switch."""
+    rtw89_phy_stat_thermal_update(rtwdev)
+    if scan:
+        return
+    rtw89_phy_env_monitor_track(rtwdev)
+    rtw89_phy_dig(rtwdev)
+    if not skip_rfk:
+        rtw8852a_dpk_track(rtwdev)
+    rtw89_phy_cfo_track(rtwdev)
+    rtw89_phy_edcca_track(rtwdev)
 
 
 def rtw8852a_set_channel(rtwdev: rtw89_dev, chan: rtw89_chan) -> None:

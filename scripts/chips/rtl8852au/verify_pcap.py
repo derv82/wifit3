@@ -50,6 +50,7 @@ RTW89_DMA_H2C = 12                          # core.h:5290
 TXWD_BODY_SIZE = 24                         # sizeof(struct rtw89_txwd_body) core.h:1279, rtw8852a.c:2475
 TXWD_INFO_SIZE = 24                         # sizeof(struct rtw89_txwd_info) core.h:1310, rtw8852a.c:2476
 R_AX_GPIO_EXT_CTRL = 0x0060                 # reg.h, read8 of B_AX_GPIO_IN_9: rtw8852a.c:2498
+TRACK_WORK_FIRST_READ = 0x11C10             # rtw8852a_get_thermal, path A (rtw8852a.c), over cr_base 0x10000
 LIBUSB_ERROR_TIMEOUT = -7
 
 PLUG_IN = "<hardware_plugin_and_initialization>"
@@ -125,7 +126,8 @@ NO_DFS_CALIBRATION = Waiver(
     "is the C's", lambda ops, i: 0)
 WAIVERS: tuple[Waiver, ...] = (
     Waiver("No rfkill", "core.c:7435 rtw89_core_rfkill_get, polled at probe (core.c:7448), by mac80211 "
-           "(mac80211.c:2059) and by track_work (core.c:5601): wifit3 never reads the radio switch", _rfkill_get),
+           "(mac80211.c:2059) and as the last op of track_work (core.c:5601): wifit3 never reads the radio switch",
+           _rfkill_get),
     Waiver("No BT-coex", "coex.c:2252-2259, the Bluetooth packet counters that the firmware's BTC control report makes "
            "the C read and reset: wifit3 takes the report map from it and leaves the counters", _btc_rpt_ctrl),
     ONE_TUNE,
@@ -163,9 +165,11 @@ class ReplayDev:
         self.step = 0
         self.bulk_in_i = 0
         self.claimed: Counter[int] = Counter()
+        self.track_work: list[int] = []     # the ops of each tick
         self.waived: Counter[int] = Counter()
         self.waived_by_name: Counter[str] = Counter()
         self.divergence: Divergence | None = None
+        self.inject: Callable[[bytes], None] | None = None      # sends a frame while another entry point runs
 
     def ctrl_transfer(self, bmRequestType, bRequest, wValue=0, wIndex=0, data_or_wLength=None,
                       timeout=None):
@@ -207,9 +211,10 @@ class ReplayDev:
             self.bulk_in_i += 1
         return [op.data for op in self.bulk_in[first:self.bulk_in_i]]
 
-    def waive_claimed(self, waiver: Waiver) -> None:
-        """Counts the ops claimed in this step so far as waived."""
-        n = self.claimed.pop(self.step, 0)
+    def waive_claimed(self, waiver: Waiver, first: int) -> None:
+        """Counts the ops claimed in this step, but for the first ones, as waived."""
+        n = self.claimed[self.step] - first
+        self.claimed[self.step] = first
         self.waived[self.step] += n
         self.waived_by_name[waiver.name] += n
 
@@ -225,10 +230,19 @@ class ReplayDev:
                 return True
         return False
 
+    def _send_captured_tx(self, port_op: UsbOp) -> bool:
+        """TX takes no wiphy lock in the C or the port: a frame can go out between two register accesses."""
+        mpdu = _tx_mpdu(self.ops[self.i])
+        if mpdu is None or port_op.transfer_type != TransferType.CONTROL or self.inject is None:
+            return False
+        self.inject(mpdu)
+        return True
+
     def _claim(self, port_op: UsbOp) -> UsbOp:
         if self.divergence is not None:
             raise self.divergence
-        while self.i < self.limit and not _same(port_op, self.ops[self.i]) and self.absorb():
+        while self.i < self.limit and not _same(port_op, self.ops[self.i]) and (
+                self.absorb() or self._send_captured_tx(port_op)):
             pass
         if self.i >= self.limit:
             self._diverge(f"port {_fmt(port_op)} past the end of {self.labels[self.step]}")
@@ -280,6 +294,11 @@ def _is_driver_op(op: UsbOp) -> bool:
     return op.transfer_type == TransferType.BULK and not op.is_in
 
 
+def _starts_track_work(op: UsbOp) -> bool:
+    return (op.transfer_type == TransferType.CONTROL and op.request_type == RTW89_USB_VENQT_READ
+            and op.value | op.index << 16 == TRACK_WORK_FIRST_READ)
+
+
 def _tx_mpdu(op: UsbOp) -> bytes | None:
     """The 802.11 frame of a captured TX URB (a WD whose CHANNEL_DMA isn't H2C), else None."""
     if op.transfer_type != TransferType.BULK or op.is_in or len(op.data) < TXWD_BODY_SIZE:
@@ -317,21 +336,36 @@ async def _deliver_rx(dev: ReplayDev, dispatch: Callable[[bytes], None]) -> None
     await asyncio.sleep(0)
 
 
+async def _track_work(dev: ReplayDev, driver: RTL8852AUDriver) -> None:
+    before = dev.claimed.total()
+    await driver._track_work()
+    dev.track_work.append(dev.claimed.total() - before)
+
+
 async def _walk(dev: ReplayDev, steps: list[dict], step_lo: list[int], device_id: DeviceID,
                 packets: list[Packet], dispatches: list[Callable[[bytes], None]]) -> None:
-    """Drives each main.log step's entry point, then the step's TX URBs through _inject_frame().
+    """Drives each main.log step's entry point, then the step's TX URBs through _inject_frame() and its track_work
+    ticks through _track_work(), whose timer connect() starts, not _bringup().
     Raises the Divergence where the walk stops: a port op that differs, or an op nothing claims."""
     driving = [k for k, step in enumerate(steps) if not NO_DRIVER_CALL.search(step["cmd"])]
     driver: RTL8852AUDriver | None = None
+    loop = asyncio.get_running_loop()
+    dev.inject = lambda mpdu: asyncio.run_coroutine_threadsafe(driver._inject_frame(mpdu), loop).result(10)
     for n, k in enumerate(driving):
         cmd = steps[k]["cmd"]
         dev.step = k
         ends = [step_lo[later] for later in driving[n + 1:]] + [len(dev.ops)]
         dev.limit = ends[0]
         channel = SET_CHANNEL.search(cmd)
+        untouched = dev.i == step_lo[k]     # else _bringup() ran the first of the step's two tunes
         # Not inside a step: the C holds the wiphy lock over both tunes of a `set channel`.
-        if dispatches and dev.i == step_lo[k]:
+        if dispatches and untouched:
             await _deliver_rx(dev, dispatches[-1])
+            # Work that ran between the step's log line and its first tune.
+            while dev.i < dev.limit and _btc_rpt_ctrl(dev.ops, dev.i):
+                dev.absorb()
+            if dev.i < dev.limit and _starts_track_work(dev.ops[dev.i]):
+                await _track_work(dev, driver)
         if cmd == PLUG_IN or MODPROBE.search(cmd):
             driver = RTL8852AUDriver.from_usb_device(dev, device_id)
             driver.rtwdev.parse(dev.interface)
@@ -347,14 +381,16 @@ async def _walk(dev: ReplayDev, steps: list[dict], step_lo: list[int], device_id
             entry = f"set_channel({channel[1]})"
             # No wire ops but TX: cfg80211 didn't call the driver, the channel was unchanged.
             if any(_tx_mpdu(op) is None for op in dev.ops[dev.i:dev.limit]):
-                if dev.i == step_lo[k]:
+                if untouched:
+                    before = dev.claimed[k]
                     await driver.set_channel(1)
-                    dev.waive_claimed(ONE_TUNE)
+                    dev.waive_claimed(ONE_TUNE, before)
                 if int(channel[1]) in RTL8852AUDriver.CHANNELS_DFS:
+                    before = dev.claimed[k]
                     driver.CHANNELS_DFS = []
                     await driver.set_channel(int(channel[1]))
                     del driver.CHANNELS_DFS
-                    dev.waive_claimed(NO_DFS_CALIBRATION)
+                    dev.waive_claimed(NO_DFS_CALIBRATION, before)
                 else:
                     await driver.set_channel(int(channel[1]))
         elif RMMOD.search(cmd):
@@ -369,6 +405,9 @@ async def _walk(dev: ReplayDev, steps: list[dict], step_lo: list[int], device_id
             if mpdu is not None:
                 entry = "_inject_frame()"
                 await driver._inject_frame(mpdu)
+            elif _starts_track_work(dev.ops[at]):
+                entry = "_track_work()"
+                await _track_work(dev, driver)
             elif dev.absorb():
                 continue
             if dev.i == at and dev.divergence is None:
@@ -470,6 +509,8 @@ def _verify(pcap: Path) -> int:
         print(f"  waiver {waiver.name}: {dev.waived_by_name[waiver.name]} ops. {waiver.why}")
     for signature in ASYNC_SIGNATURES:
         print(f"  async {signature.name}: {dev.waived_by_name[signature.name]} ops")
+    print(f"  track_work: {len(dev.track_work)} ticks, ops per tick (ticks): "
+          + ", ".join(f"{n} ({count})" for n, count in sorted(Counter(dev.track_work).items())))
     print(f"  first divergence: {stop or 'none'}")
     print(f"  {rx}")
     passed = stop is None and dev.i == len(ops)

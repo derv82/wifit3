@@ -19,11 +19,11 @@ from ..driver import DeviceID, Driver, FakeMacSupport, ProgressCallback
 from ..rx_reader import RxReaderThread
 from .constants import (
     FCS_LEN, IEEE80211_FCTL_FTYPE, IEEE80211_FTYPE_CTL, RTW89_FLAG_PROBE_DONE, RTW89_HCI_DLE_TYPE_USB2,
-    RTW89_HCI_DLE_TYPE_USB3, RX_FLAG_FAILED_FCS_CRC, RX_FLAG_NO_SIGNAL_VAL,
+    RTW89_HCI_DLE_TYPE_USB3, RTW89_PHY_0, RTW89_TRACK_WORK_PERIOD, RX_FLAG_FAILED_FCS_CRC, RX_FLAG_NO_SIGNAL_VAL,
 )
 from .core import (
     rtw89_alloc_ieee80211_hw, rtw89_chip_board_info_setup, rtw89_chip_efuse_info_setup, rtw89_core_init,
-    rtw89_core_register, rtw89_core_setup_rfe_parms, rtw89_core_start, rtw89_read_chip_ver,
+    rtw89_core_register, rtw89_core_setup_rfe_parms, rtw89_core_start, rtw89_read_chip_ver, rtw89_track_work,
 )
 from .firmware import (
     rtw89_fw_h2c_cam, rtw89_fw_recognize, rtw89_fw_recognize_elements, rtw89_wait_firmware_completion,
@@ -63,6 +63,8 @@ class RTL8852AUDriver(Driver):
         self._rx_reader: Optional[RxReaderThread] = None
         self._tx_lock = asyncio.Lock()      # not wiphy_lock: the C's TX path doesn't take the wiphy mutex
         self._tx_seq = 0
+        self._scan = self._skip_rfk = True      # of the last tune: written and read under wiphy_lock
+        self._track_task: Optional[asyncio.Task[None]] = None
 
     @classmethod
     def from_usb_device(cls, dev: usb.core.Device, id_entry: DeviceID) -> "RTL8852AUDriver":
@@ -107,10 +109,28 @@ class RTL8852AUDriver(Driver):
 
     async def connect(self, progress_cb: Optional[ProgressCallback] = None) -> bool:
         """Claims the USB interface, which puts no bytes on the wire, then runs _bringup():
-        everything that does. verify_pcap drives _bringup()."""
+        everything that does. verify_pcap drives _bringup(). track_work starts once that is done."""
         await self._p(progress_cb, 0.02, "Claiming USB interface")
         self._claim_interface()
-        return await self._bringup(progress_cb)
+        await self._bringup(progress_cb)
+        self._track_task = asyncio.create_task(self._run_track_work())
+        return True
+
+    async def _run_track_work(self) -> None:
+        """Queues track_work: the next wait starts when a tick ends, so ticks never pile up behind a long tune."""
+        while True:
+            await asyncio.sleep(RTW89_TRACK_WORK_PERIOD)
+            try:
+                await self._track_work()
+            except Exception:
+                if self.rtwdev.unplugged:
+                    logger.info("RTL8852AU: track_work ended, the device is gone")
+                    return
+                logger.exception("RTL8852AU: track_work failed")
+
+    async def _track_work(self) -> None:
+        await self._run_with_lock(self.rtwdev.wiphy_lock,
+                                  lambda: rtw89_track_work(self.rtwdev, self._scan, self._skip_rfk))
 
     async def _bringup(self, progress_cb: Optional[ProgressCallback] = None) -> bool:
         """rtw89_usb_probe (usb.c:1248) after rtw89_usb_intf_init, then rtw89_ops_start
@@ -277,14 +297,25 @@ class RTL8852AUDriver(Driver):
             chan for chan in rtw89_channels_2ghz + rtw89_channels_5ghz if chan.hw_value == channel))
         # The calibrations send packets (_tssi_pre_tx): none on DFS channels.
         skip_rfk = scan or channel in self.CHANNELS_DFS
-        await self._run_with_lock(self.rtwdev.wiphy_lock,
-                                  lambda: ieee80211_hw_conf_chan(self.rtwdev, chandef, skip_rfk))
+        await self._run_with_lock(self.rtwdev.wiphy_lock, lambda: self._tune(chandef, scan, skip_rfk))
+
+    def _tune(self, chandef: cfg80211_chan_def, scan: bool, skip_rfk: bool) -> None:
+        self._scan, self._skip_rfk = scan, skip_rfk
+        if scan:
+            self.rtwdev.bbs[RTW89_PHY_0].dig.bypass_dig = True      # rtw89_core_scan_complete, core.c:7193
+        ieee80211_hw_conf_chan(self.rtwdev, chandef, skip_rfk)
 
     async def close(self) -> None:
-        """rtw89_usb_cancel_rx_bufs. TODO: usb.c:1359-1367, the rest of rtw89_usb_disconnect, is unported."""
+        """rtw89_usb_cancel_rx_bufs, and the end of track_work. TODO: usb.c:1359-1367, the rest of rtw89_usb_disconnect,
+        is unported."""
         if self._rx_reader is not None:
             await self._rx_reader.stop()
             self._rx_reader = None
+        if self._track_task is not None:
+            async with self.rtwdev.wiphy_lock:      # not in the middle of a tick
+                self._track_task.cancel()
+                await asyncio.gather(self._track_task, return_exceptions=True)
+            self._track_task = None
 
     async def _inject_frame(self, frame_bytes: bytes) -> None:
         await self._run_with_lock(self._tx_lock, lambda: ieee80211_monitor_start_xmit(self.rtwdev, frame_bytes))

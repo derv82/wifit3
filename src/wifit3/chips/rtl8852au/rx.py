@@ -7,7 +7,7 @@ import struct
 from dataclasses import dataclass
 from typing import Optional
 
-from .bitfield import sign_extend32, u32_encode_bits, u32_get_bits
+from .bitfield import u32_encode_bits, u32_get_bits
 from .chan import ieee80211_channel_to_frequency, rtw89_chandef_get, rtw89_hw_to_nl80211_band
 from .constants import (
     AX_RXD_A1_MATCH, AX_RXD_ADDR_CAM_MASK, AX_RXD_ADDR_CAM_VLD, AX_RXD_AMPDU, AX_RXD_BW_MASK, AX_RXD_CRC32_ERR,
@@ -15,35 +15,33 @@ from .constants import (
     AX_RXD_MAC_ID_MASK, AX_RXD_MAC_INFO_VLD, AX_RXD_PPDU_CNT_MASK, AX_RXD_PPDU_TYPE_MASK, AX_RXD_RPKT_LEN_MASK,
     AX_RXD_RPKT_TYPE_MASK, AX_RXD_RX_DATARATE_MASK, AX_RXD_RX_GI_LTF_MASK, AX_RXD_RX_PL_ID_MASK,
     AX_RXD_SEC_CAM_IDX_MASK, AX_RXD_SEC_TYPE_MASK, AX_RXD_SR_EN, AX_RXD_SW_DEC, AX_RXD_TYPE_MASK, AX_RXD_USER_ID_MASK,
-    DATA_RATE_HT_IDX_MASK, DATA_RATE_MODE_CTRL_MASK, DATA_RATE_MODE_HT,
-    DATA_RATE_MODE_NON_HT, DATA_RATE_MODE_VHT, DATA_RATE_NOT_HT_IDX_MASK, DATA_RATE_VHT_HE_IDX_MASK,
-    DATA_RATE_VHT_HE_NSS_MASK, MAX_RSSI, NL80211_BAND_2GHZ, NL80211_BAND_5GHZ, NL80211_RATE_INFO_HE_GI_0_8,
-    NL80211_RATE_INFO_HE_GI_1_6, NL80211_RATE_INFO_HE_GI_3_2, PHY_STS_HDR_LEN, PPDU_FILTER_BITMAP, RATE_INFO_BW_160,
-    RATE_INFO_BW_20, RATE_INFO_BW_40, RATE_INFO_BW_80, RF_PATH_A, RF_PATH_B, RF_PATH_C, RF_PATH_D, RSSI_FACTOR,
-    RTW89_C2H_CAT_MAC, RTW89_C2H_CAT_OUTSRC, RTW89_C2H_HDR_W0_CATEGORY, RTW89_C2H_HDR_W0_CLASS,
-    RTW89_C2H_HDR_W0_FUNC, RTW89_C2H_HDR_W1_LEN, RTW89_C2H_HEADER_LEN, RTW89_CHANCTX_0, RTW89_CHANNEL_WIDTH_160,
-    RTW89_CHANNEL_WIDTH_40, RTW89_CHANNEL_WIDTH_80, RTW89_CORE_RX_TYPE_C2H, RTW89_CORE_RX_TYPE_PPDU_STAT,
-    RTW89_CORE_RX_TYPE_WIFI, RTW89_FLAG_RUNNING, RTW89_GILTF_1XHE08, RTW89_GILTF_1XHE16, RTW89_GILTF_2XHE08,
-    RTW89_GILTF_2XHE16, RTW89_GILTF_LGI_4XHE32, RTW89_GILTF_SGI_4XHE08, RTW89_HW_RATE_OFDM6, RTW89_MAX_PPDU_CNT,
-    RTW89_PHYSTS_IE00_CMN_CCK, RTW89_PHYSTS_IE01_CMN_OFDM, RTW89_PHYSTS_IE09_FTR_0, RTW89_PHYSTS_IE10_FTR_PLCP_EXT,
-    RTW89_PHY_0, RTW89_PHY_C2H_CLASS_BTC_MAX, RTW89_PHY_C2H_CLASS_BTC_MIN, RTW89_PHY_STS_HDR_V2_W0_PATH_EN,
-    RTW89_PHY_STS_HDR_W0_HDR_2_EN, RTW89_PHY_STS_HDR_W0_IE_MAP, RTW89_PHY_STS_HDR_W0_LEN,
-    RTW89_PHY_STS_HDR_W0_RSSI_AVG, RTW89_PHY_STS_HDR_W0_VALID, RTW89_PHY_STS_HDR_W1_RSSI_A,
+    DATA_RATE_HT_IDX_MASK, DATA_RATE_MODE_CTRL_MASK, DATA_RATE_MODE_HT, DATA_RATE_MODE_NON_HT, DATA_RATE_MODE_VHT,
+    DATA_RATE_NOT_HT_IDX_MASK, DATA_RATE_VHT_HE_IDX_MASK, DATA_RATE_VHT_HE_NSS_MASK, MAX_RSSI, NL80211_BAND_2GHZ,
+    NL80211_BAND_5GHZ, NL80211_RATE_INFO_HE_GI_0_8, NL80211_RATE_INFO_HE_GI_1_6, NL80211_RATE_INFO_HE_GI_3_2,
+    PHY_STS_HDR_LEN, PPDU_FILTER_BITMAP, RATE_INFO_BW_160, RATE_INFO_BW_20, RATE_INFO_BW_40, RATE_INFO_BW_80, RF_PATH_A,
+    RF_PATH_B, RF_PATH_C, RF_PATH_D, RSSI_FACTOR, RTW89_C2H_CAT_MAC, RTW89_C2H_CAT_OUTSRC, RTW89_C2H_HDR_W0_CATEGORY,
+    RTW89_C2H_HDR_W0_CLASS, RTW89_C2H_HDR_W0_FUNC, RTW89_C2H_HDR_W1_LEN, RTW89_C2H_HEADER_LEN, RTW89_CHANCTX_0,
+    RTW89_CHANNEL_WIDTH_160, RTW89_CHANNEL_WIDTH_40, RTW89_CHANNEL_WIDTH_80, RTW89_CORE_RX_TYPE_C2H,
+    RTW89_CORE_RX_TYPE_PPDU_STAT, RTW89_CORE_RX_TYPE_WIFI, RTW89_FLAG_RUNNING, RTW89_GILTF_1XHE08, RTW89_GILTF_1XHE16,
+    RTW89_GILTF_2XHE08, RTW89_GILTF_2XHE16, RTW89_GILTF_LGI_4XHE32, RTW89_GILTF_SGI_4XHE08, RTW89_HW_RATE_OFDM6,
+    RTW89_MAX_PPDU_CNT, RTW89_PHYSTS_IE00_CMN_CCK, RTW89_PHYSTS_IE01_CMN_OFDM, RTW89_PHYSTS_IE09_FTR_0,
+    RTW89_PHYSTS_IE10_FTR_PLCP_EXT, RTW89_PHY_0, RTW89_PHY_C2H_CLASS_BTC_MAX, RTW89_PHY_C2H_CLASS_BTC_MIN,
+    RTW89_PHY_STS_HDR_V2_W0_PATH_EN, RTW89_PHY_STS_HDR_W0_HDR_2_EN, RTW89_PHY_STS_HDR_W0_IE_MAP,
+    RTW89_PHY_STS_HDR_W0_LEN, RTW89_PHY_STS_HDR_W0_RSSI_AVG, RTW89_PHY_STS_HDR_W0_VALID, RTW89_PHY_STS_HDR_W1_RSSI_A,
     RTW89_PHY_STS_HDR_W1_RSSI_B, RTW89_PHY_STS_HDR_W1_RSSI_C, RTW89_PHY_STS_HDR_W1_RSSI_D, RTW89_PHY_STS_IE00_W0_RPL,
     RTW89_PHY_STS_IE00_W3_RX_PATH_EN, RTW89_PHY_STS_IE01_W0_CH_IDX, RTW89_PHY_STS_IE01_W0_RSSI_AVG_FD,
-    RTW89_PHY_STS_IE01_W0_RX_PATH_EN, RTW89_PHY_STS_IE01_W1_PREMB_CFO, RTW89_PHY_STS_IE01_W2_AVG_SNR,
-    RTW89_PHY_STS_IE01_W2_EVM_MAX, RTW89_PHY_STS_IE01_W2_EVM_MIN, RTW89_PHY_STS_IE01_W2_LDPC,
-    RTW89_PHY_STS_IE01_W2_STBC, RTW89_PHY_STS_IE01_W2_SU, RTW89_PHY_STS_IE01_W3_BF, RTW89_PHY_STS_IEHDR_LEN,
-    RTW89_PHY_STS_IEHDR_TYPE, RTW89_PPDU_MAC_INFO_SIZE, RTW89_PPDU_MAC_INFO_USR_SIZE, RTW89_PPDU_MAC_RX_CNT_SIZE,
-    RTW89_RXINFO_USER_BCN, RTW89_RXINFO_USER_DATA, RTW89_RXINFO_USER_MAC_ID_VALID, RTW89_RXINFO_W0_RX_CNT_VLD,
-    RTW89_RXINFO_W0_USR_NUM, RTW89_RXINFO_W1_PLCP_LEN, RX_ENC_FLAG_BF, RX_ENC_FLAG_LDPC, RX_ENC_FLAG_SHORT_GI,
-    RX_ENC_FLAG_STBC_MASK, RX_ENC_HE, RX_ENC_HT, RX_ENC_LEGACY, RX_ENC_VHT, RX_FLAG_AMPDU_DETAILS, RX_FLAG_DECRYPTED,
-    RX_FLAG_FAILED_FCS_CRC, RX_FLAG_MACTIME_START, RX_FLAG_NO_SIGNAL_VAL, VAR_LEN, VAR_LEN_UNIT,
-    sizeof_rtw89_rxdesc_long, sizeof_rtw89_rxdesc_short,
+    RTW89_PHY_STS_IE01_W0_RX_PATH_EN, RTW89_PHY_STS_IE01_W2_AVG_SNR, RTW89_PHY_STS_IE01_W2_EVM_MAX,
+    RTW89_PHY_STS_IE01_W2_EVM_MIN, RTW89_PHY_STS_IE01_W2_LDPC, RTW89_PHY_STS_IE01_W2_STBC, RTW89_PHY_STS_IE01_W2_SU,
+    RTW89_PHY_STS_IE01_W3_BF, RTW89_PHY_STS_IEHDR_LEN, RTW89_PHY_STS_IEHDR_TYPE, RTW89_PPDU_MAC_INFO_SIZE,
+    RTW89_PPDU_MAC_INFO_USR_SIZE, RTW89_PPDU_MAC_RX_CNT_SIZE, RTW89_RXINFO_USER_BCN, RTW89_RXINFO_USER_DATA,
+    RTW89_RXINFO_USER_MAC_ID_VALID, RTW89_RXINFO_W0_RX_CNT_VLD, RTW89_RXINFO_W0_USR_NUM, RTW89_RXINFO_W1_PLCP_LEN,
+    RX_ENC_FLAG_BF, RX_ENC_FLAG_LDPC, RX_ENC_FLAG_SHORT_GI, RX_ENC_FLAG_STBC_MASK, RX_ENC_HE, RX_ENC_HT, RX_ENC_LEGACY,
+    RX_ENC_VHT, RX_FLAG_AMPDU_DETAILS, RX_FLAG_DECRYPTED, RX_FLAG_FAILED_FCS_CRC, RX_FLAG_MACTIME_START,
+    RX_FLAG_NO_SIGNAL_VAL, VAR_LEN, VAR_LEN_UNIT, sizeof_rtw89_rxdesc_long, sizeof_rtw89_rxdesc_short,
 )
 from .coex import rtw89_btc_c2h_handle
 from .mac import rtw89_mac_c2h_chk_atomic, rtw89_mac_c2h_handle
-from .phy import rtw89_phy_c2h_chk_atomic, rtw89_phy_c2h_handle, rtw89_phy_cfo_parse
+from .phy import rtw89_phy_c2h_chk_atomic, rtw89_phy_c2h_handle
 from .state import ieee80211_rx_status, rtw89_dev, rtw89_fw_c2h_attr, rtw89_rx_phy_ppdu
 
 logger = logging.getLogger(__name__)
@@ -186,14 +184,6 @@ def rtw89_core_hw_to_sband_rate(rx_status: ieee80211_rx_status) -> None:
     rx_status.rate_idx -= 4     # no CCK rates on 5 GHz
 
 
-def rtw89_core_rx_stats(rtwdev: rtw89_dev, skb: bytes) -> None:
-    """rtw89_traffic_stats_accu for the device. No rtw89_vif_rx_stats_iter: a monitor interface has no BSSID."""
-    if len(skb) < 10 or skb[0] & 0x0C != 0x08 or skb[4] & 0x01:     # not data, or addr1 is a group address
-        return
-    rtwdev.stats.rx_cnt += 1
-    rtwdev.stats.rx_unicast += len(skb)
-
-
 def rtw89_core_update_rx_status_by_ppdu(rx_status: ieee80211_rx_status, phy_ppdu: Optional[rtw89_rx_phy_ppdu]) -> None:
     if phy_ppdu is None:
         return
@@ -213,9 +203,8 @@ def rtw89_core_validate_rx_signal(rx_status: ieee80211_rx_status) -> None:
 def rtw89_core_rx_to_mac80211(rtwdev: rtw89_dev, phy_ppdu: Optional[rtw89_rx_phy_ppdu], skb: bytes,
                               rx_status: ieee80211_rx_status) -> None:
     """No radiotap: a Packet has no fields for it. No rtw89_core_update_rx_freq_from_ie or rtw89_core_correct_mcc_chan:
-    they run only during a cfg80211 scan and with two channel contexts."""
+    they run only during a cfg80211 scan and with two channel contexts. No rtw89_core_rx_stats: see rtw89_track_work."""
     rtw89_core_hw_to_sband_rate(rx_status)
-    rtw89_core_rx_stats(rtwdev, skb)
     rtw89_core_update_rx_status_by_ppdu(rx_status, phy_ppdu)
     rtw89_core_validate_rx_signal(rx_status)
     rtwdev.ieee80211_rx_napi(skb, rx_status)
@@ -312,9 +301,9 @@ def rtw89_core_parse_phy_status_ie00(iehdr: bytes, phy_ppdu: rtw89_rx_phy_ppdu) 
         phy_ppdu.rx_path_en = u32_get_bits(w3, RTW89_PHY_STS_IE00_W3_RX_PATH_EN)
 
 
-def rtw89_core_parse_phy_status_ie01(rtwdev: rtw89_dev, iehdr: bytes, phy_ppdu: rtw89_rx_phy_ppdu) -> None:
-    """The CFO is the preamble's: chip->cfo_src_fd is false on the 8852A."""
-    w0, w1, w2, w3 = struct.unpack_from("<4I", iehdr)
+def rtw89_core_parse_phy_status_ie01(iehdr: bytes, phy_ppdu: rtw89_rx_phy_ppdu) -> None:
+    """No rtw89_phy_cfo_parse: see rtw89_phy_cfo_track."""
+    w0, _w1, w2, w3 = struct.unpack_from("<4I", iehdr)
     phy_ppdu.chan_idx = u32_get_bits(w0, RTW89_PHY_STS_IE01_W0_CH_IDX)
     phy_ppdu.ldpc = bool(w2 & RTW89_PHY_STS_IE01_W2_LDPC)
     phy_ppdu.stbc = bool(w2 & RTW89_PHY_STS_IE01_W2_STBC)
@@ -334,9 +323,6 @@ def rtw89_core_parse_phy_status_ie01(rtwdev: rtw89_dev, iehdr: bytes, phy_ppdu: 
     phy_ppdu.ofdm.evm_min = u32_get_bits(w2, RTW89_PHY_STS_IE01_W2_EVM_MIN)
     phy_ppdu.ofdm.has = True
 
-    cfo = sign_extend32(u32_get_bits(w1, RTW89_PHY_STS_IE01_W1_PREMB_CFO), 11)      # S(12,2)
-    rtw89_phy_cfo_parse(rtwdev, cfo, phy_ppdu)
-
 
 def rtw89_core_process_phy_status_ie(rtwdev: rtw89_dev, iehdr: bytes, phy_ppdu: rtw89_rx_phy_ppdu) -> None:
     """Every IE is accepted: wifit3 is always in monitor mode."""
@@ -344,7 +330,7 @@ def rtw89_core_process_phy_status_ie(rtwdev: rtw89_dev, iehdr: bytes, phy_ppdu: 
     if ie == RTW89_PHYSTS_IE00_CMN_CCK:
         rtw89_core_parse_phy_status_ie00(iehdr, phy_ppdu)
     elif ie == RTW89_PHYSTS_IE01_CMN_OFDM:
-        rtw89_core_parse_phy_status_ie01(rtwdev, iehdr, phy_ppdu)
+        rtw89_core_parse_phy_status_ie01(iehdr, phy_ppdu)
     elif ie == RTW89_PHYSTS_IE09_FTR_0:
         phy_ppdu.ie09 = iehdr
     elif ie == RTW89_PHYSTS_IE10_FTR_PLCP_EXT:
@@ -470,8 +456,7 @@ def rtw89_core_rx_pending_skb(rtwdev: rtw89_dev, phy_ppdu: rtw89_rx_phy_ppdu, de
 
 
 def rtw89_core_rx_process_ppdu_sts(rtwdev: rtw89_dev, desc_ppdu: rtw89_rx_desc_info, skb_ppdu: bytes) -> None:
-    phy_ppdu = rtw89_rx_phy_ppdu(buf=skb_ppdu, to_self=desc_ppdu.addr1_match, rate=desc_ppdu.data_rate,
-                                 mac_id=desc_ppdu.mac_id)
+    phy_ppdu = rtw89_rx_phy_ppdu(buf=skb_ppdu, to_self=desc_ppdu.addr1_match, rate=desc_ppdu.data_rate)
     ret = 0
     if desc_ppdu.mac_info_valid:
         ret = rtw89_core_rx_process_mac_ppdu(rtwdev, skb_ppdu, phy_ppdu)

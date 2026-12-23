@@ -95,15 +95,6 @@ def ieee80211_hdrlen(fc: int) -> int:
     return hdrlen + 4 if has_order else hdrlen      # IEEE80211_HT_CTL_LEN
 
 
-def rtw89_traffic_stats_accu(rtwdev: rtw89_dev, skb: bytes) -> None:
-    """The TX side, for the device. The interface's own counters only feed power save and station offloads."""
-    fc = int.from_bytes(skb[:2], "little")
-    if fc & IEEE80211_FCTL_FTYPE != IEEE80211_FTYPE_DATA or skb[4] & 0x01:
-        return
-    rtwdev.stats.tx_cnt += 1
-    rtwdev.stats.tx_unicast += len(skb)
-
-
 def rtw89_core_get_tx_type(skb: bytes) -> int:
     fc = int.from_bytes(skb[:2], "little")
     if fc & IEEE80211_FCTL_FTYPE == IEEE80211_FTYPE_MGMT:
@@ -300,11 +291,11 @@ def rtw89_core_tx_kick_off(rtwdev: rtw89_dev, qsel: int) -> None:
 
 
 def rtw89_core_tx_write(rtwdev: rtw89_dev, tx_req: rtw89_core_tx_request) -> int:
-    """With rtw89_core_tx_write_link. No rtw89_core_tx_wake: wifit3 has no power save."""
+    """With rtw89_core_tx_write_link. No rtw89_core_tx_wake: wifit3 has no power save. No
+    rtw89_traffic_stats_accu: see rtw89_track_work."""
     if tx_req.rtwvif_link is None:
         logger.error("tx: find no vif designated link")
         return -errno.ENOLINK
-    rtw89_traffic_stats_accu(rtwdev, tx_req.skb)
     rtw89_core_tx_update_desc_info(rtwdev, tx_req)
     ret = rtw89_usb_ops_tx_write(rtwdev, tx_req)
     if ret:

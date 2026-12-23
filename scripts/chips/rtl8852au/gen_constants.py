@@ -18,7 +18,7 @@ SRC = REPO / "driver_captures" / "no-airmon" / "rtl8852au-tplink-2357-013f" / "d
 CHIP = REPO / "src" / "wifit3" / "chips" / "rtl8852au"
 
 HEADERS = ("reg.h", "core.h", "mac.h", "fw.h", "txrx.h", "usb.h", "phy.h", "coex.h", "efuse.h", "cam.h", "rtw8852a.h",
-           "efuse.c", "coex.c", "rtw8852a.c", "mac.c")
+           "efuse.c", "coex.c", "rtw8852a.c", "mac.c", "phy.c")
 # nl80211 / cfg80211 / Ethernet names the driver uses but doesn't define.
 KERNEL_HEADERS = (
     REPO / "driver_sources" / "linux-mac80211-v6.19.14" / "include" / "uapi" / "linux" / "nl80211.h",
@@ -60,7 +60,7 @@ rtw89_btc_cxdrvinfo rtw89_fbtc_gpio_type rtw89_fw_element_id rtw89_fw_txpwr_trk_
 rtw89_fw_afe_cat rtw89_fw_afe_class rtw89_ps_h2c_func rtw89_fw_ofld_h2c_func rtw89_tx_channel rtw89_rx_channel
 rtw89_tx_qsel rtw89_phy_c2h_ra_func rtw89_phy_c2h_rfk_log_func rtw89_phy_c2h_rfk_report_func
 rtw89_phy_c2h_dm_func rtw89_phy_c2h_class rtw89_env_monitor_result_level rtw89_ccx_unit rtw89_phy_status_ie_type
-rtw89_phy_status_bitmap rtw89_dig_gain_type rtw89_rfk_flag btc_mode btc_wl_rfk_type btc_wl_rfk_state btc_pri
+rtw89_phy_status_bitmap rtw89_dig_gain_type rtw89_dig_gain_lna_idx rtw89_dig_gain_tia_idx rtw89_rfk_flag btc_mode btc_wl_rfk_type btc_wl_rfk_state btc_pri
 btc_bt_trs btc_rssi_st btc_fddt_en btc_ant btc_bt_btg btc_switch btc_ant_switch_type btc_pkt_type btc_role_state
 btc_rfctrl btc_lps_state btc_ant_div_pos btc_get_reg_status btc_preagc_type btc_btgctrl_type btc_wa_type
 btc_fddt_type btc_chip_feature btc_extsoc_interface btc_wl_mode btc_mlo_rf_combin rtw89_efuse_bank
@@ -374,6 +374,9 @@ EFUSE_* OTP_KEY_INFO_NUM
 # mac.c
 PWR_POLL_CNT MAC_AX_TIME_TH_SH MAC_AX_LEN_TH_SH MAC_AX_TIME_TH_MAX MAC_AX_LEN_TH_MAX MAC_AX_TIME_TH_DEF
 MAC_AX_LEN_TH_DEF BCN_INTERVAL BCN_ERLY_DEF BCN_SETUP_DEF BCN_HOLD_DEF BCN_MASK_DEF TBTT_ERLY_DEF TBTT_AGG_DEF
+
+# phy.c
+IB_PBK_BASE WB_RSSI_BASE IGI_OFFSET_MAX IGI_OFFSET_MUL IGI_RSSI_MIN ABS_IGI_MIN
 
 # descriptor sizes
 sizeof_rtw89_rxdesc_short sizeof_rtw89_rxdesc_long
