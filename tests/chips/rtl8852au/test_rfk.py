@@ -1,16 +1,20 @@
 """rtl8852au RF calibration branches the captures don't reach (rtw8852a_rfk.c): the RCK, ADDCK, DACK and RX mode
-timeouts, a DAC offset below 8, the TSSI pause, the IQK's LOK retries, timeout and fail count, a dedicated antenna's
-coex policy and a TX scheduler that can't be stopped (mac.c:3344-3500)."""
+timeouts, a DAC offset below 8, the TSSI pause, the IQK's LOK retries, timeout and fail count, a blank EFUSE thermal
+value, the power of the TSSI's packets, a dedicated antenna's coex policy and a TX scheduler that can't be stopped
+(mac.c:3344-3500)."""
 import struct
 import time
 
 import pytest
 
+from wifit3.chips.rtl8852au import core
 from wifit3.chips.rtl8852au.coex import rtw89_btc_init, rtw89_btc_ntfy_init
 from wifit3.chips.rtl8852au.constants import BTC_MODE_NORMAL, RTW89_FLAG_FW_RDY, RTW89_FLAG_POWERON
-from wifit3.chips.rtl8852au.firmware import rtw89_coex_recognize_ver
+from wifit3.chips.rtl8852au.firmware import (
+    rtw89_coex_recognize_ver, rtw89_fw_recognize, rtw89_fw_recognize_elements,
+)
 from wifit3.chips.rtl8852au.mac import rtw89_mac_stop_sch_tx
-from wifit3.chips.rtl8852au.rfk import rtw8852a_iqk, rtw8852a_rfk_init, rtw8852a_rx_dck
+from wifit3.chips.rtl8852au.rfk import rtw8852a_iqk, rtw8852a_rfk_init, rtw8852a_rx_dck, rtw8852a_tssi
 from wifit3.chips.rtl8852au.state import rtw89_chan
 
 from .test_power_on import READ, Card
@@ -25,6 +29,7 @@ RR_RXKPLL, RR_LUTWD0, RR_TXMO = 0x1E, 0x3F, 0x58
 NCTL_CFG, IQK_DONE, IQKINF, IQKINF2 = 0x8000, 0xBFF8, 0x9FE0, 0x9FE8
 SET_CX_POLICY = bytes((0x10 << 2 | 2, 3))   # class BTFC_SET, category: fw.h:2388
 TX_PAUSE_RPT = 4                            # enum rtw89_mac_c2h_type
+PMAC_TX_PRD, TXPWR = 0x09C4, 0x4594
 BIT15, BIT17 = {1: 0x80}, {2: 0x02}         # {byte: value}
 ADDCK_DONE = {0x1E00: {0: 1}, 0x3E00: {0: 1}}
 MSBK_DONE = {0x5E28: BIT15, 0x5E78: BIT15, 0x7E28: BIT15, 0x7E78: BIT15}
@@ -282,6 +287,46 @@ def test_the_rx_pll_gets_128_us(monkeypatch):
     for path, i in enumerate(sleeps):
         addr, data = card.writes[i - 1]
         assert (addr, data[2] >> 3 & 1) == (RF_BASE[path] + RR_RXKPLL * 4, 1)       # RR_RXKPLL_POW
+
+
+@pytest.fixture
+def tssi_card():
+    """Tuned to channel 1, with the firmware's TX power and thermal tables."""
+    card = RfkCard()
+    rtwdev = card.rtwdev
+    assert rtw89_fw_recognize(rtwdev) == rtw89_fw_recognize_elements(rtwdev) == 0
+    core.rtw89_core_setup_rfe_parms(rtwdev)
+    rtwdev.hal.chanctx[0].chan = rtw89_chan(channel=1, band_type=0)
+    return card
+
+
+def test_a_blank_thermal_value_gives_32_and_no_offsets(tssi_card):
+    tssi_card.rtwdev.tssi.thermal[:2] = [0xFF, 0x1C]
+    rtw8852a_tssi(tssi_card.rtwdev)
+    path_a, path_b = ([val for _, val in tssi_card.phy_writes(*range(base, base + 64, 4))] for base in (0x5C00, 0x7C00))
+    assert path_a == [0] * 16
+    assert len(path_b) == 16 and any(path_b)
+    for path, thermal in enumerate((32, 0x1C)):
+        assert tssi_card.phy_writes(0x5810 + path * 0x2000)[-1][1] >> 10 & 0x3F == thermal      # B_P0_TMETER
+        assert tssi_card.phy_writes(0x5864 + path * 0x2000)[-1][1] >> 20 & 0x3F == thermal      # B_P0_RFCTM_VAL
+
+
+@pytest.mark.parametrize("limit, pwr_dbm", [
+    (72, 72), (73, 72),     # 18 dBm, and 18.25 rounded down
+    (74, 68),               # above 18 dBm: 17
+    (-3, -4 & 0x1FF),       # -0.75 dBm rounded down to -1
+])
+def test_the_tssi_packets_go_out_at_the_1tx_ofdm_limit_or_17_dbm(limit, pwr_dbm, tssi_card, monkeypatch):
+    for regd in tssi_card.rtwdev.rfe_parms.rule_2ghz.lmt[0][0][1][0]:       # 20 MHz, 1 TX, OFDM, no beamforming
+        regd[0] = limit
+    monkeypatch.setattr(time, "sleep", lambda seconds: tssi_card.writes.append(("sleep", seconds)))
+    rtw8852a_tssi(tssi_card.rtwdev)
+    middle = tssi_card.writes.index(("sleep", 0.015))
+    tx_en, *_, tx_off = [i for i, (addr, _) in enumerate(tssi_card.writes) if addr == CR_BASE + PMAC_TX_PRD]
+    assert tx_en < middle < tx_off
+    tssi_card.writes = [write for write in tssi_card.writes if write[0] != "sleep"]
+    powers = [val >> 22 & 0x1FF for _, val in tssi_card.phy_writes(TXPWR)]
+    assert (powers[2], powers[5]) == (pwr_dbm, pwr_dbm)     # after the two writes of rtw8852a_pmac_ht20_mcs7_tbl
 
 
 @pytest.mark.parametrize("rfe_type, cxtbl", [

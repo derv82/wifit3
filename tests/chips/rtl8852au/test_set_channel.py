@@ -15,7 +15,7 @@ from wifit3.chips.rtl8852au.state import rtw89_chan, rtw89_chan_rcd, rtw89_vif_l
 from wifit3.errors import SetChannelError
 
 from .test_power_on import Card
-from .test_rfk import CMAC_FUNC_EN, CTN_TXEN, TX_PAUSE_RPT, RfkCard
+from .test_rfk import CMAC_FUNC_EN, CTN_TXEN, PMAC_TX_PRD, TX_PAUSE_RPT, RfkCard
 
 PPDU_STAT, PHY = 0xCE40, 0x10000            # PHY: cr_base, phy.c:9134
 UPD_P0, RSTB_ASYNC, ADC_FIFO, RSTB_ASYNC_ALL = 0x0000, 0x0704, 0x20FC, 1 << 1
@@ -185,3 +185,13 @@ async def test_only_a_scan_tune_leaves_out_the_calibrations(scan, card, monkeypa
     await card.driver.set_channel(36, scan=scan)
     assert h2cregs_before == ([] if scan else [[STOP, RESUME], [STOP, RESUME] * 2])
     assert card.rtwdev.hal.entity_active[0]
+
+
+async def test_a_scan_tune_to_the_other_band_sets_tssi_up_again_without_sending(card):
+    await card.driver.set_channel(1, scan=True)
+    card.rtwdev.is_tssi_mode[:2] = [True, True]
+    card.writes.clear()
+    await card.driver.set_channel(36, scan=True)
+    assert len(card.phy_writes(0x5C00, 0x7C00)) == 2        # the thermal table of each path
+    assert card.phy_writes(PMAC_TX_PRD) == []
+    assert card.rtwdev.is_tssi_mode[:2] == [True, True]

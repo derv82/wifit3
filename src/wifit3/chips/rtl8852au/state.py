@@ -267,7 +267,8 @@ class rtw89_rfe_parms:
 
 @dataclass
 class rtw89_tssi_info:
-    """tssi_trim, tssi_cck and tssi_mcs are s8."""
+    """tssi_trim, tssi_cck and tssi_mcs are s8. No default_txagc_offset: only a mac80211 scan puts it back
+    (rtw8852a_rfk.c:3865). No extra_ofst, tssi_tracking_check or base_thermal: tracking never starts, see rtw8852a_tssi."""
     thermal: list[int] = field(default_factory=lambda: [0] * RF_PATH_MAX)
     tssi_trim: list[list[int]] = field(
         default_factory=lambda: [[0] * TSSI_TRIM_CH_GROUP_NUM for _ in range(RF_PATH_MAX)])
@@ -481,6 +482,10 @@ class ewma_thermal:
 def ewma_thermal_add(e: ewma_thermal, val: int) -> None:
     """DECLARE_EWMA(thermal, 4, 4), linux/average.h: 4 fraction bits, a new value weighs 1/4."""
     e.internal = (e.internal * 3 + (val << 4)) >> 2 if e.internal else val << 4
+
+
+def ewma_thermal_read(e: ewma_thermal) -> int:
+    return e.internal >> 4
 
 
 @dataclass

@@ -12,32 +12,41 @@ from .constants import (
     B_ANAPAR_PW15, B_ANAPAR_PW15_H, B_ANAPAR_PW15_H2, B_CFIR_LUT_G2, B_CFIR_LUT_G3, B_CFIR_LUT_GP, B_CFIR_LUT_SEL,
     B_COEF_SEL_IQC, B_DPK_CTL_EN, B_GAPK_ADR, B_IOQ_IQK_DPK_EN, B_IQKINF2_KCNT, B_IQKINF_VER, B_IQK_CFG_SET,
     B_IQK_DIF1_TXPI, B_IQK_DIF2_RXPI, B_IQK_DIF4_RXT, B_IQK_DIF4_TXT, B_IQK_RES_RXCFIR, B_IQK_RES_TXCFIR,
-    B_KIP_IQP_IQSW, B_KIP_RFGAIN, B_NCTL_N1_CIP, B_P0_NRBW_DBG, B_P0_RXCK_ON, B_P0_RXCK_VAL, B_P1_DBGMOD_ON,
-    B_RFGAIN_BND, B_S0_ADDCK_I, B_S0_ADDCK_Q, B_S0_DACKI2_K, B_S0_DACKI7_K, B_S0_DACKI8_K, B_S0_DACKI_AR, B_S0_DACKI_EN,
-    B_S0_DACKQ2_K, B_S0_DACKQ7_K, B_S0_DACKQ8_K, B_S0_DACKQ_AR, B_S0_DACKQ_EN, B_S0_RXDC2_AVG, B_S0_RXDC2_MEN,
-    B_S0_RXDC2_Q2, B_S0_RXDC2_SEL, B_S0_RXDC_I, B_S0_RXDC_Q, B_S1_ADDCK_I, B_S1_ADDCK_Q, B_S1_DACKI2_K, B_S1_DACKI8_K,
-    B_S1_DACKI_AR, B_S1_DACKI_EN, B_S1_DACKI_K, B_S1_DACKQ2_K, B_S1_DACKQ7_K, B_S1_DACKQ8_K, B_S1_DACKQ_AR,
-    B_S1_DACKQ_EN, B_S1_RXDC2_EN, B_S1_RXDC2_Q2, B_S1_RXDC2_SEL, B_S1_RXDC_I, B_S1_RXDC_Q, B_UPD_CLK_ADC_ON,
-    B_UPD_CLK_ADC_VAL, MASKBYTE0, MASKDWORD, RFREG_MASK, RF_PATH_A, RF_PATH_B, RF_PATH_NUM_8852A, RR_BIAS, RR_BIASA,
-    RR_BIASA_A, RR_BIAS_GAPK, RR_CFGCH, RR_DCK, RR_DCK1, RR_DCK1_SEL, RR_DCK2, RR_DCK2_CYCLE, RR_DCK_FINE, RR_DCK_LV,
-    RR_DTXLOK, RR_GAINTX, RR_GAINTX_ALL, RR_LUTDBG, RR_LUTDBG_LOK, RR_LUTWA, RR_LUTWA_MASK, RR_LUTWD0, RR_LUTWE,
-    RR_LUTWE_LOK, RR_MOD, RR_MODOPT, RR_MOD_MASK, RR_MOD_M_RXG, RR_MOD_V_RX, RR_MOD_V_RXK2, RR_RCKC, RR_RCKC_CA,
-    RR_RCKD, RR_RCKD_POW, RR_RCKO, RR_RCKO_OFF, RR_RCKS, RR_RFC, RR_RFC_CKEN, RR_RSV1, RR_RSV1_RST, RR_RSV2, RR_RSV4,
-    RR_RXA2, RR_RXA2_C1, RR_RXA2_C2, RR_RXBB, RR_RXBB_C1G, RR_RXBB_C2G, RR_RXK, RR_RXKPLL, RR_RXKPLL_OFF, RR_RXKPLL_POW,
-    RR_RXK_SEL2G, RR_RXK_SEL5G, RR_TXG1, RR_TXG1_ATT1, RR_TXG1_ATT2, RR_TXG2, RR_TXG2_ATT0, RR_TXGA, RR_TXGA_LOK_EN,
-    RR_TXMO, RR_TXMO_COI, RR_TXMO_COQ, RR_TXRSV, RR_TXRSV_GAPK, RR_WLSEL, RR_WLSEL_AG, RR_XALNA2, RR_XALNA2_SW,
-    RR_XGLNA2, RR_XGLNA2_SW, RTW89_BAND_2G, RTW89_BAND_5G, RTW89_CHANCTX_0, RTW89_CHANNEL_WIDTH_20, RTW89_DACK_IDX_NR,
-    RTW89_DACK_MSBK_NR, R_ADC_FIFO, R_ANAPAR, R_ANAPAR_PW15, R_CFIR_LUT, R_CFIR_MAP, R_CFIR_SYS, R_COEF_SEL, R_DBG32_D,
-    R_DPK_CTL, R_GAPK, R_IOQ_IQK_DPK, R_IQKCH, R_IQKINF, R_IQKINF2, R_IQK_CFG, R_IQK_COM, R_IQK_DIF1, R_IQK_DIF2,
-    R_IQK_DIF4, R_IQK_RES, R_KIP, R_KIP_IQP, R_KIP_SYSCFG, R_KPATH_CFG, R_LOAD_COEF, R_MDPK_RX_DCK, R_NCTL_CFG,
-    R_NCTL_N1, R_NCTL_RPT, R_NCTL_RW, R_P0_NRBW, R_P0_RXCK, R_P1_DBGMOD, R_RFGAIN_BND, R_RXIQC, R_S0_ADDCK, R_S0_DACKI,
-    R_S0_DACKI2, R_S0_DACKI7, R_S0_DACKI8, R_S0_DACKQ, R_S0_DACKQ2, R_S0_DACKQ7, R_S0_DACKQ8, R_S0_RXDC, R_S0_RXDC2,
-    R_S1_ADDCK, R_S1_DACKI, R_S1_DACKI2, R_S1_DACKI7, R_S1_DACKI8, R_S1_DACKQ, R_S1_DACKQ2, R_S1_DACKQ7, R_S1_DACKQ8,
-    R_S1_RXDC, R_S1_RXDC2, R_TXIQC, R_UPD_CLK_ADC,
+    B_KIP_IQP_IQSW, B_KIP_RFGAIN, B_NCTL_N1_CIP, B_P0_NRBW_DBG, B_P0_RFCTM_VAL, B_P0_RXCK_ON, B_P0_RXCK_VAL,
+    B_P0_TMETER, B_P0_TMETER_DIS, B_P0_TMETER_TRK, B_P1_DBGMOD_ON, B_RFGAIN_BND, B_S0_ADDCK_I, B_S0_ADDCK_Q,
+    B_S0_DACKI2_K, B_S0_DACKI7_K, B_S0_DACKI8_K, B_S0_DACKI_AR, B_S0_DACKI_EN, B_S0_DACKQ2_K, B_S0_DACKQ7_K,
+    B_S0_DACKQ8_K, B_S0_DACKQ_AR, B_S0_DACKQ_EN, B_S0_RXDC2_AVG, B_S0_RXDC2_MEN, B_S0_RXDC2_Q2, B_S0_RXDC2_SEL,
+    B_S0_RXDC_I, B_S0_RXDC_Q, B_S1_ADDCK_I, B_S1_ADDCK_Q, B_S1_DACKI2_K, B_S1_DACKI8_K, B_S1_DACKI_AR, B_S1_DACKI_EN,
+    B_S1_DACKI_K, B_S1_DACKQ2_K, B_S1_DACKQ7_K, B_S1_DACKQ8_K, B_S1_DACKQ_AR, B_S1_DACKQ_EN, B_S1_RXDC2_EN,
+    B_S1_RXDC2_Q2, B_S1_RXDC2_SEL, B_S1_RXDC_I, B_S1_RXDC_Q, B_UPD_CLK_ADC_ON, B_UPD_CLK_ADC_VAL, DELTA_SWINGIDX_SIZE,
+    MASKBYTE0, MASKBYTE3, MASKDWORD, MASKHWORD, MASKLWORD, RFREG_MASK, RF_PATH_A, RF_PATH_B, RF_PATH_NUM_8852A, RR_BIAS,
+    RR_BIASA, RR_BIASA_A, RR_BIAS_GAPK, RR_CFGCH, RR_DCK, RR_DCK1, RR_DCK1_SEL, RR_DCK2, RR_DCK2_CYCLE, RR_DCK_FINE,
+    RR_DCK_LV, RR_DTXLOK, RR_GAINTX, RR_GAINTX_ALL, RR_LUTDBG, RR_LUTDBG_LOK, RR_LUTWA, RR_LUTWA_MASK, RR_LUTWD0,
+    RR_LUTWE, RR_LUTWE_LOK, RR_MOD, RR_MODOPT, RR_MOD_MASK, RR_MOD_M_RXG, RR_MOD_V_RX, RR_MOD_V_RXK2, RR_RCKC,
+    RR_RCKC_CA, RR_RCKD, RR_RCKD_POW, RR_RCKO, RR_RCKO_OFF, RR_RCKS, RR_RFC, RR_RFC_CKEN, RR_RSV1, RR_RSV1_RST, RR_RSV2,
+    RR_RSV4, RR_RXA2, RR_RXA2_C1, RR_RXA2_C2, RR_RXBB, RR_RXBB_C1G, RR_RXBB_C2G, RR_RXK, RR_RXKPLL, RR_RXKPLL_OFF,
+    RR_RXKPLL_POW, RR_RXK_SEL2G, RR_RXK_SEL5G, RR_TXG1, RR_TXG1_ATT1, RR_TXG1_ATT2, RR_TXG2, RR_TXG2_ATT0, RR_TXGA,
+    RR_TXGA_LOK_EN, RR_TXMO, RR_TXMO_COI, RR_TXMO_COQ, RR_TXPOW, RR_TXPOW_TXA, RR_TXPOW_TXG, RR_TXRSV, RR_TXRSV_GAPK,
+    RR_WLSEL, RR_WLSEL_AG, RR_XALNA2, RR_XALNA2_SW, RR_XGLNA2, RR_XGLNA2_SW, RTW89_1TX, RTW89_BAND_2G, RTW89_BAND_5G,
+    RTW89_CHANCTX_0, RTW89_CHANNEL_WIDTH_20, RTW89_CH_2G, RTW89_CH_5G_BAND_1, RTW89_CH_5G_BAND_3, RTW89_CH_5G_BAND_4,
+    RTW89_DACK_IDX_NR, RTW89_DACK_MSBK_NR, RTW89_FW_TXPWR_TRK_TYPE_2GA_N, RTW89_FW_TXPWR_TRK_TYPE_2GA_P,
+    RTW89_FW_TXPWR_TRK_TYPE_2GB_N, RTW89_FW_TXPWR_TRK_TYPE_2GB_P, RTW89_FW_TXPWR_TRK_TYPE_5GA_N,
+    RTW89_FW_TXPWR_TRK_TYPE_5GA_P, RTW89_FW_TXPWR_TRK_TYPE_5GB_N, RTW89_FW_TXPWR_TRK_TYPE_5GB_P, RTW89_NONBF,
+    RTW89_RS_OFDM, R_ADC_FIFO, R_ANAPAR, R_ANAPAR_PW15, R_CFIR_LUT, R_CFIR_MAP, R_CFIR_SYS, R_COEF_SEL,
+    R_DBG32_D, R_DPK_CTL, R_GAPK, R_IOQ_IQK_DPK, R_IQKCH, R_IQKINF, R_IQKINF2, R_IQK_CFG, R_IQK_COM, R_IQK_DIF1,
+    R_IQK_DIF2, R_IQK_DIF4, R_IQK_RES, R_KIP, R_KIP_IQP, R_KIP_SYSCFG, R_KPATH_CFG, R_LOAD_COEF, R_MDPK_RX_DCK,
+    R_NCTL_CFG, R_NCTL_N1, R_NCTL_RPT, R_NCTL_RW, R_P0_NRBW, R_P0_RFCTM, R_P0_RFCTM_RDY, R_P0_RXCK, R_P0_TMETER,
+    R_P0_TSSI_BASE, R_P1_DBGMOD, R_RFGAIN_BND, R_RXIQC, R_S0_ADDCK, R_S0_DACKI, R_S0_DACKI2, R_S0_DACKI7, R_S0_DACKI8,
+    R_S0_DACKQ, R_S0_DACKQ2, R_S0_DACKQ7, R_S0_DACKQ8, R_S0_RXDC, R_S0_RXDC2, R_S1_ADDCK, R_S1_DACKI, R_S1_DACKI2,
+    R_S1_DACKI7, R_S1_DACKI8, R_S1_DACKQ, R_S1_DACKQ2, R_S1_DACKQ7, R_S1_DACKQ8, R_S1_RXDC, R_S1_RXDC2, R_TXAGC_BB,
+    R_TXAGC_BB_S1, R_TXIQC, R_TX_COUNTER, R_UPD_CLK_ADC,
 )
 from .iopoll import read_poll_timeout_atomic
 from .mac import rtw89_mac_resume_sch_tx, rtw89_mac_stop_sch_tx
-from .phy import rtw89_read_rf, rtw89_rfk_parser, rtw89_write_rf
+from .phy import (
+    rtw8852a_bb_cfg_tx_path, rtw8852a_bb_set_plcp_tx, rtw8852a_bb_set_pmac_pkt_tx, rtw8852a_bb_set_power,
+    rtw8852a_bb_tx_mode_switch, rtw89_phy_read_txpwr_limit, rtw89_read_rf, rtw89_rfk_parser, rtw89_write_rf,
+)
 from .rfk_tables import (
     rtw8852a_rfk_addck_reset_defs_a, rtw8852a_rfk_addck_reset_defs_b, rtw8852a_rfk_addck_restore_defs_a,
     rtw8852a_rfk_addck_restore_defs_b, rtw8852a_rfk_addck_trigger_defs_a, rtw8852a_rfk_addck_trigger_defs_b,
@@ -46,9 +55,20 @@ from .rfk_tables import (
     rtw8852a_rfk_check_dadc_defs_r_b, rtw8852a_rfk_dack_defs_f_a, rtw8852a_rfk_dack_defs_f_b,
     rtw8852a_rfk_dack_defs_m_a, rtw8852a_rfk_dack_defs_m_b, rtw8852a_rfk_dack_defs_r_a, rtw8852a_rfk_dack_defs_r_b,
     rtw8852a_rfk_dack_reload_defs_a, rtw8852a_rfk_dack_reload_defs_b, rtw8852a_rfk_iqk_restore_defs_nondbcc_path01,
-    rtw8852a_rfk_iqk_set_defs_nondbcc_path01,
+    rtw8852a_rfk_iqk_set_defs_nondbcc_path01, rtw8852a_tssi_dac_gain_tbl_defs_a, rtw8852a_tssi_dac_gain_tbl_defs_b,
+    rtw8852a_tssi_dck_defs_a, rtw8852a_tssi_dck_defs_b, rtw8852a_tssi_disable_defs, rtw8852a_tssi_enable_defs_a,
+    rtw8852a_tssi_enable_defs_b, rtw8852a_tssi_pak_defs_a_2g, rtw8852a_tssi_pak_defs_a_5g_1,
+    rtw8852a_tssi_pak_defs_a_5g_3, rtw8852a_tssi_pak_defs_a_5g_4, rtw8852a_tssi_pak_defs_b_2g,
+    rtw8852a_tssi_pak_defs_b_5g_1, rtw8852a_tssi_pak_defs_b_5g_3, rtw8852a_tssi_pak_defs_b_5g_4,
+    rtw8852a_tssi_rf_gap_tbl_defs_a, rtw8852a_tssi_rf_gap_tbl_defs_b, rtw8852a_tssi_slope_cal_org_defs_a,
+    rtw8852a_tssi_slope_cal_org_defs_b, rtw8852a_tssi_slope_defs_a, rtw8852a_tssi_slope_defs_b, rtw8852a_tssi_sys_defs,
+    rtw8852a_tssi_sys_defs_2g, rtw8852a_tssi_sys_defs_5g, rtw8852a_tssi_track_defs_a, rtw8852a_tssi_track_defs_b,
+    rtw8852a_tssi_tracking_defs, rtw8852a_tssi_txagc_ofst_mv_avg_defs_a, rtw8852a_tssi_txagc_ofst_mv_avg_defs_b,
+    rtw8852a_tssi_txpwr_ctrl_bb_defs_2g, rtw8852a_tssi_txpwr_ctrl_bb_defs_5g, rtw8852a_tssi_txpwr_ctrl_bb_defs_a,
+    rtw8852a_tssi_txpwr_ctrl_bb_defs_b, rtw8852a_tssi_txpwr_ctrl_bb_he_tb_defs_a,
+    rtw8852a_tssi_txpwr_ctrl_bb_he_tb_defs_b,
 )
-from .state import rtw89_dev
+from .state import rtw89_chan, rtw89_dev
 
 logger = logging.getLogger(__name__)
 
@@ -745,6 +765,206 @@ def _rx_dck(rtwdev: rtw89_dev, is_afe: bool) -> None:
             rtwdev.phy_write32_clr(0x5818 + (path << 13), 1 << 30)      # TSSI resume
 
 
+def _tssi_rf_setting(rtwdev: rtw89_dev, path: int, chan: rtw89_chan) -> None:
+    if chan.band_type == RTW89_BAND_2G:
+        rtw89_write_rf(rtwdev, path, RR_TXPOW, RR_TXPOW_TXG, 0x1)
+    else:
+        rtw89_write_rf(rtwdev, path, RR_TXPOW, RR_TXPOW_TXA, 0x1)
+
+
+def _tssi_set_sys(rtwdev: rtw89_dev, chan: rtw89_chan) -> None:
+    rtw89_rfk_parser(rtwdev, rtw8852a_tssi_sys_defs)
+    rtw89_rfk_parser(rtwdev, rtw8852a_tssi_sys_defs_2g if chan.band_type == RTW89_BAND_2G
+                     else rtw8852a_tssi_sys_defs_5g)
+
+
+def _tssi_ini_txpwr_ctrl_bb(rtwdev: rtw89_dev, path: int, chan: rtw89_chan) -> None:
+    rtw89_rfk_parser(rtwdev, rtw8852a_tssi_txpwr_ctrl_bb_defs_a if path == RF_PATH_A
+                     else rtw8852a_tssi_txpwr_ctrl_bb_defs_b)
+    rtw89_rfk_parser(rtwdev, rtw8852a_tssi_txpwr_ctrl_bb_defs_2g if chan.band_type == RTW89_BAND_2G
+                     else rtw8852a_tssi_txpwr_ctrl_bb_defs_5g)
+
+
+def _tssi_set_tmeter_tbl(rtwdev: rtw89_dev, path: int, chan: rtw89_chan) -> None:
+    """The C falls back to rtw89_8852a_trk_cfg without txpwr_trk. The firmware the port uploads always has that element:
+    see rtw89_fw_recognize_elements."""
+    if chan.subband_type == RTW89_CH_2G:
+        up = (RTW89_FW_TXPWR_TRK_TYPE_2GA_P, RTW89_FW_TXPWR_TRK_TYPE_2GB_P)
+        down = (RTW89_FW_TXPWR_TRK_TYPE_2GA_N, RTW89_FW_TXPWR_TRK_TYPE_2GB_N)
+        idx = 0
+    else:
+        up = (RTW89_FW_TXPWR_TRK_TYPE_5GA_P, RTW89_FW_TXPWR_TRK_TYPE_5GB_P)
+        down = (RTW89_FW_TXPWR_TRK_TYPE_5GA_N, RTW89_FW_TXPWR_TRK_TYPE_5GB_N)
+        idx = (RTW89_CH_5G_BAND_1, RTW89_CH_5G_BAND_3, RTW89_CH_5G_BAND_4).index(chan.subband_type)
+    trk = rtwdev.fw.elm_info.txpwr_trk
+    thm_up = trk.delta[up[path]][idx]
+    thm_down = trk.delta[down[path]][idx]
+
+    # Path B's registers (R_P1_TMETER, R_P1_RFCTM, R_TSSI_THOF) are path A's + 0x2000, with the same fields.
+    r_tmeter = R_P0_TMETER + (path << 13)
+    r_rfctm = R_P0_RFCTM + (path << 13)
+    r_tssi_base = R_P0_TSSI_BASE + (path << 13)
+    thermal = rtwdev.tssi.thermal[path]
+    logger.debug("[TSSI] ch=%d path=%d thermal=0x%x", chan.channel, path, thermal)
+
+    rtwdev.phy_write32_mask(r_tmeter, B_P0_TMETER_DIS, 0x0)
+    rtwdev.phy_write32_mask(r_tmeter, B_P0_TMETER_TRK, 0x1)
+
+    if thermal == 0xff:
+        thermal = 32
+        thm_ofst = [0] * 64
+    else:
+        thm_ofst = [-thm_down[min(i, DELTA_SWINGIDX_SIZE - 1)] for i in range(32)]
+        thm_ofst += [thm_up[min(i, DELTA_SWINGIDX_SIZE - 1)] for i in range(32, 0, -1)]
+
+    rtwdev.phy_write32_mask(r_tmeter, B_P0_TMETER, thermal)
+    rtwdev.phy_write32_mask(r_rfctm, B_P0_RFCTM_VAL, thermal)
+    for i in range(0, 64, 4):
+        rtwdev.phy_write32(r_tssi_base + i, int.from_bytes((ofst & 0xff for ofst in thm_ofst[i:i + 4]), "little"))
+
+    rtwdev.phy_write32_mask(r_rfctm, R_P0_RFCTM_RDY, 0x1)
+    rtwdev.phy_write32_mask(r_rfctm, R_P0_RFCTM_RDY, 0x0)
+
+
+def _tssi_pak(rtwdev: rtw89_dev, path: int, chan: rtw89_chan) -> None:
+    if chan.subband_type == RTW89_CH_5G_BAND_1:
+        defs = rtw8852a_tssi_pak_defs_a_5g_1, rtw8852a_tssi_pak_defs_b_5g_1
+    elif chan.subband_type == RTW89_CH_5G_BAND_3:
+        defs = rtw8852a_tssi_pak_defs_a_5g_3, rtw8852a_tssi_pak_defs_b_5g_3
+    elif chan.subband_type == RTW89_CH_5G_BAND_4:
+        defs = rtw8852a_tssi_pak_defs_a_5g_4, rtw8852a_tssi_pak_defs_b_5g_4
+    else:
+        defs = rtw8852a_tssi_pak_defs_a_2g, rtw8852a_tssi_pak_defs_b_2g
+    rtw89_rfk_parser(rtwdev, defs[path])
+
+
+def _tssi_enable(rtwdev: rtw89_dev) -> None:
+    """With _tssi_set_track and _tssi_set_txagc_offset_mv_avg."""
+    for i in range(RF_PATH_NUM_8852A):
+        rtw89_rfk_parser(rtwdev, rtw8852a_tssi_track_defs_a if i == RF_PATH_A else rtw8852a_tssi_track_defs_b)
+        rtw89_rfk_parser(rtwdev, rtw8852a_tssi_txagc_ofst_mv_avg_defs_a if i == RF_PATH_A
+                         else rtw8852a_tssi_txagc_ofst_mv_avg_defs_b)
+        rtw89_rfk_parser(rtwdev, rtw8852a_tssi_enable_defs_a if i == RF_PATH_A else rtw8852a_tssi_enable_defs_b)
+
+        rtwdev.is_tssi_mode[i] = True
+
+
+def _tssi_disable(rtwdev: rtw89_dev) -> None:
+    rtw89_rfk_parser(rtwdev, rtw8852a_tssi_disable_defs)
+
+    rtwdev.is_tssi_mode[RF_PATH_A] = False
+    rtwdev.is_tssi_mode[RF_PATH_B] = False
+
+
+def _tssi_get_cck_group(ch: int) -> int:
+    """0 on 5 GHz, as the C."""
+    for first, last, group in ((1, 2, 0), (3, 5, 1), (6, 8, 2), (9, 11, 3), (12, 13, 4), (14, 14, 5)):
+        if first <= ch <= last:
+            return group
+    return 0
+
+
+def _tssi_get_ofdm_group(ch: int) -> int:
+    """No TSSI_EXTRA_GROUP: only 40 and 80 MHz center channels fall between two groups."""
+    for first, last, group in (
+        (1, 2, 0), (3, 5, 1), (6, 8, 2), (9, 11, 3), (12, 14, 4), (36, 40, 5), (44, 48, 6), (52, 56, 7), (60, 64, 8),
+        (100, 104, 9), (108, 112, 10), (116, 120, 11), (124, 128, 12), (132, 136, 13), (140, 144, 14), (149, 153, 15),
+        (157, 161, 16), (165, 169, 17), (173, 177, 18),
+    ):
+        if first <= ch <= last:
+            return group
+    raise ValueError(f"channel {ch} has no TSSI OFDM group")
+
+
+def _tssi_get_trim_group(ch: int) -> int:
+    for first, last, group in ((1, 8, 0), (9, 14, 1), (36, 48, 2), (52, 64, 3), (100, 112, 4), (116, 128, 5),
+                               (132, 144, 6), (149, 177, 7)):
+        if first <= ch <= last:
+            return group
+    raise ValueError(f"channel {ch} has no TSSI trim group")
+
+
+def _tssi_get_ofdm_de(rtwdev: rtw89_dev, path: int, chan: rtw89_chan) -> int:
+    return rtwdev.tssi.tssi_mcs[path][_tssi_get_ofdm_group(chan.channel)]
+
+
+def _tssi_get_ofdm_trim_de(rtwdev: rtw89_dev, path: int, chan: rtw89_chan) -> int:
+    return rtwdev.tssi.tssi_trim[path][_tssi_get_trim_group(chan.channel)]
+
+
+def _tssi_set_efuse_to_de(rtwdev: rtw89_dev, chan: rtw89_chan) -> None:
+    __DE_MASK = 0x003ff000
+    r_cck_long = (0x5858, 0x7858)
+    r_cck_short = (0x5860, 0x7860)
+    r_mcs_20m = (0x5838, 0x7838)
+    r_mcs_40m = (0x5840, 0x7840)
+    r_mcs_80m = (0x5848, 0x7848)
+    r_mcs_80m_80m = (0x5850, 0x7850)
+    r_mcs_5m = (0x5828, 0x7828)
+    r_mcs_10m = (0x5830, 0x7830)
+
+    for i in range(RF_PATH_NUM_8852A):
+        trim_de = _tssi_get_ofdm_trim_de(rtwdev, i, chan)
+        cck_de = rtwdev.tssi.tssi_cck[i][_tssi_get_cck_group(chan.channel)]
+        logger.debug("[TSSI][TRIM]: ch=%d path=%d cck=%d trim=%d", chan.channel, i, cck_de, trim_de)
+
+        for reg in (r_cck_long[i], r_cck_short[i]):
+            rtwdev.phy_write32_mask(reg, __DE_MASK, cck_de + trim_de)
+        logger.debug("[TSSI] Set TSSI CCK DE 0x%x[21:12]=0x%x", r_cck_long[i],
+                     rtwdev.phy_read32_mask(r_cck_long[i], __DE_MASK))
+
+        ofdm_de = _tssi_get_ofdm_de(rtwdev, i, chan)
+        logger.debug("[TSSI][TRIM]: path=%d mcs=%d trim=%d", i, ofdm_de, trim_de)
+
+        for reg in (r_mcs_20m[i], r_mcs_40m[i], r_mcs_80m[i], r_mcs_80m_80m[i], r_mcs_5m[i], r_mcs_10m[i]):
+            rtwdev.phy_write32_mask(reg, __DE_MASK, ofdm_de + trim_de)
+        logger.debug("[TSSI] Set TSSI MCS DE 0x%x[21:12]=0x%x", r_mcs_20m[i],
+                     rtwdev.phy_read32_mask(r_mcs_20m[i], __DE_MASK))
+
+
+def _tssi_hw_tx(rtwdev: rtw89_dev, pwr_dbm: int, enable: bool, chan: rtw89_chan) -> None:
+    rtw8852a_bb_set_plcp_tx(rtwdev)
+    rtw8852a_bb_cfg_tx_path(rtwdev)
+    rtw8852a_bb_set_power(rtwdev, pwr_dbm)
+    rtw8852a_bb_set_pmac_pkt_tx(rtwdev, enable, 20, 5000, chan)
+
+
+def _tssi_pre_tx(rtwdev: rtw89_dev, chan: rtw89_chan) -> None:
+    """Sends 20 packets on the tuned channel."""
+    power = rtw89_phy_read_txpwr_limit(rtwdev, chan.band_type, RTW89_CHANNEL_WIDTH_20, RTW89_1TX, RTW89_RS_OFDM,
+                                       RTW89_NONBF, chan.channel)
+    if power * 100 >> rtwdev.chip.txpwr_factor_mac > 1800:
+        xdbm = 68
+    else:
+        xdbm = power * 2
+    logger.debug("[TSSI] _tssi_pre_tx: org_power=%d xdbm=%d", power, xdbm)
+
+    rtw89_btc_ntfy_wl_rfk(rtwdev, BTC_WRFK_START)
+    _, tx_en = rtw89_mac_stop_sch_tx(rtwdev)
+    _wait_rx_mode(rtwdev)
+    tx_counter = rtwdev.phy_read32_mask(R_TX_COUNTER, MASKLWORD)
+
+    _tssi_hw_tx(rtwdev, xdbm, True, chan)
+    time.sleep(0.015)
+    _tssi_hw_tx(rtwdev, xdbm, False, chan)
+
+    tx_counter = rtwdev.phy_read32_mask(R_TX_COUNTER, MASKLWORD) - tx_counter
+
+    # The C keeps the last value in default_txagc_offset: see rtw89_tssi_info.
+    for reg in (R_TXAGC_BB, R_TXAGC_BB_S1):
+        if rtwdev.phy_read32_mask(reg, MASKHWORD) != 0xc000 and rtwdev.phy_read32_mask(reg, MASKHWORD) != 0x0:
+            for _ in range(6):
+                if rtwdev.phy_read32_mask(reg, MASKBYTE3) != 0x0:
+                    break
+
+    logger.debug("[TSSI] _tssi_pre_tx: tx counter=%d", tx_counter)
+
+    rtw8852a_bb_tx_mode_switch(rtwdev)
+
+    rtw89_mac_resume_sch_tx(rtwdev, tx_en)
+    rtw89_btc_ntfy_wl_rfk(rtwdev, BTC_WRFK_STOP)
+
+
 def rtw8852a_rck(rtwdev: rtw89_dev) -> None:
     for path in range(RF_PATH_NUM_8852A):
         _rck(rtwdev, path)
@@ -791,13 +1011,54 @@ def rtw8852a_rfk_init(rtwdev: rtw89_dev) -> None:
     rtw8852a_rx_dck(rtwdev, True)
 
 
+def rtw8852a_tssi(rtwdev: rtw89_dev) -> None:
+    """With the C's functions that only write one table."""
+    chan = rtw89_chan_get(rtwdev, RTW89_CHANCTX_0)
+
+    _tssi_disable(rtwdev)
+
+    for i in range(RF_PATH_NUM_8852A):
+        _tssi_rf_setting(rtwdev, i, chan)
+        _tssi_set_sys(rtwdev, chan)
+        _tssi_ini_txpwr_ctrl_bb(rtwdev, i, chan)
+        rtw89_rfk_parser(rtwdev, rtw8852a_tssi_txpwr_ctrl_bb_he_tb_defs_a if i == RF_PATH_A
+                         else rtw8852a_tssi_txpwr_ctrl_bb_he_tb_defs_b)
+        rtw89_rfk_parser(rtwdev, rtw8852a_tssi_dck_defs_a if i == RF_PATH_A else rtw8852a_tssi_dck_defs_b)
+        _tssi_set_tmeter_tbl(rtwdev, i, chan)
+        rtw89_rfk_parser(rtwdev, rtw8852a_tssi_dac_gain_tbl_defs_a if i == RF_PATH_A
+                         else rtw8852a_tssi_dac_gain_tbl_defs_b)
+        rtw89_rfk_parser(rtwdev, rtw8852a_tssi_slope_cal_org_defs_a if i == RF_PATH_A
+                         else rtw8852a_tssi_slope_cal_org_defs_b)
+        rtw89_rfk_parser(rtwdev, rtw8852a_tssi_rf_gap_tbl_defs_a if i == RF_PATH_A
+                         else rtw8852a_tssi_rf_gap_tbl_defs_b)
+        rtw89_rfk_parser(rtwdev, rtw8852a_tssi_slope_defs_a if i == RF_PATH_A else rtw8852a_tssi_slope_defs_b)
+        _tssi_pak(rtwdev, i, chan)
+
+    _tssi_enable(rtwdev)
+    _tssi_set_efuse_to_de(rtwdev, chan)
+    # rtw8852a_rfk.c:3519-3521, _tssi_high_power's other arm, needs xdbm > 1800: the limit is 63 at most, so 1575.
+    rtw89_rfk_parser(rtwdev, rtw8852a_tssi_tracking_defs)
+    _tssi_pre_tx(rtwdev, chan)
+
+
 def rtw8852a_tssi_scan(rtwdev: rtw89_dev) -> None:
     """With rtw8852a_rfk_band_changed (rtw8852a.c:1514)."""
     if not rtwdev.is_tssi_mode[RF_PATH_A]:
         return
     if not rtwdev.is_tssi_mode[RF_PATH_B]:
         return
-    raise NotImplementedError("rtw8852a_rfk.c:3749-3759, the rest of rtw8852a_tssi_scan, is unported")
+    chan = rtw89_chan_get(rtwdev, RTW89_CHANCTX_0)
+
+    _tssi_disable(rtwdev)
+
+    for i in range(RF_PATH_NUM_8852A):
+        _tssi_rf_setting(rtwdev, i, chan)
+        _tssi_set_sys(rtwdev, chan)
+        _tssi_set_tmeter_tbl(rtwdev, i, chan)
+        _tssi_pak(rtwdev, i, chan)
+
+    _tssi_enable(rtwdev)
+    _tssi_set_efuse_to_de(rtwdev, chan)
 
 
 def rtw8852a_rfk_channel(rtwdev: rtw89_dev) -> None:
@@ -805,4 +1066,5 @@ def rtw8852a_rfk_channel(rtwdev: rtw89_dev) -> None:
     only a WiFi scan or link checks, and rtw89_btc_ntfy_preserve_bt_time, which waits only for A2DP."""
     rtw8852a_rx_dck(rtwdev, True)
     rtw8852a_iqk(rtwdev)
-    raise NotImplementedError("rtw8852a.c:1507-1509, rtw8852a_tssi and rtw8852a_dpk, is unported")
+    rtw8852a_tssi(rtwdev)
+    raise NotImplementedError("rtw8852a.c:1509, rtw8852a_dpk, is unported")
