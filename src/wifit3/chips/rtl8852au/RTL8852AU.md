@@ -33,6 +33,8 @@
   lacks a table the 8852A needs; the C uses the older one compiled into `rtw8852a_table.c`. The shipped file has all ten.
 - Failed FCS (`driver.py` `_ieee80211_rx_napi`, core.c:4434): the frame is dropped; on Linux a monitor interface gets it
   with a bad-FCS mark in its radiotap header, if the chip passes it (`fcsfail`, mac80211.c:337).
+- Frames from another channel (`rx.py` `rtw8852a_fill_freq_with_ppdu`, rtw8852a.c:2176): delivered; mac80211 drops the
+  ones whose frequency isn't the tuned channel's (rx.c:931). A `Packet` has no channel.
 
 ## Driver Entry Points
 

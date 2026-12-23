@@ -1,4 +1,5 @@
 """Device state of the rtw89 driver (core.h)."""
+import logging
 from collections import deque
 from dataclasses import dataclass, field
 from typing import Callable, NamedTuple, Optional
@@ -6,9 +7,9 @@ from typing import Callable, NamedTuple, Optional
 import usb.core
 
 from .constants import (
-    CXTD_OFF, NUM_OF_RTW89_CHANCTX, RF_PATH_MAX, RTW89_BAND_NUM, RTW89_BYR_BW_NUM, RTW89_DMA_CH_NUM,
-    RTW89_FW_TXPWR_TRK_TYPE_NR, RTW89_HCI_DLE_TYPE_USB2, RTW89_NSS_HEDCM_NUM, RTW89_NSS_NUM, RTW89_OFDMA_NUM,
-    RTW89_PHY_0, RTW89_PHY_1, RTW89_PHY_NUM, RTW89_QTA_SCC, RTW89_RATE_CCK_NUM, RTW89_RATE_HEDCM_NUM,
+    CFO_TRACK_MAX_USER, CXTD_OFF, NUM_OF_RTW89_CHANCTX, RF_PATH_MAX, RTW89_BAND_2G, RTW89_BAND_NUM, RTW89_BYR_BW_NUM,
+    RTW89_DMA_CH_NUM, RTW89_FW_TXPWR_TRK_TYPE_NR, RTW89_HCI_DLE_TYPE_USB2, RTW89_NSS_HEDCM_NUM, RTW89_NSS_NUM,
+    RTW89_OFDMA_NUM, RTW89_PHY_0, RTW89_PHY_1, RTW89_PHY_NUM, RTW89_QTA_SCC, RTW89_RATE_CCK_NUM, RTW89_RATE_HEDCM_NUM,
     RTW89_RATE_OFDM_NUM, TSSI_CCK_CH_GROUP_NUM, TSSI_MCS_CH_GROUP_NUM, TSSI_TRIM_CH_GROUP_NUM,
 )
 # Renamed: a class body mangles names that start with two underscores.
@@ -19,6 +20,8 @@ from .tables import (
 )
 from .transport import RTL8852AUTransport
 
+logger = logging.getLogger(__name__)
+
 
 @dataclass
 class cfg80211_chan_def:
@@ -27,9 +30,16 @@ class cfg80211_chan_def:
 
 
 @dataclass
+class rtw89_chan_rcd:
+    prev_primary_channel: int = 0
+    prev_band_type: int = RTW89_BAND_2G
+
+
+@dataclass
 class rtw89_chanctx:
     """chandef: until the first tune, what rtw89_config_default_chandef (chan.c:298) sets."""
     chandef: cfg80211_chan_def = field(default_factory=lambda: cfg80211_chan_def(rtw89_channels_2ghz[0]))
+    rcd: rtw89_chan_rcd = field(default_factory=rtw89_chan_rcd)
 
 
 @dataclass
@@ -368,13 +378,43 @@ class ieee80211_rx_status:
     nss: int = 0
     band: int = 0           # enum nl80211_band
     signal: int = 0         # dBm
+    chains: int = 0         # bitmap of enum rtw89_rf_path
+    chain_signal: list[int] = field(default_factory=lambda: [0] * RF_PATH_MAX)
+
+
+@dataclass
+class rtw89_rx_phy_ppdu_ofdm:
+    has: bool = False
+    avg_snr: int = 0
+    evm_max: int = 0
+    evm_min: int = 0
 
 
 @dataclass
 class rtw89_rx_phy_ppdu:
+    """buf: the PHY status, once the MAC info in front of it is parsed. No phy_idx: always RTW89_PHY_0. No rpl_path,
+    rpl_fd or bw_idx: only BE chips report them."""
+    buf: bytes = b""
+    rssi_avg: int = 0
+    rssi: list[int] = field(default_factory=lambda: [0] * RF_PATH_MAX)
+    mac_id: int = 0
+    chan_idx: int = 0
+    ie: int = 0
+    rate: int = 0
+    rpl_avg: int = 0
+    rx_path_en: int = 0
+    ofdm: rtw89_rx_phy_ppdu_ofdm = field(default_factory=rtw89_rx_phy_ppdu_ofdm)
+    has_data: bool = False
+    has_bcn: bool = False
+    su: bool = False
     ldpc: bool = False
     stbc: bool = False
     bf: bool = False
+    to_self: bool = False
+    valid: bool = False
+    hdr_2_en: bool = False
+    ie09: bytes = b""       # SIG-A
+    ie10: bytes = b""       # SIG-B
 
 
 @dataclass
@@ -383,6 +423,22 @@ class rtw89_ppdu_sts_info:
     rx_queue: list[deque[tuple[bytes, ieee80211_rx_status]]] = field(
         default_factory=lambda: [deque() for _ in range(RTW89_PHY_NUM)])
     curr_rx_ppdu_cnt: list[int] = field(default_factory=lambda: [0] * RTW89_PHY_NUM)
+
+
+@dataclass
+class rtw89_cfo_tracking_info:
+    """cfo_tail, cfo_cnt: per mac_id."""
+    cfo_tail: list[int] = field(default_factory=lambda: [0] * CFO_TRACK_MAX_USER)
+    cfo_cnt: list[int] = field(default_factory=lambda: [0] * CFO_TRACK_MAX_USER)
+    packet_count: int = 0
+
+
+class rtw89_fw_c2h_attr(NamedTuple):
+    """No is_scan_event or scan_seq: wifit3 has no scan offload."""
+    category: int
+    class_: int
+    func: int
+    len: int        # as the firmware wrote it: check the packet's own length
 
 
 class rtw89_dev(RTL8852AUTransport):
@@ -411,5 +467,14 @@ class rtw89_dev(RTL8852AUTransport):
         self.bbs = (rtw89_bb_ctx(RTW89_PHY_0), rtw89_bb_ctx(RTW89_PHY_1))
         self.ppdu_sts = rtw89_ppdu_sts_info()
         self.stats = rtw89_traffic_stats()
+        self.cfo_tracking = rtw89_cfo_tracking_info()
+        self.c2h_queue: deque[tuple[bytes, rtw89_fw_c2h_attr]] = deque()
+        self.info_once: set[str] = set()    # the messages rtw89_info_once has logged
         self.ieee80211_rx_napi: Callable[[bytes, ieee80211_rx_status], None]    # set by RTL8852AUDriver._start_rx
         self.total_sta_assoc = 0
+
+
+def rtw89_info_once(rtwdev: rtw89_dev, fmt: str, *args: object) -> None:
+    if fmt not in rtwdev.info_once:
+        rtwdev.info_once.add(fmt)
+        logger.info(fmt, *args)

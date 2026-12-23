@@ -27,7 +27,8 @@ from .constants import (
     FW_HDR_W7_PART_SIZE, FW_PROG_CNTR_DBG_SEL, H2C_CAT_MAC, H2C_CAT_OUTSRC, H2C_CL_MAC_FWDL,
     H2C_FUNC_MAC_FWHDR_DL, H2C_HDR_CAT, H2C_HDR_CLASS, H2C_HDR_DEL_TYPE, H2C_HDR_DONE_ACK, H2C_HDR_FUNC,
     H2C_HDR_H2C_SEQ, H2C_HDR_REC_ACK, H2C_HDR_TOTAL_LEN, H2C_HEADER_LEN, MAC_DBG_SEL, MSS_POOL_RMP_TBL_BITMASK,
-    RF_PATH_A, RF_PATH_B, RTW89_C2HREG_HDR_FUNC_MASK, RTW89_C2HREG_MAX, RTW89_C2H_TIMEOUT_USB,
+    RF_PATH_A, RF_PATH_B, RTW89_C2HREG_HDR_FUNC_MASK, RTW89_C2HREG_MAX, RTW89_C2H_FW_FORMATTED_LOG_MIN_LEN,
+    RTW89_C2H_FW_LOG_SIGNATURE, RTW89_C2H_HEADER_LEN, RTW89_C2H_TIMEOUT_USB,
     RTW89_DEFAULT_NEEDED_FW_TXPWR_TRK_2GHZ, RTW89_DEFAULT_NEEDED_FW_TXPWR_TRK_5GHZ, RTW89_FLAG_FW_RDY,
     RTW89_FWCMD_C2HREG_FUNC_NULL, RTW89_FWDL_CHECKSUM_FAIL, RTW89_FWDL_CV_NOT_MATCH, RTW89_FWDL_INITIAL_STATE,
     RTW89_FWDL_SECURITY_FAIL, RTW89_FWDL_WCPU_FW_INIT_RDY, RTW89_FW_ELEMENT_ALIGN,
@@ -49,7 +50,8 @@ from .constants import (
 )
 from .iopoll import read_poll_timeout, read_poll_timeout_atomic
 from .state import (
-    RTW89_FW_SUIT_VER_CODE, rtw89_dev, rtw89_fw_suit, rtw89_fw_txpwr_track_cfg, rtw89_phy_table, rtw89_txpwr_conf,
+    RTW89_FW_SUIT_VER_CODE, rtw89_dev, rtw89_fw_c2h_attr, rtw89_fw_suit, rtw89_fw_txpwr_track_cfg, rtw89_phy_table,
+    rtw89_txpwr_conf,
 )
 from .tables import fw_feat_tbl, rtw89_chip_info
 from .tx import rtw89_h2c_tx
@@ -714,6 +716,22 @@ def rtw89_fw_h2c_raw_with_hdr(rtwdev: rtw89_dev, h2c_class: int, h2c_func: int, 
     if ret:
         logger.error("failed to send h2c")
     return ret
+
+
+def rtw89_fw_c2h_dummy_handler(rtwdev: rtw89_dev, c2h: bytes, attr: rtw89_fw_c2h_attr) -> None:
+    logger.debug("C2H cate=%u cls=%u func=%u is dummy", attr.category, attr.class_, attr.func)
+
+
+def rtw89_fw_log_dump(rtwdev: rtw89_dev, buf: bytes, len: int) -> None:
+    """A formatted log is dropped, as in the C: its format strings are only loaded through debugfs (debug.c:3983)."""
+    if len < RTW89_C2H_HEADER_LEN:
+        logger.error("c2h log length is wrong!")
+        return
+    log = buf[RTW89_C2H_HEADER_LEN:len]
+    signature = int.from_bytes(log[:2], "little")
+    if len - RTW89_C2H_HEADER_LEN >= RTW89_C2H_FW_FORMATTED_LOG_MIN_LEN and signature == RTW89_C2H_FW_LOG_SIGNATURE:
+        return
+    logger.info("C2H log: %s", log.split(b"\0")[0].decode("ascii", "backslashreplace"))
 
 
 @dataclass
