@@ -1,6 +1,7 @@
 """rtl8852au interface start (core.c:6731): what the captures don't reach or show. Its failures, a bulk-IN stall while
 it runs, the firmware's AFE element (phy.c:1968), the page counts read back (mac.c:1000, 1053), cut B's RMAC setup
-(mac.c:2967), the bulk size at each USB speed (usb.c:901) and the BB and RF table parser (phy.c:1402-2101)."""
+(mac.c:2967), the bulk size at each USB speed (usb.c:901), the BB and RF table parser (phy.c:1402-2101) and the coex
+setup of each antenna layout (rtw8852a.c:1836-1935, fw.c:6205, 7403)."""
 import errno
 import struct
 import threading
@@ -11,11 +12,13 @@ import usb.core
 import usb.util
 
 from wifit3.chips.rtl8852au import core, driver as driver_module, mac
+from wifit3.chips.rtl8852au.coex import rtw89_btc_init
 from wifit3.chips.rtl8852au.constants import (
     CHIP_CBV, CHIP_CCV, RTW89_FLAG_CMAC0_FUNC, RTW89_FLAG_DMAC_FUNC, RTW89_FLAG_POWERON, RTW89_FLAG_PROBE_DONE,
     RTW89_FLAG_RUNNING,
 )
 from wifit3.chips.rtl8852au.driver import RTL8852AUDriver
+from wifit3.chips.rtl8852au.firmware import rtw89_coex_recognize_ver
 from wifit3.chips.rtl8852au.state import rtw89_phy_table
 from wifit3.chips.rx_reader import RxReaderThread
 from wifit3.errors import BringUpError
@@ -39,6 +42,9 @@ HEADLINE, IF, ELIF, ELSE, END, CHECK = (nibble << 28 for nibble in (0xF, 0x8, 0x
 RF_BASE = (CR_BASE + 0xC000, CR_BASE + 0xD000)      # rtw8852a.c rf_base_addr
 RF_PAGE_SIZE = 500                          # fw.h:4739
 OUTSRC_RF_REG_B = 9 << 2 | 2                 # class, category: fw.h:4968
+BTFC_SET_DRV_INFO = bytes((0x10 << 2 | 2, 5))       # class, category, function: fw.h:2388-2399
+LTE_CTRL, WL_PRI_MSK, TDMA_MODE = 0xDAF0, 0xDA10, 0xDA4C
+LUTWA, LUTWD0, LUTWE = 0x33, 0x3F, 0xEF     # RF registers
 EPIPE = usb.core.USBError("Pipe error", errno=errno.EPIPE)
 
 
@@ -324,3 +330,57 @@ async def test_the_rf_registers_go_to_the_chip_and_in_pages_to_the_firmware(capl
     stored = [addr << 20 | data for addr, data in regs]
     assert pages == [(page, tuple(stored[page * RF_PAGE_SIZE:(page + 1) * RF_PAGE_SIZE])) for page in range(3)]
     assert "RF parameters exceed size. path=1, idx=1500" in caplog.text
+
+
+async def _start_coex(rfe_type, minor_ver=13, sub_ver=36):
+    """Starts a cut C card whose probe ran rtw89_coex_recognize_ver and rtw89_btc_init."""
+    card = _card()
+    rtwdev = card.driver.rtwdev
+    rtwdev.efuse.rfe_type = rfe_type
+    rtwdev.fw.normal.minor_ver, rtwdev.fw.normal.sub_ver = minor_ver, sub_ver
+    rtw89_coex_recognize_ver(rtwdev)
+    rtw89_btc_init(rtwdev)
+    await card.driver._bringup()
+    return card
+
+
+def _drv_info(card):
+    h2cs = [call.args[1][24:] for call in card.dev.write.call_args_list]        # after struct rtw89_txwd_body
+    return [h2c[8:] for h2c in h2cs if h2c[:2] == BTFC_SET_DRV_INFO]
+
+
+@pytest.mark.parametrize("rfe_type, ant_num", [(0, 2), (1, 2), (2, 3), (51, 2), (52, 3)])
+async def test_the_rfe_type_picks_a_shared_or_a_dedicated_antenna(rfe_type, ant_num):
+    card = await _start_coex(rfe_type)
+    shared = ant_num == 2
+    trx_masks = [(0, 0, 0x5FF), (1, 0, 0x5FF), (0, 2, 0x5FF)] if shared else [(0, 0, 0x5DF), (1, 0, 0x5DF)]
+    lut = {RF_BASE[path] + reg * 4: (path, reg) for path in (0, 1) for reg in (LUTWA, LUTWD0, LUTWE)}
+    assert [(*lut[addr], int.from_bytes(data, "little")) for addr, data in card.writes if addr in lut] == [
+        (path, reg, val) for path, group, mask in trx_masks
+        for reg, val in ((LUTWE, 0x20000), (LUTWA, group), (LUTWD0, mask), (LUTWE, 0))]
+    assert _drv_info(card)[0] == bytes((0, 12, not shared, ant_num, 10, 0, rfe_type, CHIP_CCV, shared << 1, 0, 6, 2, 0,
+                                       0))
+    assert card.driver.rtwdev.btc.dm.ant_xmap == [[0, 0, 0], [int(shared), 0, 0]]
+
+
+@pytest.mark.parametrize("sub_ver, ctrl", [(36, 50 << 3), (37, 0)])
+async def test_only_firmware_before_0_13_37_gets_the_trace_step(sub_ver, ctrl):
+    card = await _start_coex(1, sub_ver=sub_ver)
+    assert _drv_info(card)[1] == struct.pack("<BBI", 6, 4, ctrl)
+
+
+async def test_an_lte_block_that_never_gets_ready_only_ends_the_mac_side(caplog):
+    card = await _start_coex(1)
+    assert "Read R_AX_LTE_SW_CFG_2 fail!" in caplog.text
+    addrs = [addr for addr, _ in card.writes]
+    assert [data for addr, data in card.writes if addr == LTE_CTRL] == [(0x800F003C).to_bytes(4, "little")]
+    assert TDMA_MODE not in addrs
+    assert WL_PRI_MSK in addrs
+    assert len(_drv_info(card)) == 2
+
+
+async def test_no_coex_setup_without_btc_init():
+    card = _card()
+    await card.driver._bringup()
+    assert WL_PRI_MSK not in [addr for addr, _ in card.writes]
+    assert _drv_info(card) == []

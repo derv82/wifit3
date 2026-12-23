@@ -7,10 +7,11 @@ from typing import Callable, NamedTuple, Optional
 import usb.core
 
 from .constants import (
-    BTC_NCNT_NUM, CFO_TRACK_MAX_USER, CXTD_OFF, NUM_OF_RTW89_CHANCTX, RF_PATH_MAX, RTW89_BAND_2G, RTW89_BAND_NUM,
-    RTW89_BYR_BW_NUM, RTW89_DMA_CH_NUM, RTW89_FW_TXPWR_TRK_TYPE_NR, RTW89_HCI_DLE_TYPE_USB2, RTW89_NSS_HEDCM_NUM,
-    RTW89_NSS_NUM, RTW89_OFDMA_NUM, RTW89_PHY_0, RTW89_PHY_1, RTW89_PHY_NUM, RTW89_QTA_SCC, RTW89_RATE_CCK_NUM,
-    RTW89_RATE_HEDCM_NUM, RTW89_RATE_OFDM_NUM, TSSI_CCK_CH_GROUP_NUM, TSSI_MCS_CH_GROUP_NUM, TSSI_TRIM_CH_GROUP_NUM,
+    BTC_ALL_BT, BTC_ALL_BT_EZL, BTC_NCNT_NUM, BTC_RF_NUM, CFO_TRACK_MAX_USER, CXTD_OFF, NUM_OF_RTW89_CHANCTX,
+    RF_PATH_MAX, RTW89_BAND_2G, RTW89_BAND_NUM, RTW89_BYR_BW_NUM, RTW89_DMA_CH_NUM, RTW89_FW_TXPWR_TRK_TYPE_NR,
+    RTW89_HCI_DLE_TYPE_USB2, RTW89_NSS_HEDCM_NUM, RTW89_NSS_NUM, RTW89_OFDMA_NUM, RTW89_PHY_0, RTW89_PHY_1,
+    RTW89_PHY_NUM, RTW89_QTA_SCC, RTW89_RATE_CCK_NUM, RTW89_RATE_HEDCM_NUM, RTW89_RATE_OFDM_NUM, TSSI_CCK_CH_GROUP_NUM,
+    TSSI_MCS_CH_GROUP_NUM, TSSI_TRIM_CH_GROUP_NUM,
 )
 # Renamed: a class body mangles names that start with two underscores.
 from .constants import __RTW89_RATE_MCS_NUM as RTW89_RATE_MCS_NUM, __RTW89_RATE_OFFSET_NUM as RTW89_RATE_OFFSET_NUM
@@ -275,26 +276,41 @@ class rtw89_btc_bt_link_info:
 
 
 @dataclass
+class rtw89_btc_bool_sta_chg:
+    now: bool = False
+
+
+@dataclass
 class rtw89_btc_bt_info:
     link_info: rtw89_btc_bt_link_info = field(default_factory=rtw89_btc_bt_link_info)
     link_info_56g: rtw89_btc_bt_link_info = field(default_factory=rtw89_btc_bt_link_info)
+    enable: rtw89_btc_bool_sta_chg = field(default_factory=rtw89_btc_bool_sta_chg)
     ant_iso_to_wl: int = 0
+    run_patch_code: bool = False
 
 
 @dataclass
 class rtw89_btc_extsoc_info:
     max_tx_pwr: int = 0
     ant_iso_to_wl: int = 0
+    func_type: int = 0      # 0: none, 1: zigbee, 2: LTE
 
 
 @dataclass
 class rtw89_btc_wl_state_map:
+    """No lps: always BTC_LPS_OFF, wifit3 has no power save."""
+    rf_off: bool = False
+    rf_off_pre: bool = False
     init_ok: bool = False
 
 
 @dataclass
 class rtw89_btc_wl_info:
+    """scbd, scbd_chg: indexed by enum rtw89_fbtc_bt_index."""
     status: rtw89_btc_wl_state_map = field(default_factory=rtw89_btc_wl_state_map)
+    coex_mode: int = 0      # enum btc_mode
+    scbd_chg: list[bool] = field(default_factory=lambda: [False] * BTC_ALL_BT)
+    scbd: list[int] = field(default_factory=lambda: [0] * BTC_ALL_BT)
 
 
 @dataclass
@@ -312,12 +328,49 @@ class rtw89_btc_wl_tx_limit_para:
 
 
 @dataclass
+class rtw89_btc_ant_info:
+    type: int = 0           # enum btc_ant
+    num: int = 0
+    isolation: int = 0
+    single_pos: int = 0
+    stream_cnt: int = 0
+    btg_pos: int = 0
+    diversity: int = 0
+
+
+@dataclass
+class rtw89_btc_module:
+    rfe_type: int = 0
+    wa_type: int = 0        # enum btc_wa_type
+    kt_ver: int = 0
+    kt_ver_adie: int = 0
+    bt0_pos: int = 0        # enum btc_bt_btg
+    bt0_sw_type: int = 0    # enum btc_switch
+    bt_solo: int = 0
+    ant: rtw89_btc_ant_info = field(default_factory=rtw89_btc_ant_info)
+
+
+@dataclass
+class rtw89_btc_init_info:
+    """The fields rtw89_fw_h2c_cxdrv_init sends."""
+    wl_init_ok: bool = False
+    dbcc_en: bool = False
+    cx_other: int = 0
+    bt_only: bool = False
+    wl_only: bool = False
+    wl_guard_ch: int = 0
+    module: rtw89_btc_module = field(default_factory=rtw89_btc_module)
+
+
+@dataclass
 class rtw89_btc_dm:
-    """slot, slot_now: indexed by btc_slot_type; the C's v1 and v7 layouts of one table."""
+    """slot, slot_now: indexed by btc_slot_type; the C's v1 and v7 layouts of one table. ant_xmap: [btc_rf_path]
+    [rtw89_fbtc_bt_index]."""
     slot: list[rtw89_btc_fbtc_slot] = field(default_factory=list)
     slot_now: list[rtw89_btc_fbtc_slot] = field(default_factory=list)
     tdma: rtw89_btc_fbtc_tdma = t_def[CXTD_OFF]
     tdma_now: rtw89_btc_fbtc_tdma = t_def[CXTD_OFF]
+    init_info: rtw89_btc_init_info = field(default_factory=rtw89_btc_init_info)
     wl_tx_limit: rtw89_btc_wl_tx_limit_para = field(default_factory=rtw89_btc_wl_tx_limit_para)
     sir_thres: int = 0
     wl_btg_rx_rb: int = 0
@@ -325,21 +378,17 @@ class rtw89_btc_dm:
     run_reason: int = 0
     run_action: int = 0
     cnt_notify: list[int] = field(default_factory=lambda: [0] * BTC_NCNT_NUM)
+    ant_xmap: list[list[int]] = field(default_factory=lambda: [[0] * BTC_ALL_BT_EZL for _ in range(BTC_RF_NUM)])
+    wl_only: bool = False
+    bt_only: bool = False
 
 
 @dataclass
 class rtw89_btc_ctrl:
+    manual: bool = False
+    igno_bt: bool = False
+    always_freerun: bool = False
     trace_step: int = 0
-
-
-@dataclass
-class rtw89_btc_ant_info:
-    isolation: int = 0
-
-
-@dataclass
-class rtw89_btc_module:
-    ant: rtw89_btc_ant_info = field(default_factory=rtw89_btc_ant_info)
 
 
 @dataclass
@@ -349,6 +398,8 @@ class rtw89_btc:
     dm: rtw89_btc_dm = field(default_factory=rtw89_btc_dm)
     ctrl: rtw89_btc_ctrl = field(default_factory=rtw89_btc_ctrl)
     mdinfo: rtw89_btc_module = field(default_factory=rtw89_btc_module)
+    ant_type: int = 0
+    btg_pos: int = 0
 
 
 @dataclass

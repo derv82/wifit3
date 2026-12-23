@@ -65,7 +65,7 @@ btc_bt_trs btc_rssi_st btc_fddt_en btc_ant btc_bt_btg btc_switch btc_ant_switch_
 btc_rfctrl btc_lps_state btc_ant_div_pos btc_get_reg_status btc_preagc_type btc_btgctrl_type btc_wa_type
 btc_fddt_type btc_chip_feature btc_extsoc_interface btc_wl_mode btc_mlo_rf_combin rtw89_efuse_bank
 rtw89_efuse_mss_dev_type btc_fbtc_tdma_template rtw89_hcifc_mode btc_reset_module btc_wl_max_tx_time
-btc_wl_max_tx_retry btc_reason_and_action
+btc_wl_max_tx_retry btc_reason_and_action btc_w2b_scoreboard
 """
 
 # One block per C file. A name may hold * for a family of #defines.

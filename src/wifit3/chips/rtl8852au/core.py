@@ -4,11 +4,11 @@ import logging
 import usb.core
 
 from .constants import (
-    B_AX_CHIP_VER_MASK, CHIP_CAV, CHIP_CBV, DEFAULT_AX_RX_FLTR, MLO_DBCC_NOT_SUPPORT, R_AX_GPIO0_7_FUNC_SEL,
-    R_AX_SYS_CFG1, RTL8852A, RTW89_FLAG_RUNNING, RTW89_PHY_NUM, RTW89_QTA_SCC,
-    RTW89_QUIRK_THERMAL_PROT_110C, RTW89_QUIRK_THERMAL_PROT_120C, RTW89_R32_DEAD,
+    BTC_MODE_NORMAL, B_AX_CHIP_VER_MASK, CHIP_CAV, CHIP_CBV, DEFAULT_AX_RX_FLTR, MLO_DBCC_NOT_SUPPORT, RTL8852A,
+    RTW89_FLAG_RUNNING, RTW89_PHY_NUM, RTW89_QTA_SCC, RTW89_QUIRK_THERMAL_PROT_110C, RTW89_QUIRK_THERMAL_PROT_120C,
+    RTW89_R32_DEAD, R_AX_GPIO0_7_FUNC_SEL, R_AX_SYS_CFG1,
 )
-from .coex import rtw89_btc_init, rtw89_btc_ntfy_poweron
+from .coex import rtw89_btc_init, rtw89_btc_ntfy_init, rtw89_btc_ntfy_poweron
 from .efuse import rtw89_parse_efuse_map_ax, rtw89_parse_phycap_map_ax
 from .firmware import rtw89_early_fw_feature_recognize
 from .mac import (
@@ -124,7 +124,7 @@ def rtw89_core_register(rtwdev: rtw89_dev) -> None:
 
 def rtw89_core_start(rtwdev: rtw89_dev) -> int:
     """rtw89_mac_preinit is rtw89_mac_pwr_on: AX chips have no mac_func_en (mac.c:7501). The 8852A has no bb_preinit
-    or bb_postinit. TODO: core.c:6768-6786 and 6790-6795 are unported."""
+    or bb_postinit. TODO: core.c:6770-6786 and 6790-6795 are unported."""
     ret = rtw89_mac_pwr_on(rtwdev)
     if ret:
         logger.error("mac preinit fail, ret: %d", ret)
@@ -142,6 +142,8 @@ def rtw89_core_start(rtwdev: rtw89_dev) -> int:
     rtw89_chip_reset_bb_rf(rtwdev)
     rtw89_phy_init_bb_reg(rtwdev)
     rtw89_phy_init_rf_reg(rtwdev)
+
+    rtw89_btc_ntfy_init(rtwdev, BTC_MODE_NORMAL)
 
     rtwdev.flags.add(RTW89_FLAG_RUNNING)
     return 0
