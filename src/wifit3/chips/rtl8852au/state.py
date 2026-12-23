@@ -108,6 +108,9 @@ class rtw89_fw_secure:
 class rtw89_fw_info:
     req: rtw89_fw_req_info = field(default_factory=rtw89_fw_req_info)
     fw_format: int = -1
+    h2c_seq: int = 0
+    h2c_counter: int = 0
+    c2h_counter: int = 0
     normal: rtw89_fw_suit = field(default_factory=rtw89_fw_suit)
     sec: rtw89_fw_secure = field(default_factory=rtw89_fw_secure)
     feature_map: set[int] = field(default_factory=set)      # enum rtw89_fw_feature

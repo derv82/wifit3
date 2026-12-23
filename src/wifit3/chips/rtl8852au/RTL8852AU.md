@@ -18,6 +18,12 @@
 ## Deviations from the C
 - EFUSE ready poll (`efuse.py`, efuse.c:126): gives up after 1 s of wall time; the C counts 1,000,000 tries, which
   over USB takes minutes when the EFUSE never answers.
+- Bulk-OUT (`transport.py` `write_port`, usb.c:264): each transfer is waited for, up to 500 ms, and a failed one is
+  logged; the C queues the URB with no timeout and ignores stall and protocol errors.
+- Firmware ready poll (`firmware.py` `rtw89_fw_check_rdy`, fw.c:113): gives up after 1 s of wall time per download try;
+  the C counts 400,000 tries, about 93 s at the captures' 233 us per read. The slowest capture took 8.5 ms.
+- Firmware download (`tx.py` `rtw89_h2c_tx`, core.c:1417): a chunk that times out or goes out short ends the download
+  try, and the 5-try loop starts over; the C sends the remaining chunks and lets the ready poll fail.
 
 ## Driver Entry Points
 

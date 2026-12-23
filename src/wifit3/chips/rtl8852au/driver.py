@@ -115,7 +115,7 @@ class RTL8852AUDriver(Driver):
         ret = rtw89_fw_recognize(self.rtwdev)
         if ret:
             raise BringUpError("failed to recognize firmware", errno.errorcode[-ret])
-        await self._p(progress_cb, 0.25, "Preparing the MAC for the firmware download")
+        await self._p(progress_cb, 0.25, "Downloading the firmware")
         ret = await loop.run_in_executor(None, rtw89_chip_efuse_info_setup, self.rtwdev)
         if ret:
             raise BringUpError("efuse info setup", errno.errorcode[-ret])

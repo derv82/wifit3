@@ -28,6 +28,7 @@ from .constants import (
     S_AX_PLE_PAGE_SEL_256, S_AX_WDE_PAGE_SEL_128, S_AX_WDE_PAGE_SEL_64, WDE_MGN_INI_RDY,
 )
 from .efuse import rtw89_efuse_read_fw_secure_ax
+from .firmware import rtw89_fw_download
 from .iopoll import read_poll_timeout
 from .state import rtw89_dev, rtw89_hfc_ch_info, rtw89_hfc_pub_info
 from .tables import rtw89_dle_mem, rtw89_ple_quota, rtw89_pwr_cfg, rtw89_wde_quota
@@ -424,4 +425,4 @@ def rtw89_mac_partial_init(rtwdev: rtw89_dev) -> int:
     if ret:
         return ret
     rtwdev.ops_mac_pre_init()
-    return 0
+    return rtw89_fw_download(rtwdev)

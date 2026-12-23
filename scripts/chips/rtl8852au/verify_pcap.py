@@ -84,17 +84,26 @@ class Divergence(Exception):
     pass
 
 
+class CapturedInterface(list[usb_capture.EndpointDescriptor]):
+    """usb.core.Interface stand-in: the card's endpoints from the capture's configuration descriptor."""
+
+    @property
+    def bNumEndpoints(self) -> int:
+        return len(self)
+
+
 class ReplayDev:
     """usb.core.Device stand-in over the card's driver ops: reads answered from the capture, writes and
     bulk-OUT compared. The first divergence is latched and re-raised on every later call."""
 
     def __init__(self, ops: list[UsbOp], step_of_op: list[int], labels: list[str],
-                 bulk_in: list[UsbOp], speed: int):
+                 bulk_in: list[UsbOp], speed: int, interface: CapturedInterface):
         self.ops = ops
         self.step_of_op = step_of_op
         self.labels = labels
         self.bulk_in = bulk_in
         self.speed = speed
+        self.interface = interface
         self.i = 0
         self.limit = 0
         self.step = 0
@@ -246,6 +255,7 @@ async def _walk(dev: ReplayDev, steps: list[dict], step_lo: list[int], device_id
         channel = SET_CHANNEL.search(cmd)
         if cmd == PLUG_IN or MODPROBE.search(cmd):
             driver = RTL8852AUDriver.from_usb_device(dev, device_id)
+            driver.rtwdev.parse(dev.interface)
             driver.register_rx_callback(packets.append)
             entry = "_bringup()"
             await driver._bringup()
@@ -332,7 +342,9 @@ def _verify(pcap: Path) -> int:
     step_of_op = [max(0, bisect.bisect_right(starts, frame) - 1) for frame in op_frames]
     labels = [f"#{k + 1} {step['cmd']}" for k, step in enumerate(steps)]
 
-    dev = ReplayDev(ops, step_of_op, labels, bulk_in, DMESG_SPEED[speed.split()[0]])
+    [interface] = usb_capture.parse_configuration_descriptor(card_ops, address)
+    dev = ReplayDev(ops, step_of_op, labels, bulk_in, DMESG_SPEED[speed.split()[0]],
+                    CapturedInterface(interface.endpoints))
     dispatches: list[Callable[[bytes], None]] = []
     real_init, real_start = RxReaderThread.__init__, RxReaderThread.start
     real_sleep, real_asyncio_sleep = time.sleep, asyncio.sleep

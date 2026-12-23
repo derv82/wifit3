@@ -1,20 +1,43 @@
-"""Firmware file handling of the rtw89 driver (fw.c)."""
+"""Firmware file, H2C commands and firmware download of the rtw89 driver (fw.c)."""
 import errno
 import logging
 import struct
+import time
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import NamedTuple, Optional
 
-from .bitfield import u32_get_bits
+from .bitfield import u32_encode_bits, u32_get_bits, u32_replace_bits
 from .coex import rtw89_coex_recognize_ver
 from .constants import (
-    FW_HDR_V1_W1_MAJOR_VERSION, FW_HDR_V1_W1_MINOR_VERSION, FW_HDR_V1_W1_SUBINDEX, FW_HDR_V1_W1_SUBVERSION,
-    FW_HDR_V1_W2_COMMITID, FW_HDR_V1_W3_CMD_VERSERION, FW_HDR_W1_MAJOR_VERSION, FW_HDR_W1_MINOR_VERSION,
-    FW_HDR_W1_SUBINDEX, FW_HDR_W1_SUBVERSION, FW_HDR_W2_COMMITID, FW_HDR_W3_HDR_VER, FW_HDR_W7_CMD_VERSERION,
-    RTW89_FW_NORMAL, RTW89_MFW_SIG,
+    B_AX_BOOT_REASON_MASK, B_AX_CPU_CLK_EN, B_AX_DBG_SEL0, B_AX_DBG_SEL1, B_AX_FS_WDT_INT, B_AX_FS_WDT_INT_MSK,
+    B_AX_FWDL_PATH_RDY, B_AX_H2C_PATH_RDY, B_AX_IDMEM_SHARE_MODE_RECORD_MASK,
+    B_AX_IDMEM_SHARE_MODE_RECORD_VALID, B_AX_PLATFORM_EN, B_AX_SEL_0XC0_MASK, B_AX_WCPU_EN, B_AX_WCPU_FWDL_EN,
+    B_AX_WCPU_FWDL_STS_MASK, CPU_LOCAL_BASE_ADDR, FORMATTED_MSSC, FORMATTED_MSSC_MASK, FWCMD_TYPE_H2C,
+    FWDL_MSS_POOL_DEFKEYSETS_SIZE, FWDL_SECTION_CHKSUM_LEN, FWDL_SECTION_MAX_NUM, FWDL_SECTION_PER_PKT_LEN,
+    FWDL_SECURITY_CHKSUM_LEN, FWDL_SECURITY_SECTION_TYPE, FWDL_SECURITY_SIGLEN,
+    FWDL_WAIT_CNT_USB, FWSECTION_HDR_V1_W1_CHECKSUM, FWSECTION_HDR_V1_W1_SECTIONTYPE,
+    FWSECTION_HDR_V1_W1_SEC_SIZE, FWSECTION_HDR_V1_W2_MSSC, FWSECTION_HDR_W1_CHECKSUM,
+    FWSECTION_HDR_W1_SECTIONTYPE, FWSECTION_HDR_W1_SEC_SIZE, FWSECTION_HDR_W2_MSSC, FW_HDR_V1_W1_MAJOR_VERSION,
+    FW_HDR_V1_W1_MINOR_VERSION, FW_HDR_V1_W1_SUBINDEX, FW_HDR_V1_W1_SUBVERSION, FW_HDR_V1_W2_COMMITID,
+    FW_HDR_V1_W3_CMD_VERSERION, FW_HDR_V1_W5_HDR_SIZE, FW_HDR_V1_W6_DSP_CHKSUM, FW_HDR_V1_W6_SEC_NUM,
+    FW_HDR_V1_W7_DYN_HDR, FW_HDR_V1_W7_IDMEM_SHARE_MODE, FW_HDR_V1_W7_PART_SIZE, FW_HDR_W1_MAJOR_VERSION,
+    FW_HDR_W1_MINOR_VERSION, FW_HDR_W1_SUBINDEX, FW_HDR_W1_SUBVERSION, FW_HDR_W2_COMMITID, FW_HDR_W3_HDR_VER,
+    FW_HDR_W3_LEN, FW_HDR_W6_SEC_NUM, FW_HDR_W7_CMD_VERSERION, FW_HDR_W7_DYN_HDR, FW_HDR_W7_IDMEM_SHARE_MODE,
+    FW_HDR_W7_PART_SIZE, FW_PROG_CNTR_DBG_SEL, H2C_CAT_MAC, H2C_CAT_OUTSRC, H2C_CL_MAC_FWDL,
+    H2C_FUNC_MAC_FWHDR_DL, H2C_HDR_CAT, H2C_HDR_CLASS, H2C_HDR_DEL_TYPE, H2C_HDR_DONE_ACK, H2C_HDR_FUNC,
+    H2C_HDR_H2C_SEQ, H2C_HDR_REC_ACK, H2C_HDR_TOTAL_LEN, H2C_HEADER_LEN, MAC_DBG_SEL, MSS_POOL_RMP_TBL_BITMASK,
+    RTW89_FLAG_FW_RDY, RTW89_FWDL_CHECKSUM_FAIL, RTW89_FWDL_CV_NOT_MATCH, RTW89_FWDL_INITIAL_STATE,
+    RTW89_FWDL_SECURITY_FAIL, RTW89_FWDL_WCPU_FW_INIT_RDY, RTW89_FW_MSS_DEV_TYPE_FWSEC_DEF, RTW89_FW_NORMAL,
+    RTW89_MFW_SIG, R_AX_BOOT_DBG, R_AX_BOOT_REASON, R_AX_DBG_CTRL, R_AX_DBG_PORT_SEL, R_AX_FILTER_MODEL_ADDR,
+    R_AX_HALT_C2H, R_AX_HALT_C2H_CTRL, R_AX_HALT_H2C, R_AX_HALT_H2C_CTRL, R_AX_INDIR_ACCESS_ENTRY,
+    R_AX_PLATFORM_ENABLE, R_AX_SYS_CLK_CTRL, R_AX_SYS_STATUS1, R_AX_UDM1, R_AX_UDM2, R_AX_WCPU_FW_CTRL,
+    R_AX_WDT_CTRL, R_AX_WDT_STATUS, WDT_CTRL_ALL_DIS,
 )
+from .iopoll import read_poll_timeout, read_poll_timeout_atomic
 from .state import RTW89_FW_SUIT_VER_CODE, rtw89_dev, rtw89_fw_suit
 from .tables import fw_feat_tbl, rtw89_chip_info
+from .tx import rtw89_h2c_tx
 
 logger = logging.getLogger(__name__)
 
@@ -22,7 +45,15 @@ _ASSETS = Path(__file__).resolve().parent / "assets"
 
 _MFW_HDR = struct.Struct("<BB2x4B8x")       # struct rtw89_mfw_hdr: sig, fw_nr, ver
 _MFW_INFO = struct.Struct("<BBBxII4x")      # struct rtw89_mfw_info
-_FW_HDR = struct.Struct("<8I")              # w0-w7 of struct rtw89_fw_hdr and struct rtw89_fw_hdr_v1
+_FW_HDR = struct.Struct("<8I")              # struct rtw89_fw_hdr, and w0-w7 of struct rtw89_fw_hdr_v1
+_SIZEOF_FW_HDR_V1 = 48                      # sizeof(struct rtw89_fw_hdr_v1)
+_FW_HDR_SECTION = struct.Struct("<4I")      # struct rtw89_fw_hdr_section and struct rtw89_fw_hdr_section_v1
+_FWCMD_HDR = struct.Struct("<2I")           # struct fwcmd_hdr
+# struct rtw89_fw_mss_pool_hdr: signature, key_raw_offset, defen, rmpfmt, mssdev_max, keypair_num, msscust_max,
+# msskey_num_max
+_FW_MSS_POOL_HDR = struct.Struct("<8s4xIB3xBBHHH4x")
+
+mss_signature = b"MSSKPOOL"
 
 
 class rtw89_mfw_info(NamedTuple):
@@ -31,6 +62,32 @@ class rtw89_mfw_info(NamedTuple):
     mp: int
     shift: int
     size: int
+
+
+@dataclass
+class rtw89_fw_hdr_section_info:
+    """addr and key_addr are offsets into the suit."""
+    type: int
+    len: int
+    mssc: int
+    addr: int
+    ignore: bool = False
+    key_addr: int = 0
+    key_len: int = 0
+    key_idx: int = 0
+
+
+@dataclass
+class rtw89_fw_bin_info:
+    section_num: int = 0
+    part_size: int = 0
+    hdr_len: int = 0
+    dynamic_hdr_en: bool = False
+    dynamic_hdr_len: int = 0
+    idmem_share_mode: int = 0
+    dsp_checksum: bool = False
+    secure_section_exist: bool = False
+    section_info: list[rtw89_fw_hdr_section_info] = field(default_factory=list)
 
 
 def rtw89_fw_get_filename(fw_basename: str, fw_format: int) -> str:
@@ -176,3 +233,527 @@ def rtw89_fw_recognize(rtwdev: rtw89_dev) -> int:
     rtw89_fw_recognize_features(rtwdev)
     rtw89_coex_recognize_ver(rtwdev)
     return 0
+
+
+def rtw89_fw_hdr_parser_v0(rtwdev: rtw89_dev, fw: bytes, info: rtw89_fw_bin_info) -> int:
+    if len(fw) < _FW_HDR.size:
+        logger.error("[ERR]fw header truncated")
+        return -errno.EINVAL
+    fw_hdr = _FW_HDR.unpack_from(fw)
+
+    info.section_num = u32_get_bits(fw_hdr[6], FW_HDR_W6_SEC_NUM)
+    if not info.section_num or info.section_num > FWDL_SECTION_MAX_NUM:
+        logger.error("[ERR]invalid fw section num %u", info.section_num)
+        return -errno.EINVAL
+
+    base_hdr_len = _FW_HDR.size + info.section_num * _FW_HDR_SECTION.size
+    if base_hdr_len > len(fw):
+        logger.error("[ERR]fw header truncated")
+        return -errno.EINVAL
+
+    info.dynamic_hdr_en = bool(u32_get_bits(fw_hdr[7], FW_HDR_W7_DYN_HDR))
+    info.idmem_share_mode = u32_get_bits(fw_hdr[7], FW_HDR_W7_IDMEM_SHARE_MODE)
+    info.part_size = FWDL_SECTION_PER_PKT_LEN
+
+    if info.dynamic_hdr_en:
+        info.hdr_len = u32_get_bits(fw_hdr[3], FW_HDR_W3_LEN)
+        info.dynamic_hdr_len = info.hdr_len - base_hdr_len
+        if int.from_bytes(fw[base_hdr_len:base_hdr_len + 4], "little") != info.dynamic_hdr_len:
+            logger.error("[ERR]invalid fw dynamic header len")
+            return -errno.EINVAL
+    else:
+        info.hdr_len = base_hdr_len
+        info.dynamic_hdr_len = 0
+
+    bin = info.hdr_len
+    for i in range(info.section_num):
+        _w0, w1, w2, _w3 = _FW_HDR_SECTION.unpack_from(fw, _FW_HDR.size + i * _FW_HDR_SECTION.size)
+        section_info = rtw89_fw_hdr_section_info(type=u32_get_bits(w1, FWSECTION_HDR_W1_SECTIONTYPE),
+                                                 len=u32_get_bits(w1, FWSECTION_HDR_W1_SEC_SIZE), mssc=0, addr=bin)
+        if w1 & FWSECTION_HDR_W1_CHECKSUM:
+            section_info.len += FWDL_SECTION_CHKSUM_LEN
+
+        mssc_len = 0
+        if section_info.type == FWDL_SECURITY_SECTION_TYPE:
+            section_info.mssc = u32_get_bits(w2, FWSECTION_HDR_W2_MSSC)
+            ret, mssc_len = __parse_security_section(rtwdev, fw, info, section_info)
+            if ret:
+                return ret
+
+        logger.debug("section[%d] mssc_len=%d %s", i, mssc_len, section_info)
+        info.section_info.append(section_info)
+        bin += section_info.len + mssc_len
+
+    if len(fw) != bin:
+        logger.error("[ERR]fw bin size")
+        return -errno.EINVAL
+    return 0
+
+
+def __get_mssc_key_idx(rtwdev: rtw89_dev, defen: int, msskey_num_max: int, msscust_max: int,
+                       rmp_tbl: bytes) -> tuple[int, int]:
+    """Returns (0 or -errno, key_idx)."""
+    sec = rtwdev.fw.sec
+    if sec.mss_dev_type == RTW89_FW_MSS_DEV_TYPE_FWSEC_DEF:
+        if not defen:
+            return -errno.ENOENT, 0
+        mss_sel_idx = sec.mss_cust_idx * msskey_num_max + sec.mss_key_num
+    else:
+        mss_sel_idx = FWDL_MSS_POOL_DEFKEYSETS_SIZE << 3 if defen else 0
+        mss_sel_idx += (sec.mss_dev_type * msskey_num_max * msscust_max + sec.mss_cust_idx * msskey_num_max
+                        + sec.mss_key_num)
+
+    sel_byte_idx = mss_sel_idx >> 3
+    sel_bit_idx = mss_sel_idx & 0x7
+    if sel_byte_idx >= len(rmp_tbl):
+        return -errno.EFAULT, 0
+    if not rmp_tbl[sel_byte_idx] & 1 << sel_bit_idx:
+        return -errno.ENOENT, 0
+
+    key_idx = (rmp_tbl[sel_byte_idx] & ((1 << sel_bit_idx) - 1)).bit_count()
+    key_idx += sum(byte.bit_count() for byte in rmp_tbl[:sel_byte_idx])
+    return 0, key_idx
+
+
+def __parse_formatted_mssc(rtwdev: rtw89_dev, fw: bytes, info: rtw89_fw_bin_info,
+                           section_info: rtw89_fw_hdr_section_info) -> tuple[int, int]:
+    """Returns (0 or -errno, mssc_len)."""
+    mss_hdr = section_info.addr + section_info.len
+    (signature, key_raw_offset, defen, rmpfmt, mssdev_max, keypair_num, msscust_max,
+     msskey_num_max) = _FW_MSS_POOL_HDR.unpack_from(fw, mss_hdr)
+    if signature != mss_signature:
+        logger.error("[ERR] wrong MSS signature")
+        return -errno.ENOENT, 0
+
+    if rmpfmt != MSS_POOL_RMP_TBL_BITMASK:
+        logger.error("[ERR] MSS Key Pool Remap Table Format Unsupported:%X", rmpfmt)
+        return -errno.EINVAL, 0
+    rmp_tbl_size = (msskey_num_max * msscust_max * mssdev_max) >> 3
+    if defen:
+        rmp_tbl_size += FWDL_MSS_POOL_DEFKEYSETS_SIZE
+    if rmp_tbl_size + _FW_MSS_POOL_HDR.size != key_raw_offset:
+        logger.error("[ERR] MSS Key Pool Format Error:0x%X + 0x%X != 0x%X", rmp_tbl_size, _FW_MSS_POOL_HDR.size,
+                     key_raw_offset)
+        return -errno.EINVAL, 0
+
+    # union rtw89_fw_section_mssc_content: sb_sel_ver at 58, key_sign_len at 60.
+    key_sign_len = int.from_bytes(fw[section_info.addr + 60:section_info.addr + 62], "little") >> 2
+    if not key_sign_len:
+        key_sign_len = 512
+    if info.dsp_checksum:
+        key_sign_len += FWDL_SECURITY_CHKSUM_LEN
+    mssc_len = _FW_MSS_POOL_HDR.size + rmp_tbl_size + keypair_num * key_sign_len
+
+    if rtwdev.fw.sec.secure_boot:
+        # sec->sb_sel_mgn, which the C compares it with, is only set on BE chips (efuse_be.c).
+        if int.from_bytes(fw[section_info.addr + 58:section_info.addr + 62], "little"):
+            section_info.ignore = True
+            return 0, mssc_len
+        rmp_tbl = fw[mss_hdr + _FW_MSS_POOL_HDR.size:mss_hdr + key_raw_offset]
+        ret, real_key_idx = __get_mssc_key_idx(rtwdev, defen, msskey_num_max, msscust_max, rmp_tbl)
+        if ret:
+            section_info.ignore = True
+            return 0, mssc_len
+        section_info.key_addr = mss_hdr + key_raw_offset + key_sign_len * real_key_idx
+        section_info.key_len = key_sign_len
+        section_info.key_idx = real_key_idx
+
+    if info.secure_section_exist:
+        section_info.ignore = True
+    info.secure_section_exist = True
+    return 0, mssc_len
+
+
+def __check_secure_blacklist(rtwdev: rtw89_dev, info: rtw89_fw_bin_info,
+                             section_info: rtw89_fw_hdr_section_info) -> int:
+    """The 8852A has no fw_blacklist (rtw8852a.c:2365)."""
+    if not rtwdev.fw.sec.secure_boot:
+        return 0
+    if not info.secure_section_exist or section_info.ignore:
+        return 0
+    logger.warning("chip no blacklist for secure firmware")
+    return -errno.ENOENT
+
+
+def __parse_security_section(rtwdev: rtw89_dev, fw: bytes, info: rtw89_fw_bin_info,
+                             section_info: rtw89_fw_hdr_section_info) -> tuple[int, int]:
+    """Returns (0 or -errno, mssc_len)."""
+    sec = rtwdev.fw.sec
+    if section_info.mssc & FORMATTED_MSSC_MASK == FORMATTED_MSSC:
+        ret, mssc_len = __parse_formatted_mssc(rtwdev, fw, info, section_info)
+        if ret:
+            return -errno.EINVAL, 0
+    else:
+        mssc_len = section_info.mssc * FWDL_SECURITY_SIGLEN
+        if info.dsp_checksum:
+            mssc_len += section_info.mssc * FWDL_SECURITY_CHKSUM_LEN
+        if sec.secure_boot:
+            if sec.mss_idx >= section_info.mssc:
+                logger.error("unexpected MSS %d >= %d", sec.mss_idx, section_info.mssc)
+                return -errno.EFAULT, 0
+            section_info.key_addr = section_info.addr + section_info.len + sec.mss_idx * FWDL_SECURITY_SIGLEN
+            section_info.key_len = FWDL_SECURITY_SIGLEN
+        info.secure_section_exist = True
+
+    if __check_secure_blacklist(rtwdev, info, section_info):
+        logger.warning("Current firmware in blacklist. Please update firmware.")
+    return 0, mssc_len
+
+
+def rtw89_fw_hdr_parser_v1(rtwdev: rtw89_dev, fw: bytes, info: rtw89_fw_bin_info) -> int:
+    if len(fw) < _SIZEOF_FW_HDR_V1:
+        logger.error("[ERR]fw header truncated")
+        return -errno.EINVAL
+    fw_hdr = _FW_HDR.unpack_from(fw)
+
+    info.section_num = u32_get_bits(fw_hdr[6], FW_HDR_V1_W6_SEC_NUM)
+    if not info.section_num or info.section_num > FWDL_SECTION_MAX_NUM:
+        logger.error("[ERR]invalid fw section num %u", info.section_num)
+        return -errno.EINVAL
+
+    info.dsp_checksum = bool(u32_get_bits(fw_hdr[6], FW_HDR_V1_W6_DSP_CHKSUM))
+    base_hdr_len = _SIZEOF_FW_HDR_V1 + info.section_num * _FW_HDR_SECTION.size
+    if base_hdr_len > len(fw):
+        logger.error("[ERR]fw header truncated")
+        return -errno.EINVAL
+
+    info.dynamic_hdr_en = bool(u32_get_bits(fw_hdr[7], FW_HDR_V1_W7_DYN_HDR))
+    info.idmem_share_mode = u32_get_bits(fw_hdr[7], FW_HDR_V1_W7_IDMEM_SHARE_MODE)
+    info.part_size = FWDL_SECTION_PER_PKT_LEN
+
+    if info.dynamic_hdr_en:
+        info.hdr_len = u32_get_bits(fw_hdr[5], FW_HDR_V1_W5_HDR_SIZE)
+        info.dynamic_hdr_len = info.hdr_len - base_hdr_len
+        if int.from_bytes(fw[base_hdr_len:base_hdr_len + 4], "little") != info.dynamic_hdr_len:
+            logger.error("[ERR]invalid fw dynamic header len")
+            return -errno.EINVAL
+    else:
+        info.hdr_len = base_hdr_len
+        info.dynamic_hdr_len = 0
+
+    bin = info.hdr_len
+    for i in range(info.section_num):
+        _w0, w1, w2, _w3 = _FW_HDR_SECTION.unpack_from(fw, _SIZEOF_FW_HDR_V1 + i * _FW_HDR_SECTION.size)
+        section_info = rtw89_fw_hdr_section_info(type=u32_get_bits(w1, FWSECTION_HDR_V1_W1_SECTIONTYPE),
+                                                 len=u32_get_bits(w1, FWSECTION_HDR_V1_W1_SEC_SIZE), mssc=0,
+                                                 addr=bin)
+        if w1 & FWSECTION_HDR_V1_W1_CHECKSUM:
+            section_info.len += FWDL_SECTION_CHKSUM_LEN
+
+        mssc_len = 0
+        if section_info.type == FWDL_SECURITY_SECTION_TYPE:
+            section_info.mssc = u32_get_bits(w2, FWSECTION_HDR_V1_W2_MSSC)
+            ret, mssc_len = __parse_security_section(rtwdev, fw, info, section_info)
+            if ret:
+                return ret
+
+        logger.debug("section[%d] mssc_len=%d %s", i, mssc_len, section_info)
+        info.section_info.append(section_info)
+        bin += section_info.len + mssc_len
+
+    if len(fw) != bin:
+        logger.error("[ERR]fw bin size")
+        return -errno.EINVAL
+    if not info.secure_section_exist:
+        logger.warning("no firmware secure section")
+    return 0
+
+
+def rtw89_fw_hdr_parser(rtwdev: rtw89_dev, fw_suit: rtw89_fw_suit, info: rtw89_fw_bin_info) -> int:
+    if not fw_suit.data:
+        logger.error("fw type %d isn't recognized", fw_suit.type)
+        return -errno.ENOENT
+    if fw_suit.hdr_ver == 0:
+        return rtw89_fw_hdr_parser_v0(rtwdev, fw_suit.data, info)
+    if fw_suit.hdr_ver == 1:
+        return rtw89_fw_hdr_parser_v1(rtwdev, fw_suit.data, info)
+    return -errno.ENOENT
+
+
+def rtw89_h2c_pkt_set_hdr(rtwdev: rtw89_dev, skb: bytes, type: int, cat: int, class_: int, func: int, rack: bool,
+                          dack: bool) -> bytes:
+    """Returns skb with the header in front."""
+    if not rtwdev.fw.h2c_seq % 4:
+        rack = True
+    hdr0 = (u32_encode_bits(type, H2C_HDR_DEL_TYPE) | u32_encode_bits(cat, H2C_HDR_CAT)
+            | u32_encode_bits(class_, H2C_HDR_CLASS) | u32_encode_bits(func, H2C_HDR_FUNC)
+            | u32_encode_bits(rtwdev.fw.h2c_seq, H2C_HDR_H2C_SEQ))
+    hdr1 = (u32_encode_bits(len(skb) + H2C_HEADER_LEN, H2C_HDR_TOTAL_LEN) | (H2C_HDR_REC_ACK if rack else 0)
+            | (H2C_HDR_DONE_ACK if dack else 0))
+    rtwdev.fw.h2c_seq = (rtwdev.fw.h2c_seq + 1) & 0xFF
+    return _FWCMD_HDR.pack(hdr0, hdr1) + skb
+
+
+def rtw89_h2c_pkt_set_hdr_fwdl(rtwdev: rtw89_dev, skb: bytes, type: int, cat: int, class_: int,
+                               func: int) -> bytes:
+    """Returns skb with the header in front."""
+    hdr0 = (u32_encode_bits(type, H2C_HDR_DEL_TYPE) | u32_encode_bits(cat, H2C_HDR_CAT)
+            | u32_encode_bits(class_, H2C_HDR_CLASS) | u32_encode_bits(func, H2C_HDR_FUNC)
+            | u32_encode_bits(rtwdev.fw.h2c_seq, H2C_HDR_H2C_SEQ))
+    hdr1 = u32_encode_bits(len(skb) + H2C_HEADER_LEN, H2C_HDR_TOTAL_LEN)
+    return _FWCMD_HDR.pack(hdr0, hdr1) + skb
+
+
+def rtw89_fw_h2c_raw_with_hdr(rtwdev: rtw89_dev, h2c_class: int, h2c_func: int, buf: bytes, rack: bool,
+                              dack: bool) -> int:
+    skb = rtw89_h2c_pkt_set_hdr(rtwdev, buf, FWCMD_TYPE_H2C, H2C_CAT_OUTSRC, h2c_class, h2c_func, rack, dack)
+    ret = rtw89_h2c_tx(rtwdev, skb, False)
+    if ret:
+        logger.error("failed to send h2c")
+    return ret
+
+
+# The mac.c functions rtw89_mac_gen_ax (mac.c:7467) hands to the firmware download. They are here, not in mac.py,
+# because mac.py imports this module.
+
+def rtw89_mac_mem_write(rtwdev: rtw89_dev, offset: int, val: int, base_addr: int) -> None:
+    rtwdev.write32(R_AX_FILTER_MODEL_ADDR, base_addr + offset)
+    rtwdev.write32(R_AX_INDIR_ACCESS_ENTRY, val)
+
+
+def rtw89_mac_mem_read(rtwdev: rtw89_dev, offset: int, base_addr: int) -> int:
+    rtwdev.write32(R_AX_FILTER_MODEL_ADDR, base_addr + offset)
+    return rtwdev.read32(R_AX_INDIR_ACCESS_ENTRY)
+
+
+def rtw89_disable_fw_watchdog(rtwdev: rtw89_dev) -> None:
+    rtw89_mac_mem_write(rtwdev, R_AX_WDT_CTRL, WDT_CTRL_ALL_DIS, CPU_LOCAL_BASE_ADDR)
+
+    val32 = rtw89_mac_mem_read(rtwdev, R_AX_WDT_STATUS, CPU_LOCAL_BASE_ADDR)
+    val32 |= B_AX_FS_WDT_INT
+    val32 &= ~B_AX_FS_WDT_INT_MSK
+    rtw89_mac_mem_write(rtwdev, R_AX_WDT_STATUS, val32, CPU_LOCAL_BASE_ADDR)
+
+
+def rtw89_mac_disable_cpu_ax(rtwdev: rtw89_dev) -> None:
+    rtwdev.flags.discard(RTW89_FLAG_FW_RDY)
+
+    rtwdev.write32_clr(R_AX_PLATFORM_ENABLE, B_AX_WCPU_EN)
+    rtwdev.write32_clr(R_AX_WCPU_FW_CTRL, B_AX_WCPU_FWDL_EN | B_AX_H2C_PATH_RDY | B_AX_FWDL_PATH_RDY)
+    rtwdev.write32_clr(R_AX_SYS_CLK_CTRL, B_AX_CPU_CLK_EN)
+
+    rtw89_disable_fw_watchdog(rtwdev)
+
+    rtwdev.write32_clr(R_AX_PLATFORM_ENABLE, B_AX_PLATFORM_EN)
+    rtwdev.write32_set(R_AX_PLATFORM_ENABLE, B_AX_PLATFORM_EN)
+
+
+def rtw89_mac_enable_cpu_ax(rtwdev: rtw89_dev, boot_reason: int) -> int:
+    """dlfw is true in the only call (fw.c:2210)."""
+    if rtwdev.read32(R_AX_PLATFORM_ENABLE) & B_AX_WCPU_EN:
+        return -errno.EFAULT
+
+    rtwdev.write32(R_AX_UDM1, 0)
+    rtwdev.write32(R_AX_UDM2, 0)
+    rtwdev.write32(R_AX_HALT_H2C_CTRL, 0)
+    rtwdev.write32(R_AX_HALT_C2H_CTRL, 0)
+    rtwdev.write32(R_AX_HALT_H2C, 0)
+    rtwdev.write32(R_AX_HALT_C2H, 0)
+
+    rtwdev.write32_set(R_AX_SYS_CLK_CTRL, B_AX_CPU_CLK_EN)
+
+    val = rtwdev.read32(R_AX_WCPU_FW_CTRL)
+    val &= ~(B_AX_WCPU_FWDL_EN | B_AX_H2C_PATH_RDY | B_AX_FWDL_PATH_RDY)
+    val = u32_replace_bits(val, RTW89_FWDL_INITIAL_STATE, B_AX_WCPU_FWDL_STS_MASK)
+    val |= B_AX_WCPU_FWDL_EN
+    rtwdev.write32(R_AX_WCPU_FW_CTRL, val)
+
+    rtwdev.write16_mask(R_AX_BOOT_REASON, B_AX_BOOT_REASON_MASK, boot_reason)
+    rtwdev.write32_set(R_AX_PLATFORM_ENABLE, B_AX_WCPU_EN)
+    return 0
+
+
+def rtw89_fw_get_rdy_ax(rtwdev: rtw89_dev) -> int:
+    return u32_get_bits(rtwdev.read8(R_AX_WCPU_FW_CTRL), B_AX_WCPU_FWDL_STS_MASK)
+
+
+def rtw89_fwdl_check_path_ready_ax(rtwdev: rtw89_dev, h2c_or_fwdl: bool) -> int:
+    check = B_AX_H2C_PATH_RDY if h2c_or_fwdl else B_AX_FWDL_PATH_RDY
+    ready, _val = read_poll_timeout_atomic(lambda: rtwdev.read8(R_AX_WCPU_FW_CTRL), lambda val: bool(val & check),
+                                           1, FWDL_WAIT_CNT_USB)
+    return 0 if ready else -errno.ETIMEDOUT
+
+
+def rtw89_fwdl_secure_idmem_share_mode_ax(rtwdev: rtw89_dev, mode: int) -> None:
+    if not rtwdev.fw.sec.secure_boot:
+        return
+    rtwdev.write32_mask(R_AX_WCPU_FW_CTRL, B_AX_IDMEM_SHARE_MODE_RECORD_MASK, mode)
+    rtwdev.write32_set(R_AX_WCPU_FW_CTRL, B_AX_IDMEM_SHARE_MODE_RECORD_VALID)
+
+
+def rtw89_fw_check_rdy(rtwdev: rtw89_dev) -> int:
+    """The check type is read on BE chips only."""
+    # 1 s of wall time: read_poll_timeout_atomic (fw.c:113) counts 400,000 tries.
+    ready, val = read_poll_timeout(lambda: rtw89_fw_get_rdy_ax(rtwdev),
+                                   lambda val: val == RTW89_FWDL_WCPU_FW_INIT_RDY, 1, 1000000)
+    if not ready:
+        if val == RTW89_FWDL_CHECKSUM_FAIL:
+            logger.error("fw checksum fail")
+            return -errno.EINVAL
+        if val == RTW89_FWDL_SECURITY_FAIL:
+            logger.error("fw security fail")
+            return -errno.EINVAL
+        if val == RTW89_FWDL_CV_NOT_MATCH:
+            logger.error("fw cv not match")
+            return -errno.EINVAL
+        logger.error("fw unexpected status %d", val)
+        return -errno.EBUSY
+
+    rtwdev.flags.add(RTW89_FLAG_FW_RDY)
+    return 0
+
+
+def __rtw89_fw_download_tweak_hdr_v0(info: rtw89_fw_bin_info, fw_hdr: bytes) -> bytes:
+    w = list(_FW_HDR.unpack_from(fw_hdr))
+    w[7] = u32_replace_bits(w[7], info.part_size, FW_HDR_W7_PART_SIZE)
+    return _FW_HDR.pack(*w) + fw_hdr[_FW_HDR.size:]
+
+
+def __rtw89_fw_download_tweak_hdr_v1(info: rtw89_fw_bin_info, fw_hdr: bytes) -> bytes:
+    """Drops the ignored sections; the C returns the truncated length instead."""
+    sections = b""
+    for sec_idx, section_info in enumerate(info.section_info):
+        if not section_info.ignore:
+            section = _SIZEOF_FW_HDR_V1 + sec_idx * _FW_HDR_SECTION.size
+            sections += fw_hdr[section:section + _FW_HDR_SECTION.size]
+
+    w = list(_FW_HDR.unpack_from(fw_hdr))
+    w[7] = u32_replace_bits(w[7], info.part_size, FW_HDR_V1_W7_PART_SIZE)
+    w[6] = u32_replace_bits(w[6], len(sections) // _FW_HDR_SECTION.size, FW_HDR_V1_W6_SEC_NUM)
+    return _FW_HDR.pack(*w) + fw_hdr[_FW_HDR.size:_SIZEOF_FW_HDR_V1] + sections
+
+
+def __rtw89_fw_download_hdr(rtwdev: rtw89_dev, fw_suit: rtw89_fw_suit, info: rtw89_fw_bin_info) -> int:
+    skb = fw_suit.data[:info.hdr_len - info.dynamic_hdr_len]
+    if fw_suit.hdr_ver == 0:
+        skb = __rtw89_fw_download_tweak_hdr_v0(info, skb)
+    elif fw_suit.hdr_ver == 1:
+        skb = __rtw89_fw_download_tweak_hdr_v1(info, skb)
+    else:
+        return -errno.EOPNOTSUPP
+
+    skb = rtw89_h2c_pkt_set_hdr_fwdl(rtwdev, skb, FWCMD_TYPE_H2C, H2C_CAT_MAC, H2C_CL_MAC_FWDL,
+                                     H2C_FUNC_MAC_FWHDR_DL)
+    ret = rtw89_h2c_tx(rtwdev, skb, False)
+    if ret:
+        logger.error("failed to send h2c")
+    return ret
+
+
+def rtw89_fw_download_hdr(rtwdev: rtw89_dev, fw_suit: rtw89_fw_suit, info: rtw89_fw_bin_info) -> int:
+    ret = __rtw89_fw_download_hdr(rtwdev, fw_suit, info)
+    if ret:
+        logger.error("[ERR]FW header download")
+        return ret
+    ret = rtw89_fwdl_check_path_ready_ax(rtwdev, False)
+    if ret:
+        logger.error("[ERR]FWDL path ready")
+        return ret
+
+    rtwdev.write32(R_AX_HALT_H2C_CTRL, 0)
+    rtwdev.write32(R_AX_HALT_C2H_CTRL, 0)
+    return 0
+
+
+def __rtw89_fw_download_main(rtwdev: rtw89_dev, fw: bytes, info: rtw89_fw_hdr_section_info, part_size: int) -> int:
+    if info.ignore:
+        return 0
+
+    section = info.addr
+    residue_len = info.len
+    copy_key = False
+    if info.key_addr and info.key_len:
+        if residue_len > part_size or info.len < info.key_len:
+            logger.warning("ignore to copy key data because of len %d, %d, %d, %d", info.len, part_size,
+                           info.key_len, residue_len)
+        else:
+            copy_key = True
+
+    while residue_len:
+        pkt_len = min(residue_len, part_size)
+        skb = fw[section:section + pkt_len]
+        if copy_key:
+            skb = skb[:pkt_len - info.key_len] + fw[info.key_addr:info.key_addr + info.key_len]
+
+        ret = rtw89_h2c_tx(rtwdev, skb, True)
+        if ret:
+            logger.error("failed to send h2c")
+            return ret
+        section += pkt_len
+        residue_len -= pkt_len
+    return 0
+
+
+def rtw89_fw_download_main(rtwdev: rtw89_dev, fw_suit: rtw89_fw_suit, info: rtw89_fw_bin_info) -> int:
+    for section_info in info.section_info:
+        ret = __rtw89_fw_download_main(rtwdev, fw_suit.data, section_info, info.part_size)
+        if ret:
+            return ret
+    return 0
+
+
+def rtw89_fw_prog_cnt_dump(rtwdev: rtw89_dev) -> None:
+    rtwdev.write32(R_AX_DBG_CTRL, u32_encode_bits(FW_PROG_CNTR_DBG_SEL, B_AX_DBG_SEL0)
+                   | u32_encode_bits(FW_PROG_CNTR_DBG_SEL, B_AX_DBG_SEL1))
+    rtwdev.write32_mask(R_AX_SYS_STATUS1, B_AX_SEL_0XC0_MASK, MAC_DBG_SEL)
+    for _index in range(15):
+        logger.error("[ERR]fw PC = 0x%x", rtwdev.read32(R_AX_DBG_PORT_SEL))
+
+
+def rtw89_fw_dl_fail_dump(rtwdev: rtw89_dev) -> None:
+    logger.error("[ERR]fwdl 0x1E0 = 0x%x", rtwdev.read32(R_AX_WCPU_FW_CTRL))
+    logger.error("[ERR]fwdl 0x%x = 0x%x", R_AX_BOOT_DBG, rtwdev.read32(R_AX_BOOT_DBG))
+    rtw89_fw_prog_cnt_dump(rtwdev)
+
+
+def rtw89_fw_download_suit(rtwdev: rtw89_dev, fw_suit: rtw89_fw_suit) -> int:
+    info = rtw89_fw_bin_info()
+    ret = rtw89_fw_hdr_parser(rtwdev, fw_suit, info)
+    if ret:
+        logger.error("parse fw header fail")
+        return ret
+
+    rtw89_fwdl_secure_idmem_share_mode_ax(rtwdev, info.idmem_share_mode)
+
+    ret = rtw89_fwdl_check_path_ready_ax(rtwdev, True)
+    if ret:
+        logger.error("[ERR]H2C path ready")
+        return ret
+    ret = rtw89_fw_download_hdr(rtwdev, fw_suit, info)
+    if ret:
+        return ret
+    return rtw89_fw_download_main(rtwdev, fw_suit, info)
+
+
+def __rtw89_fw_download(rtwdev: rtw89_dev) -> int:
+    rtw89_mac_disable_cpu_ax(rtwdev)
+    ret = rtw89_mac_enable_cpu_ax(rtwdev, 0)
+    if ret:
+        return ret
+
+    ret = rtw89_fw_download_suit(rtwdev, rtwdev.fw.normal)
+    if ret:
+        rtw89_fw_dl_fail_dump(rtwdev)
+        return ret
+
+    rtwdev.fw.h2c_seq = 0
+    rtwdev.fw.h2c_counter = 0
+    rtwdev.fw.c2h_counter = 0
+
+    time.sleep(0.005)
+
+    ret = rtw89_fw_check_rdy(rtwdev)
+    if ret:
+        logger.warning("download firmware fail")
+        rtw89_fw_dl_fail_dump(rtwdev)
+    return ret
+
+
+def rtw89_fw_download(rtwdev: rtw89_dev) -> int:
+    """Only the NORMAL suit: WOWLAN is for WoWLAN, and the 8852A has no BB MCU (bbmcu_nr 0)."""
+    ret = 0
+    for _retry in range(5):
+        ret = __rtw89_fw_download(rtwdev)
+        if not ret:
+            return 0
+    return ret

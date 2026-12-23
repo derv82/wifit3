@@ -37,7 +37,8 @@ def _device(ctrl_transfer, speed=usb.util.SPEED_HIGH, address=5, endpoints=(0x84
     dev.ctrl_transfer.side_effect = ctrl_transfer
     dev.is_kernel_driver_active.return_value = False
     dev.get_active_configuration.return_value = [Interface(
-        SimpleNamespace(bEndpointAddress=ep, bmAttributes=usb.util.ENDPOINT_TYPE_BULK) for ep in endpoints)]
+        SimpleNamespace(bEndpointAddress=ep, bmAttributes=usb.util.ENDPOINT_TYPE_BULK, wMaxPacketSize=512)
+        for ep in endpoints)]
     return dev
 
 

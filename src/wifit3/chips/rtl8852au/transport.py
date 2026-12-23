@@ -1,6 +1,7 @@
 """USB register I/O and setup of the rtw89 driver (usb.c), with the rtw89_raw_io helpers on top (core.h)."""
 import errno
 import logging
+from collections import deque
 
 import usb.core
 import usb.util
@@ -13,7 +14,7 @@ from .constants import (
     B_AX_NO_PDN_CHIPOFF_V1, B_AX_RSM_EN_V1, B_AX_R_USBIO_MODE, B_AX_USB23_SW_MODE_V1, B_AX_USB2_FORCE,
     B_AX_USB3_FORCE, B_AX_USB3_USB2_TRANSITION, B_AX_USBRX_RST, B_AX_USBTX_RST,
     MAC_REG_POOL_COUNT, R_AX_CK_EN, R_AX_CMAC_REG_END, R_AX_CMAC_REG_START, R_AX_PAD_CTRL2,
-    RTW89_MAX_BULKIN_NUM, RTW89_MAX_BULKOUT_NUM, RTW89_MAX_ENDPOINT_NUM, RTW89_R32_DEAD,
+    RTW89_MAX_BULKIN_NUM, RTW89_MAX_BULKOUT_NUM, RTW89_MAX_ENDPOINT_NUM, RTW89_R32_DEAD, RTW89_TXCH_NUM,
     RTW89_USB_VENQT, RTW89_USB_VENQT_READ, RTW89_USB_VENQT_WRITE, USB_MODE_U3, USB_SWITCH_DELAY,
 )
 from .tables import rtw89_usb_info
@@ -35,6 +36,8 @@ class RTL8852AUTransport:
         self.continual_io_error = 0
         self.in_pipe: list[int] = []    # endpoint addresses; the C keeps the endpoint numbers
         self.out_pipe: list[int] = []
+        self.out_maxpacket: dict[int, int] = {}     # wMaxPacketSize per out_pipe endpoint
+        self.tx_queue: list[deque[bytes]] = [deque() for _ in range(RTW89_TXCH_NUM)]
 
     def parse(self, intf: usb.core.Interface) -> None:
         """Raises ValueError where the C returns -EINVAL."""
@@ -42,6 +45,7 @@ class RTL8852AUTransport:
             raise ValueError(f"found {intf.bNumEndpoints} endpoints, expected {RTW89_MAX_ENDPOINT_NUM} max")
         in_pipe: list[int] = []
         out_pipe: list[int] = []
+        out_maxpacket: dict[int, int] = {}
         for endpoint in intf:
             if usb.util.endpoint_type(endpoint.bmAttributes) != usb.util.ENDPOINT_TYPE_BULK:
                 continue
@@ -54,12 +58,14 @@ class RTL8852AUTransport:
                 if len(out_pipe) >= RTW89_MAX_BULKOUT_NUM:
                     raise ValueError(f"found more than {RTW89_MAX_BULKOUT_NUM} bulk out endpoints")
                 out_pipe.append(address)
+                out_maxpacket[address] = endpoint.wMaxPacketSize
         if not in_pipe:
             raise ValueError("no bulk in endpoints found")
         if not out_pipe:
             raise ValueError("no bulk out endpoints found")
         self.in_pipe = in_pipe
         self.out_pipe = out_pipe
+        self.out_maxpacket = out_maxpacket
 
     def vendorreq(self, addr: int, data: bytes, length: int, reqtype: int, warn: bool = True) -> bytes:
         """__rtw89_usb_vendorreq. Raises ENODEV once the device is unplugged, where the C returns."""
@@ -210,3 +216,32 @@ class RTL8852AUTransport:
         val32 |= B_AX_HCI_RXDMA_EN | B_AX_HCI_TXDMA_EN
         self.write32(self.info.hci_func_en, val32)
         # fix USB TRX hang suggest by chihhanli@realtek.com
+
+    def write_port(self, ch_dma: int, data: bytes) -> int:
+        """One bulk-OUT transfer, waited for up to 500 ms where the C queues a URB with no timeout. Raises ENODEV
+        once the device is unplugged. Any other error is returned as -errno: the C carries on after a failed
+        submit (usb.c:342) and after a stalled or broken transfer (usb.c:246)."""
+        if self.unplugged:
+            raise usb.core.USBError("device unplugged", errno=errno.ENODEV)
+        pipe = self.out_pipe[self.info.bulkout_id[ch_dma]]
+        try:
+            if self.udev.write(pipe, data, 500) != len(data):
+                return -errno.ETIMEDOUT     # pyusb returns a short count when it times out partway
+            if len(data) % self.out_maxpacket[pipe] == 0:
+                self.udev.write(pipe, b"", 500)     # URB_ZERO_PACKET
+        except usb.core.USBError as e:
+            if is_device_gone(e):
+                self.unplugged = True
+                raise
+            return -(e.errno or errno.EIO)
+        return 0
+
+    def ops_tx_kick_off(self, txch: int) -> int:
+        """Returns the last failed transfer's -errno, which the C drops."""
+        failed = 0
+        while self.tx_queue[txch]:
+            ret = self.write_port(txch, self.tx_queue[txch].popleft())
+            if ret:
+                logger.error("write port txch %d failed: %d", txch, ret)
+                failed = ret
+        return failed
