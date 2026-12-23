@@ -1,4 +1,4 @@
-"""USB register I/O of the rtw89 driver (usb.c), with the rtw89_raw_io helpers on top (core.h)."""
+"""USB register I/O and setup of the rtw89 driver (usb.c), with the rtw89_raw_io helpers on top (core.h)."""
 import errno
 import logging
 
@@ -9,12 +9,14 @@ from wifit3.errors import is_device_gone
 
 from .bitfield import u32_get_bits, u32_replace_bits
 from .constants import (
-    B_AX_CMAC_ALLCKEN, B_AX_FORCE_U3_CK, B_AX_MATCH_CNT, B_AX_NO_PDN_CHIPOFF_V1, B_AX_RSM_EN_V1,
-    B_AX_USB23_SW_MODE_V1, B_AX_USB2_FORCE, B_AX_USB3_FORCE, B_AX_USB3_USB2_TRANSITION,
+    B_AX_CMAC_ALLCKEN, B_AX_FORCE_U3_CK, B_AX_HCI_RXDMA_EN, B_AX_HCI_TXDMA_EN, B_AX_MATCH_CNT,
+    B_AX_NO_PDN_CHIPOFF_V1, B_AX_RSM_EN_V1, B_AX_R_USBIO_MODE, B_AX_USB23_SW_MODE_V1, B_AX_USB2_FORCE,
+    B_AX_USB3_FORCE, B_AX_USB3_USB2_TRANSITION, B_AX_USBRX_RST, B_AX_USBTX_RST,
     MAC_REG_POOL_COUNT, R_AX_CK_EN, R_AX_CMAC_REG_END, R_AX_CMAC_REG_START, R_AX_PAD_CTRL2,
     RTW89_MAX_BULKIN_NUM, RTW89_MAX_BULKOUT_NUM, RTW89_MAX_ENDPOINT_NUM, RTW89_R32_DEAD,
     RTW89_USB_VENQT, RTW89_USB_VENQT_READ, RTW89_USB_VENQT_WRITE, USB_MODE_U3, USB_SWITCH_DELAY,
 )
+from .tables import rtw89_usb_info
 
 logger = logging.getLogger(__name__)
 
@@ -26,8 +28,9 @@ def ACCESS_CMAC(addr: int) -> bool:
 class RTL8852AUTransport:
     """struct rtw89_usb. Methods are the C functions without their rtw89_ / rtw89_usb_ prefix."""
 
-    def __init__(self, udev: usb.core.Device) -> None:
+    def __init__(self, udev: usb.core.Device, info: rtw89_usb_info) -> None:
         self.udev = udev
+        self.info = info
         self.unplugged = False          # RTW89_FLAG_UNPLUGGED
         self.continual_io_error = 0
         self.in_pipe: list[int] = []    # endpoint addresses; the C keeps the endpoint numbers
@@ -193,3 +196,17 @@ class RTL8852AUTransport:
         except usb.core.USBError:
             pass    # usb.c:1145 ignores the result: the card may drop off before it completes the write
         return True
+
+    def ops_mac_pre_init(self) -> None:
+        self.write32_set(self.info.usb_host_request_2, B_AX_R_USBIO_MODE)
+
+        # fix USB IO hang suggest by chihhanli@realtek.com
+        self.write32_clr(self.info.usb_wlan0_1, B_AX_USBRX_RST | B_AX_USBTX_RST)
+
+        val32 = self.read32(self.info.hci_func_en)
+        val32 &= ~(B_AX_HCI_RXDMA_EN | B_AX_HCI_TXDMA_EN)
+        self.write32(self.info.hci_func_en, val32)
+
+        val32 |= B_AX_HCI_RXDMA_EN | B_AX_HCI_TXDMA_EN
+        self.write32(self.info.hci_func_en, val32)
+        # fix USB TRX hang suggest by chihhanli@realtek.com

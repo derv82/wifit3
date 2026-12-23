@@ -6,6 +6,7 @@ from .constants import (
     R_AX_SYS_CFG1, RTL8852A, RTW89_PHY_NUM, RTW89_QTA_SCC, RTW89_R32_DEAD,
 )
 from .firmware import rtw89_early_fw_feature_recognize
+from .mac import rtw89_mac_partial_init
 from .state import rtw89_dev
 from .tables import rtw8852a_chip_info, rtw8852a_usb_info
 
@@ -43,3 +44,7 @@ def rtw89_read_chip_ver(rtwdev: rtw89_dev) -> None:
         else:
             cv = CHIP_CBV
     rtwdev.hal.cv = cv
+
+
+def rtw89_chip_efuse_info_setup(rtwdev: rtw89_dev) -> int:
+    return rtw89_mac_partial_init(rtwdev)

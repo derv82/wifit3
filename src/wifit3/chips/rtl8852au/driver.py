@@ -15,7 +15,10 @@ from wifit3.errors import BringUpError
 
 from ..driver import Driver, DeviceID, ProgressCallback
 from .constants import RTW89_HCI_DLE_TYPE_USB2, RTW89_HCI_DLE_TYPE_USB3
-from .core import rtw89_alloc_ieee80211_hw, rtw89_core_init, rtw89_read_chip_ver
+from .core import (
+    rtw89_alloc_ieee80211_hw, rtw89_chip_efuse_info_setup, rtw89_core_init, rtw89_read_chip_ver,
+)
+from .firmware import rtw89_fw_recognize, rtw89_wait_firmware_completion
 from .mac import rtw89_mac_pwr_on
 from .state import rtw89_dev
 
@@ -105,6 +108,17 @@ class RTL8852AUDriver(Driver):
         ret = await loop.run_in_executor(None, rtw89_mac_pwr_on, self.rtwdev)
         if ret:
             raise BringUpError("failed to power on", errno.errorcode[-ret])
+        await self._p(progress_cb, 0.20, "Selecting the firmware")
+        ret = rtw89_wait_firmware_completion(self.rtwdev)
+        if ret:
+            raise BringUpError("failed to wait firmware completion", errno.errorcode[-ret])
+        ret = rtw89_fw_recognize(self.rtwdev)
+        if ret:
+            raise BringUpError("failed to recognize firmware", errno.errorcode[-ret])
+        await self._p(progress_cb, 0.25, "Preparing the MAC for the firmware download")
+        ret = await loop.run_in_executor(None, rtw89_chip_efuse_info_setup, self.rtwdev)
+        if ret:
+            raise BringUpError("efuse info setup", errno.errorcode[-ret])
         return True
 
     def _switch_usb_mode(self) -> None:

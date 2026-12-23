@@ -5,7 +5,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from wifit3.chips.rtl8852au import SUPPORTED_IDS
+from wifit3.chips.rtl8852au import SUPPORTED_IDS, driver as driver_module
 from wifit3.chips.rtl8852au.constants import (
     CHIP_CAV, CHIP_CBV, CHIP_CCV, RTW89_FLAG_CMAC0_FUNC, RTW89_FLAG_DMAC_FUNC, RTW89_FLAG_POWERON,
 )
@@ -72,6 +72,12 @@ def _clock(monkeypatch):
     now = iter(range(10**9))
     monkeypatch.setattr(time, "perf_counter", lambda: next(now) / 100)
     monkeypatch.setattr(time, "sleep", lambda seconds: None)
+
+
+@pytest.fixture(autouse=True)
+def _power_on_only(monkeypatch):
+    monkeypatch.setattr(driver_module, "rtw89_fw_recognize", lambda rtwdev: 0)
+    monkeypatch.setattr(driver_module, "rtw89_chip_efuse_info_setup", lambda rtwdev: 0)
 
 
 @pytest.mark.parametrize("cv", [CHIP_CAV, CHIP_CBV, CHIP_CCV])

@@ -5,9 +5,11 @@ from typing import Optional
 import usb.core
 
 from .constants import (
-    RTW89_HCI_DLE_TYPE_USB2, RTW89_PHY_0, RTW89_PHY_1, RTW89_PHY_NUM, RTW89_QTA_SCC,
+    RTW89_DMA_CH_NUM, RTW89_HCI_DLE_TYPE_USB2, RTW89_PHY_0, RTW89_PHY_1, RTW89_PHY_NUM, RTW89_QTA_SCC,
 )
-from .tables import rtw89_chip_info, rtw89_usb_info
+from .tables import (
+    rtw89_btc_ver, rtw89_chip_info, rtw89_hfc_ch_cfg, rtw89_hfc_prec_cfg, rtw89_hfc_pub_cfg, rtw89_usb_info,
+)
 from .transport import RTL8852AUTransport
 
 
@@ -25,13 +27,70 @@ class rtw89_hci_info:
 
 
 @dataclass
+class rtw89_dle_info:
+    qta_mode: int = RTW89_QTA_SCC
+    ple_pg_size: int = 0
+    c0_rx_qta: int = 0
+    c1_rx_qta: int = 0
+
+
+@dataclass
+class rtw89_hfc_ch_info:
+    aval: int = 0
+    used: int = 0
+
+
+@dataclass
+class rtw89_hfc_pub_info:
+    g0_used: int = 0
+    g1_used: int = 0
+    g0_aval: int = 0
+    g1_aval: int = 0
+    pub_aval: int = 0
+    wp_aval: int = 0
+
+
+@dataclass
+class rtw89_hfc_param:
+    """The cfg members are None until hfc_reset_param."""
+    en: bool = False
+    h2c_en: bool = False
+    mode: int = 0
+    ch_cfg: Optional[tuple[rtw89_hfc_ch_cfg, ...]] = None
+    ch_info: list[rtw89_hfc_ch_info] = field(
+        default_factory=lambda: [rtw89_hfc_ch_info() for _ in range(RTW89_DMA_CH_NUM)])
+    pub_cfg: Optional[rtw89_hfc_pub_cfg] = None
+    pub_info: rtw89_hfc_pub_info = field(default_factory=rtw89_hfc_pub_info)
+    prec_cfg: Optional[rtw89_hfc_prec_cfg] = None
+
+
+@dataclass
 class rtw89_mac_info:
+    dle_info: rtw89_dle_info = field(default_factory=rtw89_dle_info)
+    hfc_param: rtw89_hfc_param = field(default_factory=rtw89_hfc_param)
     qta_mode: int = RTW89_QTA_SCC
 
 
 @dataclass
 class rtw89_fw_req_info:
     firmware: Optional[bytes] = None
+
+
+@dataclass
+class rtw89_fw_suit:
+    type: int = 0
+    data: bytes = b""
+    major_ver: int = 0
+    minor_ver: int = 0
+    sub_ver: int = 0
+    sub_idex: int = 0
+    cmd_ver: int = 0
+    hdr_ver: int = 0
+    commitid: int = 0
+
+
+def RTW89_FW_SUIT_VER_CODE(s: rtw89_fw_suit) -> int:
+    return s.major_ver << 24 | s.minor_ver << 16 | s.sub_ver << 8 | s.sub_idex
 
 
 @dataclass
@@ -49,7 +108,14 @@ class rtw89_fw_secure:
 class rtw89_fw_info:
     req: rtw89_fw_req_info = field(default_factory=rtw89_fw_req_info)
     fw_format: int = -1
+    normal: rtw89_fw_suit = field(default_factory=rtw89_fw_suit)
     sec: rtw89_fw_secure = field(default_factory=rtw89_fw_secure)
+    feature_map: set[int] = field(default_factory=set)      # enum rtw89_fw_feature
+
+
+@dataclass
+class rtw89_btc:
+    ver: Optional[rtw89_btc_ver] = None
 
 
 @dataclass
@@ -66,15 +132,15 @@ class rtw89_dev(RTL8852AUTransport):
     """struct rtw89_dev: the state and register I/O every ported function takes as rtwdev."""
 
     def __init__(self, udev: usb.core.Device, chip: rtw89_chip_info, info: rtw89_usb_info) -> None:
-        super().__init__(udev)
+        super().__init__(udev, info)
         self.chip = chip
-        self.info = info
         self.quirks = 0         # bitmap of enum rtw89_quirks
         self.flags: set[int] = set()    # enum rtw89_flags; RTW89_FLAG_UNPLUGGED is self.unplugged
         self.hal = rtw89_hal()
         self.hci = rtw89_hci_info()
         self.mac = rtw89_mac_info()
         self.fw = rtw89_fw_info()
+        self.btc = rtw89_btc()
         self.dbcc_en = False
         self.mlo_dbcc_mode = 0
         self.bbs = (rtw89_bb_ctx(RTW89_PHY_0), rtw89_bb_ctx(RTW89_PHY_1))
