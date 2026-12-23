@@ -180,7 +180,9 @@ async def test_a_scan_tune_gives_tx_and_the_baseband_back(c2h_id, cmac, h2cregs,
     assert ends[ADC_FIFO] == [0xF << 24, 0]
     for addr in 0x58DC, 0x5818, 0x78DC, 0x7818:
         assert (ends[addr][0], ends[addr][-1]) == (1 << 30, 0)
-    assert (ends[RSTB_ASYNC][0], ends[RSTB_ASYNC][-1]) == (0xFFFFFFFF & ~RSTB_ASYNC_ALL, 0xFFFFFFFF)
+    in_reset = 0xFFFFFFFF & ~RSTB_ASYNC_ALL
+    assert ends[RSTB_ASYNC][0] == in_reset
+    assert ends[RSTB_ASYNC][-3:] == [0xFFFFFFFF, in_reset, 0xFFFFFFFF]      # the BB reset that ends a scan tune
 
 
 @pytest.mark.parametrize("scan", [True, False])

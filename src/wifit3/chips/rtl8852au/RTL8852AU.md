@@ -39,6 +39,8 @@
   control report arrives. Only Bluetooth coexistence and debugfs use them.
 - Calibrations while scan-hopping (`core.py` `__rtw89_set_channel`, core.c:605): `set_channel(scan=True)` skips them;
   the C runs them on every tune. A tune without `scan` runs them all.
+- BB reset after a scan tune (`core.py` `__rtw89_set_channel`): the C has none. Without it RX heard nothing on 22 of 30
+  scan tunes to channels 36, 40 and 44; with it, 0 of 150 (1 card, 2026-12-23).
 
 ## Driver Entry Points
 

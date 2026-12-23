@@ -21,7 +21,7 @@ from .mac import (
     rtw89_mac_update_rts_threshold,
 )
 from .phy import (
-    rtw8852a_adc_en, rtw8852a_bb_reset_en, rtw8852a_bb_sethw, rtw8852a_dfs_en, rtw8852a_power_trim,
+    rtw8852a_adc_en, rtw8852a_bb_reset_all, rtw8852a_bb_reset_en, rtw8852a_bb_sethw, rtw8852a_dfs_en, rtw8852a_power_trim,
     rtw8852a_set_channel_bb, rtw8852a_set_txpwr, rtw8852a_set_txpwr_ctrl, rtw8852a_tssi_cont_en_phyidx,
     rtw89_phy_cfo_init, rtw89_phy_dig_init, rtw89_phy_edcca_init, rtw89_phy_env_monitor_init, rtw89_phy_init_bb_afe,
     rtw89_phy_init_bb_reg, rtw89_phy_init_rf_nctl, rtw89_phy_init_rf_reg, rtw89_phy_nhm_setting_init,
@@ -249,7 +249,9 @@ def __rtw89_set_channel(rtwdev: rtw89_dev, scan: bool) -> None:
 
     rtw89_set_entity_state(rtwdev, RTW89_PHY_0, True)
 
-    if not scan:
+    if scan:
+        rtw8852a_bb_reset_all(rtwdev)       # not in the C: without calibration or this, RX is often deaf on 5 GHz
+    else:
         rtw89_chip_rfk_channel_for_pure_mon_vif(rtwdev)
 
 
