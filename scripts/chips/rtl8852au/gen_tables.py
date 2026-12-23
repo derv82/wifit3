@@ -2,8 +2,8 @@
 
     uv run python scripts/chips/rtl8852au/gen_tables.py
 
-To add a table: put its C name in TABLES, after the tables it points to, and rerun. A field left out of a struct
-is named in LEFT_OUT; anything else that can't be worked out stops the run.
+To add a table: put its C name in TABLES, after the tables it points to, and rerun (a lone number: SCALARS). A field
+left out of a struct is named in LEFT_OUT; anything else that can't be worked out stops the run.
 """
 from __future__ import annotations
 
@@ -45,7 +45,15 @@ TABLES = (
     Table("rtw89_btc_ver_defs", rows={"chip_id": "RTL8852A"}),
     Table("rtw89_ww_regd"),
     Table("rtw89_regd_map"),
+    Table("rtw89_ccx_regs_ax"),
+    Table("rtw89_physts_regs_ax"),
+    Table("rtw89_cfo_regs_ax"),
     Table("rtw89_phy_gen_ax"),
+    Table("igi_rssi_th"),
+    Table("fa_th_2g"),
+    Table("fa_th_5g"),
+    Table("fa_th_nolink"),
+    Table("rtw89_port_base_ax"),
     Table("rtw89_mac_size", fields=("wde_size1", "wde_size4", "ple_size1", "ple_size4", "wde_qt1", "wde_qt4",
                                     "ple_qt13", "ple_qt25", "ple_qt26")),
     Table("rtw8852a_hfc_chcfg_usb"),
@@ -58,21 +66,45 @@ TABLES = (
     Table("pwr_on_seq_8852a"),
     Table("pwr_off_seq_8852a"),
     Table("rtw8852a_page_regs"),
+    Table("rtw8852a_btc_preagc_en_defs"),
+    Table("rtw8852a_btc_preagc_en_defs_tbl"),
+    Table("rtw8852a_btc_preagc_dis_defs"),
+    Table("rtw8852a_btc_preagc_dis_defs_tbl"),
+    Table("rtw8852a_imr_info"),
+    Table("rtw8852a_xtal_info"),
+    Table("rtw8852a_rrsr_cfgs"),
     Table("rtw8852a_rfkill_regs"),
+    Table("rtw8852a_dig_regs"),
+    Table("rtw8852a_edcca_regs"),
+    Table("rtw8852a_sco_barker_threshold"),
+    Table("rtw8852a_sco_cck_threshold"),
+    Table("rtw89_btc_8852a_mon_reg"),
+    Table("rtw89_8852a_lna_gain_g"),
+    Table("rtw89_8852a_lna_gain_g_table"),
+    Table("rtw89_8852a_tia_gain_g"),
+    Table("rtw89_8852a_tia_gain_g_table"),
+    Table("rtw89_8852a_lna_gain_a"),
+    Table("rtw89_8852a_lna_gain_a_table"),
+    Table("rtw89_8852a_tia_gain_a"),
+    Table("rtw89_8852a_tia_gain_a_table"),
+    Table("rtw89_8852a_phy_dig_table"),
     Table("rtw8852a_chip_info"),
 )
+
+SCALARS = ("rssi_nolink", "pd_low_th_offset", "dynamic_igi_min", "igi_max_performance_mode", "dynamic_pd_threshold_max")
 
 # struct -> members the C fills in that the generated class doesn't have.
 LEFT_OUT = {
     # Functions, and tables not in TABLES.
-    "rtw89_phy_gen_def": """ccx physts cfo bb_wrap nctl phy0_phy1_offset config_bb_gain preinit_rf_nctl bb_wrap_init
+    "rtw89_physts_regs": "txpwr tx_info tx_common_ctrl",
+    "rtw89_phy_gen_def": """bb_wrap nctl phy0_phy1_offset config_bb_gain preinit_rf_nctl bb_wrap_init
         ch_info_init btc_bttrx_en set_txpwr_byrate set_txpwr_offset set_txpwr_limit set_txpwr_limit_ru""",
     "rtw89_chip_info": """ops mac_def
         max_vht_mpdu_cap
         bb_table rf_table nctl_table dflt_parms
-        dig_table dig_regs wl_rssi_thres bt_rssi_thres mon_reg_num mon_reg
+        wl_rssi_thres bt_rssi_thres
         rf_para_ulink_v0 rf_para_dlink_v0 rf_para_ulink_num_v0 rf_para_dlink_num_v0
-        wow_reason_reg dcfo_comp nhm_report nhm_th imr_info rrsr_cfgs edcca_regs pmac_regs wowlan_stub xtal_info""",
+        wow_reason_reg dcfo_comp nhm_report nhm_th pmac_regs wowlan_stub""",
 }
 # PCIe tables: None where a kept table points to them.
 PCIE_TABLES = ("rtw8852a_hfc_param_ini_pcie", "rtw8852a_dle_mem_pcie")
@@ -121,6 +153,11 @@ class Emitter:
     def selected(self, kind: str, row: list[str], wanted: dict[str, str]) -> bool:
         given = self.given(self.source.struct(kind.split()[1]), row)
         return all(self.source.evaluate(given[k], self.where) == self.source.value(v) for k, v in wanted.items())
+
+    def number(self, name: str) -> str:
+        c = self.source.scalar(name)
+        self.where = f"{c.where} {name}"
+        return f"{name} = {self.scalar(c.type, c.body).text}"
 
     # C initializer -> Python
 
@@ -238,12 +275,13 @@ class Emitter:
         return Value(f"{name}({', '.join(p.text for p in parts)})", name, parts)
 
     def member(self, struct: str, m: Member, tokens: list[str]) -> Value:
-        if m.members is not None:       # an unnamed struct: named after its member
+        if m.members is not None:       # a struct without a tag is named after its member
             if len(m.dims) != 1:
-                raise CError(f"{struct}.{m.name}: unnamed struct")
+                raise CError(f"{struct}.{m.name}: struct defined in place")
+            name = m.type.split()[1] if " " in m.type else f"{struct}_{m.name}"
             items = array_items(self.source, tokens[1:-1], self.where)
             size = int(self.source.evaluate(m.dims[0], self.where))
-            return self.tuple([self.struct(f"{struct}_{m.name}", m.members, items.get(i, [])) for i in range(size)])
+            return self.tuple([self.struct(name, m.members, items.get(i, [])) for i in range(size)])
         return self.value(m.type, m.pointer, tokens, tuple(m.dims))
 
     def members(self, name: str, tokens: list[str]) -> list[Member]:
@@ -321,8 +359,9 @@ def main() -> None:
     for name in LAYOUTS:
         out += [*emitter.offsets(name), "", ""]
     out += [line for table in tables for line in (table, "")]
+    out += [*map(emitter.number, SCALARS), ""]
     (CHIP / "tables.py").write_text("\n".join(out[:-1]) + "\n", encoding="utf-8", newline="\n")
-    print(f"tables.py: {len(tables)} tables, {len(LAYOUTS)} layouts")
+    print(f"tables.py: {len(tables)} tables, {len(SCALARS)} numbers, {len(LAYOUTS)} layouts")
 
 
 if __name__ == "__main__":

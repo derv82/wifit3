@@ -129,12 +129,134 @@ class rtw89_regd(NamedTuple):
     func_bitmap: tuple[int, ...]
 
 
+class rtw89_ccx_regs(NamedTuple):
+    setting_addr: int
+    edcca_opt_mask: int
+    measurement_trig_mask: int
+    trig_opt_mask: int
+    en_mask: int
+    ifs_cnt_addr: int
+    ifs_clm_period_mask: int
+    ifs_clm_cnt_unit_mask: int
+    ifs_clm_cnt_clear_mask: int
+    ifs_collect_en_mask: int
+    ifs_t1_addr: int
+    ifs_t1_th_h_mask: int
+    ifs_t1_en_mask: int
+    ifs_t1_th_l_mask: int
+    ifs_t2_addr: int
+    ifs_t2_th_h_mask: int
+    ifs_t2_en_mask: int
+    ifs_t2_th_l_mask: int
+    ifs_t3_addr: int
+    ifs_t3_th_h_mask: int
+    ifs_t3_en_mask: int
+    ifs_t3_th_l_mask: int
+    ifs_t4_addr: int
+    ifs_t4_th_h_mask: int
+    ifs_t4_en_mask: int
+    ifs_t4_th_l_mask: int
+    ifs_clm_tx_cnt_addr: int
+    ifs_clm_edcca_excl_cca_fa_mask: int
+    ifs_clm_tx_cnt_msk: int
+    ifs_clm_cca_addr: int
+    ifs_clm_ofdmcca_excl_fa_mask: int
+    ifs_clm_cckcca_excl_fa_mask: int
+    ifs_clm_fa_addr: int
+    ifs_clm_ofdm_fa_mask: int
+    ifs_clm_cck_fa_mask: int
+    ifs_his_addr: int
+    ifs_his_addr2: int
+    ifs_t4_his_mask: int
+    ifs_t3_his_mask: int
+    ifs_t2_his_mask: int
+    ifs_t1_his_mask: int
+    ifs_avg_l_addr: int
+    ifs_t2_avg_mask: int
+    ifs_t1_avg_mask: int
+    ifs_avg_h_addr: int
+    ifs_t4_avg_mask: int
+    ifs_t3_avg_mask: int
+    ifs_cca_l_addr: int
+    ifs_t2_cca_mask: int
+    ifs_t1_cca_mask: int
+    ifs_cca_h_addr: int
+    ifs_t4_cca_mask: int
+    ifs_t3_cca_mask: int
+    ifs_total_addr: int
+    ifs_cnt_done_mask: int
+    ifs_total_mask: int
+    nhm: int
+    nhm_ready: int
+    nhm_config: int
+    nhm_period_mask: int
+    nhm_unit_mask: int
+    nhm_include_cca_mask: int
+    nhm_en_mask: int
+    nhm_method: int
+    nhm_pwr_method_msk: int
+    edcca_clm_rdy: int
+    edcca_clm_rdy_mask: int
+    edcca_clm_cnt: int
+    edcca_clm_cnt_mask: int
+
+
+class rtw89_physts_regs(NamedTuple):
+    setting_addr: int
+    dis_trigger_fail_mask: int
+    dis_trigger_brk_mask: int
+    mac_phy_intf_sel: rtw89_reg_def
+
+
+class rtw89_reg_def(NamedTuple):
+    addr: int
+    mask: int
+
+
+class rtw89_cfo_regs(NamedTuple):
+    comp: int
+    weighting_mask: int
+    comp_seg0: int
+    valid_0_mask: int
+
+
 class rtw89_phy_gen_def(NamedTuple):
     cr_base: int
     physt_bmp_start: int
     physt_bmp_eht: int
     physt_ie_len: tuple[int, ...]
     physt_gen: int
+    ccx: rtw89_ccx_regs
+    physts: rtw89_physts_regs
+    cfo: rtw89_cfo_regs
+
+
+class rtw89_port_reg(NamedTuple):
+    port_cfg: int
+    tbtt_prohib: int
+    bcn_area: int
+    bcn_early: int
+    tbtt_early: int
+    tbtt_agg: int
+    bcn_space: int
+    bcn_forcetx: int
+    bcn_err_cnt: int
+    bcn_err_flag: int
+    dtim_ctrl: int
+    tbtt_shift: int
+    bcn_cnt_tmr: int
+    tsftr_l: int
+    tsftr_h: int
+    md_tsft: int
+    bss_color: int
+    mbssid: int
+    mbssid_drop: int
+    tsf_sync: int
+    ptcl_dbg: int
+    ptcl_dbg_info: int
+    bcn_drop_all: int
+    bcn_psr_rpt: int
+    hiq_win: tuple[int, ...]
 
 
 class rtw89_mac_size_set(NamedTuple):
@@ -254,9 +376,129 @@ class rtw89_page_regs(NamedTuple):
     wp_page_info1: int
 
 
+class rtw89_phy_reg3_tbl(NamedTuple):
+    reg3: tuple[rtw89_reg3_def, ...]
+    size: int
+
+
+class rtw89_imr_info(NamedTuple):
+    wdrls_imr_set: int
+    wsec_imr_reg: int
+    wsec_imr_set: int
+    mpdu_tx_imr_set: int
+    mpdu_rx_imr_set: int
+    sta_sch_imr_set: int
+    txpktctl_imr_b0_reg: int
+    txpktctl_imr_b0_clr: int
+    txpktctl_imr_b0_set: int
+    txpktctl_imr_b1_reg: int
+    txpktctl_imr_b1_clr: int
+    txpktctl_imr_b1_set: int
+    wde_imr_clr: int
+    wde_imr_set: int
+    ple_imr_clr: int
+    ple_imr_set: int
+    host_disp_imr_clr: int
+    host_disp_imr_set: int
+    cpu_disp_imr_clr: int
+    cpu_disp_imr_set: int
+    other_disp_imr_clr: int
+    other_disp_imr_set: int
+    bbrpt_com_err_imr_reg: int
+    bbrpt_chinfo_err_imr_reg: int
+    bbrpt_err_imr_set: int
+    bbrpt_dfs_err_imr_reg: int
+    ptcl_imr_clr: int
+    ptcl_imr_set: int
+    cdma_imr_0_reg: int
+    cdma_imr_0_clr: int
+    cdma_imr_0_set: int
+    cdma_imr_1_reg: int
+    cdma_imr_1_clr: int
+    cdma_imr_1_set: int
+    phy_intf_imr_reg: int
+    phy_intf_imr_clr: int
+    phy_intf_imr_set: int
+    rmac_imr_reg: int
+    rmac_imr_clr: int
+    rmac_imr_set: int
+    tmac_imr_reg: int
+    tmac_imr_clr: int
+    tmac_imr_set: int
+
+
+class rtw89_xtal_info(NamedTuple):
+    xcap_reg: int
+    sc_xo_mask: int
+    sc_xi_mask: int
+
+
+class rtw89_rrsr_cfgs(NamedTuple):
+    ref_rate: rtw89_reg3_def
+    rsc: rtw89_reg3_def
+
+
 class rtw89_rfkill_regs(NamedTuple):
     pinmux: rtw89_reg3_def
     mode: rtw89_reg3_def
+
+
+class rtw89_dig_regs(NamedTuple):
+    seg0_pd_reg: int
+    pd_lower_bound_mask: int
+    pd_spatial_reuse_en: int
+    bmode_pd_reg: int
+    bmode_cca_rssi_limit_en: int
+    bmode_pd_lower_bound_reg: int
+    bmode_rssi_nocca_low_th_mask: int
+    p0_lna_init: rtw89_reg_def
+    p1_lna_init: rtw89_reg_def
+    p0_tia_init: rtw89_reg_def
+    p1_tia_init: rtw89_reg_def
+    p0_rxb_init: rtw89_reg_def
+    p1_rxb_init: rtw89_reg_def
+    p0_p20_pagcugc_en: rtw89_reg_def
+    p0_s20_pagcugc_en: rtw89_reg_def
+    p1_p20_pagcugc_en: rtw89_reg_def
+    p1_s20_pagcugc_en: rtw89_reg_def
+
+
+class rtw89_edcca_regs(NamedTuple):
+    edcca_level: int
+    edcca_mask: int
+    edcca_p_mask: int
+    ppdu_level: int
+    ppdu_mask: int
+    p: tuple[rtw89_edcca_p_regs, ...]
+    rpt_sel_be: int
+    rpt_sel_be_mask: int
+    tx_collision_t2r_st: int
+    tx_collision_t2r_st_mask: int
+
+
+class rtw89_edcca_p_regs(NamedTuple):
+    rpt_a: int
+    rpt_b: int
+    rpt_sel: int
+    rpt_sel_mask: int
+
+
+class rtw89_btc_fbtc_mreg(NamedTuple):
+    type: int
+    bytes: int
+    offset: int
+
+
+class rtw89_phy_dig_gain_cfg(NamedTuple):
+    table: tuple[rtw89_reg_def, ...]
+    size: int
+
+
+class rtw89_phy_dig_gain_table(NamedTuple):
+    cfg_lna_g: rtw89_phy_dig_gain_cfg
+    cfg_tia_g: rtw89_phy_dig_gain_cfg
+    cfg_lna_a: rtw89_phy_dig_gain_cfg
+    cfg_tia_a: rtw89_phy_dig_gain_cfg
 
 
 class rtw89_chip_info(NamedTuple):
@@ -325,6 +567,8 @@ class rtw89_chip_info(NamedTuple):
     pwr_off_seq: tuple[tuple[rtw89_pwr_cfg, ...] | None, ...]
     bb_gain_table: None
     nctl_post_table: None
+    dig_table: rtw89_phy_dig_gain_table
+    dig_regs: rtw89_dig_regs
     tssi_dbw_table: None
     rfe_parms_conf: None
     chanctx_listener: None
@@ -338,6 +582,8 @@ class rtw89_chip_info(NamedTuple):
     afh_guard_ch: int
     fdd_iso_freq: int
     rssi_tol: int
+    mon_reg_num: int
+    mon_reg: tuple[rtw89_btc_fbtc_mreg, ...]
     rf_para_ulink_v9: None
     rf_para_dlink_v9: None
     rf_para_ulink_num_v9: int
@@ -359,14 +605,18 @@ class rtw89_chip_info(NamedTuple):
     cfo_src_fd: bool
     cfo_hw_comp: bool
     dcfo_comp_sft: int
+    imr_info: rtw89_imr_info
     imr_dmac_table: None
     imr_cmac_table: None
+    rrsr_cfgs: rtw89_rrsr_cfgs
     bss_clr_vld: rtw89_reg_def
     bss_clr_map_reg: int
     rfkill_init: rtw89_rfkill_regs
     rfkill_get: rtw89_reg_def
     btc_sb: rtw89_sb_regs
     dma_ch_mask: int
+    edcca_regs: rtw89_edcca_regs
+    xtal_info: rtw89_xtal_info
     default_quirks: int
     txtime_limit_2ghz: int
 
@@ -380,11 +630,6 @@ class rtw89_fw_def(NamedTuple):
 class rtw89_qta_def(NamedTuple):
     hfc_param_ini: tuple[tuple[rtw89_hfc_param_ini, ...] | None, ...]
     dle_mem: tuple[tuple[rtw89_dle_mem, ...] | None, ...]
-
-
-class rtw89_reg_def(NamedTuple):
-    addr: int
-    mask: int
 
 
 class rtw89_sb_regs(NamedTuple):
@@ -1046,6 +1291,92 @@ rtw89_regd_map: tuple[rtw89_regd, ...] = (
     rtw89_regd(alpha2="PS", txpwr_regd=(1, 1, 4), func_bitmap=(0x00,)),
 )
 
+rtw89_ccx_regs_ax = rtw89_ccx_regs(
+    setting_addr=0xc00,
+    edcca_opt_mask=0x70,
+    measurement_trig_mask=0x04,
+    trig_opt_mask=0x02,
+    en_mask=0x01,
+    ifs_cnt_addr=0xc28,
+    ifs_clm_period_mask=0xffff0000,
+    ifs_clm_cnt_unit_mask=0xc000,
+    ifs_clm_cnt_clear_mask=0x2000,
+    ifs_collect_en_mask=0x1000,
+    ifs_t1_addr=0xc2c,
+    ifs_t1_th_h_mask=0xffff0000,
+    ifs_t1_en_mask=0x8000,
+    ifs_t1_th_l_mask=0x7fff,
+    ifs_t2_addr=0xc30,
+    ifs_t2_th_h_mask=0xffff0000,
+    ifs_t2_en_mask=0x8000,
+    ifs_t2_th_l_mask=0x7fff,
+    ifs_t3_addr=0xc34,
+    ifs_t3_th_h_mask=0xffff0000,
+    ifs_t3_en_mask=0x8000,
+    ifs_t3_th_l_mask=0x7fff,
+    ifs_t4_addr=0xc38,
+    ifs_t4_th_h_mask=0xffff0000,
+    ifs_t4_en_mask=0x8000,
+    ifs_t4_th_l_mask=0x7fff,
+    ifs_clm_tx_cnt_addr=0x1acc,
+    ifs_clm_edcca_excl_cca_fa_mask=0xffff0000,
+    ifs_clm_tx_cnt_msk=0xffff,
+    ifs_clm_cca_addr=0x1ad0,
+    ifs_clm_ofdmcca_excl_fa_mask=0xffff0000,
+    ifs_clm_cckcca_excl_fa_mask=0xffff,
+    ifs_clm_fa_addr=0x1ad4,
+    ifs_clm_ofdm_fa_mask=0xffff0000,
+    ifs_clm_cck_fa_mask=0xffff,
+    ifs_his_addr=0x1ad8,
+    ifs_his_addr2=0x1ad8,
+    ifs_t4_his_mask=0xff000000,
+    ifs_t3_his_mask=0xff0000,
+    ifs_t2_his_mask=0xff00,
+    ifs_t1_his_mask=0xff,
+    ifs_avg_l_addr=0x1adc,
+    ifs_t2_avg_mask=0xffff0000,
+    ifs_t1_avg_mask=0xffff,
+    ifs_avg_h_addr=0x1ae0,
+    ifs_t4_avg_mask=0xffff0000,
+    ifs_t3_avg_mask=0xffff,
+    ifs_cca_l_addr=0x1ae4,
+    ifs_t2_cca_mask=0xffff0000,
+    ifs_t1_cca_mask=0xffff,
+    ifs_cca_h_addr=0x1ae8,
+    ifs_t4_cca_mask=0xffff0000,
+    ifs_t3_cca_mask=0xffff,
+    ifs_total_addr=0x1aec,
+    ifs_cnt_done_mask=0x10000,
+    ifs_total_mask=0xffff,
+    nhm=0x1aa4,
+    nhm_ready=0x10000,
+    nhm_config=0xc08,
+    nhm_period_mask=0xffff,
+    nhm_unit_mask=0x30000,
+    nhm_include_cca_mask=0x80000,
+    nhm_en_mask=0x40000,
+    nhm_method=0xc14,
+    nhm_pwr_method_msk=0x30000,
+    edcca_clm_rdy=0x1ac8,
+    edcca_clm_rdy_mask=0x10000,
+    edcca_clm_cnt=0x1ac8,
+    edcca_clm_cnt_mask=0xffff,
+)
+
+rtw89_physts_regs_ax = rtw89_physts_regs(
+    setting_addr=0x738,
+    dis_trigger_fail_mask=0x08,
+    dis_trigger_brk_mask=0x04,
+    mac_phy_intf_sel=rtw89_reg_def(addr=0x200, mask=0x1000),
+)
+
+rtw89_cfo_regs_ax = rtw89_cfo_regs(
+    comp=0x4490,
+    weighting_mask=0xf000000,
+    comp_seg0=0x4494,
+    valid_0_mask=0x20000000,
+)
+
 rtw89_phy_gen_ax = rtw89_phy_gen_def(
     cr_base=0x10000,
     physt_bmp_start=0x73c,
@@ -1055,6 +1386,45 @@ rtw89_phy_gen_ax = rtw89_phy_gen_def(
         0xff, 0, 24, 24, 24, 24, 32, 32, 32, 32,
     ),
     physt_gen=0,
+    ccx=rtw89_ccx_regs_ax,
+    physts=rtw89_physts_regs_ax,
+    cfo=rtw89_cfo_regs_ax,
+)
+
+igi_rssi_th: tuple[int, ...] = (68, 84, 90, 98, 104)
+
+fa_th_2g: tuple[int, ...] = (22, 44, 66, 88)
+
+fa_th_5g: tuple[int, ...] = (4, 8, 12, 16)
+
+fa_th_nolink: tuple[int, ...] = (196, 352, 440, 528)
+
+rtw89_port_base_ax = rtw89_port_reg(
+    port_cfg=0xc400,
+    tbtt_prohib=0xc404,
+    bcn_area=0xc408,
+    bcn_early=0xc40c,
+    tbtt_early=0xc40e,
+    tbtt_agg=0xc412,
+    bcn_space=0xc414,
+    bcn_forcetx=0xc418,
+    bcn_err_cnt=0xc420,
+    bcn_err_flag=0xc424,
+    dtim_ctrl=0xc426,
+    tbtt_shift=0xc428,
+    bcn_cnt_tmr=0xc434,
+    tsftr_l=0xc438,
+    tsftr_h=0xc43c,
+    md_tsft=0xca08,
+    bss_color=0xc6a0,
+    mbssid=0xc568,
+    mbssid_drop=0xc63c,
+    tsf_sync=0xc2a0,
+    ptcl_dbg=0xc6f4,
+    ptcl_dbg_info=0xc6f0,
+    bcn_drop_all=0xc560,
+    bcn_psr_rpt=0xce84,
+    hiq_win=(0xc590, 0xc5a0, 0xc5a1, 0xc5a2, 0xc5a3),
 )
 
 rtw89_mac_size = rtw89_mac_size_set(
@@ -1296,9 +1666,194 @@ rtw8852a_page_regs = rtw89_page_regs(
     wp_page_info1=0x8aa8,
 )
 
+rtw8852a_btc_preagc_en_defs: tuple[rtw89_reg3_def, ...] = (
+    rtw89_reg3_def(addr=0x4624, mask=0x1fc000, data=0x40),
+    rtw89_reg3_def(addr=0x46f8, mask=0x1fc000, data=0x40),
+    rtw89_reg3_def(addr=0x4674, mask=0x180000, data=0x02),
+    rtw89_reg3_def(addr=0x4748, mask=0x180000, data=0x02),
+    rtw89_reg3_def(addr=0x4650, mask=0x7c00, data=0x18),
+    rtw89_reg3_def(addr=0x4724, mask=0x7c00, data=0x18),
+    rtw89_reg3_def(addr=0x4688, mask=0x03, data=0x03),
+    rtw89_reg3_def(addr=0x475c, mask=0x03, data=0x03),
+)
+
+rtw8852a_btc_preagc_en_defs_tbl = rtw89_phy_reg3_tbl(reg3=rtw8852a_btc_preagc_en_defs, size=8)
+
+rtw8852a_btc_preagc_dis_defs: tuple[rtw89_reg3_def, ...] = (
+    rtw89_reg3_def(addr=0x4624, mask=0x1fc000, data=0x1a),
+    rtw89_reg3_def(addr=0x46f8, mask=0x1fc000, data=0x1a),
+    rtw89_reg3_def(addr=0x4674, mask=0x180000, data=0x01),
+    rtw89_reg3_def(addr=0x4748, mask=0x180000, data=0x01),
+    rtw89_reg3_def(addr=0x4650, mask=0x7c00, data=0x12),
+    rtw89_reg3_def(addr=0x4724, mask=0x7c00, data=0x12),
+    rtw89_reg3_def(addr=0x4688, mask=0x03, data=0x00),
+    rtw89_reg3_def(addr=0x475c, mask=0x03, data=0x00),
+)
+
+rtw8852a_btc_preagc_dis_defs_tbl = rtw89_phy_reg3_tbl(reg3=rtw8852a_btc_preagc_dis_defs, size=8)
+
+rtw8852a_imr_info = rtw89_imr_info(
+    wdrls_imr_set=0x3327,
+    wsec_imr_reg=0x9d1c,
+    wsec_imr_set=0x08,
+    mpdu_tx_imr_set=0,
+    mpdu_rx_imr_set=0,
+    sta_sch_imr_set=0x07,
+    txpktctl_imr_b0_reg=0x9f1c,
+    txpktctl_imr_b0_clr=0x30f,
+    txpktctl_imr_b0_set=0x101,
+    txpktctl_imr_b1_reg=0x9f2c,
+    txpktctl_imr_b1_clr=0x30f,
+    txpktctl_imr_b1_set=0x303,
+    wde_imr_clr=0x70ff0ff,
+    wde_imr_set=0x70ff0ff,
+    ple_imr_clr=0x70ff0ff,
+    ple_imr_set=0x70ff0df,
+    host_disp_imr_clr=0xff0fffff,
+    host_disp_imr_set=0xc000161,
+    cpu_disp_imr_clr=0xff07ffff,
+    cpu_disp_imr_set=0x4000062,
+    other_disp_imr_clr=0x3f031f1f,
+    other_disp_imr_set=0,
+    bbrpt_com_err_imr_reg=0x960c,
+    bbrpt_chinfo_err_imr_reg=0x962c,
+    bbrpt_err_imr_set=0,
+    bbrpt_dfs_err_imr_reg=0x963c,
+    ptcl_imr_clr=0xff80df01,
+    ptcl_imr_set=0x10800001,
+    cdma_imr_0_reg=0xc800,
+    cdma_imr_0_clr=0x80c000,
+    cdma_imr_0_set=0xc000,
+    cdma_imr_1_reg=0,
+    cdma_imr_1_clr=0,
+    cdma_imr_1_set=0,
+    phy_intf_imr_reg=0xccfc,
+    phy_intf_imr_clr=0,
+    phy_intf_imr_set=0,
+    rmac_imr_reg=0xcef4,
+    rmac_imr_clr=0xff000,
+    rmac_imr_set=0xe4000,
+    tmac_imr_reg=0xccec,
+    tmac_imr_clr=0x780,
+    tmac_imr_set=0x780,
+)
+
+rtw8852a_xtal_info = rtw89_xtal_info(xcap_reg=0x280, sc_xo_mask=0xfe0000, sc_xi_mask=0x1fc00)
+
+rtw8852a_rrsr_cfgs = rtw89_rrsr_cfgs(
+    ref_rate=rtw89_reg3_def(addr=0xcc08, mask=0x200, data=0),
+    rsc=rtw89_reg3_def(addr=0xcc08, mask=0xc00, data=2),
+)
+
 rtw8852a_rfkill_regs = rtw89_rfkill_regs(
     pinmux=rtw89_reg3_def(addr=0x2d4, mask=0xf0, data=0x0f),
     mode=rtw89_reg3_def(addr=0x62, mask=0x202, data=0x00),
+)
+
+rtw8852a_dig_regs = rtw89_dig_regs(
+    seg0_pd_reg=0x481c,
+    pd_lower_bound_mask=0x7c0,
+    pd_spatial_reuse_en=0x20000000,
+    bmode_pd_reg=0x4b74,
+    bmode_cca_rssi_limit_en=0x40000000,
+    bmode_pd_lower_bound_reg=0x4b64,
+    bmode_rssi_nocca_low_th_mask=0xff000000,
+    p0_lna_init=rtw89_reg_def(addr=0x4668, mask=0x7000000),
+    p1_lna_init=rtw89_reg_def(addr=0x473c, mask=0x7000000),
+    p0_tia_init=rtw89_reg_def(addr=0x4674, mask=0x20000),
+    p1_tia_init=rtw89_reg_def(addr=0x4748, mask=0x20000),
+    p0_rxb_init=rtw89_reg_def(addr=0x4658, mask=0x3e0),
+    p1_rxb_init=rtw89_reg_def(addr=0x472c, mask=0x3e0),
+    p0_p20_pagcugc_en=rtw89_reg_def(addr=0x46a0, mask=0x20),
+    p0_s20_pagcugc_en=rtw89_reg_def(addr=0x46a4, mask=0x20),
+    p1_p20_pagcugc_en=rtw89_reg_def(addr=0x4774, mask=0x20),
+    p1_s20_pagcugc_en=rtw89_reg_def(addr=0x4778, mask=0x20),
+)
+
+rtw8852a_edcca_regs = rtw89_edcca_regs(
+    edcca_level=0x4840,
+    edcca_mask=0xff,
+    edcca_p_mask=0xff00,
+    ppdu_level=0x4840,
+    ppdu_mask=0xff000000,
+    p=(
+        rtw89_edcca_p_regs(rpt_a=0x1738, rpt_b=0x173c, rpt_sel=0x20cc, rpt_sel_mask=0x07),
+        rtw89_edcca_p_regs(rpt_a=0x1740, rpt_b=0x1744, rpt_sel=0x20cc, rpt_sel_mask=0x38),
+    ),
+    rpt_sel_be=0,
+    rpt_sel_be_mask=0,
+    tx_collision_t2r_st=0xc70,
+    tx_collision_t2r_st_mask=0x3f00000,
+)
+
+rtw8852a_sco_barker_threshold: tuple[int, ...] = (
+    0x1cfea, 0x1d0e1, 0x1d1d7, 0x1d2cd, 0x1d3c3, 0x1d4b9, 0x1d5b0, 0x1d6a6, 0x1d79c, 0x1d892, 0x1d988, 0x1da7f,
+    0x1db75, 0x1ddc4,
+)
+
+rtw8852a_sco_cck_threshold: tuple[int, ...] = (
+    0x27de3, 0x27f35, 0x28088, 0x281da, 0x2832d, 0x2847f, 0x285d2, 0x28724, 0x28877, 0x289c9, 0x28b1c, 0x28c6e,
+    0x28dc1, 0x290ed,
+)
+
+rtw89_btc_8852a_mon_reg: tuple[rtw89_btc_fbtc_mreg, ...] = (
+    rtw89_btc_fbtc_mreg(type=0x00, bytes=4, offset=0xda24),
+    rtw89_btc_fbtc_mreg(type=0x00, bytes=4, offset=0xda28),
+    rtw89_btc_fbtc_mreg(type=0x00, bytes=4, offset=0xda2c),
+    rtw89_btc_fbtc_mreg(type=0x00, bytes=4, offset=0xda30),
+    rtw89_btc_fbtc_mreg(type=0x00, bytes=4, offset=0xda4c),
+    rtw89_btc_fbtc_mreg(type=0x00, bytes=4, offset=0xda10),
+    rtw89_btc_fbtc_mreg(type=0x00, bytes=4, offset=0xda20),
+    rtw89_btc_fbtc_mreg(type=0x00, bytes=4, offset=0xda34),
+    rtw89_btc_fbtc_mreg(type=0x00, bytes=4, offset=0xcef4),
+    rtw89_btc_fbtc_mreg(type=0x00, bytes=4, offset=0x8424),
+    rtw89_btc_fbtc_mreg(type=0x01, bytes=4, offset=0x980),
+    rtw89_btc_fbtc_mreg(type=0x04, bytes=4, offset=0x178),
+)
+
+rtw89_8852a_lna_gain_g: tuple[rtw89_reg_def, ...] = (
+    rtw89_reg_def(addr=0x462c, mask=0x3f000),
+    rtw89_reg_def(addr=0x4630, mask=0x3f),
+    rtw89_reg_def(addr=0x4630, mask=0xfc0000),
+    rtw89_reg_def(addr=0x4634, mask=0xfc0),
+    rtw89_reg_def(addr=0x4634, mask=0x3f000000),
+    rtw89_reg_def(addr=0x4638, mask=0x3f000),
+    rtw89_reg_def(addr=0x463c, mask=0x3f),
+)
+
+rtw89_8852a_lna_gain_g_table = rtw89_phy_dig_gain_cfg(table=rtw89_8852a_lna_gain_g, size=7)
+
+rtw89_8852a_tia_gain_g: tuple[rtw89_reg_def, ...] = (
+    rtw89_reg_def(addr=0x4640, mask=0xfc0000),
+    rtw89_reg_def(addr=0x4644, mask=0xfc0),
+)
+
+rtw89_8852a_tia_gain_g_table = rtw89_phy_dig_gain_cfg(table=rtw89_8852a_tia_gain_g, size=2)
+
+rtw89_8852a_lna_gain_a: tuple[rtw89_reg_def, ...] = (
+    rtw89_reg_def(addr=0x462c, mask=0xfc0),
+    rtw89_reg_def(addr=0x462c, mask=0x3f000000),
+    rtw89_reg_def(addr=0x4630, mask=0x3f000),
+    rtw89_reg_def(addr=0x4634, mask=0x3f),
+    rtw89_reg_def(addr=0x4634, mask=0xfc0000),
+    rtw89_reg_def(addr=0x4638, mask=0xfc0),
+    rtw89_reg_def(addr=0x4638, mask=0x3f000000),
+)
+
+rtw89_8852a_lna_gain_a_table = rtw89_phy_dig_gain_cfg(table=rtw89_8852a_lna_gain_a, size=7)
+
+rtw89_8852a_tia_gain_a: tuple[rtw89_reg_def, ...] = (
+    rtw89_reg_def(addr=0x4640, mask=0x3f000),
+    rtw89_reg_def(addr=0x4644, mask=0x3f),
+)
+
+rtw89_8852a_tia_gain_a_table = rtw89_phy_dig_gain_cfg(table=rtw89_8852a_tia_gain_a, size=2)
+
+rtw89_8852a_phy_dig_table = rtw89_phy_dig_gain_table(
+    cfg_lna_g=rtw89_8852a_lna_gain_g_table,
+    cfg_tia_g=rtw89_8852a_tia_gain_g_table,
+    cfg_lna_a=rtw89_8852a_lna_gain_a_table,
+    cfg_tia_a=rtw89_8852a_tia_gain_a_table,
 )
 
 rtw8852a_chip_info = rtw89_chip_info(
@@ -1370,6 +1925,8 @@ rtw8852a_chip_info = rtw89_chip_info(
     pwr_off_seq=pwr_off_seq_8852a,
     bb_gain_table=None,
     nctl_post_table=None,
+    dig_table=rtw89_8852a_phy_dig_table,
+    dig_regs=rtw8852a_dig_regs,
     tssi_dbw_table=None,
     rfe_parms_conf=None,
     chanctx_listener=None,
@@ -1383,6 +1940,8 @@ rtw8852a_chip_info = rtw89_chip_info(
     afh_guard_ch=6,
     fdd_iso_freq=1000,
     rssi_tol=2,
+    mon_reg_num=12,
+    mon_reg=rtw89_btc_8852a_mon_reg,
     rf_para_ulink_v9=None,
     rf_para_dlink_v9=None,
     rf_para_ulink_num_v9=0,
@@ -1404,14 +1963,24 @@ rtw8852a_chip_info = rtw89_chip_info(
     cfo_src_fd=False,
     cfo_hw_comp=False,
     dcfo_comp_sft=10,
+    imr_info=rtw8852a_imr_info,
     imr_dmac_table=None,
     imr_cmac_table=None,
+    rrsr_cfgs=rtw8852a_rrsr_cfgs,
     bss_clr_vld=rtw89_reg_def(addr=0x43ac, mask=0x10000000),
     bss_clr_map_reg=0x43ac,
     rfkill_init=rtw8852a_rfkill_regs,
     rfkill_get=rtw89_reg_def(addr=0x60, mask=0x02),
     btc_sb=rtw89_sb_regs(n=(rtw89_sb_regs_n(cfg=0xac, get=0xac), rtw89_sb_regs_n(cfg=0, get=0))),
     dma_ch_mask=0,
+    edcca_regs=rtw8852a_edcca_regs,
+    xtal_info=rtw8852a_xtal_info,
     default_quirks=0,
     txtime_limit_2ghz=0,
 )
+
+rssi_nolink = 22
+pd_low_th_offset = 16
+dynamic_igi_min = 0x20
+igi_max_performance_mode = 0x5a
+dynamic_pd_threshold_max = 0

@@ -430,7 +430,7 @@ class Member:
     pointer: bool
     dims: list[list[str]]
     bits: list[str] | None
-    members: list["Member"] | None      # an unnamed struct's / union's own members
+    members: list["Member"] | None      # own members of a struct / union defined in place
 
 
 @dataclass
@@ -495,6 +495,7 @@ class CSource:
         for path in paths:
             self._read(path)
         for name in self.files:
+            self._expand_declarations(name)
             self._collect_enums(name)
 
     # preprocessor
@@ -625,6 +626,17 @@ class CSource:
 
     # declarations
 
+    def _expand_declarations(self, file: str) -> None:
+        """Expand the DECLARE_* macros that define a table."""
+        tokens, lines, i = *self.files[file], 0
+        while i < len(tokens):
+            if tokens[i].startswith("DECLARE_") and tokens[i] in self.macros and tokens[i + 1] == "(":
+                end = closing(tokens, i + 1) + 1
+                expanded = self.expand(tokens[i:end])
+                tokens[i:end] = expanded
+                lines[i:end] = [lines[i]] * len(expanded)
+            i += 1
+
     def _collect_enums(self, file: str) -> None:
         tokens, lines = self.files[file]
         for i, tok in enumerate(tokens):
@@ -678,7 +690,7 @@ class CSource:
                 start = decl.index("{")
                 end = closing(decl, start)
                 members = self._members(decl[start + 1:end], where)
-                kind, rest = decl[0], decl[end + 1:]
+                kind, rest = " ".join(decl[:start]), decl[end + 1:]
             elif decl[0] in ("struct", "union", "enum", "unsigned"):
                 kind, rest = " ".join(decl[:2]), decl[2:]
             else:
@@ -734,6 +746,20 @@ class CSource:
                 return Definition(kind, "*" in tokens[i - 2:i], end > i + 1, self.expand(body), f"{file}:{lines[i]}")
         raise CError(f"definition of {name} not found")
 
+    def scalar(self, name: str) -> Definition:
+        """The file-scope `static const` number `name`; no tokens when the C leaves it 0."""
+        for file, (tokens, lines) in self.files.items():
+            for i, tok in enumerate(tokens):
+                if tok != name:
+                    continue
+                start = next(j for j in range(i, -1, -1) if j == 0 or tokens[j - 1] in (";", "}"))
+                if tokens[start:start + 2] != ["static", "const"]:
+                    continue
+                for part in split(tokens[start + 3:tokens.index(";", i)]):
+                    if part[0] == name and part[1:2] in ([], ["="]):
+                        return Definition(tokens[start + 2], False, False, part[2:], f"{file}:{lines[i]}")
+        raise CError(f"definition of {name} not found")
+
     # values
 
     def layout(self, members: list[Member], union: bool = False) -> tuple[int, dict[str, tuple[int, int, int]]]:
@@ -768,7 +794,7 @@ class CSource:
         if member is not None and member.pointer:
             return 8
         if member is not None and member.members is not None:
-            return self.layout(member.members, kind == "union")[0]
+            return self.layout(member.members, kind.startswith("union"))[0]
         if kind.startswith("enum "):
             return 4
         if kind.startswith(("struct ", "union ")):
