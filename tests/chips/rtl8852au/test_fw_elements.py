@@ -9,7 +9,7 @@ import pytest
 
 from wifit3.chips.rtl8852au import driver as driver_module
 from wifit3.chips.rtl8852au.constants import (
-    CHIP_CAV, CHIP_CBV, CHIP_CCV, RTW89_BAND_2G, RTW89_BAND_5G, RTW89_FW_ELEMENT_ID_AFE_PWR_SEQ, RTW89_FW_ELEMENT_ID_BB_GAIN,
+    CHIP_CAV, CHIP_CBV, CHIP_CCV, RTW89_BAND_2G, RTW89_BAND_5G, RTW89_FW_ELEMENT_ID_AFE_PWR_SEQ,
     RTW89_FLAG_PROBE_DONE, RTW89_FW_ELEMENT_ID_BB_REG, RTW89_FW_ELEMENT_ID_RADIO_A, RTW89_FW_ELEMENT_ID_RADIO_B,
     RTW89_FW_ELEMENT_ID_RF_NCTL, RTW89_FW_ELEMENT_ID_TXPWR_BYRATE, RTW89_FW_ELEMENT_ID_TXPWR_LMT_2GHZ,
     RTW89_FW_ELEMENT_ID_TXPWR_LMT_5GHZ, RTW89_FW_ELEMENT_ID_TXPWR_LMT_RU_2GHZ,
@@ -122,7 +122,7 @@ async def test_the_shipped_file_has_every_table():
     assert len(elm_info.bb_tbl.regs) == 1267
     assert [table and (len(table.regs), table.rf_path) for table in elm_info.rf_radio] == [(28869, 0), (29126, 1), None, None]
     assert len(elm_info.rf_nctl.regs) == 1036
-    assert elm_info.bb_gain is elm_info.afe is None
+    assert elm_info.afe is None
 
 
 @pytest.mark.parametrize("id", sorted(SHIPPED))
@@ -150,14 +150,14 @@ async def test_the_walk_stops_at_an_element_larger_than_the_file(caplog):
 async def test_the_first_register_table_of_a_kind_for_the_chips_aid_wins():
     regs = struct.pack("<4I", 1, 2, 3, 4) + bytes(4)        # a partial last entry is dropped
     elms = [_elm(id, regs, bytes([idx]) + bytes(7)) for id, idx in (
-        (RTW89_FW_ELEMENT_ID_BB_REG, 0), (RTW89_FW_ELEMENT_ID_BB_GAIN, 0), (RTW89_FW_ELEMENT_ID_RADIO_A, 0),
+        (RTW89_FW_ELEMENT_ID_BB_REG, 0), (RTW89_FW_ELEMENT_ID_RADIO_A, 0),
         (RTW89_FW_ELEMENT_ID_RADIO_B, 1), (RTW89_FW_ELEMENT_ID_RF_NCTL, 0))]
     other_aid = _elm(RTW89_FW_ELEMENT_ID_BB_REG, struct.pack("<2I", 9, 9), aid=1)
     rtwdev, error = await _bringup(other_aid, *elms, _elm(200, b"unknown id"))
     elm_info = rtwdev.fw.elm_info
     assert error is None
     table = rtw89_phy_table([(1, 2), (3, 4)], 0)
-    assert elm_info.bb_tbl == elm_info.bb_gain == elm_info.rf_nctl == table
+    assert elm_info.bb_tbl == elm_info.rf_nctl == table
     assert elm_info.rf_radio == [table, rtw89_phy_table([(1, 2), (3, 4)], 1), None, None]
 
 

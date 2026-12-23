@@ -3,8 +3,8 @@ import logging
 
 from .constants import (
     BTC_ACT_NONE, BTC_BTGCTRL_BB_GNT_NOTFOUND, BTC_DEFAULT_SIR_THRES, BTC_MAX_TX_RETRY_DEF, BTC_MAX_TX_TIME_DEF,
-    BTC_PREAGC_NOTFOUND, BTC_RESET_ALL, BTC_RESET_BTINFO, BTC_RESET_BTINFO2, BTC_RESET_CTRL, BTC_RESET_CX,
-    BTC_RESET_DM, BTC_RESET_MDINFO, BTC_RSN_NONE, CXTD_OFF, FCXDEF_STEP, RTW89_BTC_BT_DEF_BR_TX_PWR,
+    BTC_NCNT_POWER_ON, BTC_PREAGC_NOTFOUND, BTC_RESET_ALL, BTC_RESET_BTINFO, BTC_RESET_BTINFO2, BTC_RESET_CTRL,
+    BTC_RESET_CX, BTC_RESET_DM, BTC_RESET_MDINFO, BTC_RSN_NONE, CXTD_OFF, FCXDEF_STEP, RTW89_BTC_BT_DEF_BR_TX_PWR,
     RTW89_BTC_BT_DEF_LE_TX_PWR, RTW89_BTC_DEFAULT_ANISO,
 )
 from .state import (
@@ -56,3 +56,7 @@ def rtw89_btc_init(rtwdev: rtw89_dev) -> None:
     rtwdev.btc.dm.run_reason = BTC_RSN_NONE
     rtwdev.btc.dm.run_action = BTC_ACT_NONE
     rtwdev.btc.cx.wl.status.init_ok = True
+
+
+def rtw89_btc_ntfy_poweron(rtwdev: rtw89_dev) -> None:
+    rtwdev.btc.dm.cnt_notify[BTC_NCNT_POWER_ON] += 1

@@ -1,6 +1,6 @@
-"""rtl8852au interface start (core.c:6731): what the captures don't reach or show. Its failures, a bulk-IN stall while it
-runs, the firmware's AFE element (phy.c:1968), the page counts read back (mac.c:1000, 1053), cut B's RMAC setup
-(mac.c:2967) and the bulk size at each USB speed (usb.c:901)."""
+"""rtl8852au interface start (core.c:6731): what the captures don't reach or show. Its failures, a bulk-IN stall while
+it runs, the firmware's AFE element (phy.c:1968), the page counts read back (mac.c:1000, 1053), cut B's RMAC setup
+(mac.c:2967), the bulk size at each USB speed (usb.c:901) and the BB and RF table parser (phy.c:1402-2101)."""
 import errno
 import struct
 import threading
@@ -16,6 +16,7 @@ from wifit3.chips.rtl8852au.constants import (
     RTW89_FLAG_RUNNING,
 )
 from wifit3.chips.rtl8852au.driver import RTL8852AUDriver
+from wifit3.chips.rtl8852au.state import rtw89_phy_table
 from wifit3.chips.rx_reader import RxReaderThread
 from wifit3.errors import BringUpError
 
@@ -34,6 +35,10 @@ SS_INIT_DONE_1_BYTE = 0x80                  # BIT(31), in the top byte
 WRITE, DELAY, POLL = 0, 1, 2                # enum rtw89_fw_afe_action
 BB, BB1, MAC, _MAC1, _AFEDIG, AFEDIG1 = range(6)      # enum rtw89_fw_afe_cat
 P0, P1, P2, _P3, _P4, CMN = range(6)                # enum rtw89_fw_afe_class
+HEADLINE, IF, ELIF, ELSE, END, CHECK = (nibble << 28 for nibble in (0xF, 0x8, 0x9, 0xA, 0xB, 0x4))     # phy.h:14-28
+RF_BASE = (CR_BASE + 0xC000, CR_BASE + 0xD000)      # rtw8852a.c rf_base_addr
+RF_PAGE_SIZE = 500                          # fw.h:4739
+OUTSRC_RF_REG_B = 9 << 2 | 2                 # class, category: fw.h:4968
 EPIPE = usb.core.USBError("Pipe error", errno=errno.EPIPE)
 
 
@@ -62,6 +67,9 @@ def _card(cv=CHIP_CCV, **kwargs) -> Card:
     card.driver.rtwdev.hal.cv = cv
     card.driver.rtwdev.parse(_device(None).get_active_configuration()[0])
     card.dev.write.side_effect = lambda endpoint, data, timeout: len(data)
+    elm_info = card.driver.rtwdev.fw.elm_info
+    elm_info.bb_tbl = rtw89_phy_table([(0x100, 0)])
+    elm_info.rf_radio[:2] = rtw89_phy_table([(0x18, 0)], 0), rtw89_phy_table([(0x18, 0)], 1)
     card.regs |= {WDE_INI_STATUS: INI_RDY, PLE_INI_STATUS: INI_RDY, SS_CTRL + 3: SS_INIT_DONE_1_BYTE}
     return card
 
@@ -226,3 +234,93 @@ async def test_the_page_counts_are_read_back():
     assert (param.ch_info[2].aval, param.ch_info[2].used) == (5, 7)
     info = param.pub_info
     assert (info.g0_used, info.g1_used, info.g0_aval, info.g1_aval, info.pub_aval, info.wp_aval) == (1, 2, 3, 4, 6, 8)
+
+
+async def _load_tables(bb=((0x100, 0),), rf_b=((0x18, 0),)):
+    """Starts a cut C card with these tables."""
+    card = _card()
+    card.driver.rtwdev.efuse.rfe_type = 1
+    elm_info = card.driver.rtwdev.fw.elm_info
+    elm_info.bb_tbl = rtw89_phy_table(list(bb))
+    elm_info.rf_radio[1] = rtw89_phy_table(list(rf_b), 1)
+    await card.driver._bringup()
+    return card
+
+
+def _table_writes(card, *addrs):
+    return [(addr - CR_BASE, int.from_bytes(data, "little")) for addr, data in card.writes if addr - CR_BASE in addrs]
+
+
+@pytest.mark.parametrize("headlines, chosen", [
+    ((0x0100FF, 0x010003, 0x010002), 2),        # 1: RFE and CV match, wherever it is
+    ((0x010003, 0x0100FF, 0xFF0002), 1),        # 2: RFE match, CV don't care
+    ((0x010001, 0x010003, 0x010000, 0xFF0009), 1),      # 3: RFE match, highest CV in the table
+    ((0x010001, 0x010101), 1),                  # 3: the last one of equal CVs
+    ((0x010000,), 0),                           # 3: CV 0 counts
+    ((0x020002, 0xFF0001, 0xFF0000), 1),        # 4: RFE don't care, highest CV in the table
+    ((0xFF0002, 0xFF0001), 0),
+])
+async def test_the_headline_picks_the_branch(headlines, chosen):
+    """Card: RFE 1, CV 2. A headline's target is RFE << 16 | package << 8 | CV."""
+    table = [(HEADLINE | target, 0) for target in headlines]
+    for i, target in enumerate(headlines):
+        table += [((ELIF if i else IF) | target, 0), (CHECK, 0), (0x200, i)]
+    card = await _load_tables([*table, (ELSE, 0), (0x200, 0xEE), (END, 0), (0x204, 1)])
+    assert _table_writes(card, 0x200, 0x204) == [(0x200, chosen), (0x204, 1)]
+
+
+async def test_a_table_without_a_headline_for_the_card_is_skipped(caplog):
+    card = await _load_tables([(HEADLINE | 0x020002, 0), (HEADLINE | 0x0300FF, 0), (0x200, 1)])
+    assert _table_writes(card, 0x200) == []
+    assert "invalid PHY package: 1/2" in caplog.text
+
+
+async def test_only_the_first_matching_branch_runs():
+    card = await _load_tables([
+        (HEADLINE | 0x010002, 0),
+        (0x200, 1),
+        (IF | 0x020002, 0), (CHECK, 0), (0x200, 2),
+        (ELIF | 0x010002, 0), (CHECK, 0), (0x200, 3), (0x204, 3),
+        (ELIF | 0x010002, 0), (CHECK, 0), (0x200, 4),
+        (ELSE, 0), (0x200, 5),
+        (END, 0),
+        (0x200, 6),
+        (IF | 0x010002, 0), (CHECK, 0), (0x200, 7), (END, 0),
+        (IF | 0x020002, 0), (CHECK, 0), (0x200, 8), (END, 0),
+        (0x200, 9),
+    ])
+    assert _table_writes(card, 0x200, 0x204) == [(0x200, 1), (0x200, 3), (0x204, 3), (0x200, 6), (0x200, 7), (0x200, 9)]
+
+
+async def test_an_else_without_a_match_drops_the_rest_of_the_table(caplog):
+    card = await _load_tables([
+        (HEADLINE | 0x010002, 0), (0x200, 1), (IF | 0x020002, 0), (CHECK, 0), (0x200, 2), (ELSE, 0), (0x200, 3),
+        (END, 0), (0x200, 4),
+    ])
+    assert _table_writes(card, 0x200) == [(0x200, 1)]
+    assert "failed to load CR a0000000/0" in caplog.text
+
+
+async def test_table_delays_and_the_bb_bypass(sleeps):
+    delays = [(addr, 0) for addr in (0xFE, 0xFD, 0xFC, 0xFB, 0xFA, 0xF9)]
+    card = await _load_tables([*delays, (0x200, 0xBABECAFE), (0x204, 1)], [*delays, (0x19, 2)])
+    assert [seconds for seconds in sleeps if seconds in (0.05, 0.005, 0.001)] == [0.05, 0.005, 0.001] * 2
+    assert _table_writes(card, *(addr for addr, _ in delays), 0x200, 0x204) == [(0x204, 1)]
+    assert [(addr, data) for addr, data in card.writes if RF_BASE[1] <= addr < RF_BASE[1] + 0x400] == [
+        (RF_BASE[1] + 0x19 * 4, b"\x02\x00\x00\x00")]
+
+
+async def test_the_rf_registers_go_to_the_chip_and_in_pages_to_the_firmware(caplog):
+    regs = [(0x100 + i % 0x80, i) for i in range(3 * RF_PAGE_SIZE + 1)]
+    card = await _load_tables(rf_b=regs)
+    written = [(addr, int.from_bytes(data, "little")) for addr, data in card.writes
+               if RF_BASE[1] <= addr < RF_BASE[1] + 0x400]
+    assert written == [(RF_BASE[1] + (addr & 0xFF) * 4, data) for addr, data in regs]
+    pages = []
+    for call in card.dev.write.call_args_list:
+        h2c = call.args[1][24:]                 # after struct rtw89_txwd_body
+        if h2c[0] == OUTSRC_RF_REG_B:
+            pages.append((h2c[1], struct.unpack(f"<{RF_PAGE_SIZE}I", h2c[8:])))
+    stored = [addr << 20 | data for addr, data in regs]
+    assert pages == [(page, tuple(stored[page * RF_PAGE_SIZE:(page + 1) * RF_PAGE_SIZE])) for page in range(3)]
+    assert "RF parameters exceed size. path=1, idx=1500" in caplog.text

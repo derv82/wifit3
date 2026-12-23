@@ -7,10 +7,10 @@ from typing import Callable, NamedTuple, Optional
 import usb.core
 
 from .constants import (
-    CFO_TRACK_MAX_USER, CXTD_OFF, NUM_OF_RTW89_CHANCTX, RF_PATH_MAX, RTW89_BAND_2G, RTW89_BAND_NUM, RTW89_BYR_BW_NUM,
-    RTW89_DMA_CH_NUM, RTW89_FW_TXPWR_TRK_TYPE_NR, RTW89_HCI_DLE_TYPE_USB2, RTW89_NSS_HEDCM_NUM, RTW89_NSS_NUM,
-    RTW89_OFDMA_NUM, RTW89_PHY_0, RTW89_PHY_1, RTW89_PHY_NUM, RTW89_QTA_SCC, RTW89_RATE_CCK_NUM, RTW89_RATE_HEDCM_NUM,
-    RTW89_RATE_OFDM_NUM, TSSI_CCK_CH_GROUP_NUM, TSSI_MCS_CH_GROUP_NUM, TSSI_TRIM_CH_GROUP_NUM,
+    BTC_NCNT_NUM, CFO_TRACK_MAX_USER, CXTD_OFF, NUM_OF_RTW89_CHANCTX, RF_PATH_MAX, RTW89_BAND_2G, RTW89_BAND_NUM,
+    RTW89_BYR_BW_NUM, RTW89_DMA_CH_NUM, RTW89_FW_TXPWR_TRK_TYPE_NR, RTW89_HCI_DLE_TYPE_USB2, RTW89_NSS_HEDCM_NUM,
+    RTW89_NSS_NUM, RTW89_OFDMA_NUM, RTW89_PHY_0, RTW89_PHY_1, RTW89_PHY_NUM, RTW89_QTA_SCC, RTW89_RATE_CCK_NUM,
+    RTW89_RATE_HEDCM_NUM, RTW89_RATE_OFDM_NUM, TSSI_CCK_CH_GROUP_NUM, TSSI_MCS_CH_GROUP_NUM, TSSI_TRIM_CH_GROUP_NUM,
 )
 # Renamed: a class body mangles names that start with two underscores.
 from .constants import __RTW89_RATE_MCS_NUM as RTW89_RATE_MCS_NUM, __RTW89_RATE_OFFSET_NUM as RTW89_RATE_OFFSET_NUM
@@ -161,7 +161,6 @@ class rtw89_fw_txpwr_track_cfg:
 @dataclass
 class rtw89_fw_elm_info:
     bb_tbl: Optional[rtw89_phy_table] = None
-    bb_gain: Optional[rtw89_phy_table] = None
     rf_radio: list[Optional[rtw89_phy_table]] = field(default_factory=lambda: [None] * RF_PATH_MAX)
     rf_nctl: Optional[rtw89_phy_table] = None
     txpwr_trk: Optional[rtw89_fw_txpwr_track_cfg] = None
@@ -325,6 +324,7 @@ class rtw89_btc_dm:
     wl_pre_agc_rb: int = 0
     run_reason: int = 0
     run_action: int = 0
+    cnt_notify: list[int] = field(default_factory=lambda: [0] * BTC_NCNT_NUM)
 
 
 @dataclass
@@ -473,8 +473,22 @@ class rtw89_dev(RTL8852AUTransport):
         self.ieee80211_rx_napi: Callable[[bytes, ieee80211_rx_status], None]    # set by RTL8852AUDriver._start_rx
         self.total_sta_assoc = 0
 
+    # phy.h:709-802. rtw89_phy_write32 resolves to rtw89_raw_phy_write32 (fw.c:13329).
+
+    def phy_write32(self, addr: int, data: int) -> None:
+        self.write32(addr + self.chip.phy_def.cr_base, data)
+
+    def phy_write32_set(self, addr: int, bits: int) -> None:
+        self.write32_set(addr + self.chip.phy_def.cr_base, bits)
+
+    def phy_write32_clr(self, addr: int, bits: int) -> None:
+        self.write32_clr(addr + self.chip.phy_def.cr_base, bits)
+
     def phy_write32_mask(self, addr: int, mask: int, data: int) -> None:
         self.write32_mask(addr + self.chip.phy_def.cr_base, mask, data)
+
+    def phy_read32_mask(self, addr: int, mask: int) -> int:
+        return self.read32_mask(addr + self.chip.phy_def.cr_base, mask)
 
 
 def rtw89_info_once(rtwdev: rtw89_dev, fmt: str, *args: object) -> None:

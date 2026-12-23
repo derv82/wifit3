@@ -8,11 +8,13 @@ from .constants import (
     R_AX_SYS_CFG1, RTL8852A, RTW89_FLAG_RUNNING, RTW89_PHY_NUM, RTW89_QTA_SCC,
     RTW89_QUIRK_THERMAL_PROT_110C, RTW89_QUIRK_THERMAL_PROT_120C, RTW89_R32_DEAD,
 )
-from .coex import rtw89_btc_init
+from .coex import rtw89_btc_init, rtw89_btc_ntfy_poweron
 from .efuse import rtw89_parse_efuse_map_ax, rtw89_parse_phycap_map_ax
 from .firmware import rtw89_early_fw_feature_recognize
-from .mac import rtw89_mac_init, rtw89_mac_partial_init, rtw89_mac_pwr_on, rtw89_mac_setup_phycap
-from .phy import rtw89_phy_init_bb_afe
+from .mac import (
+    rtw89_chip_reset_bb_rf, rtw89_mac_init, rtw89_mac_partial_init, rtw89_mac_pwr_on, rtw89_mac_setup_phycap,
+)
+from .phy import rtw89_phy_init_bb_afe, rtw89_phy_init_bb_reg, rtw89_phy_init_rf_reg
 from .regd import rtw89_regd_init_hint
 from .state import rtw89_dev
 from .tables import rtw8852a_chip_info, rtw8852a_usb_info
@@ -121,8 +123,8 @@ def rtw89_core_register(rtwdev: rtw89_dev) -> None:
 
 
 def rtw89_core_start(rtwdev: rtw89_dev) -> int:
-    """rtw89_mac_preinit is rtw89_mac_pwr_on: AX chips have no mac_func_en (mac.c:7501). The 8852A has no bb_preinit.
-    TODO: core.c:6755-6786 and 6790-6795 are unported."""
+    """rtw89_mac_preinit is rtw89_mac_pwr_on: AX chips have no mac_func_en (mac.c:7501). The 8852A has no bb_preinit
+    or bb_postinit. TODO: core.c:6768-6786 and 6790-6795 are unported."""
     ret = rtw89_mac_pwr_on(rtwdev)
     if ret:
         logger.error("mac preinit fail, ret: %d", ret)
@@ -134,6 +136,12 @@ def rtw89_core_start(rtwdev: rtw89_dev) -> int:
     if ret:
         logger.error("mac init fail, ret:%d", ret)
         return ret
+
+    rtw89_btc_ntfy_poweron(rtwdev)
+
+    rtw89_chip_reset_bb_rf(rtwdev)
+    rtw89_phy_init_bb_reg(rtwdev)
+    rtw89_phy_init_rf_reg(rtwdev)
 
     rtwdev.flags.add(RTW89_FLAG_RUNNING)
     return 0
