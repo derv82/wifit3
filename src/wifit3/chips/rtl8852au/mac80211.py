@@ -1,17 +1,18 @@
-"""Bringing the monitor interface up: the rtw89 side (mac80211.c) and mac80211's own calls into it."""
+"""The monitor interface and its channel: the rtw89 side (mac80211.c) and mac80211's own calls into it."""
 import errno
 
+from .chan import rtw89_config_entity_chandef
 from .coex import rtw89_btc_ntfy_role_info
 from .constants import (
     B_AX_A_A1_MATCH, B_AX_A_BC, B_AX_A_BCN_CHK_EN, B_AX_A_BC_CAM_MATCH, B_AX_A_CRC32_ERR, B_AX_A_MC,
     B_AX_A_UC_CAM_MATCH, B_AX_SNIFFER_MODE, FIF_ALLMULTI, FIF_BCN_PRBRESP_PROMISC, FIF_CONTROL, FIF_FCSFAIL,
-    FIF_OTHER_BSS, FIF_PROBE_REQ, FIF_PSPOLL, IEEE80211_CONF_CHANGE_MONITOR, IEEE80211_CONF_MONITOR,
-    RTW89_MAX_MAC_ID_NUM, RTW89_PORT_NUM, RTW89_WIFI_ROLE_MONITOR,
+    FIF_OTHER_BSS, FIF_PROBE_REQ, FIF_PSPOLL, IEEE80211_CONF_CHANGE_CHANNEL, IEEE80211_CONF_CHANGE_MONITOR,
+    IEEE80211_CONF_MONITOR, RTW89_CHANCTX_0, RTW89_MAX_MAC_ID_NUM, RTW89_PORT_NUM, RTW89_WIFI_ROLE_MONITOR,
 )
-from .core import rtw89_acquire_mac_id, rtw89_core_acquire_bit_map
+from .core import rtw89_acquire_mac_id, rtw89_core_acquire_bit_map, rtw89_set_channel
 from .mac import rtw89_mac_add_vif, rtw89_mac_set_rx_fltr
 from .phy import rtw89_physts_parsing_init
-from .state import rtw89_dev, rtw89_vif_link
+from .state import cfg80211_chan_def, rtw89_dev, rtw89_vif_link
 
 
 def rtw89_ops_add_interface(rtwdev: rtw89_dev) -> int:
@@ -41,8 +42,10 @@ def rtw89_ops_add_interface(rtwdev: rtw89_dev) -> int:
 
 
 def rtw89_ops_config(rtwdev: rtw89_dev, changed: int) -> None:
-    """No IEEE80211_CONF_CHANGE_IDLE: wifit3 has no power save. TODO: IEEE80211_CONF_CHANGE_CHANNEL (mac80211.c:98) is
-    unported."""
+    """No IEEE80211_CONF_CHANGE_IDLE: wifit3 has no power save."""
+    if changed & IEEE80211_CONF_CHANGE_CHANNEL:
+        rtw89_config_entity_chandef(rtwdev, RTW89_CHANCTX_0, rtwdev.conf.chandef)
+        rtw89_set_channel(rtwdev)
     if changed & IEEE80211_CONF_CHANGE_MONITOR:
         rtw89_physts_parsing_init(rtwdev)
 
@@ -113,3 +116,9 @@ def ieee80211_do_open(rtwdev: rtw89_dev) -> int:
     rtw89_ops_config(rtwdev, IEEE80211_CONF_CHANGE_MONITOR)
     ieee80211_configure_filter(rtwdev)
     return 0
+
+
+def ieee80211_hw_conf_chan(rtwdev: rtw89_dev, chandef: cfg80211_chan_def) -> None:
+    """mac80211's main.c:242. Also tunes to the current channel, which mac80211 skips."""
+    rtwdev.conf.chandef = chandef
+    rtw89_ops_config(rtwdev, IEEE80211_CONF_CHANGE_CHANNEL)

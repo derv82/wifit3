@@ -13,7 +13,7 @@ import usb.util
 from wifit3.device.backend import usb_backend
 from wifit3.dot11.packet import Packet
 from wifit3.dot11.parser import WlanFrameParser
-from wifit3.errors import BringUpError
+from wifit3.errors import BringUpError, SetChannelError
 
 from ..driver import Driver, DeviceID, ProgressCallback
 from ..rx_reader import RxReaderThread
@@ -27,9 +27,10 @@ from .core import (
 )
 from .firmware import rtw89_fw_recognize, rtw89_fw_recognize_elements, rtw89_wait_firmware_completion
 from .mac import rtw89_mac_pwr_off, rtw89_mac_pwr_on
-from .mac80211 import ieee80211_do_open
+from .mac80211 import ieee80211_do_open, ieee80211_hw_conf_chan
 from .rx import rtw89_usb_rx_handler
-from .state import ieee80211_rx_status, rtw89_dev
+from .state import cfg80211_chan_def, ieee80211_rx_status, rtw89_dev
+from .tables import rtw89_channels_2ghz, rtw89_channels_5ghz
 
 logger = logging.getLogger(__name__)
 
@@ -122,14 +123,34 @@ class RTL8852AUDriver(Driver):
         self.rtwdev.flags.add(RTW89_FLAG_PROBE_DONE)
 
         await self._p(progress_cb, 0.40, "Starting the MAC")
-        async with self.rtwdev.wiphy_lock:
-            ret = await loop.run_in_executor(None, rtw89_core_start, self.rtwdev)
-            if ret:
-                raise BringUpError("core start", errno.errorcode[-ret])
-            ret = await loop.run_in_executor(None, ieee80211_do_open, self.rtwdev)
-            if ret:
-                raise BringUpError("add interface", errno.errorcode[-ret])
+        await self._run_with_wiphy_lock(self._ieee80211_open)
         return True
+
+    async def _run_with_wiphy_lock(self, step: Callable[[], None]) -> None:
+        """Runs step in an executor thread. A cancelled caller leaves the lock held until that thread ends, and the
+        step's exception is logged: before Python 3.14, asyncio.shield drops it."""
+        wiphy_lock = self.rtwdev.wiphy_lock
+        await wiphy_lock.acquire()
+        future = asyncio.get_running_loop().run_in_executor(None, step)
+        future.add_done_callback(lambda _: wiphy_lock.release())
+        try:
+            await asyncio.shield(future)
+        except asyncio.CancelledError:
+            future.add_done_callback(self._log_step_exception)
+            raise
+
+    def _log_step_exception(self, future: asyncio.Future) -> None:
+        if not future.cancelled() and future.exception():
+            logger.error("RTL8852AU: a cancelled step failed", exc_info=future.exception())
+
+    def _ieee80211_open(self) -> None:
+        """mac80211's iface.c:457."""
+        ret = rtw89_core_start(self.rtwdev)
+        if ret:
+            raise BringUpError("core start", errno.errorcode[-ret])
+        ret = ieee80211_do_open(self.rtwdev)
+        if ret:
+            raise BringUpError("add interface", errno.errorcode[-ret])
 
     def _start_rx(self) -> None:
         """rtw89_usb_start_rx."""
@@ -239,7 +260,13 @@ class RTL8852AUDriver(Driver):
         raise BringUpError("USB mode switch", "the card did not re-appear; please replug")
 
     async def set_channel(self, channel: int, scan: bool = False) -> None:
-        ...
+        if channel not in self.SUPPORTED_CHANNELS:
+            raise SetChannelError(f"channel {channel} is not supported")
+        if self.rtwdev.unplugged:
+            raise usb.core.USBError("device unplugged", errno=errno.ENODEV)
+        chandef = cfg80211_chan_def(next(
+            chan for chan in rtw89_channels_2ghz + rtw89_channels_5ghz if chan.hw_value == channel))
+        await self._run_with_wiphy_lock(lambda: ieee80211_hw_conf_chan(self.rtwdev, chandef))
 
     async def close(self) -> None:
         """rtw89_usb_cancel_rx_bufs. TODO: usb.c:1359-1367, the rest of rtw89_usb_disconnect, is unported."""

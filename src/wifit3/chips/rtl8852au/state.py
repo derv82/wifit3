@@ -10,11 +10,11 @@ import usb.core
 from .constants import (
     BTC_ALL_BT, BTC_ALL_BT_EZL, BTC_NCNT_NUM, BTC_RF_NUM, CFO_TRACK_MAX_USER, CXTD_OFF, LNA_GAIN_NUM,
     NUM_OF_RTW89_CHANCTX, RF_PATH_MAX, RTW89_BAND_2G, RTW89_BAND_NUM, RTW89_BE_BTC_WL_MAX_ROLE_NUMBER, RTW89_BYR_BW_NUM,
-    RTW89_DACK_IDX_NR, RTW89_DACK_MSBK_NR, RTW89_DACK_PATH_NR, RTW89_DMA_CH_NUM, RTW89_FW_TXPWR_TRK_TYPE_NR,
-    RTW89_HCI_DLE_TYPE_USB2, RTW89_IFS_CLM_NUM, RTW89_MAC_0, RTW89_MAC_NUM, RTW89_NET_TYPE_NO_LINK, RTW89_NSS_HEDCM_NUM,
-    RTW89_NSS_NUM, RTW89_OFDMA_NUM, RTW89_PHY_0, RTW89_PHY_1, RTW89_PHY_NUM, RTW89_QTA_SCC, RTW89_RATE_CCK_NUM,
-    RTW89_RATE_HEDCM_NUM, RTW89_RATE_OFDM_NUM, RTW89_SELF_ROLE_CLIENT, RTW89_WIFI_ROLE_NONE, TIA_GAIN_NUM,
-    TSSI_CCK_CH_GROUP_NUM, TSSI_MCS_CH_GROUP_NUM, TSSI_TRIM_CH_GROUP_NUM,
+    RTW89_CHANNEL_WIDTH_20, RTW89_DACK_IDX_NR, RTW89_DACK_MSBK_NR, RTW89_DACK_PATH_NR, RTW89_DMA_CH_NUM,
+    RTW89_FW_TXPWR_TRK_TYPE_NR, RTW89_HCI_DLE_TYPE_USB2, RTW89_IFS_CLM_NUM, RTW89_MAC_0, RTW89_MAC_NUM,
+    RTW89_NET_TYPE_NO_LINK, RTW89_NSS_HEDCM_NUM, RTW89_NSS_NUM, RTW89_OFDMA_NUM, RTW89_PHY_0, RTW89_PHY_1,
+    RTW89_PHY_NUM, RTW89_QTA_SCC, RTW89_RATE_CCK_NUM, RTW89_RATE_HEDCM_NUM, RTW89_RATE_OFDM_NUM, RTW89_SELF_ROLE_CLIENT,
+    RTW89_WIFI_ROLE_NONE, TIA_GAIN_NUM, TSSI_CCK_CH_GROUP_NUM, TSSI_MCS_CH_GROUP_NUM, TSSI_TRIM_CH_GROUP_NUM,
 )
 # Renamed: a class body mangles names that start with two underscores.
 from .constants import __RTW89_RATE_MCS_NUM as RTW89_RATE_MCS_NUM, __RTW89_RATE_OFFSET_NUM as RTW89_RATE_OFFSET_NUM
@@ -35,18 +35,29 @@ class cfg80211_chan_def:
 
 @dataclass
 class rtw89_chan:
+    """All zeros until the first tune, then from rtw89_chan_create."""
+    channel: int = 0
+    primary_channel: int = 0
     band_type: int = RTW89_BAND_2G
+    band_width: int = RTW89_CHANNEL_WIDTH_20
+    freq: int = 0               # MHz
+    subband_type: int = 0       # enum rtw89_subband
+    tx_comp_band: int = 0       # enum rtw89_tx_comp_band
+    pri_ch_idx: int = 0         # enum rtw89_sc_offset
+    pri_sb_idx: int = 0
+    rfsi_band: int = 0          # enum rtw89_rfsi_ctrl_band
 
 
 @dataclass
 class rtw89_chan_rcd:
     prev_primary_channel: int = 0
     prev_band_type: int = RTW89_BAND_2G
+    band_changed: bool = False
 
 
 @dataclass
 class rtw89_chanctx:
-    """chandef: until the first tune, what rtw89_config_default_chandef (chan.c:298) sets; chan is all zeros then."""
+    """chandef: until the first tune, what rtw89_config_default_chandef (chan.c:298) sets."""
     chandef: cfg80211_chan_def = field(default_factory=lambda: cfg80211_chan_def(rtw89_channels_2ghz[0]))
     chan: rtw89_chan = field(default_factory=rtw89_chan)
     rcd: rtw89_chan_rcd = field(default_factory=rtw89_chan_rcd)
@@ -689,8 +700,10 @@ class rtw89_dack_info:
 
 @dataclass
 class ieee80211_conf:
-    """hw->conf. flags: mac80211 sets IEEE80211_CONF_MONITOR after rtw89_ops_start (iface.c, ieee80211_do_open)."""
+    """hw->conf. flags: mac80211 sets IEEE80211_CONF_MONITOR after rtw89_ops_start (iface.c, ieee80211_do_open).
+    chandef: mac80211 starts on the first channel (main.c:1262)."""
     flags: int = 0
+    chandef: cfg80211_chan_def = field(default_factory=lambda: cfg80211_chan_def(rtw89_channels_2ghz[0]))
 
 
 class rtw89_fw_c2h_attr(NamedTuple):

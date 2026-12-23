@@ -3,6 +3,7 @@ import logging
 
 import usb.core
 
+from .chan import rtw89_entity_recalc
 from .constants import (
     BTC_MODE_NORMAL, BTC_RFCTRL_WL_ON, B_AX_CHIP_VER_MASK, CHIP_CAV, CHIP_CBV, DEFAULT_AX_RX_FLTR, MLO_DBCC_NOT_SUPPORT,
     RTL8852A, RTW89_FLAG_RUNNING, RTW89_PHY_NUM, RTW89_QTA_SCC, RTW89_QUIRK_THERMAL_PROT_110C,
@@ -180,6 +181,16 @@ def rtw89_core_start(rtwdev: rtw89_dev) -> int:
     rtw89_btc_ntfy_radio_state(rtwdev, BTC_RFCTRL_WL_ON)
     rtw89_fw_h2c_fw_log(rtwdev)
     return 0
+
+
+def __rtw89_set_channel(rtwdev: rtw89_dev) -> None:
+    raise NotImplementedError("core.c:586-605, the hardware part of the channel change, is unported")
+
+
+def rtw89_set_channel(rtwdev: rtw89_dev) -> None:
+    """AX chips tune RTW89_PHY_0 only. Can't fail: rtw89_entity_recalc's mode is always valid."""
+    rtw89_entity_recalc(rtwdev)
+    __rtw89_set_channel(rtwdev)
 
 
 def rtw89_core_acquire_bit_map(addr: set[int], size: int) -> int:

@@ -359,7 +359,8 @@ async def _replay(dev: ReplayDev, steps: list[dict], step_lo: list[int], device_
     except Exception as error:
         stop = str(dev.divergence) if dev.divergence is not None else (
             f"port raised {type(error).__name__}: {error}; at "
-            f"{_driver_frames(traceback.extract_tb(error.__traceback__))}")
+            f"{_driver_frames(traceback.extract_tb(error.__traceback__))}; next capture op {dev.i}"
+            + (f" {_fmt(dev.ops[dev.i])}" if dev.i < len(dev.ops) else ""))
     dev.limit = dev.i
     return stop, _decode_rx(dispatches, bulk_in, packets)
 

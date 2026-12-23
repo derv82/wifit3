@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from typing import Optional
 
 from .bitfield import sign_extend32, u32_encode_bits, u32_get_bits
-from .chan import ieee80211_channel_to_frequency, rtw89_chandef_get
+from .chan import ieee80211_channel_to_frequency, rtw89_chandef_get, rtw89_hw_to_nl80211_band
 from .constants import (
     AX_RXD_A1_MATCH, AX_RXD_ADDR_CAM_MASK, AX_RXD_ADDR_CAM_VLD, AX_RXD_AMPDU, AX_RXD_BW_MASK, AX_RXD_CRC32_ERR,
     AX_RXD_DRV_INFO_SIZE_MASK, AX_RXD_FREERUN_CNT_MASK, AX_RXD_HW_DEC, AX_RXD_ICV_ERR, AX_RXD_LONG_RXD,
@@ -20,7 +20,7 @@ from .constants import (
     DATA_RATE_VHT_HE_NSS_MASK, MAX_RSSI, NL80211_BAND_2GHZ, NL80211_BAND_5GHZ, NL80211_RATE_INFO_HE_GI_0_8,
     NL80211_RATE_INFO_HE_GI_1_6, NL80211_RATE_INFO_HE_GI_3_2, PHY_STS_HDR_LEN, PPDU_FILTER_BITMAP, RATE_INFO_BW_160,
     RATE_INFO_BW_20, RATE_INFO_BW_40, RATE_INFO_BW_80, RF_PATH_A, RF_PATH_B, RF_PATH_C, RF_PATH_D, RSSI_FACTOR,
-    RTW89_BAND_5G, RTW89_C2H_CAT_MAC, RTW89_C2H_CAT_OUTSRC, RTW89_C2H_HDR_W0_CATEGORY, RTW89_C2H_HDR_W0_CLASS,
+    RTW89_C2H_CAT_MAC, RTW89_C2H_CAT_OUTSRC, RTW89_C2H_HDR_W0_CATEGORY, RTW89_C2H_HDR_W0_CLASS,
     RTW89_C2H_HDR_W0_FUNC, RTW89_C2H_HDR_W1_LEN, RTW89_C2H_HEADER_LEN, RTW89_CHANCTX_0, RTW89_CHANNEL_WIDTH_160,
     RTW89_CHANNEL_WIDTH_40, RTW89_CHANNEL_WIDTH_80, RTW89_CORE_RX_TYPE_C2H, RTW89_CORE_RX_TYPE_PPDU_STAT,
     RTW89_CORE_RX_TYPE_WIFI, RTW89_FLAG_RUNNING, RTW89_GILTF_1XHE08, RTW89_GILTF_1XHE16, RTW89_GILTF_2XHE08,
@@ -453,7 +453,7 @@ def rtw89_correct_cck_chan(rtwdev: rtw89_dev, status: ieee80211_rx_status) -> No
     rcd = rtwdev.hal.chanctx[RTW89_CHANCTX_0].rcd
     if (status.band != NL80211_BAND_2GHZ and status.encoding == RX_ENC_LEGACY
             and status.rate_idx < RTW89_HW_RATE_OFDM6):
-        status.band = NL80211_BAND_5GHZ if rcd.prev_band_type == RTW89_BAND_5G else NL80211_BAND_2GHZ
+        status.band = rtw89_hw_to_nl80211_band(rcd.prev_band_type)
         status.freq = ieee80211_channel_to_frequency(rcd.prev_primary_channel, status.band)
 
 
