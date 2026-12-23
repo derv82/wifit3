@@ -710,6 +710,7 @@ class rtw89_dev(RTL8852AUTransport):
         self.quirks = 0         # bitmap of enum rtw89_quirks
         self.flags: set[int] = set()    # enum rtw89_flags; RTW89_FLAG_UNPLUGGED is self.unplugged
         self.conf = ieee80211_conf()
+        self.filter_flags = 0   # mac80211's local->filter_flags: the FIF_* flags rtw89_ops_configure_filter kept
         self.hal = rtw89_hal()
         self.hci = rtw89_hci_info()
         self.mac = rtw89_mac_info()

@@ -1,15 +1,19 @@
 """rtl8852au monitor interface (mac80211.c:177): the state it leaves, what a failure gives back, and what the captures
 don't reach: a port that is still on (mac.c:4574), other ports, mac_ids and antennas, a secure-boot card (mac.c:4409,
-4424) and an address in the CAM (cam.c:817)."""
+4424), an address in the CAM (cam.c:817) and the other filter flags (mac80211.c:316)."""
 import struct
 import time
 
 import pytest
 
 from wifit3.chips.rtl8852au import driver as driver_module, mac80211
-from wifit3.chips.rtl8852au.constants import RF_A, RTW89_FLAG_FW_RDY, RTW89_FLAG_POWERON
+from wifit3.chips.rtl8852au.constants import (
+    FIF_ALLMULTI, FIF_BCN_PRBRESP_PROMISC, FIF_CONTROL, FIF_FCSFAIL, FIF_OTHER_BSS, FIF_PROBE_REQ, RF_A,
+    RTW89_FLAG_FW_RDY, RTW89_FLAG_POWERON,
+)
 from wifit3.chips.rtl8852au.driver import RTL8852AUDriver
 from wifit3.chips.rtl8852au.firmware import rtw89_fw_h2c_cam
+from wifit3.chips.rtl8852au.mac80211 import rtw89_ops_configure_filter
 from wifit3.chips.rtl8852au.state import rtw89_addr_cam_entry, rtw89_bssid_cam_entry, rtw89_vif_link
 from wifit3.errors import BringUpError
 
@@ -20,6 +24,7 @@ MONITOR = 7                                 # enum rtw89_wifi_role
 CMAC_FUNC_EN_3 = 0xC003                     # B_AX_CMAC_EN is BIT(30)
 FILTER_MODEL_ADDR = 0x0C04
 PORT_CFG, TBTT_PROHIB, BCNERLYINT_CFG, TBTTERLYINT_CFG, BCN_CNT_TMR = 0xC400, 0xC404, 0xC40C, 0xC40E, 0xC434    # reg.h
+RX_FLTR_OPT = 0xCE20
 PORT_FUNC_EN, TSFTR_RST = 1 << 2, 1 << 5
 MACID_PAUSE = bytes((9 << 2 | 1, 0x8))      # class, category, function: fw.h:4767, 4841-4844
 FWROLE_MAINTAIN, JOININFO = bytes((8 << 2 | 1, 0x4)), bytes((8 << 2 | 1, 0x0))
@@ -28,12 +33,12 @@ ADDR_CAM_UPD, CCTLINFO_UD = bytes((6 << 2 | 1, 0x0)), bytes((5 << 2 | 1, 0x2))
 
 @pytest.fixture
 def card(monkeypatch):
-    """A card whose bring-up runs only rtw89_ops_add_interface."""
+    """A card whose bring-up runs only ieee80211_do_open."""
     async def _chip_info_setup(driver, progress_cb):
         pass
     monkeypatch.setattr(RTL8852AUDriver, "_chip_info_setup", _chip_info_setup)
     monkeypatch.setattr(driver_module, "rtw89_core_register", lambda rtwdev: None)
-    monkeypatch.setattr(driver_module, "rtw89_ops_add_interface", mac80211.rtw89_ops_add_interface)
+    monkeypatch.setattr(driver_module, "ieee80211_do_open", mac80211.ieee80211_do_open)
     card = Card()
     card.driver.rtwdev.parse(_device(None).get_active_configuration()[0])
     card.dev.write.side_effect = lambda endpoint, data, timeout: len(data)
@@ -164,3 +169,30 @@ async def test_the_address_cam_takes_the_addresses_of_the_interface(card):
     assert h2c[2] == 1 | sma_hash << 16 | tma_hash << 24
     assert h2c[4:7] == (0x33221102, 0xA1025544, 0xE5D4C3B2)
     assert h2c[13:] == (1 | 0x3F << 2 | 0xA102 << 16, 0xE5D4C3B2)
+
+
+@pytest.mark.parametrize("changed, new, rx_fltr", [     # from the monitor's 0x03004439
+    (FIF_ALLMULTI, FIF_ALLMULTI, 0x03004431),
+    (FIF_ALLMULTI, 0, 0x03004439),
+    (FIF_FCSFAIL, FIF_FCSFAIL, 0x03004C39),
+    (FIF_FCSFAIL, 0, 0x03004439),
+    (FIF_PROBE_REQ, FIF_PROBE_REQ, 0x03004409),
+    (FIF_PROBE_REQ, 0, 0x03004439),
+    (FIF_OTHER_BSS, 0, 0x0300443B),
+    (FIF_BCN_PRBRESP_PROMISC, 0, 0x030044BF),
+    (0, FIF_ALLMULTI | FIF_FCSFAIL | FIF_PROBE_REQ, 0x03004439),
+])
+async def test_each_filter_flag_changes_its_own_bits(card, changed, new, rx_fltr):
+    card.regs[RX_FLTR_OPT + 2] = 0x17                   # the longest MPDU, bits 16-21
+    await card.driver._bringup()
+    card.writes.clear()
+    assert rtw89_ops_configure_filter(card.driver.rtwdev, changed, new | FIF_CONTROL) == new
+    assert card.driver.rtwdev.hal.rx_fltr == rx_fltr
+    assert _writes(card, RX_FLTR_OPT) == [(RX_FLTR_OPT, rx_fltr | 0x17 << 16)]
+
+
+async def test_without_monitor_mode_the_sniffer_bit_is_off(card):
+    await card.driver._bringup()
+    card.driver.rtwdev.conf.flags = 0
+    rtw89_ops_configure_filter(card.driver.rtwdev, 0, 0)
+    assert _writes(card, RX_FLTR_OPT)[-1] == (RX_FLTR_OPT, 0x03004438)

@@ -1,10 +1,16 @@
-"""What mac80211 calls when it brings the monitor interface up (mac80211.c)."""
+"""Bringing the monitor interface up: the rtw89 side (mac80211.c) and mac80211's own calls into it."""
 import errno
 
 from .coex import rtw89_btc_ntfy_role_info
-from .constants import RTW89_MAX_MAC_ID_NUM, RTW89_PORT_NUM, RTW89_WIFI_ROLE_MONITOR
+from .constants import (
+    B_AX_A_A1_MATCH, B_AX_A_BC, B_AX_A_BCN_CHK_EN, B_AX_A_BC_CAM_MATCH, B_AX_A_CRC32_ERR, B_AX_A_MC,
+    B_AX_A_UC_CAM_MATCH, B_AX_SNIFFER_MODE, FIF_ALLMULTI, FIF_BCN_PRBRESP_PROMISC, FIF_CONTROL, FIF_FCSFAIL,
+    FIF_OTHER_BSS, FIF_PROBE_REQ, FIF_PSPOLL, IEEE80211_CONF_CHANGE_MONITOR, IEEE80211_CONF_MONITOR,
+    RTW89_MAX_MAC_ID_NUM, RTW89_PORT_NUM, RTW89_WIFI_ROLE_MONITOR,
+)
 from .core import rtw89_acquire_mac_id, rtw89_core_acquire_bit_map
-from .mac import rtw89_mac_add_vif
+from .mac import rtw89_mac_add_vif, rtw89_mac_set_rx_fltr
+from .phy import rtw89_physts_parsing_init
 from .state import rtw89_dev, rtw89_vif_link
 
 
@@ -31,4 +37,79 @@ def rtw89_ops_add_interface(rtwdev: rtw89_dev) -> int:
         return ret
     rtw89_btc_ntfy_role_info(rtwdev)
     rtwdev.pure_monitor_mode_vif = rtwvif_link
+    return 0
+
+
+def rtw89_ops_config(rtwdev: rtw89_dev, changed: int) -> None:
+    """No IEEE80211_CONF_CHANGE_IDLE: wifit3 has no power save. TODO: IEEE80211_CONF_CHANGE_CHANNEL (mac80211.c:98) is
+    unported."""
+    if changed & IEEE80211_CONF_CHANGE_MONITOR:
+        rtw89_physts_parsing_init(rtwdev)
+
+
+def rtw89_ops_configure_filter(rtwdev: rtw89_dev, changed_flags: int, new_flags: int) -> int:
+    """Returns the flags it kept (the C's *new_flags)."""
+    hal = rtwdev.hal
+    new_flags &= FIF_ALLMULTI | FIF_OTHER_BSS | FIF_FCSFAIL | FIF_BCN_PRBRESP_PROMISC | FIF_PROBE_REQ
+
+    if changed_flags & FIF_ALLMULTI:
+        if new_flags & FIF_ALLMULTI:
+            hal.rx_fltr &= ~B_AX_A_MC
+        else:
+            hal.rx_fltr |= B_AX_A_MC
+    if changed_flags & FIF_FCSFAIL:
+        if new_flags & FIF_FCSFAIL:
+            hal.rx_fltr |= B_AX_A_CRC32_ERR
+        else:
+            hal.rx_fltr &= ~B_AX_A_CRC32_ERR
+    if changed_flags & FIF_OTHER_BSS:
+        if new_flags & FIF_OTHER_BSS:
+            hal.rx_fltr &= ~B_AX_A_A1_MATCH
+        else:
+            hal.rx_fltr |= B_AX_A_A1_MATCH
+    if changed_flags & FIF_BCN_PRBRESP_PROMISC:
+        if new_flags & FIF_BCN_PRBRESP_PROMISC:
+            hal.rx_fltr &= ~B_AX_A_BCN_CHK_EN
+            hal.rx_fltr &= ~B_AX_A_BC
+            hal.rx_fltr &= ~B_AX_A_A1_MATCH
+        else:
+            hal.rx_fltr |= B_AX_A_BCN_CHK_EN
+            hal.rx_fltr |= B_AX_A_BC
+            hal.rx_fltr |= B_AX_A_A1_MATCH
+    if changed_flags & FIF_PROBE_REQ:
+        if new_flags & FIF_PROBE_REQ:
+            hal.rx_fltr &= ~B_AX_A_BC_CAM_MATCH
+            hal.rx_fltr &= ~B_AX_A_UC_CAM_MATCH
+        else:
+            hal.rx_fltr |= B_AX_A_BC_CAM_MATCH
+            hal.rx_fltr |= B_AX_A_UC_CAM_MATCH
+
+    if rtwdev.conf.flags & IEEE80211_CONF_MONITOR:
+        hal.rx_fltr |= B_AX_SNIFFER_MODE
+    else:
+        hal.rx_fltr &= ~B_AX_SNIFFER_MODE
+
+    # The override for rtw89's own scan (mac80211.c:382-386) is not ported.
+    rtw89_mac_set_rx_fltr(rtwdev, hal.rx_fltr)
+    return new_flags
+
+
+def ieee80211_configure_filter(rtwdev: rtw89_dev) -> None:
+    """mac80211's main.c:37 for one monitor interface with the default flags, MONITOR_FLAG_CONTROL and
+    MONITOR_FLAG_OTHER_BSS (iface.c:1920)."""
+    new_flags = FIF_BCN_PRBRESP_PROMISC | FIF_CONTROL | FIF_OTHER_BSS | FIF_PSPOLL
+    changed_flags = rtwdev.filter_flags ^ new_flags
+    rtwdev.filter_flags = rtw89_ops_configure_filter(rtwdev, changed_flags, new_flags)
+
+
+def ieee80211_do_open(rtwdev: rtw89_dev) -> int:
+    """mac80211's iface.c:1320 for the monitor interface, after rtw89_ops_start. The second ieee80211_configure_filter
+    is the one that bringing the interface up queues (ieee80211_set_multicast_list, iface.c:857)."""
+    ret = rtw89_ops_add_interface(rtwdev)
+    if ret:
+        return ret
+    rtwdev.conf.flags |= IEEE80211_CONF_MONITOR
+    ieee80211_configure_filter(rtwdev)
+    rtw89_ops_config(rtwdev, IEEE80211_CONF_CHANGE_MONITOR)
+    ieee80211_configure_filter(rtwdev)
     return 0
