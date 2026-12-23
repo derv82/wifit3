@@ -33,6 +33,7 @@ from wifit3.chips.rtl8852au.constants import (
     R_AX_BT_STAST_LOW, R_AX_CSR_MODE,
 )
 from wifit3.chips.rtl8852au.driver import RTL8852AUDriver
+from wifit3.chips.rtl8852au.tables import rtw89_common_led_gpios
 from wifit3.chips.rx_reader import RxReaderThread
 from wifit3.dot11.packet import Packet
 from wifit3.models.device_id import DeviceID
@@ -68,7 +69,7 @@ DMESG_SPEED = {"low-speed": usb.util.SPEED_LOW, "full-speed": usb.util.SPEED_FUL
 
 
 class Waiver(NamedTuple):
-    """A wont-fix.md or decided item: wire ops at the cursor the port never emits.
+    """A wont-fix.md or decided item: wire ops at the cursor the port never emits, but for TX_LED.
     why: the C file:line and what wifit3 does instead; match(ops, i) -> wire ops it covers at op i."""
     name: str
     why: str
@@ -124,6 +125,14 @@ NO_DFS_CALIBRATION = Waiver(
     "No calibration on DFS channels", "rtw8852a_rfk.c:3584 _tssi_pre_tx sends packets on every tune, wifit3 calibrates "
     "on no DFS channel. _walk runs the tune with its calibrations, so its ops are compared too and the state it leaves "
     "is the C's", lambda ops, i: 0)
+TX_LED = Waiver(
+    "LED on TX", "port ops with no wire op. The captured build has no LED code (Makefile:132), wifit3 sets the LED up "
+    "as led.c:21 and lights it while it sends (led.c:28). Each write must be led.c's change of the value it read",
+    lambda ops, i: 0)
+UNPLUGGED = Waiver(
+    "No register access at rmmod", "usb.c:614-616: the RX URBs that rmmod kills set RTW89_FLAG_UNPLUGGED, so none of "
+    "the C's teardown reaches the wire. _walk sets the port's flag before close(): what close() writes isn't compared",
+    lambda ops, i: 0)
 WAIVERS: tuple[Waiver, ...] = (
     Waiver("No rfkill", "core.c:7435 rtw89_core_rfkill_get, polled at probe (core.c:7448), by mac80211 "
            "(mac80211.c:2059) and as the last op of track_work (core.c:5601): wifit3 never reads the radio switch",
@@ -132,8 +141,23 @@ WAIVERS: tuple[Waiver, ...] = (
            "the C read and reset: wifit3 takes the report map from it and leaves the counters", _btc_rpt_ctrl),
     ONE_TUNE,
     NO_DFS_CALIBRATION,
+    TX_LED,
+    UNPLUGGED,
 )
 ASYNC_SIGNATURES: tuple[AsyncSignature, ...] = ()
+
+
+def _led_changes() -> dict[tuple[int, int], tuple[Callable[[int], int], ...]]:
+    """(register, length) of the LED's accesses -> what led.c may do to the value it read."""
+    [led] = rtw89_common_led_gpios
+    return {
+        (led.pinmux.addr, 4): (lambda val: val & ~led.pinmux.mask | led.pinmux.data,),
+        (led.mode.addr, 2): (lambda val: val & ~led.mode.data, lambda val: val | led.mode.data),
+        (led.out.addr, 1): (lambda val: val & ~led.out.data,),
+    }
+
+
+LED_CHANGES = _led_changes()
 
 
 class Divergence(Exception):
@@ -169,6 +193,7 @@ class ReplayDev:
         self.waived: Counter[int] = Counter()
         self.waived_by_name: Counter[str] = Counter()
         self.divergence: Divergence | None = None
+        self.led_regs = {addr + n: 0 for addr, length in LED_CHANGES for n in range(length)}     # byte -> last value
         self.inject: Callable[[bytes], None] | None = None      # sends a frame while another entry point runs
 
     def ctrl_transfer(self, bmRequestType, bRequest, wValue=0, wIndex=0, data_or_wLength=None,
@@ -177,10 +202,27 @@ class ReplayDev:
         data = b"" if is_in else bytes(data_or_wLength or b"")
         length = int(data_or_wLength) if is_in else len(data)
         setup = struct.pack("<BBHHH", bmRequestType, bRequest, wValue, wIndex, length)
-        wire = self._claim(UsbOp(frame_number=0, bus=0, device_address=0,
-                                 endpoint=0x80 if is_in else 0x00,
-                                 transfer_type=TransferType.CONTROL, setup=setup, data=data, status=0))
-        return array("B", wire.data) if is_in else length
+        port_op = UsbOp(frame_number=0, bus=0, device_address=0, endpoint=0x80 if is_in else 0x00,
+                        transfer_type=TransferType.CONTROL, setup=setup, data=data, status=0)
+        done = self._tx_led_op(port_op) or self._claim(port_op).data
+        for n, byte in enumerate(done):
+            if wValue + n in self.led_regs and not wIndex:
+                self.led_regs[wValue + n] = byte
+        return array("B", done) if is_in else length
+
+    def _tx_led_op(self, port_op: UsbOp) -> bytes | None:
+        """TX_LED: the data of an LED access that is not the wire op at the cursor, else None."""
+        addr = port_op.value | port_op.index << 16
+        changes = LED_CHANGES.get((addr, port_op.length))
+        if changes is None or self.divergence is not None or (
+                self.i < self.limit and _same(port_op, self.ops[self.i])):
+            return None
+        before = bytes(self.led_regs[addr + n] for n in range(port_op.length))
+        if not port_op.is_in and port_op.data not in [
+                change(int.from_bytes(before, "little")).to_bytes(port_op.length, "little") for change in changes]:
+            self._diverge(f"port {_fmt(port_op)} is no LED write: the register holds {before.hex()}")
+        self.waived_by_name[TX_LED.name] += 1
+        return before if port_op.is_in else port_op.data
 
     def write(self, endpoint, data, timeout=None):
         payload = bytes(data)
@@ -395,6 +437,7 @@ async def _walk(dev: ReplayDev, steps: list[dict], step_lo: list[int], device_id
                     await driver.set_channel(int(channel[1]))
         elif RMMOD.search(cmd):
             entry = "close()"
+            driver.rtwdev.unplugged = True      # see UNPLUGGED
             await driver.close()
         else:
             raise Divergence(f"no entry point for {dev.labels[k]}")
@@ -480,6 +523,7 @@ def _verify(pcap: Path) -> int:
     dispatches: list[Callable[[bytes], None]] = []
     real_init, real_start = RxReaderThread.__init__, RxReaderThread.start
     real_sleep, real_asyncio_sleep = time.sleep, asyncio.sleep
+    real_dispose = usb.util.dispose_resources
 
     def record_dispatch(reader, loop, read_once, dispatch, **kwargs):
         real_init(reader, loop, read_once, dispatch, **kwargs)
@@ -492,11 +536,13 @@ def _verify(pcap: Path) -> int:
     RxReaderThread.start = lambda reader: None
     time.sleep = lambda seconds: None
     asyncio.sleep = no_sleep
+    usb.util.dispose_resources = lambda device: None
     try:
         stop, rx = asyncio.run(_replay(dev, steps, step_lo, device_id, bulk_in, dispatches))
     finally:
         RxReaderThread.__init__, RxReaderThread.start = real_init, real_start
         time.sleep, asyncio.sleep = real_sleep, real_asyncio_sleep
+        usb.util.dispose_resources = real_dispose
 
     print(f"{pcap.name}: card {device_id.vid:04x}:{device_id.pid:04x} bus {bus} device {address} ({speed}); "
           f"{len(ops)} driver ops, {usbcore_ops} usbcore control ops, {len(bulk_in)} bulk-IN buffers, "

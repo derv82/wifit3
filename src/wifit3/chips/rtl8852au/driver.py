@@ -23,11 +23,13 @@ from .constants import (
 )
 from .core import (
     rtw89_alloc_ieee80211_hw, rtw89_chip_board_info_setup, rtw89_chip_efuse_info_setup, rtw89_core_init,
-    rtw89_core_register, rtw89_core_setup_rfe_parms, rtw89_core_start, rtw89_read_chip_ver, rtw89_track_work,
+    rtw89_core_register, rtw89_core_setup_rfe_parms, rtw89_core_start, rtw89_core_stop, rtw89_read_chip_ver,
+    rtw89_track_work,
 )
 from .firmware import (
     rtw89_fw_h2c_cam, rtw89_fw_recognize, rtw89_fw_recognize_elements, rtw89_wait_firmware_completion,
 )
+from .led import rtw89_led_deinit, rtw89_led_set
 from .mac import rtw89_mac_pwr_off, rtw89_mac_pwr_on
 from .mac80211 import ieee80211_do_open, ieee80211_hw_conf_chan, ieee80211_monitor_start_xmit
 from .rx import rtw89_usb_rx_handler
@@ -35,6 +37,9 @@ from .state import cfg80211_chan_def, ieee80211_rx_status, rtw89_dev
 from .tables import rtw89_channels_2ghz, rtw89_channels_5ghz
 
 logger = logging.getLogger(__name__)
+
+TX_LED_TIME = 0.05      # seconds the LED stays on after the last frame
+CLOSE_TIMEOUT = 3.0     # seconds; a calibrated tune takes under 1
 
 
 class RTL8852AUDriver(Driver):
@@ -63,6 +68,8 @@ class RTL8852AUDriver(Driver):
         self._rx_reader: Optional[RxReaderThread] = None
         self._tx_lock = asyncio.Lock()      # not wiphy_lock: the C's TX path doesn't take the wiphy mutex
         self._tx_seq = 0
+        self._last_tx = 0.0
+        self._tx_led_task: Optional[asyncio.Task[None]] = None
         self._scan = self._skip_rfk = True      # of the last tune: written and read under wiphy_lock
         self._track_task: Optional[asyncio.Task[None]] = None
 
@@ -306,19 +313,66 @@ class RTL8852AUDriver(Driver):
         ieee80211_hw_conf_chan(self.rtwdev, chandef, skip_rfk)
 
     async def close(self) -> None:
-        """rtw89_usb_cancel_rx_bufs, and the end of track_work. TODO: usb.c:1359-1367, the rest of rtw89_usb_disconnect,
-        is unported."""
-        if self._rx_reader is not None:
-            await self._rx_reader.stop()
-            self._rx_reader = None
+        """Raises only its own cancellation, and not before the card is released: a thread can still be using it."""
+        closing = asyncio.create_task(self._stop_and_release())
+        cancelled = None
+        while not closing.done():
+            try:
+                await asyncio.wait({closing})
+            except asyncio.CancelledError as e:
+                cancelled = e
+        if cancelled:
+            raise cancelled
+
+    async def _stop_and_release(self) -> None:
+        """Leaves the MAC off, as the probe does. CLOSE_TIMEOUT covers the wait for a tune and the stop itself: after it
+        the MAC is still on or the power-off is cut halfway. rtw89_mac_pwr_on, in the next connect(), handles both."""
+        self._disconnect_cb = None
         if self._track_task is not None:
-            async with self.rtwdev.wiphy_lock:      # not in the middle of a tick
-                self._track_task.cancel()
-                await asyncio.gather(self._track_task, return_exceptions=True)
+            self._track_task.cancel()
             self._track_task = None
+        give_up = asyncio.get_running_loop().call_later(CLOSE_TIMEOUT, self._give_up)
+        async with self._tx_lock, self.rtwdev.wiphy_lock:
+            if not self.rtwdev.unplugged:
+                try:
+                    await asyncio.get_running_loop().run_in_executor(None, self._ieee80211_stop)
+                except Exception:
+                    logger.warning("RTL8852AU: the card was not switched off", exc_info=True)
+            give_up.cancel()
+            if self._rx_reader is not None:
+                await self._rx_reader.stop()
+                self._rx_reader = None
+            self.rtwdev.unplugged = True        # a later call must not open the card again
+            usb.util.dispose_resources(self.dev)
+
+    def _give_up(self) -> None:
+        """Ends a stuck tune or stop: from here on each register access and transfer raises ENODEV."""
+        logger.warning("RTL8852AU: the card was not switched off within %.0f s", CLOSE_TIMEOUT)
+        self.rtwdev.unplugged = True
+
+    def _ieee80211_stop(self) -> None:
+        """What `ip link set down` and rmmod do. Left out: the tune that takes the channel away (chan.c:3501), whose
+        calibrations send packets, and rtw89_mac_vif_deinit, whose H2Cs clear firmware tables that rtw89_mac_pwr_off
+        wipes. RX goes on until the MAC is off, as in the C."""
+        rtw89_led_deinit(self.rtwdev)
+        rtw89_core_stop(self.rtwdev)
 
     async def _inject_frame(self, frame_bytes: bytes) -> None:
         await self._run_with_lock(self._tx_lock, lambda: ieee80211_monitor_start_xmit(self.rtwdev, frame_bytes))
+        self._last_tx = time.monotonic()
+        if self._tx_led_task is None or self._tx_led_task.done():
+            self._tx_led_task = asyncio.create_task(self._light_tx_led())
+
+    async def _light_tx_led(self) -> None:
+        """The C lights the LED while a station is associated. Here it is on from a burst's first frame to TX_LED_TIME
+        after its last one: 4 register accesses at the start, 2 at the end, none per frame."""
+        try:
+            await self._run_with_lock(self._tx_lock, lambda: rtw89_led_set(self.rtwdev, True))
+            while (left := self._last_tx + TX_LED_TIME - time.monotonic()) > 0:
+                await asyncio.sleep(left)
+            await self._run_with_lock(self._tx_lock, lambda: rtw89_led_set(self.rtwdev, False))
+        except usb.core.USBError as e:
+            logger.debug("RTL8852AU: TX LED: %s", e)
 
     def _stamp_tx_seq(self, frame_bytes: bytes) -> bytes:
         """Data frames go out with this number; the hardware gives management and null frames its own

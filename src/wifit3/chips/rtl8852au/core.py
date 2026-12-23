@@ -5,20 +5,22 @@ import usb.core
 
 from .chan import rtw89_chan_get, rtw89_entity_recalc, rtw89_get_entity_state, rtw89_set_entity_state
 from .constants import (
-    BTC_MODE_NORMAL, BTC_RFCTRL_WL_ON, B_AX_CHIP_VER_MASK, CHIP_CAV, CHIP_CBV, DEFAULT_AX_RX_FLTR, MLO_DBCC_NOT_SUPPORT,
-    RFREG_MASK, RF_PATH_NUM_8852A, RR_CFGCH, RR_CFGCH_BAND0, RR_CFGCH_CH, RR_SYNFB, RR_VCO, RR_VCO_SEL, RR_VCO_STS,
-    RTL8852A, RTW89_CHANCTX_0, RTW89_FLAG_RUNNING, RTW89_PHY_0, RTW89_PHY_NUM, RTW89_QTA_SCC,
+    BTC_MODE_NORMAL, BTC_RFCTRL_WL_OFF, BTC_RFCTRL_WL_ON, B_AX_CHIP_VER_MASK, CHIP_CAV, CHIP_CBV, DEFAULT_AX_RX_FLTR,
+    MLO_DBCC_NOT_SUPPORT, RFREG_MASK, RF_PATH_NUM_8852A, RR_CFGCH, RR_CFGCH_BAND0, RR_CFGCH_CH, RR_SYNFB, RR_VCO,
+    RR_VCO_SEL, RR_VCO_STS, RTL8852A, RTW89_CHANCTX_0, RTW89_FLAG_RUNNING, RTW89_PHY_0, RTW89_PHY_NUM, RTW89_QTA_SCC,
     RTW89_QUIRK_THERMAL_PROT_110C, RTW89_QUIRK_THERMAL_PROT_120C, RTW89_R32_DEAD, R_AX_GPIO0_7_FUNC_SEL, R_AX_SYS_CFG1,
 )
 from .coex import (
-    rtw89_btc_init, rtw89_btc_ntfy_init, rtw89_btc_ntfy_poweron, rtw89_btc_ntfy_radio_state, rtw89_btc_ntfy_switch_band,
+    rtw89_btc_init, rtw89_btc_ntfy_init, rtw89_btc_ntfy_poweroff, rtw89_btc_ntfy_poweron, rtw89_btc_ntfy_radio_state,
+    rtw89_btc_ntfy_switch_band,
 )
 from .efuse import rtw89_parse_efuse_map_ax, rtw89_parse_phycap_map_ax
 from .firmware import rtw89_early_fw_feature_recognize, rtw89_fw_h2c_fw_log
+from .led import rtw89_led_init
 from .mac import (
-    rtw8852a_set_channel_mac, rtw89_chip_reset_bb_rf, rtw89_mac_cfg_ppdu_status_ax, rtw89_mac_init,
-    rtw89_mac_partial_init, rtw89_mac_pwr_on, rtw89_mac_resume_sch_tx, rtw89_mac_setup_phycap, rtw89_mac_stop_sch_tx,
-    rtw89_mac_update_rts_threshold,
+    rtw8852a_set_channel_mac, rtw89_chip_reset_bb_rf, rtw89_mac_cfg_ppdu_status_ax, rtw89_mac_flush_txq, rtw89_mac_init,
+    rtw89_mac_partial_init, rtw89_mac_pwr_off, rtw89_mac_pwr_on, rtw89_mac_resume_sch_tx, rtw89_mac_setup_phycap,
+    rtw89_mac_stop_sch_tx, rtw89_mac_update_rts_threshold,
 )
 from .phy import (
     rtw8852a_adc_en, rtw8852a_bb_reset_all, rtw8852a_bb_reset_en, rtw8852a_bb_sethw, rtw8852a_dfs_en,
@@ -135,6 +137,7 @@ def rtw89_core_register(rtwdev: rtw89_dev) -> None:
     rtw89_regd_init_hint(rtwdev)
     rtw89_core_rfkill_init(rtwdev)
     rtw89_btc_init(rtwdev)
+    rtw89_led_init(rtwdev)
 
 
 def rtw89_phy_dm_init(rtwdev: rtw89_dev) -> None:
@@ -188,6 +191,19 @@ def rtw89_core_start(rtwdev: rtw89_dev) -> int:
     rtw89_btc_ntfy_radio_state(rtwdev, BTC_RFCTRL_WL_ON)
     rtw89_fw_h2c_fw_log(rtwdev)
     return 0
+
+
+def rtw89_core_stop(rtwdev: rtw89_dev) -> None:
+    """Leaves the card as the probe does: MAC off, registers reachable. No works to cancel: RTL8852AUDriver.close() ends
+    track_work, and c2h_work does nothing without RTW89_FLAG_RUNNING. rtw89_hci_flush_queues, _stop, _deinit and _reset
+    have nothing to do: no TX URB outlives rtw89_ops_tx."""
+    if RTW89_FLAG_RUNNING not in rtwdev.flags:
+        return
+    rtw89_btc_ntfy_radio_state(rtwdev, BTC_RFCTRL_WL_OFF)
+    rtwdev.flags.discard(RTW89_FLAG_RUNNING)
+    rtw89_btc_ntfy_poweroff(rtwdev)
+    rtw89_mac_flush_txq(rtwdev)
+    rtw89_mac_pwr_off(rtwdev)
 
 
 def rtw89_track_work(rtwdev: rtw89_dev, scan: bool, skip_rfk: bool) -> None:

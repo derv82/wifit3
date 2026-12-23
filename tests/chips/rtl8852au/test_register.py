@@ -1,5 +1,5 @@
-"""rtl8852au registration paths the captures don't reach: EFUSE country codes (regd.c:301, 738), other GPIO9 settings
-(core.c:7425) and the coex defaults (coex.c:1161, 9369)."""
+"""rtl8852au registration paths the captures don't reach: EFUSE country codes (regd.c:301, 738), other GPIO8 and GPIO9
+settings (led.c:21, core.c:7425) and the coex defaults (coex.c:1161, 9369)."""
 import pytest
 
 from wifit3.chips.rtl8852au.constants import (
@@ -35,13 +35,17 @@ async def test_the_efuse_country_picks_the_tx_power_limits(country_code, regd_2g
     assert rtw89_regd_get(card.driver.rtwdev, RTW89_BAND_5G) == regd_5g
 
 
-@pytest.mark.parametrize("before, func_sel, ext_ctrl", [(0x00, 0x00F0, 0x0000), (0xFF, 0xFFFF, 0xFDFD)])
-async def test_gpio9_becomes_the_rfkill_input_and_other_pins_keep_their_setting(before, func_sel, ext_ctrl):
+@pytest.mark.parametrize("before, func_sel, ext_ctrl, led_func_sel, led_ext_ctrl", [
+    (0x00, 0x00F0, 0x0000, 0x000000FF, 0x0000), (0xFF, 0xFFFF, 0xFDFD, 0x0000FFFF, 0xFCFC)])
+async def test_gpio9_becomes_the_rfkill_input_gpio8_the_led_and_other_pins_keep_their_setting(
+        before, func_sel, ext_ctrl, led_func_sel, led_ext_ctrl):
     card = Card()
     card.regs |= {addr: before for addr in (0x2D4, 0x2D5, 0x62, 0x63)}
     await card.driver._bringup()
     assert card.writes == [(GPIO8_15_FUNC_SEL, func_sel.to_bytes(2, "little")),
-                           (GPIO_EXT_CTRL_2, ext_ctrl.to_bytes(2, "little"))]
+                           (GPIO_EXT_CTRL_2, ext_ctrl.to_bytes(2, "little")),
+                           (GPIO8_15_FUNC_SEL, led_func_sel.to_bytes(4, "little")),
+                           (GPIO_EXT_CTRL_2, led_ext_ctrl.to_bytes(2, "little"))]
 
 
 async def test_the_probe_leaves_the_mac_address_and_the_coex_defaults():

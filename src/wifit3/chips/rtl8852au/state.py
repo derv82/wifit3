@@ -805,6 +805,7 @@ class rtw89_dev(RTL8852AUTransport):
         self.rtwvifs_list: list[rtw89_vif_link] = []
         self.pure_monitor_mode_vif: Optional[rtw89_vif_link] = None
         self.cam_info = rtw89_cam_info()
+        self.led_brightness_cache = False       # struct rtw89_led's brightness_cache[0]
 
     # phy.h:709-802. rtw89_phy_write32 resolves to rtw89_raw_phy_write32 (fw.c:13329).
 

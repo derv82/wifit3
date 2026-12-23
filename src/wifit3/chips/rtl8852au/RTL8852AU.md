@@ -57,6 +57,12 @@
 - Active monitor (`driver.py` `enter_active_monitor`): the C has none. The port puts the address in the interface's address
   CAM entry, as the C does with a scan's random address (core.c:7137). 100/100 ACKed with it on,
   0/100 with it off, on channels 1 and 157 (1 card, 2026-12-23).
+- LED (`driver.py` `_light_tx_led`, led.c:39): on while the port sends, until 50 ms after the last frame; the C lights it
+  while a station is associated. Not tested on hardware yet.
+- `close()` (`driver.py`, core.c:6800): switches the MAC off, but without the C's last tune (chan.c:3501), whose
+  calibrations send packets, and without the H2Cs that remove the interface (mac.c:5093): the power-off wipes the firmware.
+  After 3 s, which cover the wait for a running tune and the stop itself, it gives up: the MAC is then still on, or the
+  power-off is cut halfway. The next start handles both. Not tested on hardware yet.
 
 ## Driver Entry Points
 
