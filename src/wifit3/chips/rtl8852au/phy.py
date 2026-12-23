@@ -9,17 +9,21 @@ from typing import Any, Callable, Optional
 from .bitfield import sign_extend32
 from .chan import rtw89_chan_get
 from .constants import (
-    BYPASS_CR_DATA, B_AX_PWR_UL_CFO_MASK, B_AX_XTAL_SC_MASK, B_CFO_TRK_MSK, B_DCFO, B_MAC_SEL_MOD, B_NDP_RU_BRK,
-    B_P0_EN_SOUND_WO_NDP, B_P0_RSTB_WATCH_DOG, B_P0_TSSI_TRK_EN, B_P0_TXPW_RSTB_MANON, B_P1_EN_SOUND_WO_NDP,
-    B_P1_TSSI_TRK_EN, B_P1_TXPW_RSTB_MANON, B_PATH0_IB_PBK_MSK, B_PATH0_IB_PKPW_MSK, B_PHY_STS_BITMAP_MSK_52A,
-    B_RSTB_ASYNC_ALL, B_SPOOF_ASYNC_RST, B_STS_PARSING_TIME, CCKPD_TH_MIN_RSSI, CCX_US_BASE_RATIO, CFO_BOUND,
-    CFO_TRACK_MAX_USER, CHIP_CCV, DIG_GAIN, DIG_GAIN_SHIFT, IEEE80211_CONF_MONITOR, IFS_CLM_TH0_UPPER, IFS_CLM_TH_MUL,
-    IFS_CLM_TH_START_IDX, IGI_RSSI_MAX, INV_RF_DATA, LNA0_GAIN, LNA_IDX_MAX, MASKDWORD, PD_TH_BW20_CMP_VAL,
-    PD_TH_MAX_RSSI, PD_TH_MIN_RSSI, PD_TH_SB_FLTR_CMP_VAL, PHY_COND_BRANCH_ELIF, PHY_COND_BRANCH_ELSE,
-    PHY_COND_BRANCH_END, PHY_COND_BRANCH_IF, PHY_COND_CHECK, PHY_COND_DONT_CARE, PHY_HEADLINE_VALID, RFREG_MASK,
-    RF_PATH_NUM_8852A, RR_BIASA, RR_BIASA_TXA, RR_BIASA_TXG, RR_TM, RR_TM2, RR_TM2_OFF, RR_TM_TRI, RR_TM_VAL,
-    RTW89_BAND_2G, RTW89_CCK_PKT, RTW89_CCX_32_US, RTW89_CCX_EDCCA_BW20_0, RTW89_CFO_UL_OFDMA_ACC_ENABLE,
-    RTW89_CHANCTX_0, RTW89_DIG_GAIN_LNA_A, RTW89_DIG_GAIN_LNA_G, RTW89_DIG_GAIN_MAX, RTW89_DIG_GAIN_TIA_G,
+    BYPASS_CR_DATA, B_ADC_FIFO_RST, B_AX_PWR_UL_CFO_MASK, B_AX_XTAL_SC_MASK, B_BANDEDGE_EN, B_CFO_TRK_MSK,
+    B_CHBW_MOD_PRICH, B_CHBW_MOD_SBW, B_CH_IDX_SEG0, B_DCFO, B_FC0_BW_INV, B_FC0_BW_SET, B_MAC_SEL_MOD, B_NDP_RU_BRK,
+    B_P0_EN_SOUND_WO_NDP, B_P0_NBIIDX_NOTCH_EN, B_P0_NBIIDX_VAL, B_P0_RSTB_WATCH_DOG, B_P0_TSSI_TRK_EN,
+    B_P0_TXPW_RSTB_MANON, B_P1_EN_SOUND_WO_NDP, B_P1_MODE_SEL, B_P1_NBIIDX_NOTCH_EN, B_P1_NBIIDX_VAL, B_P1_TSSI_TRK_EN,
+    B_P1_TXPW_RSTB_MANON, B_PATH0_IB_PBK_MSK, B_PATH0_IB_PKPW_MSK, B_PATH0_TIA_ERR_G1_SEL, B_PHY_STS_BITMAP_MSK_52A,
+    B_RSTB_ASYNC_ALL, B_RXCCA_DIS, B_RXSCOBC_TH, B_RXSCOCCK_TH, B_SEG0CSI_EN, B_SEG0CSI_IDX, B_SPOOF_ASYNC_RST,
+    B_STS_PARSING_TIME, B_TXFIR_C01, B_TXFIR_C23, B_TXFIR_C45, B_TXFIR_C67, B_TXFIR_C89, B_TXFIR_CAB, B_TXFIR_CCD,
+    B_TXFIR_CEF, B_UPD_P0_EN, CCKPD_TH_MIN_RSSI, CCX_US_BASE_RATIO, CFO_BOUND, CFO_TRACK_MAX_USER, CHIP_CCV, DIG_GAIN,
+    DIG_GAIN_SHIFT, IEEE80211_CONF_MONITOR, IFS_CLM_TH0_UPPER, IFS_CLM_TH_MUL, IFS_CLM_TH_START_IDX, IGI_RSSI_MAX,
+    INV_RF_DATA, LNA0_GAIN, LNA_IDX_MAX, MASKDWORD, PD_TH_BW20_CMP_VAL, PD_TH_MAX_RSSI, PD_TH_MIN_RSSI,
+    PD_TH_SB_FLTR_CMP_VAL, PHY_COND_BRANCH_ELIF, PHY_COND_BRANCH_ELSE, PHY_COND_BRANCH_END, PHY_COND_BRANCH_IF,
+    PHY_COND_CHECK, PHY_COND_DONT_CARE, PHY_HEADLINE_VALID, RFREG_MASK, RF_PATH_A, RF_PATH_B, RF_PATH_NUM_8852A,
+    RR_BIASA, RR_BIASA_TXA, RR_BIASA_TXG, RR_CFGCH, RR_TM, RR_TM2, RR_TM2_OFF, RR_TM_TRI, RR_TM_VAL, RTW89_BAND_2G,
+    RTW89_CCK_PKT, RTW89_CCX_32_US, RTW89_CCX_EDCCA_BW20_0, RTW89_CFO_UL_OFDMA_ACC_ENABLE, RTW89_CHANCTX_0,
+    RTW89_DIG_GAIN_LNA_A, RTW89_DIG_GAIN_LNA_G, RTW89_DIG_GAIN_MAX, RTW89_DIG_GAIN_TIA_G,
     RTW89_EHT_PKT, RTW89_FW_AFE_ACTION_DELAY, RTW89_FW_AFE_ACTION_POLL, RTW89_FW_AFE_ACTION_WRITE,
     RTW89_FW_AFE_CAT_AFEDIG, RTW89_FW_AFE_CAT_AFEDIG1, RTW89_FW_AFE_CAT_BB, RTW89_FW_AFE_CAT_BB1, RTW89_FW_AFE_CAT_MAC,
     RTW89_FW_AFE_CAT_MAC1, RTW89_FW_AFE_CLASS_CMN, RTW89_FW_AFE_CLASS_P0, RTW89_FW_AFE_CLASS_P1, RTW89_H2C_RF_PAGE_NUM,
@@ -35,26 +39,28 @@ from .constants import (
     RTW89_PHY_C2H_RFK_LOG_FUNC_TXGAPK, RTW89_PHY_C2H_RFK_LOG_FUNC_TXIQK, RTW89_PHY_C2H_RFK_REPORT,
     RTW89_PHY_C2H_RFK_REPORT_FUNC_STATE, RTW89_PHY_C2H_RFK_REPORT_FUNC_TAS_PWR, RTW89_PHY_DCFO_STATE_NORMAL,
     RTW89_RAC_RELEASE, RTW89_RFK_F_WC, RTW89_RFK_F_WM, RTW89_RFK_F_WRF, RTW89_RFK_F_WS, RTW89_RSVD_9,
-    RTW89_TP_BASED_AVG_MODE, RTW89_TRIG_BASE_PPDU, RTW89_VHT_MU, RTW89_VHT_PKT, RXB_IDX_MAX, R_AX_PWR_COEXT_CTRL,
-    R_AX_PWR_MACID_LMT_TABLE0, R_AX_PWR_MACID_LMT_TABLE127, R_AX_PWR_RATE_CTRL, R_AX_PWR_UL_CTRL0, R_AX_PWR_UL_CTRL2,
-    R_BRK_ASYNC_RST_EN_1, R_BRK_ASYNC_RST_EN_2, R_BRK_ASYNC_RST_EN_3, R_CFO_TRK0, R_CFO_TRK1, R_DCFO, R_GNT_BT_WGT_EN,
-    R_IOQ_IQK_DPK, R_MAC_SEL, R_NCTL_CFG, R_NDP_BRK0, R_NDP_BRK1, R_P0_EN_SOUND_WO_NDP, R_P0_PATH_RST, R_P0_TSSI_TRK,
-    R_P0_TXPW_RSTB, R_P1_EN_SOUND_WO_NDP, R_P1_PATH_RST, R_P1_TSSI_TRK, R_P1_TXPW_RSTB, R_PATH0_IB_PBK, R_PATH0_IB_PKPW,
-    R_PLCP_HISTOGRAM, R_RSTB_ASYNC, R_RSTB_WATCH_DOG, R_SPOOF_ASYNC_RST, TIA0_GAIN_A, TIA0_GAIN_G, TIA_IDX_MAX,
-    U4_MAX_BIT, U8_MAX_BIT,
+    RTW89_TP_BASED_AVG_MODE, RTW89_TRIG_BASE_PPDU, RTW89_VHT_MU, RTW89_VHT_PKT, RXB_IDX_MAX, R_ADC_FIFO,
+    R_AX_PWR_COEXT_CTRL, R_AX_PWR_MACID_LMT_TABLE0, R_AX_PWR_MACID_LMT_TABLE127, R_AX_PWR_RATE_CTRL, R_AX_PWR_UL_CTRL0,
+    R_AX_PWR_UL_CTRL2, R_BANDEDGE, R_BRK_ASYNC_RST_EN_1, R_BRK_ASYNC_RST_EN_2, R_BRK_ASYNC_RST_EN_3, R_CFO_TRK0,
+    R_CFO_TRK1, R_CHBW_MOD, R_DCFO, R_FC0_BW, R_GNT_BT_WGT_EN, R_IOQ_IQK_DPK, R_MAC_PIN_SEL, R_MAC_SEL, R_NCTL_CFG,
+    R_NDP_BRK0, R_NDP_BRK1, R_P0_EN_SOUND_WO_NDP, R_P0_NBIIDX, R_P0_PATH_RST, R_P0_TSSI_TRK, R_P0_TXPW_RSTB,
+    R_P1_EN_SOUND_WO_NDP, R_P1_MODE, R_P1_NBIIDX, R_P1_PATH_RST, R_P1_TSSI_TRK, R_P1_TXPW_RSTB, R_PATH0_IB_PBK,
+    R_PATH0_IB_PKPW, R_PATH0_TIA_ERR_G1, R_PLCP_HISTOGRAM, R_RSTB_ASYNC, R_RSTB_WATCH_DOG, R_RXCCA, R_RXSCOBC,
+    R_RXSCOCCK, R_SEG0CSI, R_SEG0CSI_EN, R_SPOOF_ASYNC_RST, R_TXFIR0, R_TXFIR2, R_TXFIR4, R_TXFIR6, R_TXFIR8, R_TXFIRA,
+    R_TXFIRC, R_TXFIRE, R_UPD_P0, TIA0_GAIN_A, TIA0_GAIN_G, TIA_IDX_MAX, U4_MAX_BIT, U8_MAX_BIT,
 )
 from .firmware import rtw89_fw_c2h_dummy_handler, rtw89_fw_h2c_rf_reg, rtw89_fw_h2c_rf_reg_info
 from .iopoll import read_poll_timeout
 from .mac import rtw89_mac_txpwr_write32, rtw89_mac_txpwr_write32_mask
 from .rfk_tables import rtw89_reg5_def
 from .state import (
-    ewma_thermal, ewma_thermal_add, rtw89_agc_gaincode_set, rtw89_bb_ctx, rtw89_dev, rtw89_edcca_bak, rtw89_fw_c2h_attr,
-    rtw89_info_once, rtw89_phy_table, rtw89_rx_phy_ppdu,
+    ewma_thermal, ewma_thermal_add, rtw89_agc_gaincode_set, rtw89_bb_ctx, rtw89_chan, rtw89_dev, rtw89_edcca_bak,
+    rtw89_fw_c2h_attr, rtw89_info_once, rtw89_phy_table, rtw89_rx_phy_ppdu,
 )
 from .tables import (
     dynamic_igi_min, dynamic_pd_threshold_max, fa_th_2g, fa_th_5g, fa_th_nolink, igi_max_performance_mode, igi_rssi_th,
     pd_low_th_offset, rssi_nolink, rtw89_phy_reg3_tbl, rtw8852a_btc_preagc_dis_defs_tbl,
-    rtw8852a_btc_preagc_en_defs_tbl,
+    rtw8852a_btc_preagc_en_defs_tbl, rtw8852a_sco_barker_threshold, rtw8852a_sco_cck_threshold,
 )
 
 logger = logging.getLogger(__name__)
@@ -112,10 +118,130 @@ def rtw89_write_rf(rtwdev: rtw89_dev, rf_path: int, addr: int, mask: int, data: 
     rtwdev.phy_write32_mask(direct_addr, mask & RFREG_MASK, data)
 
 
+def rtw8852a_ctrl_sco_cck(rtwdev: rtw89_dev, central_ch: int) -> None:
+    ch_element = central_ch - 1
+    rtwdev.phy_write32_mask(R_RXSCOBC, B_RXSCOBC_TH, rtw8852a_sco_barker_threshold[ch_element])
+    rtwdev.phy_write32_mask(R_RXSCOCCK, B_RXSCOCCK_TH, rtw8852a_sco_cck_threshold[ch_element])
+
+
+def rtw8852a_ch_setting(rtwdev: rtw89_dev, central_ch: int, path: int) -> None:
+    val = rtw89_read_rf(rtwdev, path, RR_CFGCH, RFREG_MASK)
+    if val == INV_RF_DATA:
+        logger.warning("Invalid RF_0x18 for Path-%d", path)
+        return
+    val &= ~0x303ff
+    val |= central_ch
+    if central_ch > 14:
+        val |= 1 << 16 | 1 << 8
+    rtw89_write_rf(rtwdev, path, RR_CFGCH, RFREG_MASK, val)
+
+
+def rtw8852a_sco_mapping(central_ch: int) -> int:
+    if central_ch == 1:
+        return 109
+    if 2 <= central_ch <= 6:
+        return 108
+    if 7 <= central_ch <= 10:
+        return 107
+    if 11 <= central_ch <= 14:
+        return 106
+    if central_ch in (36, 38):
+        return 51
+    if 40 <= central_ch <= 58:
+        return 50
+    if 60 <= central_ch <= 64:
+        return 49
+    if central_ch in (100, 102):
+        return 48
+    if 104 <= central_ch <= 126:
+        return 47
+    if 128 <= central_ch <= 151:
+        return 46
+    if 153 <= central_ch <= 177:
+        return 45
+    return 0
+
+
+def rtw8852a_ctrl_ch(rtwdev: rtw89_dev, central_ch: int) -> None:
+    """For RTW89_PHY_0 without DBCC."""
+    is_2g = central_ch <= 14
+
+    rtw8852a_ch_setting(rtwdev, central_ch, RF_PATH_A)
+    rtwdev.phy_write32_mask(R_PATH0_TIA_ERR_G1, B_PATH0_TIA_ERR_G1_SEL, 1 if is_2g else 0)
+    rtw8852a_ch_setting(rtwdev, central_ch, RF_PATH_B)
+    rtwdev.phy_write32_mask(R_P1_MODE, B_P1_MODE_SEL, 1 if is_2g else 0)
+    rtwdev.phy_write32_mask(R_FC0_BW, B_FC0_BW_INV, rtw8852a_sco_mapping(central_ch))
+
+    rtwdev.phy_write32_mask(R_BANDEDGE, B_BANDEDGE_EN, 1 if is_2g else 0)
+
+    if central_ch == 14:
+        rtwdev.phy_write32_mask(R_TXFIR0, B_TXFIR_C01, 0x3b13ff)
+        rtwdev.phy_write32_mask(R_TXFIR2, B_TXFIR_C23, 0x1c42de)
+        rtwdev.phy_write32_mask(R_TXFIR4, B_TXFIR_C45, 0xfdb0ad)
+        rtwdev.phy_write32_mask(R_TXFIR6, B_TXFIR_C67, 0xf60f6e)
+        rtwdev.phy_write32_mask(R_TXFIR8, B_TXFIR_C89, 0xfd8f92)
+        rtwdev.phy_write32_mask(R_TXFIRA, B_TXFIR_CAB, 0x2d011)
+        rtwdev.phy_write32_mask(R_TXFIRC, B_TXFIR_CCD, 0x1c02c)
+        rtwdev.phy_write32_mask(R_TXFIRE, B_TXFIR_CEF, 0xfff00a)
+    else:
+        rtwdev.phy_write32_mask(R_TXFIR0, B_TXFIR_C01, 0x3d23ff)
+        rtwdev.phy_write32_mask(R_TXFIR2, B_TXFIR_C23, 0x29b354)
+        rtwdev.phy_write32_mask(R_TXFIR4, B_TXFIR_C45, 0xfc1c8)
+        rtwdev.phy_write32_mask(R_TXFIR6, B_TXFIR_C67, 0xfdb053)
+        rtwdev.phy_write32_mask(R_TXFIR8, B_TXFIR_C89, 0xf86f9a)
+        rtwdev.phy_write32_mask(R_TXFIRA, B_TXFIR_CAB, 0xfaef92)
+        rtwdev.phy_write32_mask(R_TXFIRC, B_TXFIR_CCD, 0xfe5fcc)
+        rtwdev.phy_write32_mask(R_TXFIRE, B_TXFIR_CEF, 0xffdff5)
+
+
+def rtw8852a_bw_setting(rtwdev: rtw89_dev, path: int) -> None:
+    """RTW89_CHANNEL_WIDTH_20 only."""
+    adc_sel = (0x12d0, 0x32d0)
+    wbadc_sel = (0x12ec, 0x32ec)
+
+    val = rtw89_read_rf(rtwdev, path, RR_CFGCH, RFREG_MASK)
+    if val == INV_RF_DATA:
+        logger.warning("Invalid RF_0x18 for Path-%d", path)
+        return
+    rtwdev.phy_write32_mask(adc_sel[path], 0x6000, 0x0)
+    rtwdev.phy_write32_mask(wbadc_sel[path], 0x30, 0x2)
+    val |= 1 << 11 | 1 << 10
+    rtw89_write_rf(rtwdev, path, RR_CFGCH, RFREG_MASK, val)
+
+
+def rtw8852a_ctrl_bw(rtwdev: rtw89_dev) -> None:
+    """RTW89_CHANNEL_WIDTH_20 only, for RTW89_PHY_0 without DBCC."""
+    rtwdev.phy_write32_mask(R_FC0_BW, B_FC0_BW_SET, 0x0)
+    rtwdev.phy_write32_mask(R_CHBW_MOD, B_CHBW_MOD_SBW, 0x0)
+    rtwdev.phy_write32_mask(R_CHBW_MOD, B_CHBW_MOD_PRICH, 0x0)
+
+    rtw8852a_bw_setting(rtwdev, RF_PATH_A)
+    rtw8852a_bw_setting(rtwdev, RF_PATH_B)
+
+
+def rtw8852a_spur_elimination(rtwdev: rtw89_dev, central_ch: int) -> None:
+    """No 151 and 155: center channels of 40 and 80 MHz."""
+    if central_ch == 153:
+        rtwdev.phy_write32_mask(R_P0_NBIIDX, B_P0_NBIIDX_VAL, 0x210)
+        rtwdev.phy_write32_mask(R_P1_NBIIDX, B_P1_NBIIDX_VAL, 0x210)
+        rtwdev.phy_write32_mask(R_SEG0CSI, B_SEG0CSI_IDX, 0x7c0)
+        rtwdev.phy_write32_mask(R_P0_NBIIDX, B_P0_NBIIDX_NOTCH_EN, 0x1)
+        rtwdev.phy_write32_mask(R_P1_NBIIDX, B_P1_NBIIDX_NOTCH_EN, 0x1)
+        rtwdev.phy_write32_mask(R_SEG0CSI_EN, B_SEG0CSI_EN, 0x1)
+    else:
+        rtwdev.phy_write32_mask(R_P0_NBIIDX, B_P0_NBIIDX_NOTCH_EN, 0x0)
+        rtwdev.phy_write32_mask(R_P1_NBIIDX, B_P1_NBIIDX_NOTCH_EN, 0x0)
+        rtwdev.phy_write32_mask(R_SEG0CSI_EN, B_SEG0CSI_EN, 0x0)
+
+
 def rtw8852a_bb_reset_all(rtwdev: rtw89_dev) -> None:
     rtwdev.phy_write32_mask(R_RSTB_ASYNC, B_RSTB_ASYNC_ALL, 1)
     rtwdev.phy_write32_mask(R_RSTB_ASYNC, B_RSTB_ASYNC_ALL, 0)
     rtwdev.phy_write32_mask(R_RSTB_ASYNC, B_RSTB_ASYNC_ALL, 1)
+
+
+def rtw8852a_bb_reset_en(rtwdev: rtw89_dev, en: bool) -> None:
+    rtwdev.phy_write32_mask(R_RSTB_ASYNC, B_RSTB_ASYNC_ALL, 1 if en else 0)
 
 
 def rtw8852a_bb_reset(rtwdev: rtw89_dev) -> None:
@@ -128,6 +254,54 @@ def rtw8852a_bb_reset(rtwdev: rtw89_dev) -> None:
     rtwdev.phy_write32_clr(R_P0_TSSI_TRK, B_P0_TSSI_TRK_EN)
     rtwdev.phy_write32_clr(R_P1_TXPW_RSTB, B_P1_TXPW_RSTB_MANON)
     rtwdev.phy_write32_clr(R_P1_TSSI_TRK, B_P1_TSSI_TRK_EN)
+
+
+def rtw8852a_bbrst_for_rfk(rtwdev: rtw89_dev) -> None:
+    rtwdev.phy_write32_set(R_P0_TSSI_TRK, B_P0_TSSI_TRK_EN)
+    rtwdev.phy_write32_set(R_P1_TSSI_TRK, B_P1_TSSI_TRK_EN)
+    rtw8852a_bb_reset_all(rtwdev)
+    rtwdev.phy_write32_clr(R_P0_TSSI_TRK, B_P0_TSSI_TRK_EN)
+    rtwdev.phy_write32_clr(R_P1_TSSI_TRK, B_P1_TSSI_TRK_EN)
+
+
+def rtw8852a_set_channel_bb(rtwdev: rtw89_dev, chan: rtw89_chan) -> None:
+    cck_en = chan.channel <= 14
+
+    if cck_en:
+        rtw8852a_ctrl_sco_cck(rtwdev, chan.channel)
+
+    rtw8852a_ctrl_ch(rtwdev, chan.channel)
+    rtw8852a_ctrl_bw(rtwdev)
+    if cck_en:
+        rtwdev.phy_write32_mask(R_RXCCA, B_RXCCA_DIS, 0)
+    else:
+        rtwdev.phy_write32_mask(R_RXCCA, B_RXCCA_DIS, 1)
+        rtw8852a_bbrst_for_rfk(rtwdev)
+    rtw8852a_spur_elimination(rtwdev, chan.channel)
+    rtwdev.phy_write32_mask(R_MAC_PIN_SEL, B_CH_IDX_SEG0, chan.primary_channel)
+    rtw8852a_bb_reset_all(rtwdev)
+
+
+def rtw8852a_dfs_en(rtwdev: rtw89_dev, en: bool) -> None:
+    rtwdev.phy_write32_mask(R_UPD_P0, B_UPD_P0_EN, 1 if en else 0)
+
+
+def rtw8852a_tssi_cont_en(rtwdev: rtw89_dev, en: bool, path: int) -> None:
+    tssi_trk = (0x5818, 0x7818)
+    ctrl_bbrst = (0x58dc, 0x78dc)
+
+    rtwdev.phy_write32_mask(ctrl_bbrst[path], 1 << 30, 0x0 if en else 0x1)
+    rtwdev.phy_write32_mask(tssi_trk[path], 1 << 30, 0x0 if en else 0x1)
+
+
+def rtw8852a_tssi_cont_en_phyidx(rtwdev: rtw89_dev, en: bool) -> None:
+    """Without DBCC."""
+    rtw8852a_tssi_cont_en(rtwdev, en, RF_PATH_A)
+    rtw8852a_tssi_cont_en(rtwdev, en, RF_PATH_B)
+
+
+def rtw8852a_adc_en(rtwdev: rtw89_dev, en: bool) -> None:
+    rtwdev.phy_write32_mask(R_ADC_FIFO, B_ADC_FIFO_RST, 0x0 if en else 0xf)
 
 
 def rtw8852a_init_txpwr_unit(rtwdev: rtw89_dev) -> int:

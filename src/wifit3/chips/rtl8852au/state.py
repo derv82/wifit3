@@ -64,6 +64,11 @@ class rtw89_chanctx:
 
 
 @dataclass
+class rtw89_channel_help_params:
+    tx_en: int = 0
+
+
+@dataclass
 class rtw89_hal:
     cv: int = 0
     aid: int = 0                # only read from the chip on BE chips (core.c:7225)
