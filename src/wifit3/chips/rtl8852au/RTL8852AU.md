@@ -41,6 +41,13 @@
   the C runs them on every tune. A tune without `scan` runs them all.
 - No calibrations on DFS channels (`driver.py` `set_channel`): TSSI sends 20 packets on the tuned channel
   (rtw8852a_rfk.c `_tssi_pre_tx`). The C sends them on DFS channels too; the port tunes there as with `scan=True`.
+- TX after a tune without calibrations (scan or DFS): the IQK and DPK results are the last calibrated channel's. The TSSI
+  offsets, thermal tables and PA settings are those of the last calibrated tune or band change, and the TSSI gain setting
+  (0x58d8 / 0x78d8, rtw8852a_rfk_table.c:382-392) is the last calibrated band's. Not measured: how far the TX power is off.
+- Sequence numbers (`driver.py` `_stamp_tx_seq`): the driver counts them up for data frames; Linux sends an injected frame
+  with the number it came with (tx.c:832). Both let the hardware number management and null frames (core.c:929).
+- EAPOL frames (`tx.py` `rtw89_core_tx_update_data_info`, core.c:1165): no coex run after one. Without Bluetooth it only
+  writes back what the registers hold.
 - BB reset after a scan tune (`core.py` `__rtw89_set_channel`): the C has none. Without it RX heard nothing on 22 of 30
   scan tunes to channels 36, 40 and 44; with it, 0 of 150 (1 card, 2026-12-23).
 

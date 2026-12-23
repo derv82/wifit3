@@ -163,8 +163,8 @@ STOP, RESUME = (2 << 8 | 5, 0xFFFF), (0x1234 << 16 | 2 << 8 | 5, 0xFFFF)     # s
 
 
 @pytest.mark.parametrize("c2h_id, cmac, h2cregs", [
-    (TX_PAUSE_RPT, 0x40, [STOP, RESUME]),
-    (3, 0x40, [STOP, RESUME]),      # the firmware's answer is not the one to a stop
+    (TX_PAUSE_RPT, 0x40, [STOP, RESUME] * 2),      # the tune, then the BB reset that ends it
+    (3, 0x40, [STOP, RESUME] * 2),      # the firmware's answer is not the one to a stop
     (TX_PAUSE_RPT, 0, []),          # the CMAC is off: neither the stop nor the resume is sent
 ])
 async def test_a_scan_tune_gives_tx_and_the_baseband_back(c2h_id, cmac, h2cregs, card):

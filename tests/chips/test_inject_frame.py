@@ -24,7 +24,7 @@ from wifit3.models.device_id import DeviceID
 from wifit3.chips import (
     mt7601u, mt76x0u, mt76x2u, mt7921au, mt7925au, rt2500usb, rt3572, rt5572, rtl8187,
     rtl8188ftv_dkms, rtl8812au_dkms, rtl8814au_dkms, rtl8821au_dkms, rtl8821cu_dkms, rtl8822bu_dkms, rtl8822cu,
-    rtl8192cu, rtl8192eu, rtl8192fu, rtl8922au,
+    rtl8192cu, rtl8192eu, rtl8192fu, rtl8852au, rtl8922au,
 )
 from wifit3.chips.ar9271_v2 import constants as ar9271_constants
 from wifit3.chips.ar9271_v2.driver import AR9271V2Driver
@@ -92,6 +92,8 @@ from wifit3.chips.rtl8821cu_dkms.driver import Rtl8821cuDkmsDriver
 from wifit3.chips.rtl8822bu_dkms.constants import HALMAC_RQPN_3BULKOUT_8822B
 from wifit3.chips.rtl8822bu_dkms.driver import Rtl8822buDkmsDriver
 from wifit3.chips.rtl8822cu.driver import RTL8822CUDriver
+from wifit3.chips.rtl8852au.driver import RTL8852AUDriver
+from wifit3.chips.rtl8852au.state import rtw89_vif_link
 from wifit3.chips.rtl8922au.driver import RTL8922AUDriver
 
 AP_MAC = bytes.fromhex("020000000001")
@@ -311,6 +313,14 @@ def build_rtl8822cu(dev: RecordingUsbDevice) -> Driver:
     return driver
 
 
+def build_rtl8852au(dev: RecordingUsbDevice) -> Driver:
+    driver = RTL8852AUDriver.from_usb_device(dev, first_id(rtl8852au.SUPPORTED_IDS))
+    driver.rtwdev.out_pipe = [0x05, 0x06, 0x07, 0x09, 0x0A, 0x0B, 0x0C]
+    driver.rtwdev.out_maxpacket = dict.fromkeys(driver.rtwdev.out_pipe, 512)
+    driver.rtwdev.pure_monitor_mode_vif = rtw89_vif_link(0, 0)
+    return driver
+
+
 def build_rtl8922au(dev: RecordingUsbDevice) -> Driver:
     driver = RTL8922AUDriver.from_usb_device(dev, first_id(rtl8922au.SUPPORTED_IDS))
     driver._mgmt_ep = 0x05
@@ -365,6 +375,8 @@ DRIVER_CASES: dict[str, DriverCase] = {
     "rtl8821cu_dkms": DriverCase(build_rtl8821cu_dkms, 48, 48, REALTEK_W8_EN_HWSEQ, REALTEK_BMC),
     "rtl8822bu_dkms": DriverCase(build_rtl8822bu_dkms, 48, 48, REALTEK_W8_EN_HWSEQ, REALTEK_BMC),
     "rtl8822cu": DriverCase(build_rtl8822cu, 48, 48, hw_seq_bit=None, no_ack_bit=REALTEK_BMC),
+    # BODY0 HW_SSN_MODE, on management and null frames. No ACK bit: the hardware goes by addr1.
+    "rtl8852au": DriverCase(build_rtl8852au, 48, 48, hw_seq_bit=DescriptorBit(0, 1)),
     "rtl8922au": DriverCase(build_rtl8922au, 64, 64, hw_seq_bit=None,
                             no_ack_bit=DescriptorBit(24, 1 << 12)),    # BODY6 NO_ACK
 }
@@ -437,7 +449,7 @@ async def test_inject_frame_wire_bytes(package_name: str, frame_name: str) -> No
             f"{'group' if is_group_addr1 else 'unicast'} addr1")
 
 
-@pytest.mark.parametrize("package_name", ["rt2870", "rt3070", "rt3572", "rt5372"])
+@pytest.mark.parametrize("package_name", ["rt2870", "rt3070", "rt3572", "rt5372", "rtl8852au"])
 async def test_concurrent_inject_frame_writes_in_call_order(package_name: str) -> None:
     case = DRIVER_CASES[package_name]
     dev = RecordingUsbDevice()

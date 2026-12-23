@@ -28,7 +28,7 @@ from .phy import (
     rtw89_phy_stat_init, rtw89_physts_parsing_init, rtw89_read_rf,
 )
 from .regd import rtw89_regd_init_hint
-from .rfk import rtw8852a_rfk_channel, rtw8852a_rfk_init, rtw8852a_tssi_scan
+from .rfk import _wait_rx_mode, rtw8852a_rfk_channel, rtw8852a_rfk_init, rtw8852a_tssi_scan
 from .state import rtw89_chan, rtw89_channel_help_params, rtw89_dev
 from .tables import rtw8852a_chip_info, rtw8852a_usb_info
 from .txpwr import rtw89_fw_load_txpwr_byrate, rtw89_load_rfe_data_from_fw
@@ -250,7 +250,11 @@ def __rtw89_set_channel(rtwdev: rtw89_dev, scan: bool) -> None:
     rtw89_set_entity_state(rtwdev, RTW89_PHY_0, True)
 
     if scan:
-        rtw8852a_bb_reset_all(rtwdev)       # not in the C: without calibration or this, RX is often deaf on 5 GHz
+        # Not in the C: without the calibrations or this reset, RX is often deaf on 5 GHz.
+        _, tx_en = rtw89_mac_stop_sch_tx(rtwdev)
+        _wait_rx_mode(rtwdev)
+        rtw8852a_bb_reset_all(rtwdev)
+        rtw89_mac_resume_sch_tx(rtwdev, tx_en)
     else:
         rtw89_chip_rfk_channel_for_pure_mon_vif(rtwdev)
 

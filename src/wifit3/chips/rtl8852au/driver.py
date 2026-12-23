@@ -18,8 +18,8 @@ from wifit3.errors import BringUpError, SetChannelError
 from ..driver import Driver, DeviceID, ProgressCallback
 from ..rx_reader import RxReaderThread
 from .constants import (
-    FCS_LEN, RTW89_FLAG_PROBE_DONE, RTW89_HCI_DLE_TYPE_USB2, RTW89_HCI_DLE_TYPE_USB3, RX_FLAG_FAILED_FCS_CRC,
-    RX_FLAG_NO_SIGNAL_VAL,
+    FCS_LEN, IEEE80211_FCTL_FTYPE, IEEE80211_FTYPE_CTL, RTW89_FLAG_PROBE_DONE, RTW89_HCI_DLE_TYPE_USB2,
+    RTW89_HCI_DLE_TYPE_USB3, RX_FLAG_FAILED_FCS_CRC, RX_FLAG_NO_SIGNAL_VAL,
 )
 from .core import (
     rtw89_alloc_ieee80211_hw, rtw89_chip_board_info_setup, rtw89_chip_efuse_info_setup, rtw89_core_init,
@@ -27,7 +27,7 @@ from .core import (
 )
 from .firmware import rtw89_fw_recognize, rtw89_fw_recognize_elements, rtw89_wait_firmware_completion
 from .mac import rtw89_mac_pwr_off, rtw89_mac_pwr_on
-from .mac80211 import ieee80211_do_open, ieee80211_hw_conf_chan
+from .mac80211 import ieee80211_do_open, ieee80211_hw_conf_chan, ieee80211_monitor_start_xmit
 from .rx import rtw89_usb_rx_handler
 from .state import cfg80211_chan_def, ieee80211_rx_status, rtw89_dev
 from .tables import rtw89_channels_2ghz, rtw89_channels_5ghz
@@ -56,6 +56,8 @@ class RTL8852AUDriver(Driver):
         self._rx_cb: Optional[Callable[[Packet], None]] = None
         self._disconnect_cb: Optional[Callable[[Exception], None]] = None
         self._rx_reader: Optional[RxReaderThread] = None
+        self._tx_lock = asyncio.Lock()      # not wiphy_lock: the C's TX path doesn't take the wiphy mutex
+        self._tx_seq = 0
 
     @classmethod
     def from_usb_device(cls, dev: usb.core.Device, id_entry: DeviceID) -> "RTL8852AUDriver":
@@ -124,18 +126,17 @@ class RTL8852AUDriver(Driver):
         self.rtwdev.flags.add(RTW89_FLAG_PROBE_DONE)
 
         await self._p(progress_cb, 0.40, "Starting the MAC")
-        await self._run_with_wiphy_lock(self._ieee80211_open)
+        await self._run_with_lock(self.rtwdev.wiphy_lock, self._ieee80211_open)
         await self._p(progress_cb, 0.90, "Tuning to channel 1")
         await self.set_channel(1)
         return True
 
-    async def _run_with_wiphy_lock(self, step: Callable[[], None]) -> None:
+    async def _run_with_lock(self, lock: asyncio.Lock, step: Callable[[], None]) -> None:
         """Runs step in an executor thread. A cancelled caller leaves the lock held until that thread ends, and the
         step's exception is logged: before Python 3.14, asyncio.shield drops it."""
-        wiphy_lock = self.rtwdev.wiphy_lock
-        await wiphy_lock.acquire()
+        await lock.acquire()
         future = asyncio.get_running_loop().run_in_executor(None, step)
-        future.add_done_callback(lambda _: wiphy_lock.release())
+        future.add_done_callback(lambda _: lock.release())
         try:
             await asyncio.shield(future)
         except asyncio.CancelledError:
@@ -271,7 +272,8 @@ class RTL8852AUDriver(Driver):
             chan for chan in rtw89_channels_2ghz + rtw89_channels_5ghz if chan.hw_value == channel))
         # The calibrations send packets (_tssi_pre_tx): none on DFS channels.
         skip_rfk = scan or channel in self.CHANNELS_DFS
-        await self._run_with_wiphy_lock(lambda: ieee80211_hw_conf_chan(self.rtwdev, chandef, skip_rfk))
+        await self._run_with_lock(self.rtwdev.wiphy_lock,
+                                  lambda: ieee80211_hw_conf_chan(self.rtwdev, chandef, skip_rfk))
 
     async def close(self) -> None:
         """rtw89_usb_cancel_rx_bufs. TODO: usb.c:1359-1367, the rest of rtw89_usb_disconnect, is unported."""
@@ -280,10 +282,16 @@ class RTL8852AUDriver(Driver):
             self._rx_reader = None
 
     async def _inject_frame(self, frame_bytes: bytes) -> None:
-        ...
+        await self._run_with_lock(self._tx_lock, lambda: ieee80211_monitor_start_xmit(self.rtwdev, frame_bytes))
 
     def _stamp_tx_seq(self, frame_bytes: bytes) -> bytes:
-        ...
+        """Data frames go out with this number; the hardware gives management and null frames its own
+        (rtw89_core_tx_update_mgmt_info). Keeps the fragment number."""
+        if len(frame_bytes) < 24 or frame_bytes[0] & IEEE80211_FCTL_FTYPE == IEEE80211_FTYPE_CTL:
+            return frame_bytes
+        self._tx_seq = (self._tx_seq + 1) & 0xFFF
+        seq_ctrl = self._tx_seq << 4 | frame_bytes[22] & 0x0F
+        return frame_bytes[:22] + seq_ctrl.to_bytes(2, "little") + frame_bytes[24:]
 
     async def _enable_rx_acks(self) -> None:
         ...

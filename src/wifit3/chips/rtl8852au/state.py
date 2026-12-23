@@ -604,8 +604,16 @@ class rtw89_vif_link:
 @dataclass
 class rtw89_traffic_stats:
     """Unicast data frames since rtw89_traffic_stats_track last cleared the counters."""
+    tx_unicast: int = 0     # bytes
     rx_unicast: int = 0     # bytes
+    tx_cnt: int = 0
     rx_cnt: int = 0
+
+
+@dataclass
+class rtw89_tx_rpt:
+    """No skbs: they wait for the firmware's TX reports, which wifit3 doesn't use."""
+    sn: int = 0
 
 
 @dataclass
@@ -785,6 +793,7 @@ class rtw89_dev(RTL8852AUTransport):
         self.bbs = (rtw89_bb_ctx(RTW89_PHY_0), rtw89_bb_ctx(RTW89_PHY_1))
         self.ppdu_sts = rtw89_ppdu_sts_info()
         self.stats = rtw89_traffic_stats()
+        self.tx_rpt = rtw89_tx_rpt()
         self.phystat = rtw89_phy_stat()
         self.is_tssi_mode = [False] * RF_PATH_MAX
         self.dack = rtw89_dack_info()
