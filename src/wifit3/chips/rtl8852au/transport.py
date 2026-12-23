@@ -38,6 +38,8 @@ class RTL8852AUTransport:
         self.unplugged = False          # RTW89_FLAG_UNPLUGGED
         self.continual_io_error = 0
         self.in_pipe: list[int] = []    # endpoint addresses; the C keeps the endpoint numbers
+        # ms. A timeout in the middle of a transfer cuts it in two and loses packets: a longer one rarely hits.
+        self.rx_timeout = 1000
         self.out_pipe: list[int] = []
         self.out_maxpacket: dict[int, int] = {}     # wMaxPacketSize per out_pipe endpoint
         self.tx_queue: list[deque[bytes]] = [deque() for _ in range(RTW89_TXCH_NUM)]
@@ -263,13 +265,12 @@ class RTL8852AUTransport:
 
     def read_port(self) -> Optional[bytes]:
         """One bulk-IN transfer: rtw89_usb_rx_resubmit and rtw89_usb_read_port_complete. None if nothing arrived in
-        1 s or the transfer is shorter than an RX descriptor. An error is raised for the RX reader, which stops
+        rx_timeout or the transfer is shorter than an RX descriptor. An error is raised for the RX reader, which stops
         after 5 in a row, and isn't counted in continual_io_error, which the C shares with register I/O."""
         if self.unplugged:
             raise usb.core.USBError("device unplugged", errno=errno.ENODEV)
         try:
-            # A timeout in the middle of a transfer cuts it in two and loses packets: a longer one rarely hits.
-            data = bytes(self.udev.read(self.in_pipe[0], RTW89_USB_RECVBUF_SZ, 1000))
+            data = bytes(self.udev.read(self.in_pipe[0], RTW89_USB_RECVBUF_SZ, self.rx_timeout))
         except usb.core.USBTimeoutError:
             return None
         except usb.core.USBError as e:

@@ -328,6 +328,7 @@ class RTL8852AUDriver(Driver):
         """Leaves the MAC off, as the probe does. CLOSE_TIMEOUT covers the wait for a tune and the stop itself: after it
         the MAC is still on or the power-off is cut halfway. rtw89_mac_pwr_on, in the next connect(), handles both."""
         self._disconnect_cb = None
+        self.rtwdev.rx_timeout = 100    # the last read waits this long: nothing arrives once the MAC is off
         if self._track_task is not None:
             self._track_task.cancel()
             self._track_task = None
