@@ -18,7 +18,7 @@ SRC = REPO / "driver_captures" / "no-airmon" / "rtl8852au-tplink-2357-013f" / "d
 CHIP = REPO / "src" / "wifit3" / "chips" / "rtl8852au"
 
 HEADERS = ("reg.h", "core.h", "mac.h", "fw.h", "txrx.h", "usb.h", "phy.h", "coex.h", "efuse.h", "cam.h", "rtw8852a.h",
-           "efuse.c", "coex.c", "rtw8852a.c")
+           "efuse.c", "coex.c", "rtw8852a.c", "mac.c")
 # nl80211 / cfg80211 / Ethernet names the driver uses but doesn't define.
 KERNEL_HEADERS = (
     REPO / "driver_sources" / "linux-mac80211-v6.19.14" / "include" / "uapi" / "linux" / "nl80211.h",
@@ -353,6 +353,9 @@ ADDR_CAM_W*
 
 # efuse.c
 EFUSE_* OTP_KEY_INFO_NUM
+
+# mac.c
+PWR_POLL_CNT
 
 # descriptor sizes
 sizeof_rtw89_rxdesc_short sizeof_rtw89_rxdesc_long

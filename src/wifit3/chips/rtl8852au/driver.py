@@ -2,6 +2,7 @@
 See RTL8852AU.md.
 """
 import asyncio
+import errno
 import logging
 import time
 from typing import Callable, Optional
@@ -15,6 +16,7 @@ from wifit3.errors import BringUpError
 from ..driver import Driver, DeviceID, ProgressCallback
 from .constants import RTW89_HCI_DLE_TYPE_USB2, RTW89_HCI_DLE_TYPE_USB3
 from .core import rtw89_alloc_ieee80211_hw, rtw89_core_init, rtw89_read_chip_ver
+from .mac import rtw89_mac_pwr_on
 from .state import rtw89_dev
 
 logger = logging.getLogger(__name__)
@@ -99,6 +101,10 @@ class RTL8852AUDriver(Driver):
         rtw89_core_init(self.rtwdev)
         await self._p(progress_cb, 0.10, "Reading chip version")
         await loop.run_in_executor(None, rtw89_read_chip_ver, self.rtwdev)
+        await self._p(progress_cb, 0.15, "Powering on")
+        ret = await loop.run_in_executor(None, rtw89_mac_pwr_on, self.rtwdev)
+        if ret:
+            raise BringUpError("failed to power on", errno.errorcode[-ret])
         return True
 
     def _switch_usb_mode(self) -> None:

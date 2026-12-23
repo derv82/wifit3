@@ -15,6 +15,7 @@ from .transport import RTL8852AUTransport
 class rtw89_hal:
     cv: int = 0
     rx_fltr: int = 0
+    entity_active: list[bool] = field(default_factory=lambda: [False] * RTW89_PHY_NUM)
 
 
 @dataclass
@@ -34,9 +35,21 @@ class rtw89_fw_req_info:
 
 
 @dataclass
+class rtw89_fw_secure:
+    secure_boot: bool = False
+    can_mss_v1: bool = False
+    can_mss_v0: bool = False
+    mss_dev_type: int = 0
+    mss_cust_idx: int = 0
+    mss_key_num: int = 0
+    mss_idx: int = 0        # v0
+
+
+@dataclass
 class rtw89_fw_info:
     req: rtw89_fw_req_info = field(default_factory=rtw89_fw_req_info)
     fw_format: int = -1
+    sec: rtw89_fw_secure = field(default_factory=rtw89_fw_secure)
 
 
 @dataclass
@@ -57,6 +70,7 @@ class rtw89_dev(RTL8852AUTransport):
         self.chip = chip
         self.info = info
         self.quirks = 0         # bitmap of enum rtw89_quirks
+        self.flags: set[int] = set()    # enum rtw89_flags; RTW89_FLAG_UNPLUGGED is self.unplugged
         self.hal = rtw89_hal()
         self.hci = rtw89_hci_info()
         self.mac = rtw89_mac_info()

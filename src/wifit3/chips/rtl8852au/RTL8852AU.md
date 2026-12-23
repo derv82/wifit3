@@ -16,6 +16,8 @@
 ## Known Problems
 
 ## Deviations from the C
+- EFUSE ready poll (`efuse.py`, efuse.c:126): gives up after 1 s of wall time; the C counts 1,000,000 tries, which
+  over USB takes minutes when the EFUSE never answers.
 
 ## Driver Entry Points
 

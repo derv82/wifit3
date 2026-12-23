@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from gen_constants import (CHIP, C_TYPES, CError, CSource, Member, array_items, is_hex, number,
                            read_source, split, wrap)
 
-SOURCES = ("core.c", "fw.c", "led.c", "mac.c", "phy.c", "regd.c", "rtw8852au.c")
+SOURCES = ("core.c", "fw.c", "led.c", "phy.c", "regd.c", "rtw8852au.c")
 
 
 @dataclass
