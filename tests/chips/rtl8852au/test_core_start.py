@@ -1,6 +1,6 @@
 """rtl8852au interface start (core.c:6731): what the captures don't reach or show. Its failures, a bulk-IN stall while it
-runs, the firmware's AFE element (phy.c:1968), the page counts read back (mac.c:1000, 1053) and cut B's RMAC setup
-(mac.c:2967)."""
+runs, the firmware's AFE element (phy.c:1968), the page counts read back (mac.c:1000, 1053), cut B's RMAC setup
+(mac.c:2967) and the bulk size at each USB speed (usb.c:901)."""
 import errno
 import struct
 import threading
@@ -8,6 +8,7 @@ import time
 
 import pytest
 import usb.core
+import usb.util
 
 from wifit3.chips.rtl8852au import core, driver as driver_module, mac
 from wifit3.chips.rtl8852au.constants import (
@@ -26,6 +27,7 @@ REAL_READER_START = RxReaderThread.start    # conftest.py replaces it in every t
 SS_CTRL, ACTION_FWD0 = 0x9E10, 0x9C04
 ACH_PAGE_CTRL, ACH_PAGE_INFO = 0x8A10, 0x8A50
 PUB_PAGE_INFO3, PUB_PAGE_INFO1, PUB_PAGE_INFO2, WP_PAGE_INFO1 = 0x8A8C, 0x8A98, 0x8A9C, 0x8AA8
+RXDMA_SETTING = 0x8908
 RCR, DLK_PROTECT_CTL, MGNT_FLTR, AGG_LEN_VHT_0 = 0xCE00, 0xCE02, 0xCE28, 0xC618
 CR_BASE = 0x10000                           # phy.c:9134
 SS_INIT_DONE_1_BYTE = 0x80                  # BIT(31), in the top byte
@@ -58,6 +60,8 @@ def _core_start_only(monkeypatch, core_start):
 def _card(cv=CHIP_CCV, **kwargs) -> Card:
     card = Card(cv, **kwargs)
     card.driver.rtwdev.hal.cv = cv
+    card.driver.rtwdev.parse(_device(None).get_active_configuration()[0])
+    card.dev.write.side_effect = lambda endpoint, data, timeout: len(data)
     card.regs |= {WDE_INI_STATUS: INI_RDY, PLE_INI_STATUS: INI_RDY, SS_CTRL + 3: SS_INIT_DONE_1_BYTE}
     return card
 
@@ -138,10 +142,19 @@ async def test_only_cut_b_clears_the_dlk_cca_time(cv, dlk_protect, rcr):
     assert [int.from_bytes(data, "little") for addr, data in card.writes if addr == RCR] == rcr
 
 
+@pytest.mark.parametrize("speed, bulk_size", [
+    (usb.util.SPEED_SUPER, b"\x00"), (usb.util.SPEED_HIGH, b"\x01"), (usb.util.SPEED_FULL, b"\x02"),
+])
+async def test_the_rx_bulk_size_follows_the_usb_speed(speed, bulk_size):
+    card = _card()
+    card.dev.speed = speed
+    await card.driver._bringup()
+    assert [data for addr, data in card.writes if addr == RXDMA_SETTING] == [bulk_size]
+
+
 async def test_a_bulk_in_stall_ends_the_bring_up(monkeypatch):
     monkeypatch.setattr(RxReaderThread, "start", REAL_READER_START)
     card = _card()
-    card.driver.rtwdev.parse(_device(None).get_active_configuration()[0])
     card.dev.read.side_effect = EPIPE
     lost = []
     stopped = threading.Event()

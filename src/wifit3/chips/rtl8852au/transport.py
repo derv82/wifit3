@@ -9,15 +9,16 @@ import usb.util
 
 from wifit3.errors import is_device_gone
 
-from .bitfield import u32_get_bits, u32_replace_bits
+from .bitfield import u32_encode_bits, u32_get_bits, u32_replace_bits
 from .constants import (
-    B_AX_CMAC_ALLCKEN, B_AX_FORCE_U3_CK, B_AX_HCI_RXDMA_EN, B_AX_HCI_TXDMA_EN, B_AX_MATCH_CNT,
-    B_AX_NO_PDN_CHIPOFF_V1, B_AX_RSM_EN_V1, B_AX_R_USBIO_MODE, B_AX_USB23_SW_MODE_V1, B_AX_USB2_FORCE,
-    B_AX_USB3_FORCE, B_AX_USB3_USB2_TRANSITION, B_AX_USBRX_RST, B_AX_USBTX_RST,
-    MAC_REG_POOL_COUNT, R_AX_CK_EN, R_AX_CMAC_REG_END, R_AX_CMAC_REG_START, R_AX_PAD_CTRL2,
+    B_AX_CMAC_ALLCKEN, B_AX_EP_IDX, B_AX_FORCE_U3_CK, B_AX_HCI_RXDMA_EN, B_AX_HCI_TXDMA_EN, B_AX_MATCH_CNT,
+    B_AX_NO_PDN_CHIPOFF_V1, B_AX_RSM_EN_V1, B_AX_RXAGG_0_BUF_SZ_4K, B_AX_RXAGG_0_EN, B_AX_RXAGG_0_NUM_TH,
+    B_AX_RXAGG_0_TIME_32US_TH, B_AX_R_USBIO_MODE, B_AX_SSPHY_LFPS_FILTER, B_AX_USB23_SW_MODE_V1, B_AX_USB2_FORCE,
+    B_AX_USB3_FORCE, B_AX_USB3_USB2_TRANSITION, B_AX_USBRX_RST, B_AX_USBTX_RST, MAC_REG_POOL_COUNT, NUMP,
     RTW89_MAX_BULKIN_NUM, RTW89_MAX_BULKOUT_NUM, RTW89_MAX_ENDPOINT_NUM, RTW89_R32_DEAD, RTW89_TXCH_NUM,
-    RTW89_USB_RECVBUF_SZ, RTW89_USB_VENQT, RTW89_USB_VENQT_READ, RTW89_USB_VENQT_WRITE, USB_MODE_U3, USB_SWITCH_DELAY,
-    sizeof_rtw89_rxdesc_short,
+    RTW89_USB_RECVBUF_SZ, RTW89_USB_VENQT, RTW89_USB_VENQT_READ, RTW89_USB_VENQT_WRITE, R_AX_CK_EN, R_AX_CMAC_REG_END,
+    R_AX_CMAC_REG_START, R_AX_PAD_CTRL2, R_AX_RXAGG_0, R_AX_RXDMA_SETTING, USB11_BULKSIZE, USB2_BULKSIZE, USB3_BULKSIZE,
+    USB_MODE_U3, USB_SWITCH_DELAY, sizeof_rtw89_rxdesc_short,
 )
 from .tables import rtw89_usb_info
 
@@ -218,6 +219,28 @@ class RTL8852AUTransport:
         val32 |= B_AX_HCI_RXDMA_EN | B_AX_HCI_TXDMA_EN
         self.write32(self.info.hci_func_en, val32)
         # fix USB TRX hang suggest by chihhanli@realtek.com
+
+    def rx_agg_cfg_v1(self) -> None:
+        self.write32(R_AX_RXAGG_0, u32_encode_bits(1, B_AX_RXAGG_0_EN) | u32_encode_bits(0, B_AX_RXAGG_0_NUM_TH)
+                     | u32_encode_bits(32, B_AX_RXAGG_0_TIME_32US_TH) | u32_encode_bits(5, B_AX_RXAGG_0_BUF_SZ_4K))
+
+    def ops_mac_post_init(self) -> None:
+        self.write32_clr(self.info.usb3_mac_npi_config_intf_0, B_AX_SSPHY_LFPS_FILTER)
+
+        if self.udev.speed == usb.util.SPEED_SUPER:
+            self.write8(R_AX_RXDMA_SETTING, USB3_BULKSIZE)
+        elif self.udev.speed == usb.util.SPEED_HIGH:
+            self.write8(R_AX_RXDMA_SETTING, USB2_BULKSIZE)
+        else:
+            self.write8(R_AX_RXDMA_SETTING, USB11_BULKSIZE)
+
+        for ep in range(5, 13):
+            if ep == 8:
+                continue
+            self.write8_mask(self.info.usb_endpoint_0, B_AX_EP_IDX, ep)
+            self.write8(self.info.usb_endpoint_2 + 1, NUMP)
+
+        self.rx_agg_cfg_v1()
 
     def write_port(self, ch_dma: int, data: bytes) -> int:
         """One bulk-OUT transfer, waited for up to 500 ms where the C queues a URB with no timeout. Raises ENODEV

@@ -25,7 +25,8 @@ from .constants import (
     FW_HDR_W1_MINOR_VERSION, FW_HDR_W1_SUBINDEX, FW_HDR_W1_SUBVERSION, FW_HDR_W2_COMMITID, FW_HDR_W3_HDR_VER,
     FW_HDR_W3_LEN, FW_HDR_W6_SEC_NUM, FW_HDR_W7_CMD_VERSERION, FW_HDR_W7_DYN_HDR, FW_HDR_W7_IDMEM_SHARE_MODE,
     FW_HDR_W7_PART_SIZE, FW_PROG_CNTR_DBG_SEL, H2C_CAT_MAC, H2C_CAT_OUTSRC, H2C_CL_MAC_FWDL,
-    H2C_FUNC_MAC_FWHDR_DL, H2C_HDR_CAT, H2C_HDR_CLASS, H2C_HDR_DEL_TYPE, H2C_HDR_DONE_ACK, H2C_HDR_FUNC,
+    H2C_CL_MAC_FW_OFLD, H2C_FUNC_MAC_FWHDR_DL, H2C_FUNC_OFLD_CFG, H2C_HDR_CAT, H2C_HDR_CLASS, H2C_HDR_DEL_TYPE,
+    H2C_HDR_DONE_ACK, H2C_HDR_FUNC,
     H2C_HDR_H2C_SEQ, H2C_HDR_REC_ACK, H2C_HDR_TOTAL_LEN, H2C_HEADER_LEN, MAC_DBG_SEL, MSS_POOL_RMP_TBL_BITMASK,
     RF_PATH_A, RF_PATH_B, RTW89_C2HREG_HDR_FUNC_MASK, RTW89_C2HREG_MAX, RTW89_C2H_FW_FORMATTED_LOG_MIN_LEN,
     RTW89_C2H_FW_LOG_SIGNATURE, RTW89_C2H_HEADER_LEN, RTW89_C2H_TIMEOUT_USB,
@@ -712,6 +713,16 @@ def rtw89_h2c_pkt_set_hdr_fwdl(rtwdev: rtw89_dev, skb: bytes, type: int, cat: in
 def rtw89_fw_h2c_raw_with_hdr(rtwdev: rtw89_dev, h2c_class: int, h2c_func: int, buf: bytes, rack: bool,
                               dack: bool) -> int:
     skb = rtw89_h2c_pkt_set_hdr(rtwdev, buf, FWCMD_TYPE_H2C, H2C_CAT_OUTSRC, h2c_class, h2c_func, rack, dack)
+    ret = rtw89_h2c_tx(rtwdev, skb, False)
+    if ret:
+        logger.error("failed to send h2c")
+    return ret
+
+
+def rtw89_fw_h2c_set_ofld_cfg(rtwdev: rtw89_dev) -> int:
+    cfg = bytes((0x09, 0x00, 0x00, 0x00, 0x5e, 0x00, 0x00, 0x00))
+    skb = rtw89_h2c_pkt_set_hdr(rtwdev, cfg, FWCMD_TYPE_H2C, H2C_CAT_MAC, H2C_CL_MAC_FW_OFLD, H2C_FUNC_OFLD_CFG,
+                                False, True)
     ret = rtw89_h2c_tx(rtwdev, skb, False)
     if ret:
         logger.error("failed to send h2c")
