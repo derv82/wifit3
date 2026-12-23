@@ -58,7 +58,7 @@ class Card:
             if self.efuse_not_ready_dumps:
                 self.efuse_not_ready_dumps -= 1
             else:
-                efuse_ctl |= EF_RDY | self.efuse[efuse_ctl >> 16 & 0x7FF]
+                efuse_ctl |= EF_RDY | self.efuse.get(efuse_ctl >> 16 & 0x7FF, 0xFF)
             self.regs |= dict(zip(range(EFUSE_CTRL, EFUSE_CTRL + 4), efuse_ctl.to_bytes(4, "little")))
         return len(data)
 

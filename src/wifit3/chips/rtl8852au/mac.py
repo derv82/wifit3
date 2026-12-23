@@ -4,7 +4,7 @@ import logging
 import time
 from typing import Optional
 
-from .bitfield import u32_encode_bits, u32_replace_bits
+from .bitfield import u32_encode_bits, u32_get_bits, u32_replace_bits
 from .chan import rtw89_set_entity_state
 from .constants import (
     B_AX_APFN_ONMAC, B_AX_AUTO_WLPON, B_AX_BOOT_MODE, B_AX_CMAC1_FEN, B_AX_CMAC_EN, B_AX_DISPATCHER_CLK_EN,
@@ -15,10 +15,13 @@ from .constants import (
     B_AX_R_DIS_PRST, B_AX_WDE_FREE_PAGE_NUM_MASK, B_AX_WDE_MAX_SIZE_MASK, B_AX_WDE_MIN_SIZE_MASK,
     B_AX_WDE_PAGE_SEL_MASK, B_AX_WDE_START_BOUND_MASK, B_AX_WLMAC_PWR_STE_MASK, DLE_BOUND_UNIT, MAC_AX_MAC_ON,
     MAC_AX_NOTIFY_PWR_MAJOR, MAC_AX_NOTIFY_TP_MAJOR, PLE_MGN_INI_RDY, PWR_CMD_DELAY, PWR_CMD_END, PWR_CMD_POLL,
-    PWR_CMD_WRITE, PWR_DELAY_US, PWR_INTF_MSK_USB, PWR_POLL_CNT, RTW89_CMAC_SEL, RTW89_DMAC_SEL,
-    RTW89_DMA_CH_NUM, RTW89_FLAG_CMAC0_FUNC, RTW89_FLAG_CMAC0_PWR, RTW89_FLAG_CMAC1_FUNC, RTW89_FLAG_CMAC1_PWR,
-    RTW89_FLAG_DMAC_FUNC, RTW89_FLAG_FW_RDY, RTW89_FLAG_POWERON, RTW89_FLAG_PROBE_DONE, RTW89_MAC_0, RTW89_MAC_1,
-    RTW89_PHY_0, RTW89_PHY_1, RTW89_PLE_PG_128, RTW89_PLE_PG_256, RTW89_QTA_DLFW, RTW89_R32_DEAD, RTW89_R32_EA,
+    PWR_CMD_WRITE, PWR_DELAY_US, PWR_INTF_MSK_USB, PWR_POLL_CNT, RF_B, RTW89_C2HREG_PHYCAP_W0_RX_NSS,
+    RTW89_C2HREG_PHYCAP_W1_TX_NSS, RTW89_C2HREG_PHYCAP_W3_ANT_RX_NUM, RTW89_C2HREG_PHYCAP_W3_ANT_TX_NUM,
+    RTW89_CMAC_SEL, RTW89_DMAC_SEL, RTW89_DMA_CH_NUM, RTW89_FLAG_CMAC0_FUNC, RTW89_FLAG_CMAC0_PWR,
+    RTW89_FLAG_CMAC1_FUNC, RTW89_FLAG_CMAC1_PWR, RTW89_FLAG_DMAC_FUNC, RTW89_FLAG_FW_RDY, RTW89_FLAG_POWERON,
+    RTW89_FLAG_PROBE_DONE, RTW89_FWCMD_C2HREG_FUNC_PHY_CAP, RTW89_FWCMD_H2CREG_FUNC_GET_FEATURE, RTW89_MAC_0,
+    RTW89_MAC_1, RTW89_PHY_0, RTW89_PHY_1, RTW89_PLE_PG_128, RTW89_PLE_PG_256, RTW89_QTA_DLFW,
+    RTW89_QUIRK_1ANT, RTW89_R32_DEAD, RTW89_R32_EA,
     RTW89_WDE_PG_128, RTW89_WDE_PG_256, R_AX_CMAC_FUNC_EN, R_AX_DMAC_CLK_EN, R_AX_DMAC_FUNC_EN, R_AX_GPIO_MUXCFG,
     R_AX_IC_PWR_STATE, R_AX_PLE_INI_STATUS, R_AX_PLE_PKTBUF_CFG, R_AX_PLE_QTA0_CFG, R_AX_PLE_QTA10_CFG,
     R_AX_PLE_QTA1_CFG, R_AX_PLE_QTA2_CFG, R_AX_PLE_QTA3_CFG, R_AX_PLE_QTA4_CFG, R_AX_PLE_QTA5_CFG,
@@ -28,7 +31,7 @@ from .constants import (
     S_AX_PLE_PAGE_SEL_256, S_AX_WDE_PAGE_SEL_128, S_AX_WDE_PAGE_SEL_64, WDE_MGN_INI_RDY,
 )
 from .efuse import rtw89_efuse_read_fw_secure_ax
-from .firmware import rtw89_fw_download
+from .firmware import rtw89_fw_download, rtw89_fw_msg_reg, rtw89_mac_c2h_info, rtw89_mac_h2c_info
 from .iopoll import read_poll_timeout
 from .state import rtw89_dev, rtw89_hfc_ch_info, rtw89_hfc_pub_info
 from .tables import rtw89_dle_mem, rtw89_ple_quota, rtw89_pwr_cfg, rtw89_wde_quota
@@ -415,6 +418,54 @@ def rtw89_mac_dmac_pre_init(rtwdev: rtw89_dev) -> int:
     if ret:
         logger.error("[ERR]HCI FC pre init %d", ret)
         return ret
+    return 0
+
+
+def rtw89_mac_read_phycap(rtwdev: rtw89_dev, c2h_info: rtw89_mac_c2h_info) -> int:
+    """Part 0, the only part on AX chips. PART_NUM 0 and content_len 0 leave the H2C with its header alone."""
+    h2c_info = rtw89_mac_h2c_info(id=RTW89_FWCMD_H2CREG_FUNC_GET_FEATURE, content_len=0)
+    ret = rtw89_fw_msg_reg(rtwdev, h2c_info, c2h_info)
+    if ret:
+        return ret
+    if c2h_info.id != RTW89_FWCMD_C2HREG_FUNC_PHY_CAP:
+        return -errno.EINVAL
+    return 0
+
+
+def rtw89_mac_setup_phycap(rtwdev: rtw89_dev) -> int:
+    """rtw89_mac_setup_phycap_part0 (mac.c:3222): AX chips have no part 1."""
+    chip, hal = rtwdev.chip, rtwdev.hal
+    c2h_info = rtw89_mac_c2h_info()
+    ret = rtw89_mac_read_phycap(rtwdev, c2h_info)
+    if ret:
+        return ret
+
+    w0, w1, _, w3 = c2h_info.c2hreg
+    tx_nss = u32_get_bits(w1, RTW89_C2HREG_PHYCAP_W1_TX_NSS)
+    rx_nss = u32_get_bits(w0, RTW89_C2HREG_PHYCAP_W0_RX_NSS)
+    tx_ant = u32_get_bits(w3, RTW89_C2HREG_PHYCAP_W3_ANT_TX_NUM)
+    rx_ant = u32_get_bits(w3, RTW89_C2HREG_PHYCAP_W3_ANT_RX_NUM)
+
+    if rtwdev.quirks & 1 << RTW89_QUIRK_1ANT:
+        tx_ant = 1
+        rx_ant = 1
+
+    hal.tx_nss = min(tx_nss, chip.tx_nss) if tx_nss else chip.tx_nss
+    hal.rx_nss = min(rx_nss, chip.rx_nss) if rx_nss else chip.rx_nss
+
+    if tx_ant == 1:
+        hal.antenna_tx = RF_B
+    if rx_ant == 1:
+        hal.antenna_rx = RF_B
+
+    if tx_nss == 1 and tx_ant == 2 and rx_ant == 2:
+        hal.antenna_tx = RF_B
+        hal.tx_path_diversity = True
+
+    logger.debug("phycap hal/phy/chip: tx_nss=0x%x/0x%x/0x%x rx_nss=0x%x/0x%x/0x%x",
+                 hal.tx_nss, tx_nss, chip.tx_nss, hal.rx_nss, rx_nss, chip.rx_nss)
+    logger.debug("ant num/bitmap: tx=%d/0x%x rx=%d/0x%x", tx_ant, hal.antenna_tx, rx_ant, hal.antenna_rx)
+    logger.debug("TX path diversity=%d", hal.tx_path_diversity)
     return 0
 
 

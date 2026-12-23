@@ -22,6 +22,9 @@ PLATFORM_ENABLE = 0x0088
 WCPU_FW_CTRL, DBG_PORT_SEL, WDE_INI_STATUS, PLE_INI_STATUS = 0x01E0, 0x00C0, 0x8D00, 0x9100
 PATH_RDY = 0x06                             # H2C_PATH_RDY | FWDL_PATH_RDY
 INIT_RDY = 7
+SYS_WL_EFUSE_CTRL, AUTOLOAD_SUS = 0x000A, 0x20
+C2HREG_DATA0, H2CREG_CTRL, C2HREG_CTRL = 0x8150, 0x8160, 0x8164
+PHY_CAP_2T2R = (2 << 16 | 3, 3 << 8 | 2, 0, 0)    # C2H id 3; RX NSS 2; 802.11ax, TX NSS 2; no antenna counts
 H2C_EP = 0x07                               # out_pipe[bulkout_id[12]] = out_pipe[2]
 CODE, SECURITY = 2, 9
 SECURE_KEY0, SECURE_KEY1 = (0xFF, 0x7F), (0xFF, 0x6E)   # test_power_on.py: secure boot, mss_idx 0 / 1
@@ -32,11 +35,13 @@ SHORT = 512     # what pyusb returns when a transfer times out partway
 
 
 class FwCard(Card):
-    """A card whose WCPU answers R_AX_WCPU_FW_CTRL byte reads with path_rdy and the download status."""
+    """A card whose WCPU answers R_AX_WCPU_FW_CTRL byte reads with path_rdy and the download status, and a
+    register H2C with the words in phycap."""
 
     def __init__(self, suit=None, status=INIT_RDY, path_rdy=PATH_RDY, maxpacket=512, **kwargs):
         super().__init__(**kwargs)
-        self.regs |= {WDE_INI_STATUS: 3, PLE_INI_STATUS: 3}
+        self.regs |= {WDE_INI_STATUS: 3, PLE_INI_STATUS: 3, SYS_WL_EFUSE_CTRL: AUTOLOAD_SUS}
+        self.phycap = PHY_CAP_2T2R
         self.fw_ctrl = status << 5 | path_rdy
         self.fw_ctrl_reads = 0
         self.pc_reads = 0
@@ -54,7 +59,12 @@ class FwCard(Card):
             self.fw_ctrl_reads += 1
             return bytes([self.fw_ctrl])
         self.pc_reads += (reqtype, value, index) == (READ, DBG_PORT_SEL, 0)
-        return super()._ctrl_transfer(reqtype, request, value, index, data, timeout)
+        done = super()._ctrl_transfer(reqtype, request, value, index, data, timeout)
+        if reqtype != READ and value | index << 16 == H2CREG_CTRL and self.phycap:
+            reply = struct.pack("<4I", *self.phycap)
+            self.regs |= dict(zip(range(C2HREG_DATA0, C2HREG_DATA0 + 16), reply))
+            self.regs |= {H2CREG_CTRL: 0, C2HREG_CTRL: 1}
+        return done
 
     def _write(self, endpoint, data, timeout):
         self.bulk.append((endpoint, bytes(data)))

@@ -11,7 +11,7 @@ from .bitfield import u32_encode_bits, u32_get_bits, u32_replace_bits
 from .coex import rtw89_coex_recognize_ver
 from .constants import (
     B_AX_BOOT_REASON_MASK, B_AX_CPU_CLK_EN, B_AX_DBG_SEL0, B_AX_DBG_SEL1, B_AX_FS_WDT_INT, B_AX_FS_WDT_INT_MSK,
-    B_AX_FWDL_PATH_RDY, B_AX_H2C_PATH_RDY, B_AX_IDMEM_SHARE_MODE_RECORD_MASK,
+    B_AX_FWDL_PATH_RDY, B_AX_H2CREG_TRIGGER, B_AX_H2C_PATH_RDY, B_AX_IDMEM_SHARE_MODE_RECORD_MASK,
     B_AX_IDMEM_SHARE_MODE_RECORD_VALID, B_AX_PLATFORM_EN, B_AX_SEL_0XC0_MASK, B_AX_WCPU_EN, B_AX_WCPU_FWDL_EN,
     B_AX_WCPU_FWDL_STS_MASK, CPU_LOCAL_BASE_ADDR, FORMATTED_MSSC, FORMATTED_MSSC_MASK, FWCMD_TYPE_H2C,
     FWDL_MSS_POOL_DEFKEYSETS_SIZE, FWDL_SECTION_CHKSUM_LEN, FWDL_SECTION_MAX_NUM, FWDL_SECTION_PER_PKT_LEN,
@@ -27,9 +27,11 @@ from .constants import (
     FW_HDR_W7_PART_SIZE, FW_PROG_CNTR_DBG_SEL, H2C_CAT_MAC, H2C_CAT_OUTSRC, H2C_CL_MAC_FWDL,
     H2C_FUNC_MAC_FWHDR_DL, H2C_HDR_CAT, H2C_HDR_CLASS, H2C_HDR_DEL_TYPE, H2C_HDR_DONE_ACK, H2C_HDR_FUNC,
     H2C_HDR_H2C_SEQ, H2C_HDR_REC_ACK, H2C_HDR_TOTAL_LEN, H2C_HEADER_LEN, MAC_DBG_SEL, MSS_POOL_RMP_TBL_BITMASK,
-    RTW89_FLAG_FW_RDY, RTW89_FWDL_CHECKSUM_FAIL, RTW89_FWDL_CV_NOT_MATCH, RTW89_FWDL_INITIAL_STATE,
+    RTW89_C2HREG_HDR_FUNC_MASK, RTW89_C2HREG_MAX, RTW89_C2H_TIMEOUT_USB, RTW89_FLAG_FW_RDY,
+    RTW89_FWCMD_C2HREG_FUNC_NULL, RTW89_FWDL_CHECKSUM_FAIL, RTW89_FWDL_CV_NOT_MATCH, RTW89_FWDL_INITIAL_STATE,
     RTW89_FWDL_SECURITY_FAIL, RTW89_FWDL_WCPU_FW_INIT_RDY, RTW89_FW_MSS_DEV_TYPE_FWSEC_DEF, RTW89_FW_NORMAL,
-    RTW89_MFW_SIG, R_AX_BOOT_DBG, R_AX_BOOT_REASON, R_AX_DBG_CTRL, R_AX_DBG_PORT_SEL, R_AX_FILTER_MODEL_ADDR,
+    RTW89_H2CREG_HDR_FUNC_MASK, RTW89_H2CREG_HDR_LEN, RTW89_H2CREG_HDR_LEN_MASK, RTW89_H2CREG_MAX, RTW89_MFW_SIG,
+    R_AX_BOOT_DBG, R_AX_BOOT_REASON, R_AX_DBG_CTRL, R_AX_DBG_PORT_SEL, R_AX_FILTER_MODEL_ADDR,
     R_AX_HALT_C2H, R_AX_HALT_C2H_CTRL, R_AX_HALT_H2C, R_AX_HALT_H2C_CTRL, R_AX_INDIR_ACCESS_ENTRY,
     R_AX_PLATFORM_ENABLE, R_AX_SYS_CLK_CTRL, R_AX_SYS_STATUS1, R_AX_UDM1, R_AX_UDM2, R_AX_WCPU_FW_CTRL,
     R_AX_WDT_CTRL, R_AX_WDT_STATUS, WDT_CTRL_ALL_DIS,
@@ -501,6 +503,64 @@ def rtw89_fw_h2c_raw_with_hdr(rtwdev: rtw89_dev, h2c_class: int, h2c_func: int, 
     if ret:
         logger.error("failed to send h2c")
     return ret
+
+
+@dataclass
+class rtw89_mac_h2c_info:
+    id: int
+    content_len: int
+    h2creg: list[int] = field(default_factory=lambda: [0] * RTW89_H2CREG_MAX)
+
+
+@dataclass
+class rtw89_mac_c2h_info:
+    id: int = 0
+    c2hreg: list[int] = field(default_factory=lambda: [0] * RTW89_C2HREG_MAX)
+
+
+def rtw89_fw_write_h2c_reg(rtwdev: rtw89_dev, info: rtw89_mac_h2c_info) -> int:
+    chip = rtwdev.chip
+    done, _ = read_poll_timeout(lambda: rtwdev.read8(chip.h2c_ctrl_reg), lambda val: val == 0, 1000, 5000)
+    if not done:
+        logger.warning("FW does not process h2c registers")
+        return -errno.ETIMEDOUT
+
+    length = (info.content_len + RTW89_H2CREG_HDR_LEN + 3) // 4      # in words
+    info.h2creg[0] = u32_replace_bits(info.h2creg[0], info.id, RTW89_H2CREG_HDR_FUNC_MASK)
+    info.h2creg[0] = u32_replace_bits(info.h2creg[0], length, RTW89_H2CREG_HDR_LEN_MASK)
+    for reg, val in zip(chip.h2c_regs, info.h2creg):
+        rtwdev.write32(reg, val)
+
+    rtwdev.fw.h2c_counter = (rtwdev.fw.h2c_counter + 1) & 0xFF
+    rtwdev.write8_mask(chip.h2c_counter_reg.addr, chip.h2c_counter_reg.mask, rtwdev.fw.h2c_counter)
+    rtwdev.write8(chip.h2c_ctrl_reg, B_AX_H2CREG_TRIGGER)
+    return 0
+
+
+def rtw89_fw_read_c2h_reg(rtwdev: rtw89_dev, info: rtw89_mac_c2h_info) -> int:
+    """No info->timeout: only the power save code sets it (ps.c:19)."""
+    chip = rtwdev.chip
+    info.id = RTW89_FWCMD_C2HREG_FUNC_NULL
+    ready, _ = read_poll_timeout_atomic(lambda: rtwdev.read8(chip.c2h_ctrl_reg), bool, 1, RTW89_C2H_TIMEOUT_USB)
+    if not ready:
+        logger.warning("c2h reg timeout")
+        return -errno.ETIMEDOUT
+
+    info.c2hreg = [rtwdev.read32(reg) for reg in chip.c2h_regs]
+    rtwdev.write8(chip.c2h_ctrl_reg, 0)
+    info.id = u32_get_bits(info.c2hreg[0], RTW89_C2HREG_HDR_FUNC_MASK)
+
+    rtwdev.fw.c2h_counter = (rtwdev.fw.c2h_counter + 1) & 0xFF
+    rtwdev.write8_mask(chip.c2h_counter_reg.addr, chip.c2h_counter_reg.mask, rtwdev.fw.c2h_counter)
+    return 0
+
+
+def rtw89_fw_msg_reg(rtwdev: rtw89_dev, h2c_info: rtw89_mac_h2c_info, c2h_info: rtw89_mac_c2h_info) -> int:
+    """Both infos are required: only the power save code sends none (ps.c:28)."""
+    ret = rtw89_fw_write_h2c_reg(rtwdev, h2c_info)
+    if ret:
+        return ret
+    return rtw89_fw_read_c2h_reg(rtwdev, c2h_info)
 
 
 # The mac.c functions rtw89_mac_gen_ax (mac.c:7467) hands to the firmware download. They are here, not in mac.py,

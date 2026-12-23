@@ -5,7 +5,8 @@ from typing import Optional
 import usb.core
 
 from .constants import (
-    RTW89_DMA_CH_NUM, RTW89_HCI_DLE_TYPE_USB2, RTW89_PHY_0, RTW89_PHY_1, RTW89_PHY_NUM, RTW89_QTA_SCC,
+    RF_PATH_MAX, RTW89_DMA_CH_NUM, RTW89_HCI_DLE_TYPE_USB2, RTW89_PHY_0, RTW89_PHY_1, RTW89_PHY_NUM, RTW89_QTA_SCC,
+    TSSI_CCK_CH_GROUP_NUM, TSSI_MCS_CH_GROUP_NUM, TSSI_TRIM_CH_GROUP_NUM,
 )
 from .tables import (
     rtw89_btc_ver, rtw89_chip_info, rtw89_hfc_ch_cfg, rtw89_hfc_prec_cfg, rtw89_hfc_pub_cfg, rtw89_usb_info,
@@ -17,6 +18,14 @@ from .transport import RTL8852AUTransport
 class rtw89_hal:
     cv: int = 0
     rx_fltr: int = 0
+    antenna_tx: int = 0         # bitmap of enum rtw89_rf_path_bit; 0 means every path
+    antenna_rx: int = 0
+    tx_nss: int = 0
+    rx_nss: int = 0
+    tx_path_diversity: bool = False
+    support_cckpd: bool = False
+    support_igi: bool = False
+    thermal_prot_th: int = 0
     entity_active: list[bool] = field(default_factory=lambda: [False] * RTW89_PHY_NUM)
 
 
@@ -117,6 +126,34 @@ class rtw89_fw_info:
 
 
 @dataclass
+class rtw89_efuse:
+    xtal_cap: int = 0
+    addr: bytes = bytes(6)
+    rfe_type: int = 0
+    country_code: bytes = bytes(2)
+
+
+@dataclass
+class rtw89_tssi_info:
+    """tssi_trim, tssi_cck and tssi_mcs are s8."""
+    thermal: list[int] = field(default_factory=lambda: [0] * RF_PATH_MAX)
+    tssi_trim: list[list[int]] = field(
+        default_factory=lambda: [[0] * TSSI_TRIM_CH_GROUP_NUM for _ in range(RF_PATH_MAX)])
+    tssi_cck: list[list[int]] = field(
+        default_factory=lambda: [[0] * TSSI_CCK_CH_GROUP_NUM for _ in range(RF_PATH_MAX)])
+    tssi_mcs: list[list[int]] = field(
+        default_factory=lambda: [[0] * TSSI_MCS_CH_GROUP_NUM for _ in range(RF_PATH_MAX)])
+
+
+@dataclass
+class rtw89_power_trim_info:
+    pg_thermal_trim: bool = False
+    pg_pa_bias_trim: bool = False
+    thermal_trim: list[int] = field(default_factory=lambda: [0] * RF_PATH_MAX)
+    pa_bias_trim: list[int] = field(default_factory=lambda: [0] * RF_PATH_MAX)
+
+
+@dataclass
 class rtw89_btc:
     ver: Optional[rtw89_btc_ver] = None
 
@@ -143,6 +180,9 @@ class rtw89_dev(RTL8852AUTransport):
         self.hci = rtw89_hci_info()
         self.mac = rtw89_mac_info()
         self.fw = rtw89_fw_info()
+        self.efuse = rtw89_efuse()
+        self.tssi = rtw89_tssi_info()
+        self.pwr_trim = rtw89_power_trim_info()
         self.btc = rtw89_btc()
         self.dbcc_en = False
         self.mlo_dbcc_mode = 0

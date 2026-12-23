@@ -3,10 +3,12 @@ import usb.core
 
 from .constants import (
     B_AX_CHIP_VER_MASK, CHIP_CAV, CHIP_CBV, DEFAULT_AX_RX_FLTR, MLO_DBCC_NOT_SUPPORT, R_AX_GPIO0_7_FUNC_SEL,
-    R_AX_SYS_CFG1, RTL8852A, RTW89_PHY_NUM, RTW89_QTA_SCC, RTW89_R32_DEAD,
+    R_AX_SYS_CFG1, RTL8852A, RTW89_PHY_NUM, RTW89_QTA_SCC,
+    RTW89_QUIRK_THERMAL_PROT_110C, RTW89_QUIRK_THERMAL_PROT_120C, RTW89_R32_DEAD,
 )
+from .efuse import rtw89_parse_efuse_map_ax, rtw89_parse_phycap_map_ax
 from .firmware import rtw89_early_fw_feature_recognize
-from .mac import rtw89_mac_partial_init
+from .mac import rtw89_mac_partial_init, rtw89_mac_setup_phycap
 from .state import rtw89_dev
 from .tables import rtw8852a_chip_info, rtw8852a_usb_info
 
@@ -46,5 +48,29 @@ def rtw89_read_chip_ver(rtwdev: rtw89_dev) -> None:
     rtwdev.hal.cv = cv
 
 
+def rtw89_core_setup_phycap(rtwdev: rtw89_dev) -> None:
+    rtwdev.hal.support_cckpd = rtwdev.hal.cv > CHIP_CBV
+    rtwdev.hal.support_igi = rtwdev.hal.cv <= CHIP_CBV
+    if rtwdev.quirks & 1 << RTW89_QUIRK_THERMAL_PROT_120C:
+        rtwdev.hal.thermal_prot_th = rtwdev.chip.thermal_th[1]
+    elif rtwdev.quirks & 1 << RTW89_QUIRK_THERMAL_PROT_110C:
+        rtwdev.hal.thermal_prot_th = rtwdev.chip.thermal_th[0]
+    else:
+        rtwdev.hal.thermal_prot_th = 0
+
+
 def rtw89_chip_efuse_info_setup(rtwdev: rtw89_dev) -> int:
-    return rtw89_mac_partial_init(rtwdev)
+    ret = rtw89_mac_partial_init(rtwdev)
+    if ret:
+        return ret
+    ret = rtw89_parse_efuse_map_ax(rtwdev)
+    if ret:
+        return ret
+    ret = rtw89_parse_phycap_map_ax(rtwdev)
+    if ret:
+        return ret
+    ret = rtw89_mac_setup_phycap(rtwdev)
+    if ret:
+        return ret
+    rtw89_core_setup_phycap(rtwdev)
+    return 0
