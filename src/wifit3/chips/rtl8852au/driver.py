@@ -1,16 +1,30 @@
 """RTL8852AU driver: Realtek RTL8852A (802.11ax) over USB, ported from morrownr/rtw89.
 See RTL8852AU.md.
 """
+import asyncio
+import logging
+import time
 from typing import Callable, Optional
 
 import usb.core
 import usb.util
 
+from wifit3.device.backend import usb_backend
+from wifit3.errors import BringUpError
+
 from ..driver import Driver, DeviceID, ProgressCallback
+from .constants import RTW89_HCI_DLE_TYPE_USB2, RTW89_HCI_DLE_TYPE_USB3
+from .core import rtw89_alloc_ieee80211_hw, rtw89_core_init, rtw89_read_chip_ver
+from .state import rtw89_dev
+
+logger = logging.getLogger(__name__)
 
 
 class RTL8852AUDriver(Driver):
     """Realtek RTL8852A (802.11ax) USB driver, ported from the rtw89 source."""
+
+    # The USB 3 mode switch re-enumerates the card inside connect() (usb.c:1286-1291).
+    DEVICE_REENUMERATES = True
 
     # 2.4 GHz + 5 GHz. [SRC] rtw8852a.c:2410-2411 (support_bands).
     SUPPORTED_CHANNELS = Driver.CHANNELS_2G + Driver.CHANNELS_5G + Driver.CHANNELS_DFS
@@ -18,11 +32,19 @@ class RTL8852AUDriver(Driver):
     def __init__(self) -> None:
         super().__init__()
         self.dev: Optional[usb.core.Device] = None
+        self.rtwdev: Optional[rtw89_dev] = None
+        # usb.c:12 module parameter. The C defaults to True; off here as in rtl8922au: the switch
+        # re-enumerates the card, and USB 3 can interfere with the 2.4 GHz band.
+        self.switch_usb_mode = False
+        self._vid: Optional[int] = None
+        self._pid: Optional[int] = None
 
     @classmethod
     def from_usb_device(cls, dev: usb.core.Device, id_entry: DeviceID) -> "RTL8852AUDriver":
         self = cls()
         self.dev = dev
+        self.rtwdev = rtw89_alloc_ieee80211_hw(dev)
+        self._vid, self._pid = id_entry.vid, id_entry.pid
         return self
 
     def register_rx_callback(self, cb: Callable) -> None:
@@ -31,23 +53,88 @@ class RTL8852AUDriver(Driver):
     def register_disconnect_callback(self, cb: Callable[[Exception], None]) -> None:
         ...
 
-    async def connect(self, progress_cb: Optional[ProgressCallback] = None) -> bool:
-        """Claims the vendor-specific (class 0xFF, rtw8852au.c:44) USB interface, which puts no bytes
-        on the wire, then runs _bringup(): everything that does. verify_pcap drives _bringup()."""
+    async def _p(self, progress_cb: Optional[ProgressCallback], pct: float, msg: str) -> None:
+        """Reports a bring-up step and yields so the UI can repaint."""
+        logger.info("RTL8852AU connect [%3d%%] %s", int(pct * 100), msg)
+        if progress_cb:
+            progress_cb(pct, msg)
+        await asyncio.sleep(0)
+
+    def _claim_interface(self) -> None:
+        """Claims the interface the id_table matches (class ff/ff/ff, rtw8852au.c:44), then
+        rtw89_usb_intf_init. No bytes on the wire."""
         for intf in self.dev.get_active_configuration():
-            if intf.bInterfaceClass != 0xFF:
-                continue
-            try:
-                if self.dev.is_kernel_driver_active(intf.bInterfaceNumber):
-                    self.dev.detach_kernel_driver(intf.bInterfaceNumber)
-            except (NotImplementedError, usb.core.USBError):
-                pass
-            usb.util.claim_interface(self.dev, intf.bInterfaceNumber)
-            break
+            if (intf.bInterfaceClass, intf.bInterfaceSubClass, intf.bInterfaceProtocol) == (0xFF, 0xFF, 0xFF):
+                break
+        else:
+            raise BringUpError("USB interface", "no interface with class ff/ff/ff")
+        try:
+            if self.dev.is_kernel_driver_active(intf.bInterfaceNumber):
+                self.dev.detach_kernel_driver(intf.bInterfaceNumber)
+        except (NotImplementedError, usb.core.USBError):
+            pass
+        usb.util.claim_interface(self.dev, intf.bInterfaceNumber)
+        try:
+            self.rtwdev.parse(intf)
+        except ValueError as e:
+            logger.error("%s", e)
+            raise BringUpError("failed to initialise intf", str(e)) from e
+
+    async def connect(self, progress_cb: Optional[ProgressCallback] = None) -> bool:
+        """Claims the USB interface, which puts no bytes on the wire, then runs _bringup():
+        everything that does. verify_pcap drives _bringup()."""
+        await self._p(progress_cb, 0.02, "Claiming USB interface")
+        self._claim_interface()
         return await self._bringup(progress_cb)
 
     async def _bringup(self, progress_cb: Optional[ProgressCallback] = None) -> bool:
-        ...
+        """rtw89_usb_probe (usb.c:1248) after rtw89_usb_intf_init."""
+        loop = asyncio.get_running_loop()
+        await self._p(progress_cb, 0.05, "USB mode switch")
+        await loop.run_in_executor(None, self._switch_usb_mode)
+        if self.dev.speed == usb.util.SPEED_SUPER:
+            self.rtwdev.hci.dle_type = RTW89_HCI_DLE_TYPE_USB3
+        else:
+            self.rtwdev.hci.dle_type = RTW89_HCI_DLE_TYPE_USB2
+        rtw89_core_init(self.rtwdev)
+        await self._p(progress_cb, 0.10, "Reading chip version")
+        await loop.run_in_executor(None, rtw89_read_chip_ver, self.rtwdev)
+        return True
+
+    def _switch_usb_mode(self) -> None:
+        """rtw89_usb_switch_mode. The C ends the probe after a switch and the kernel probes the
+        re-enumerated card again; this re-acquires the card and carries on, without a second switch."""
+        if not self.switch_usb_mode:
+            return
+        if self.dev.speed != usb.util.SPEED_SUPER:
+            before = {(dev.bus, dev.address) for dev in usb_backend().find_all(self._vid, self._pid)}
+            if self.rtwdev.switch_mode_ax():
+                self._reacquire(before)
+        if self.dev.speed == usb.util.SPEED_SUPER:
+            logger.info("2.4 GHz performance may be better in a USB 2 port")
+
+    def _reacquire(self, before: set[tuple[int, int]]) -> None:
+        """Waits up to 10 s for the re-enumerated card and claims it. `before`: the bus and address of
+        every card with this VID:PID before the switch."""
+        old = (self.dev.bus, self.dev.address)
+        usb.util.dispose_resources(self.dev)
+        for i in range(40):
+            time.sleep(0.25)
+            for dev in usb_backend().find_all(self._vid, self._pid):
+                location = (dev.bus, dev.address)
+                # The old address is the stale device at first; after 2 s, a card that came back there.
+                if location in before and (location != old or i < 8):
+                    continue
+                self.dev = dev
+                self.rtwdev = rtw89_alloc_ieee80211_hw(dev)
+                try:
+                    self._claim_interface()
+                except (usb.core.USBError, NotImplementedError) as e:
+                    logger.debug("re-enumerated card not ready: %s", e)
+                    continue
+                logger.info("RTL8852AU: re-acquired after the USB mode switch, %s -> %s", old, location)
+                return
+        raise BringUpError("USB mode switch", "the card did not re-appear; please replug")
 
     async def set_channel(self, channel: int, scan: bool = False) -> None:
         ...

@@ -1,0 +1,45 @@
+"""Core setup of the rtw89 driver (core.c)."""
+import usb.core
+
+from .constants import (
+    B_AX_CHIP_VER_MASK, CHIP_CAV, CHIP_CBV, DEFAULT_AX_RX_FLTR, MLO_DBCC_NOT_SUPPORT, R_AX_GPIO0_7_FUNC_SEL,
+    R_AX_SYS_CFG1, RTL8852A, RTW89_PHY_NUM, RTW89_QTA_SCC, RTW89_R32_DEAD,
+)
+from .firmware import rtw89_early_fw_feature_recognize
+from .state import rtw89_dev
+from .tables import rtw8852a_chip_info, rtw8852a_usb_info
+
+
+def rtw89_alloc_ieee80211_hw(udev: usb.core.Device) -> rtw89_dev:
+    """With rtw89_usb_probe's rtwusb / hci setup (usb.c:1267-1278)."""
+    firmware, fw_format = rtw89_early_fw_feature_recognize(rtw8852a_chip_info)
+    rtwdev = rtw89_dev(udev, rtw8852a_chip_info, rtw8852a_usb_info)
+    rtwdev.fw.req.firmware = firmware
+    rtwdev.fw.fw_format = fw_format
+    rtwdev.hci.tx_rpt_enabled = True
+    return rtwdev
+
+
+def rtw89_core_ppdu_sts_init(rtwdev: rtw89_dev) -> None:
+    for i in range(RTW89_PHY_NUM):
+        rtwdev.ppdu_sts.curr_rx_ppdu_cnt[i] = 0xFF      # U8_MAX
+
+
+def rtw89_core_init(rtwdev: rtw89_dev) -> None:
+    rtwdev.quirks |= rtwdev.chip.default_quirks
+    rtwdev.total_sta_assoc = 0
+    rtw89_core_ppdu_sts_init(rtwdev)
+    rtwdev.hal.rx_fltr = DEFAULT_AX_RX_FLTR
+    rtwdev.dbcc_en = False
+    rtwdev.mlo_dbcc_mode = MLO_DBCC_NOT_SUPPORT
+    rtwdev.mac.qta_mode = RTW89_QTA_SCC
+
+
+def rtw89_read_chip_ver(rtwdev: rtw89_dev) -> None:
+    cv = rtwdev.read32_mask(R_AX_SYS_CFG1, B_AX_CHIP_VER_MASK)
+    if rtwdev.chip.chip_id == RTL8852A and cv <= CHIP_CBV:
+        if rtwdev.read32(R_AX_GPIO0_7_FUNC_SEL) == RTW89_R32_DEAD:
+            cv = CHIP_CAV
+        else:
+            cv = CHIP_CBV
+    rtwdev.hal.cv = cv

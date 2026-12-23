@@ -1,0 +1,195 @@
+"""USB register I/O of the rtw89 driver (usb.c), with the rtw89_raw_io helpers on top (core.h)."""
+import errno
+import logging
+
+import usb.core
+import usb.util
+
+from wifit3.errors import is_device_gone
+
+from .bitfield import u32_get_bits, u32_replace_bits
+from .constants import (
+    B_AX_CMAC_ALLCKEN, B_AX_FORCE_U3_CK, B_AX_MATCH_CNT, B_AX_NO_PDN_CHIPOFF_V1, B_AX_RSM_EN_V1,
+    B_AX_USB23_SW_MODE_V1, B_AX_USB2_FORCE, B_AX_USB3_FORCE, B_AX_USB3_USB2_TRANSITION,
+    MAC_REG_POOL_COUNT, R_AX_CK_EN, R_AX_CMAC_REG_END, R_AX_CMAC_REG_START, R_AX_PAD_CTRL2,
+    RTW89_MAX_BULKIN_NUM, RTW89_MAX_BULKOUT_NUM, RTW89_MAX_ENDPOINT_NUM, RTW89_R32_DEAD,
+    RTW89_USB_VENQT, RTW89_USB_VENQT_READ, RTW89_USB_VENQT_WRITE, USB_MODE_U3, USB_SWITCH_DELAY,
+)
+
+logger = logging.getLogger(__name__)
+
+
+def ACCESS_CMAC(addr: int) -> bool:
+    return R_AX_CMAC_REG_START <= addr <= R_AX_CMAC_REG_END
+
+
+class RTL8852AUTransport:
+    """struct rtw89_usb. Methods are the C functions without their rtw89_ / rtw89_usb_ prefix."""
+
+    def __init__(self, udev: usb.core.Device) -> None:
+        self.udev = udev
+        self.unplugged = False          # RTW89_FLAG_UNPLUGGED
+        self.continual_io_error = 0
+        self.in_pipe: list[int] = []    # endpoint addresses; the C keeps the endpoint numbers
+        self.out_pipe: list[int] = []
+
+    def parse(self, intf: usb.core.Interface) -> None:
+        """Raises ValueError where the C returns -EINVAL."""
+        if intf.bNumEndpoints > RTW89_MAX_ENDPOINT_NUM:
+            raise ValueError(f"found {intf.bNumEndpoints} endpoints, expected {RTW89_MAX_ENDPOINT_NUM} max")
+        in_pipe: list[int] = []
+        out_pipe: list[int] = []
+        for endpoint in intf:
+            if usb.util.endpoint_type(endpoint.bmAttributes) != usb.util.ENDPOINT_TYPE_BULK:
+                continue
+            address = endpoint.bEndpointAddress
+            if usb.util.endpoint_direction(address) == usb.util.ENDPOINT_IN:
+                if len(in_pipe) >= RTW89_MAX_BULKIN_NUM:
+                    raise ValueError(f"found more than {RTW89_MAX_BULKIN_NUM} bulk in endpoint")
+                in_pipe.append(address)
+            else:
+                if len(out_pipe) >= RTW89_MAX_BULKOUT_NUM:
+                    raise ValueError(f"found more than {RTW89_MAX_BULKOUT_NUM} bulk out endpoints")
+                out_pipe.append(address)
+        if not in_pipe:
+            raise ValueError("no bulk in endpoints found")
+        if not out_pipe:
+            raise ValueError("no bulk out endpoints found")
+        self.in_pipe = in_pipe
+        self.out_pipe = out_pipe
+
+    def vendorreq(self, addr: int, data: bytes, length: int, reqtype: int, warn: bool = True) -> bytes:
+        """__rtw89_usb_vendorreq. Raises ENODEV once the device is unplugged, where the C returns."""
+        if self.unplugged:
+            raise usb.core.USBError("device unplugged", errno=errno.ENODEV)
+        value = addr & 0xFFFF
+        index = (addr >> 16) & 0xFF
+        is_read = reqtype == RTW89_USB_VENQT_READ
+        result = bytes(length)
+        for attempt in range(10):
+            try:
+                transferred = self.udev.ctrl_transfer(reqtype, RTW89_USB_VENQT, value, index,
+                                                      length if is_read else data, 500)
+            except usb.core.USBError as e:
+                if is_device_gone(e):
+                    self.unplugged = True
+                    raise
+                if warn:
+                    logger.warning("usb %s%u 0x%x fail ret=%d value=0x%x attempt=%d",
+                                   "read" if is_read else "write", length * 8, addr,
+                                   -(e.errno or errno.EIO), int.from_bytes(data, "little"), attempt)
+            else:
+                ret = len(transferred) if is_read else transferred
+                if is_read and ret > 0:
+                    result = bytes(transferred).ljust(length, b"\0")
+                if ret == length:
+                    self.continual_io_error = 0
+                    break
+            self.continual_io_error += 1
+            if self.continual_io_error > 4:
+                self.unplugged = True
+                raise usb.core.USBError("device unplugged", errno=errno.ENODEV)
+        return result
+
+    def read_cmac(self, addr: int) -> int:
+        addr32 = addr & ~0x3
+        shift = (addr & 0x3) * 8
+        count = 0
+        while True:
+            val32 = int.from_bytes(self.vendorreq(addr32, b"", 4, RTW89_USB_VENQT_READ), "little")
+            if val32 != RTW89_R32_DEAD:
+                break
+            if count >= MAC_REG_POOL_COUNT:
+                logger.warning("read_cmac: addr %#x = %#x", addr32, val32)
+                break
+            self.write32(R_AX_CK_EN, B_AX_CMAC_ALLCKEN)
+            count += 1
+        return val32 >> shift
+
+    def read8(self, addr: int) -> int:
+        if ACCESS_CMAC(addr):
+            return self.read_cmac(addr) & 0xFF
+        return self.vendorreq(addr, b"", 1, RTW89_USB_VENQT_READ)[0]
+
+    def read16(self, addr: int) -> int:
+        if ACCESS_CMAC(addr):
+            return self.read_cmac(addr) & 0xFFFF
+        return int.from_bytes(self.vendorreq(addr, b"", 2, RTW89_USB_VENQT_READ), "little")
+
+    def read32(self, addr: int) -> int:
+        if ACCESS_CMAC(addr):
+            return self.read_cmac(addr)
+        return int.from_bytes(self.vendorreq(addr, b"", 4, RTW89_USB_VENQT_READ), "little")
+
+    def write8(self, addr: int, val: int) -> None:
+        self.vendorreq(addr, (val & 0xFF).to_bytes(1, "little"), 1, RTW89_USB_VENQT_WRITE)
+
+    def write16(self, addr: int, val: int) -> None:
+        self.vendorreq(addr, (val & 0xFFFF).to_bytes(2, "little"), 2, RTW89_USB_VENQT_WRITE)
+
+    def write32(self, addr: int, val: int) -> None:
+        self.vendorreq(addr, (val & 0xFFFFFFFF).to_bytes(4, "little"), 4, RTW89_USB_VENQT_WRITE)
+
+    def write32_quiet(self, addr: int, val: int) -> None:
+        self.vendorreq(addr, (val & 0xFFFFFFFF).to_bytes(4, "little"), 4, RTW89_USB_VENQT_WRITE,
+                       warn=False)
+
+    # core.h:8457-8646. rtw89_write* resolve to rtw89_raw_io: support_fw_cmd_ofld is false (fw.c:13642).
+
+    def write8_set(self, addr: int, bit: int) -> None:
+        self.write8(addr, self.read8(addr) | bit)
+
+    def write16_set(self, addr: int, bit: int) -> None:
+        self.write16(addr, self.read16(addr) | bit)
+
+    def write32_set(self, addr: int, bit: int) -> None:
+        self.write32(addr, self.read32(addr) | bit)
+
+    def write8_clr(self, addr: int, bit: int) -> None:
+        self.write8(addr, self.read8(addr) & ~bit)
+
+    def write16_clr(self, addr: int, bit: int) -> None:
+        self.write16(addr, self.read16(addr) & ~bit)
+
+    def write32_clr(self, addr: int, bit: int) -> None:
+        self.write32(addr, self.read32(addr) & ~bit)
+
+    def read8_mask(self, addr: int, mask: int) -> int:
+        return u32_get_bits(self.read8(addr), mask)
+
+    def read16_mask(self, addr: int, mask: int) -> int:
+        return u32_get_bits(self.read16(addr), mask)
+
+    def read32_mask(self, addr: int, mask: int) -> int:
+        return u32_get_bits(self.read32(addr), mask)
+
+    def write8_mask(self, addr: int, mask: int, data: int) -> None:
+        self.write8(addr, u32_replace_bits(self.read8(addr), data, mask & 0xFF))
+
+    def write16_mask(self, addr: int, mask: int, data: int) -> None:
+        self.write16(addr, u32_replace_bits(self.read16(addr), data, mask & 0xFFFF))
+
+    def write32_mask(self, addr: int, mask: int, data: int) -> None:
+        if addr & 0x3:
+            logger.warning("should be 4-byte aligned, addr = 0x%08x", addr)
+        self.write32(addr, u32_replace_bits(self.read32(addr), data, mask))
+
+    def switch_mode_ax(self) -> bool:
+        """True if the switch was written: the card then re-enumerates."""
+        pad_ctrl2 = self.read32(R_AX_PAD_CTRL2)
+        logger.debug("switch_mode_ax: pad_ctrl2: %#x", pad_ctrl2)
+
+        # Already tried to switch but it's a USB 2 port.
+        if u32_get_bits(pad_ctrl2, B_AX_MATCH_CNT) == USB_SWITCH_DELAY:
+            return False
+
+        # Add delay to prevent some platforms would not detect USB switch
+        pad_ctrl2 = u32_replace_bits(pad_ctrl2, USB_SWITCH_DELAY, B_AX_MATCH_CNT)
+        pad_ctrl2 &= ~(B_AX_FORCE_U3_CK | B_AX_USB2_FORCE | B_AX_USB3_FORCE | B_AX_USB3_USB2_TRANSITION)
+        pad_ctrl2 = u32_replace_bits(pad_ctrl2, USB_MODE_U3, B_AX_USB23_SW_MODE_V1)
+        pad_ctrl2 |= B_AX_NO_PDN_CHIPOFF_V1 | B_AX_RSM_EN_V1
+        try:
+            self.write32_quiet(R_AX_PAD_CTRL2, pad_ctrl2)
+        except usb.core.USBError:
+            pass    # usb.c:1145 ignores the result: the card may drop off before it completes the write
+        return True
