@@ -1,19 +1,24 @@
 """Core setup of the rtw89 driver (core.c)."""
+import logging
+
 import usb.core
 
 from .constants import (
     B_AX_CHIP_VER_MASK, CHIP_CAV, CHIP_CBV, DEFAULT_AX_RX_FLTR, MLO_DBCC_NOT_SUPPORT, R_AX_GPIO0_7_FUNC_SEL,
-    R_AX_SYS_CFG1, RTL8852A, RTW89_PHY_NUM, RTW89_QTA_SCC,
+    R_AX_SYS_CFG1, RTL8852A, RTW89_FLAG_RUNNING, RTW89_PHY_NUM, RTW89_QTA_SCC,
     RTW89_QUIRK_THERMAL_PROT_110C, RTW89_QUIRK_THERMAL_PROT_120C, RTW89_R32_DEAD,
 )
 from .coex import rtw89_btc_init
 from .efuse import rtw89_parse_efuse_map_ax, rtw89_parse_phycap_map_ax
 from .firmware import rtw89_early_fw_feature_recognize
-from .mac import rtw89_mac_partial_init, rtw89_mac_setup_phycap
+from .mac import rtw89_mac_init, rtw89_mac_partial_init, rtw89_mac_pwr_on, rtw89_mac_setup_phycap
+from .phy import rtw89_phy_init_bb_afe
 from .regd import rtw89_regd_init_hint
 from .state import rtw89_dev
 from .tables import rtw8852a_chip_info, rtw8852a_usb_info
 from .txpwr import rtw89_fw_load_txpwr_byrate, rtw89_load_rfe_data_from_fw
+
+logger = logging.getLogger(__name__)
 
 
 def rtw89_alloc_ieee80211_hw(udev: usb.core.Device) -> rtw89_dev:
@@ -113,3 +118,22 @@ def rtw89_core_register(rtwdev: rtw89_dev) -> None:
     rtw89_regd_init_hint(rtwdev)
     rtw89_core_rfkill_init(rtwdev)
     rtw89_btc_init(rtwdev)
+
+
+def rtw89_core_start(rtwdev: rtw89_dev) -> int:
+    """rtw89_mac_preinit is rtw89_mac_pwr_on: AX chips have no mac_func_en (mac.c:7501). The 8852A has no bb_preinit.
+    TODO: core.c:6755-6786 and 6790-6795 are unported."""
+    ret = rtw89_mac_pwr_on(rtwdev)
+    if ret:
+        logger.error("mac preinit fail, ret: %d", ret)
+        return ret
+
+    rtw89_phy_init_bb_afe(rtwdev)
+
+    ret = rtw89_mac_init(rtwdev)
+    if ret:
+        logger.error("mac init fail, ret:%d", ret)
+        return ret
+
+    rtwdev.flags.add(RTW89_FLAG_RUNNING)
+    return 0

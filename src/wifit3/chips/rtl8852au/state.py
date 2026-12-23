@@ -473,6 +473,9 @@ class rtw89_dev(RTL8852AUTransport):
         self.ieee80211_rx_napi: Callable[[bytes, ieee80211_rx_status], None]    # set by RTL8852AUDriver._start_rx
         self.total_sta_assoc = 0
 
+    def phy_write32_mask(self, addr: int, mask: int, data: int) -> None:
+        self.write32_mask(addr + self.chip.phy_def.cr_base, mask, data)
+
 
 def rtw89_info_once(rtwdev: rtw89_dev, fmt: str, *args: object) -> None:
     if fmt not in rtwdev.info_once:

@@ -7,20 +7,34 @@ from typing import Callable, Optional
 from .bitfield import u32_encode_bits, u32_get_bits, u32_replace_bits
 from .chan import rtw89_set_entity_state
 from .constants import (
-    B_AX_APFN_ONMAC, B_AX_AUTO_WLPON, B_AX_BOOT_MODE, B_AX_CMAC1_FEN, B_AX_CMAC_EN, B_AX_DISPATCHER_CLK_EN,
-    B_AX_DISPATCHER_EN, B_AX_DLE_PLE_CLK_EN, B_AX_DLE_PLE_EN, B_AX_DLE_WDE_CLK_EN, B_AX_DLE_WDE_EN, B_AX_DMAC_FUNC_EN,
-    B_AX_HCI_FC_CH12_EN, B_AX_HCI_FC_CH12_FULL_COND_MASK, B_AX_HCI_FC_EN, B_AX_HCI_RXDMA_EN, B_AX_HCI_TXDMA_EN,
-    B_AX_MAC_FUNC_EN, B_AX_PKT_BUF_EN, B_AX_PLE_FREE_PAGE_NUM_MASK, B_AX_PLE_MAX_SIZE_MASK, B_AX_PLE_MIN_SIZE_MASK,
-    B_AX_PLE_PAGE_SEL_MASK, B_AX_PLE_START_BOUND_MASK, B_AX_PREC_PAGE_CH12_MASK, B_AX_R_DIS_PRST,
-    B_AX_WDE_FREE_PAGE_NUM_MASK, B_AX_WDE_MAX_SIZE_MASK, B_AX_WDE_MIN_SIZE_MASK, B_AX_WDE_PAGE_SEL_MASK,
-    B_AX_WDE_START_BOUND_MASK, B_AX_WLMAC_PWR_STE_MASK, DLE_BOUND_UNIT, MAC_AX_MAC_ON, MAC_AX_NOTIFY_PWR_MAJOR,
-    MAC_AX_NOTIFY_TP_MAJOR, PLE_MGN_INI_RDY, PWR_CMD_DELAY, PWR_CMD_END, PWR_CMD_POLL, PWR_CMD_WRITE, PWR_DELAY_US,
-    PWR_INTF_MSK_USB, PWR_POLL_CNT, RF_B, RTW89_C2HREG_PHYCAP_W0_RX_NSS, RTW89_C2HREG_PHYCAP_W1_TX_NSS,
-    RTW89_C2HREG_PHYCAP_W3_ANT_RX_NUM, RTW89_C2HREG_PHYCAP_W3_ANT_TX_NUM, RTW89_CMAC_SEL, RTW89_DMAC_SEL,
-    RTW89_DMA_CH_NUM, RTW89_FLAG_CMAC0_FUNC, RTW89_FLAG_CMAC0_PWR, RTW89_FLAG_CMAC1_FUNC, RTW89_FLAG_CMAC1_PWR,
-    RTW89_FLAG_DMAC_FUNC, RTW89_FLAG_FW_RDY, RTW89_FLAG_POWERON, RTW89_FLAG_PROBE_DONE,
-    RTW89_FWCMD_C2HREG_FUNC_PHY_CAP, RTW89_FWCMD_H2CREG_FUNC_GET_FEATURE, RTW89_MAC_0, RTW89_MAC_1,
-    RTW89_MAC_C2H_CLASS_AP, RTW89_MAC_C2H_CLASS_FWDBG, RTW89_MAC_C2H_CLASS_INFO, RTW89_MAC_C2H_CLASS_MCC,
+    B_AX_APFN_ONMAC, B_AX_APPEND_FCS, B_AX_APPEND_ICV, B_AX_APPEND_MIC, B_AX_AUTO_WLPON, B_AX_AVAL_PG_MASK,
+    B_AX_A_ICV_ERR, B_AX_BBRPT_CLK_EN, B_AX_BC_DEC, B_AX_BOOT_MODE, B_AX_CLK_EN_CGCMP, B_AX_CLK_EN_WAPI,
+    B_AX_CLK_EN_WEP_TKIP, B_AX_CMAC1_FEN, B_AX_CMAC_CKEN, B_AX_CMAC_CRPRT, B_AX_CMAC_DMA_CKEN, B_AX_CMAC_DMA_EN,
+    B_AX_CMAC_EN, B_AX_CMAC_RXEN, B_AX_CMAC_TXEN, B_AX_DISPATCHER_CLK_EN, B_AX_DISPATCHER_EN, B_AX_DLE_CPUIO_CLK_EN,
+    B_AX_DLE_CPUIO_EN, B_AX_DLE_PLE_CLK_EN, B_AX_DLE_PLE_EN, B_AX_DLE_WDE_CLK_EN, B_AX_DLE_WDE_EN, B_AX_DMAC_CRPRT,
+    B_AX_DMAC_FUNC_EN, B_AX_DMAC_TBL_EN, B_AX_FEN_BBRSTB, B_AX_FEN_BB_GLB_RSTN, B_AX_G0_AVAL_PG_MASK,
+    B_AX_G0_USE_PG_MASK, B_AX_G1_AVAL_PG_MASK, B_AX_G1_USE_PG_MASK, B_AX_GRP, B_AX_HCI_FC_CH12_EN,
+    B_AX_HCI_FC_CH12_FULL_COND_MASK, B_AX_HCI_FC_EN, B_AX_HCI_FC_MODE_MASK, B_AX_HCI_FC_WD_FULL_COND_MASK,
+    B_AX_HCI_FC_WP_CH07_FULL_COND_MASK, B_AX_HCI_FC_WP_CH811_FULL_COND_MASK, B_AX_HCI_RXDMA_EN, B_AX_HCI_TXDMA_EN,
+    B_AX_MAC_FUNC_EN, B_AX_MAC_SEC_CLK_EN, B_AX_MAC_SEC_EN, B_AX_MAX_PG_MASK, B_AX_MC_DEC, B_AX_MIN_PG_MASK,
+    B_AX_MPDU_PROC_EN, B_AX_OCP_L1_MASK, B_AX_PHYINTF_CKEN, B_AX_PHYINTF_EN, B_AX_PKT_BUF_EN, B_AX_PKT_IN_CLK_EN,
+    B_AX_PKT_IN_EN, B_AX_PLE_FREE_PAGE_NUM_MASK, B_AX_PLE_MAX_SIZE_MASK, B_AX_PLE_MIN_SIZE_MASK, B_AX_PLE_PAGE_SEL_MASK,
+    B_AX_PLE_START_BOUND_MASK, B_AX_PREC_PAGE_CH011_MASK, B_AX_PREC_PAGE_CH12_MASK, B_AX_PREC_PAGE_WP_CH07_MASK,
+    B_AX_PREC_PAGE_WP_CH811_MASK, B_AX_PTCLTOP_CKEN, B_AX_PTCLTOP_EN, B_AX_PUBPG_ALL_MASK, B_AX_PUBPG_G0_MASK,
+    B_AX_PUBPG_G1_MASK, B_AX_PUB_AVAL_PG_MASK, B_AX_RMAC_CKEN, B_AX_RMAC_EN, B_AX_R_DIS_PRST, B_AX_SCHEDULER_CKEN,
+    B_AX_SCHEDULER_EN, B_AX_SEC_RX_DEC, B_AX_SEC_TX_ENC, B_AX_SS_EN, B_AX_SS_INIT_DONE_1, B_AX_SS_NONEMPTY_SS2FINFO_EN,
+    B_AX_SS_WARM_INIT_FLG, B_AX_STA_SCH_CLK_EN, B_AX_STA_SCH_EN, B_AX_TMAC_CKEN, B_AX_TMAC_EN, B_AX_TXPKT_CTRL_CLK_EN,
+    B_AX_TXPKT_CTRL_EN, B_AX_TX_PARTIAL_MODE, B_AX_USE_PG_MASK, B_AX_WDE_FREE_PAGE_NUM_MASK, B_AX_WDE_MAX_SIZE_MASK,
+    B_AX_WDE_MIN_SIZE_MASK, B_AX_WDE_PAGE_SEL_MASK, B_AX_WDE_START_BOUND_MASK, B_AX_WD_RLS_CLK_EN, B_AX_WD_RLS_EN,
+    B_AX_WLMAC_PWR_STE_MASK, B_AX_WLRF1_CTRL_1, B_AX_WLRF1_CTRL_7, B_AX_WLRF_CTRL_1, B_AX_WLRF_CTRL_7,
+    B_AX_WP_AVAL_PG_MASK, B_AX_WP_THRD_MASK, DLE_BOUND_UNIT, MAC_AX_MAC_ON, MAC_AX_NOTIFY_PWR_MAJOR,
+    MAC_AX_NOTIFY_TP_MAJOR, PHYREG_SET_ALL_CYCLE, PLE_MGN_INI_RDY, PWR_CMD_DELAY, PWR_CMD_END, PWR_CMD_POLL,
+    PWR_CMD_WRITE, PWR_DELAY_US, PWR_INTF_MSK_USB, PWR_POLL_CNT, RF_B, RTW89_C2HREG_PHYCAP_W0_RX_NSS,
+    RTW89_C2HREG_PHYCAP_W1_TX_NSS, RTW89_C2HREG_PHYCAP_W3_ANT_RX_NUM, RTW89_C2HREG_PHYCAP_W3_ANT_TX_NUM, RTW89_CMAC_SEL,
+    RTW89_DMAC_SEL, RTW89_DMA_ACH0, RTW89_DMA_CH_NUM, RTW89_DMA_H2C, RTW89_FLAG_CMAC0_FUNC, RTW89_FLAG_CMAC0_PWR,
+    RTW89_FLAG_CMAC1_FUNC, RTW89_FLAG_CMAC1_PWR, RTW89_FLAG_DMAC_FUNC, RTW89_FLAG_FW_RDY, RTW89_FLAG_POWERON,
+    RTW89_FLAG_PROBE_DONE, RTW89_FWCMD_C2HREG_FUNC_PHY_CAP, RTW89_FWCMD_H2CREG_FUNC_GET_FEATURE, RTW89_MAC_0,
+    RTW89_MAC_1, RTW89_MAC_C2H_CLASS_AP, RTW89_MAC_C2H_CLASS_FWDBG, RTW89_MAC_C2H_CLASS_INFO, RTW89_MAC_C2H_CLASS_MCC,
     RTW89_MAC_C2H_CLASS_MISC, RTW89_MAC_C2H_CLASS_MLO, RTW89_MAC_C2H_CLASS_MRC, RTW89_MAC_C2H_CLASS_OFLD,
     RTW89_MAC_C2H_CLASS_ROLE, RTW89_MAC_C2H_CLASS_WOW, RTW89_MAC_C2H_FUNC_AOAC_REPORT, RTW89_MAC_C2H_FUNC_BCNFLTR_RPT,
     RTW89_MAC_C2H_FUNC_BCN_CNT, RTW89_MAC_C2H_FUNC_BCN_RESEND, RTW89_MAC_C2H_FUNC_BCN_UPD_DONE,
@@ -30,14 +44,17 @@ from .constants import (
     RTW89_MAC_C2H_FUNC_MRC_TSF_RPT, RTW89_MAC_C2H_FUNC_PKT_OFLD_RSP, RTW89_MAC_C2H_FUNC_PWR_INT_NOTIFY,
     RTW89_MAC_C2H_FUNC_REC_ACK, RTW89_MAC_C2H_FUNC_SCANOFLD_RSP, RTW89_MAC_C2H_FUNC_TSF32_TOGL_RPT,
     RTW89_MAC_C2H_FUNC_TX_DUTY_RPT, RTW89_MAC_C2H_FUNC_TX_REPORT, RTW89_PHY_0, RTW89_PHY_1, RTW89_PLE_PG_128,
-    RTW89_PLE_PG_256, RTW89_QTA_DLFW, RTW89_QUIRK_1ANT, RTW89_R32_DEAD, RTW89_R32_EA, RTW89_WDE_PG_128,
-    RTW89_WDE_PG_256, R_AX_CMAC_FUNC_EN, R_AX_DMAC_CLK_EN, R_AX_DMAC_FUNC_EN, R_AX_GPIO_MUXCFG, R_AX_IC_PWR_STATE,
+    RTW89_PLE_PG_256, RTW89_QTA_DLFW, RTW89_QTA_INVALID, RTW89_QUIRK_1ANT, RTW89_R32_DEAD, RTW89_R32_EA,
+    RTW89_WDE_PG_128, RTW89_WDE_PG_256, R_AX_ACTION_FWD0, R_AX_CK_EN, R_AX_CMAC_FUNC_EN, R_AX_CUT_AMSDU_CTRL,
+    R_AX_DMAC_CLK_EN, R_AX_DMAC_FUNC_EN, R_AX_GPIO_MUXCFG, R_AX_IC_PWR_STATE, R_AX_MPDU_PROC, R_AX_PHYREG_SET,
     R_AX_PLE_INI_STATUS, R_AX_PLE_PKTBUF_CFG, R_AX_PLE_QTA0_CFG, R_AX_PLE_QTA10_CFG, R_AX_PLE_QTA1_CFG,
     R_AX_PLE_QTA2_CFG, R_AX_PLE_QTA3_CFG, R_AX_PLE_QTA4_CFG, R_AX_PLE_QTA5_CFG, R_AX_PLE_QTA6_CFG, R_AX_PLE_QTA7_CFG,
-    R_AX_PLE_QTA8_CFG, R_AX_PLE_QTA9_CFG, R_AX_RSV_CTRL, R_AX_SYS_ISO_CTRL_EXTEND, R_AX_SYS_PW_CTRL, R_AX_SYS_STATUS1,
+    R_AX_PLE_QTA8_CFG, R_AX_PLE_QTA9_CFG, R_AX_RSV_CTRL, R_AX_SEC_ENG_CTRL, R_AX_SEC_MPDU_PROC, R_AX_SPS_DIG_ON_CTRL0,
+    R_AX_SS_CTRL, R_AX_SYS_FUNC_EN, R_AX_SYS_ISO_CTRL_EXTEND, R_AX_SYS_PW_CTRL, R_AX_SYS_STATUS1, R_AX_TF_FWD,
     R_AX_WDE_INI_STATUS, R_AX_WDE_PKTBUF_CFG, R_AX_WDE_QTA0_CFG, R_AX_WDE_QTA1_CFG, R_AX_WDE_QTA3_CFG,
-    R_AX_WDE_QTA4_CFG, S_AX_PLE_PAGE_SEL_128, S_AX_PLE_PAGE_SEL_256, S_AX_WDE_PAGE_SEL_128, S_AX_WDE_PAGE_SEL_64,
-    WDE_MGN_INI_RDY,
+    R_AX_WDE_QTA4_CFG, R_AX_WLRF_CTRL, S_AX_PLE_PAGE_SEL_128, S_AX_PLE_PAGE_SEL_256, S_AX_WDE_PAGE_SEL_128,
+    S_AX_WDE_PAGE_SEL_64, TRXCFG_MPDU_PROC_ACT_FRWD, TRXCFG_MPDU_PROC_CUT_CTRL, TRXCFG_MPDU_PROC_TF_FRWD,
+    TRXCFG_WAIT_CNT, WDE_MGN_INI_RDY, grp_num,
 )
 from .efuse import rtw89_efuse_read_fw_secure_ax
 from .firmware import (
@@ -87,11 +104,141 @@ def hfc_reset_param(rtwdev: rtw89_dev) -> int:
     return 0
 
 
+def hfc_ch_cfg_chk(rtwdev: rtw89_dev, ch: int) -> int:
+    param = rtwdev.mac.hfc_param
+    cfg = param.ch_cfg[ch]
+    if (cfg.min and cfg.min < param.prec_cfg.ch011_prec) or cfg.max > param.pub_cfg.pub_max:
+        return -errno.EINVAL
+    if cfg.grp >= grp_num:
+        return -errno.EINVAL
+    return 0
+
+
+def hfc_pub_cfg_chk(rtwdev: rtw89_dev) -> int:
+    pub_cfg = rtwdev.mac.hfc_param.pub_cfg
+    if pub_cfg.grp0 + pub_cfg.grp1 != pub_cfg.pub_max:
+        return -errno.EFAULT
+    return 0
+
+
+def hfc_ch_ctrl(rtwdev: rtw89_dev, ch: int) -> int:
+    ret = rtw89_mac_check_mac_en_ax(rtwdev, RTW89_MAC_0, RTW89_DMAC_SEL)
+    if ret:
+        return ret
+    ret = hfc_ch_cfg_chk(rtwdev, ch)
+    if ret:
+        return ret
+    cfg = rtwdev.mac.hfc_param.ch_cfg[ch]
+    val = u32_encode_bits(cfg.min, B_AX_MIN_PG_MASK) | u32_encode_bits(cfg.max, B_AX_MAX_PG_MASK)
+    if cfg.grp:
+        val |= B_AX_GRP
+    rtwdev.write32(rtwdev.chip.page_regs.ach_page_ctrl + ch * 4, val)
+    return 0
+
+
+def hfc_upd_ch_info(rtwdev: rtw89_dev, ch: int) -> int:
+    ret = rtw89_mac_check_mac_en_ax(rtwdev, RTW89_MAC_0, RTW89_DMAC_SEL)
+    if ret:
+        return ret
+    val = rtwdev.read32(rtwdev.chip.page_regs.ach_page_info + ch * 4)
+    info = rtwdev.mac.hfc_param.ch_info[ch]
+    info.aval = u32_get_bits(val, B_AX_AVAL_PG_MASK)
+    info.used = u32_get_bits(val, B_AX_USE_PG_MASK)
+    return 0
+
+
+def hfc_pub_ctrl(rtwdev: rtw89_dev) -> int:
+    regs = rtwdev.chip.page_regs
+    cfg = rtwdev.mac.hfc_param.pub_cfg
+    ret = rtw89_mac_check_mac_en_ax(rtwdev, RTW89_MAC_0, RTW89_DMAC_SEL)
+    if ret:
+        return ret
+    ret = hfc_pub_cfg_chk(rtwdev)
+    if ret:
+        return ret
+    rtwdev.write32(regs.pub_page_ctrl1, u32_encode_bits(cfg.grp0, B_AX_PUBPG_G0_MASK)
+                   | u32_encode_bits(cfg.grp1, B_AX_PUBPG_G1_MASK))
+    rtwdev.write32(regs.wp_page_ctrl2, u32_encode_bits(cfg.wp_thrd, B_AX_WP_THRD_MASK))
+    return 0
+
+
+def hfc_get_mix_info_ax(rtwdev: rtw89_dev) -> None:
+    regs = rtwdev.chip.page_regs
+    param = rtwdev.mac.hfc_param
+    info = param.pub_info
+
+    val = rtwdev.read32(regs.pub_page_info1)
+    info.g0_used = u32_get_bits(val, B_AX_G0_USE_PG_MASK)
+    info.g1_used = u32_get_bits(val, B_AX_G1_USE_PG_MASK)
+    val = rtwdev.read32(regs.pub_page_info3)
+    info.g0_aval = u32_get_bits(val, B_AX_G0_AVAL_PG_MASK)
+    info.g1_aval = u32_get_bits(val, B_AX_G1_AVAL_PG_MASK)
+    info.pub_aval = u32_get_bits(rtwdev.read32(regs.pub_page_info2), B_AX_PUB_AVAL_PG_MASK)
+    info.wp_aval = u32_get_bits(rtwdev.read32(regs.wp_page_info1), B_AX_WP_AVAL_PG_MASK)
+
+    val = rtwdev.read32(regs.hci_fc_ctrl)
+    param.en = bool(val & B_AX_HCI_FC_EN)
+    param.h2c_en = bool(val & B_AX_HCI_FC_CH12_EN)
+    param.mode = u32_get_bits(val, B_AX_HCI_FC_MODE_MASK)
+    param.prec_cfg = param.prec_cfg._replace(
+        ch011_full_cond=u32_get_bits(val, B_AX_HCI_FC_WD_FULL_COND_MASK),
+        h2c_full_cond=u32_get_bits(val, B_AX_HCI_FC_CH12_FULL_COND_MASK),
+        wp_ch07_full_cond=u32_get_bits(val, B_AX_HCI_FC_WP_CH07_FULL_COND_MASK),
+        wp_ch811_full_cond=u32_get_bits(val, B_AX_HCI_FC_WP_CH811_FULL_COND_MASK))
+
+    val = rtwdev.read32(regs.ch_page_ctrl)
+    param.prec_cfg = param.prec_cfg._replace(
+        ch011_prec=u32_get_bits(val, B_AX_PREC_PAGE_CH011_MASK),
+        h2c_prec=u32_get_bits(val, B_AX_PREC_PAGE_CH12_MASK))
+
+    val = rtwdev.read32(regs.pub_page_ctrl2)
+    param.pub_cfg = param.pub_cfg._replace(pub_max=u32_get_bits(val, B_AX_PUBPG_ALL_MASK))
+
+    val = rtwdev.read32(regs.wp_page_ctrl1)
+    param.prec_cfg = param.prec_cfg._replace(
+        wp_ch07_prec=u32_get_bits(val, B_AX_PREC_PAGE_WP_CH07_MASK),
+        wp_ch811_prec=u32_get_bits(val, B_AX_PREC_PAGE_WP_CH811_MASK))
+
+    val = rtwdev.read32(regs.wp_page_ctrl2)
+    param.pub_cfg = param.pub_cfg._replace(wp_thrd=u32_get_bits(val, B_AX_WP_THRD_MASK))
+
+    val = rtwdev.read32(regs.pub_page_ctrl1)
+    param.pub_cfg = param.pub_cfg._replace(
+        grp0=u32_get_bits(val, B_AX_PUBPG_G0_MASK), grp1=u32_get_bits(val, B_AX_PUBPG_G1_MASK))
+
+
+def hfc_upd_mix_info(rtwdev: rtw89_dev) -> int:
+    """No hfc_pub_info_chk: it accepts any page counts on the 8852A (mac.c:952)."""
+    ret = rtw89_mac_check_mac_en_ax(rtwdev, RTW89_MAC_0, RTW89_DMAC_SEL)
+    if ret:
+        return ret
+    hfc_get_mix_info_ax(rtwdev)
+    return 0
+
+
 def hfc_h2c_cfg_ax(rtwdev: rtw89_dev) -> None:
     regs = rtwdev.chip.page_regs
     prec_cfg = rtwdev.mac.hfc_param.prec_cfg
     rtwdev.write32(regs.ch_page_ctrl, u32_encode_bits(prec_cfg.h2c_prec, B_AX_PREC_PAGE_CH12_MASK))
     rtwdev.write32_mask(regs.hci_fc_ctrl, B_AX_HCI_FC_CH12_FULL_COND_MASK, prec_cfg.h2c_full_cond)
+
+
+def hfc_mix_cfg_ax(rtwdev: rtw89_dev) -> None:
+    regs = rtwdev.chip.page_regs
+    param = rtwdev.mac.hfc_param
+    prec_cfg = param.prec_cfg
+    rtwdev.write32(regs.ch_page_ctrl, u32_encode_bits(prec_cfg.ch011_prec, B_AX_PREC_PAGE_CH011_MASK)
+                   | u32_encode_bits(prec_cfg.h2c_prec, B_AX_PREC_PAGE_CH12_MASK))
+    rtwdev.write32(regs.pub_page_ctrl2, u32_encode_bits(param.pub_cfg.pub_max, B_AX_PUBPG_ALL_MASK))
+    rtwdev.write32(regs.wp_page_ctrl1, u32_encode_bits(prec_cfg.wp_ch07_prec, B_AX_PREC_PAGE_WP_CH07_MASK)
+                   | u32_encode_bits(prec_cfg.wp_ch811_prec, B_AX_PREC_PAGE_WP_CH811_MASK))
+
+    val = u32_replace_bits(rtwdev.read32(regs.hci_fc_ctrl), param.mode, B_AX_HCI_FC_MODE_MASK)
+    val = u32_replace_bits(val, prec_cfg.ch011_full_cond, B_AX_HCI_FC_WD_FULL_COND_MASK)
+    val = u32_replace_bits(val, prec_cfg.h2c_full_cond, B_AX_HCI_FC_CH12_FULL_COND_MASK)
+    val = u32_replace_bits(val, prec_cfg.wp_ch07_full_cond, B_AX_HCI_FC_WP_CH07_FULL_COND_MASK)
+    val = u32_replace_bits(val, prec_cfg.wp_ch811_full_cond, B_AX_HCI_FC_WP_CH811_FULL_COND_MASK)
+    rtwdev.write32(regs.hci_fc_ctrl, val)
 
 
 def hfc_func_en_ax(rtwdev: rtw89_dev, en: bool, h2c_en: bool) -> None:
@@ -126,8 +273,23 @@ def rtw89_mac_hfc_init(rtwdev: rtw89_dev, reset: bool, en: bool, h2c_en: bool) -
         hfc_h2c_cfg_ax(rtwdev)
         hfc_func_en_ax(rtwdev, en, h2c_en)
         return 0
-    # TODO: mac.c:1219-1245, the setup of every DMA channel, is unported.
-    return -errno.EOPNOTSUPP
+
+    channels = [ch for ch in range(RTW89_DMA_ACH0, RTW89_DMA_H2C) if not rtwdev.chip.dma_ch_mask & 1 << ch]
+    for ch in channels:
+        ret = hfc_ch_ctrl(rtwdev, ch)
+        if ret:
+            return ret
+    ret = hfc_pub_ctrl(rtwdev)
+    if ret:
+        return ret
+    hfc_mix_cfg_ax(rtwdev)
+    if en or h2c_en:
+        hfc_func_en_ax(rtwdev, en, h2c_en)
+    for ch in channels:
+        ret = hfc_upd_ch_info(rtwdev, ch)
+        if ret:
+            return ret
+    return hfc_upd_mix_info(rtwdev)
 
 
 def pwr_cmd_poll(rtwdev: rtw89_dev, cfg: rtw89_pwr_cfg) -> int:
@@ -236,6 +398,35 @@ def rtw89_mac_pwr_on(rtwdev: rtw89_dev) -> int:
 def rtw89_mac_pwr_off(rtwdev: rtw89_dev) -> None:
     rtwdev.hal.thermal_prot_vlv = 0     # rtw89_mac_set_vcore_reset: AX chips have no set_vcore_cfg (mac_gen_ax)
     rtw89_mac_power_switch(rtwdev, False)
+
+
+def cmac_func_en_ax(rtwdev: rtw89_dev) -> None:
+    """Enables CMAC0. CMAC1 is only for dbcc_enable_ax (mac.c:3990), and no 8852A USB quota has a second band."""
+    rtwdev.write32_set(R_AX_CK_EN, B_AX_CMAC_CKEN | B_AX_PHYINTF_CKEN | B_AX_CMAC_DMA_CKEN | B_AX_PTCLTOP_CKEN
+                       | B_AX_SCHEDULER_CKEN | B_AX_TMAC_CKEN | B_AX_RMAC_CKEN)
+    rtwdev.write32_set(R_AX_CMAC_FUNC_EN, B_AX_CMAC_EN | B_AX_CMAC_TXEN | B_AX_CMAC_RXEN | B_AX_PHYINTF_EN
+                       | B_AX_CMAC_DMA_EN | B_AX_PTCLTOP_EN | B_AX_SCHEDULER_EN | B_AX_TMAC_EN | B_AX_RMAC_EN
+                       | B_AX_CMAC_CRPRT)
+
+
+def dmac_func_en_ax(rtwdev: rtw89_dev) -> None:
+    rtwdev.write32(R_AX_DMAC_FUNC_EN,
+                   B_AX_MAC_FUNC_EN | B_AX_DMAC_FUNC_EN | B_AX_MAC_SEC_EN | B_AX_DISPATCHER_EN | B_AX_DLE_CPUIO_EN
+                   | B_AX_PKT_IN_EN | B_AX_DMAC_TBL_EN | B_AX_PKT_BUF_EN | B_AX_STA_SCH_EN | B_AX_TXPKT_CTRL_EN
+                   | B_AX_WD_RLS_EN | B_AX_MPDU_PROC_EN | B_AX_DMAC_CRPRT)
+    rtwdev.write32(R_AX_DMAC_CLK_EN,
+                   B_AX_MAC_SEC_CLK_EN | B_AX_DISPATCHER_CLK_EN | B_AX_DLE_CPUIO_CLK_EN | B_AX_PKT_IN_CLK_EN
+                   | B_AX_STA_SCH_CLK_EN | B_AX_TXPKT_CTRL_CLK_EN | B_AX_WD_RLS_CLK_EN | B_AX_BBRPT_CLK_EN)
+
+
+def chip_func_en_ax(rtwdev: rtw89_dev) -> None:
+    rtwdev.write32_set(R_AX_SPS_DIG_ON_CTRL0, B_AX_OCP_L1_MASK)
+
+
+def sys_init_ax(rtwdev: rtw89_dev) -> None:
+    dmac_func_en_ax(rtwdev)
+    cmac_func_en_ax(rtwdev)
+    chip_func_en_ax(rtwdev)
 
 
 def get_dle_mem_cfg(rtwdev: rtw89_dev, mode: int) -> Optional[rtw89_dle_mem]:
@@ -494,6 +685,99 @@ def rtw89_mac_partial_init(rtwdev: rtw89_dev) -> int:
         return ret
     rtwdev.ops_mac_pre_init()
     return rtw89_fw_download(rtwdev)
+
+
+def sta_sch_init_ax(rtwdev: rtw89_dev) -> int:
+    """No _patch_ss2f_path: it returns at once on the 8852A (mac.c:2418)."""
+    ret = rtw89_mac_check_mac_en_ax(rtwdev, RTW89_MAC_0, RTW89_DMAC_SEL)
+    if ret:
+        return ret
+    rtwdev.write8_set(R_AX_SS_CTRL, B_AX_SS_EN)
+    done, _p_val = read_poll_timeout(lambda: rtwdev.read32(R_AX_SS_CTRL),
+                                     lambda p_val: bool(p_val & B_AX_SS_INIT_DONE_1), 1, TRXCFG_WAIT_CNT)
+    if not done:
+        logger.error("[ERR]STA scheduler init")
+        return -errno.ETIMEDOUT
+    rtwdev.write32_set(R_AX_SS_CTRL, B_AX_SS_WARM_INIT_FLG)
+    rtwdev.write32_clr(R_AX_SS_CTRL, B_AX_SS_NONEMPTY_SS2FINFO_EN)
+    return 0
+
+
+def mpdu_proc_init_ax(rtwdev: rtw89_dev) -> int:
+    ret = rtw89_mac_check_mac_en_ax(rtwdev, RTW89_MAC_0, RTW89_DMAC_SEL)
+    if ret:
+        return ret
+    rtwdev.write32(R_AX_ACTION_FWD0, TRXCFG_MPDU_PROC_ACT_FRWD)
+    rtwdev.write32(R_AX_TF_FWD, TRXCFG_MPDU_PROC_TF_FRWD)
+    rtwdev.write32_set(R_AX_MPDU_PROC, B_AX_APPEND_FCS | B_AX_A_ICV_ERR)
+    rtwdev.write32(R_AX_CUT_AMSDU_CTRL, TRXCFG_MPDU_PROC_CUT_CTRL)
+    return 0
+
+
+def sec_eng_init_ax(rtwdev: rtw89_dev) -> int:
+    ret = rtw89_mac_check_mac_en_ax(rtwdev, RTW89_MAC_0, RTW89_DMAC_SEL)
+    if ret:
+        return ret
+    val = rtwdev.read32(R_AX_SEC_ENG_CTRL)
+    val |= B_AX_CLK_EN_CGCMP | B_AX_CLK_EN_WAPI | B_AX_CLK_EN_WEP_TKIP
+    val |= B_AX_SEC_TX_ENC | B_AX_SEC_RX_DEC
+    val |= B_AX_MC_DEC | B_AX_BC_DEC
+    val &= ~B_AX_TX_PARTIAL_MODE
+    rtwdev.write32(R_AX_SEC_ENG_CTRL, val)
+    rtwdev.write32_set(R_AX_SEC_MPDU_PROC, B_AX_APPEND_ICV | B_AX_APPEND_MIC)
+    return 0
+
+
+def dmac_init_ax(rtwdev: rtw89_dev) -> int:
+    """No rtw89_mac_preload_init: it returns at once on the 8852A (mac.c:2381)."""
+    ret = rtw89_mac_dle_init(rtwdev, rtwdev.mac.qta_mode, RTW89_QTA_INVALID)
+    if ret:
+        logger.error("[ERR]DLE init %d", ret)
+        return ret
+    ret = rtw89_mac_hfc_init(rtwdev, True, True, True)
+    if ret:
+        logger.error("[ERR]HCI FC init %d", ret)
+        return ret
+    ret = sta_sch_init_ax(rtwdev)
+    if ret:
+        logger.error("[ERR]STA SCH init %d", ret)
+        return ret
+    ret = mpdu_proc_init_ax(rtwdev)
+    if ret:
+        logger.error("[ERR]MPDU Proc init %d", ret)
+        return ret
+    ret = sec_eng_init_ax(rtwdev)
+    if ret:
+        logger.error("[ERR]Security Engine init %d", ret)
+    return ret
+
+
+def trx_init_ax(rtwdev: rtw89_dev) -> int:
+    """TODO: mac.c:4046-4084, from cmac_init_ax on, is unported."""
+    ret = dmac_init_ax(rtwdev)
+    if ret:
+        logger.error("[ERR]DMAC init %d", ret)
+    return ret
+
+
+def rtw89_mac_enable_bb_rf(rtwdev: rtw89_dev) -> None:
+    rtwdev.write8_set(R_AX_SYS_FUNC_EN, B_AX_FEN_BBRSTB | B_AX_FEN_BB_GLB_RSTN)
+    rtwdev.write32_set(R_AX_WLRF_CTRL, B_AX_WLRF1_CTRL_7 | B_AX_WLRF1_CTRL_1 | B_AX_WLRF_CTRL_7 | B_AX_WLRF_CTRL_1)
+    rtwdev.write8_set(R_AX_PHYREG_SET, PHYREG_SET_ALL_CYCLE)
+
+
+def rtw89_mac_init(rtwdev: rtw89_dev) -> int:
+    """Any failure powers the MAC off. TODO: mac.c:4389-4401, from rtw89_mac_feat_init on, is unported."""
+    ret = rtw89_mac_partial_init(rtwdev)
+    if ret:
+        rtw89_mac_pwr_off(rtwdev)
+        return ret
+    rtw89_mac_enable_bb_rf(rtwdev)
+    sys_init_ax(rtwdev)
+    ret = trx_init_ax(rtwdev)
+    if ret:
+        rtw89_mac_pwr_off(rtwdev)
+    return ret
 
 
 def rtw89_mac_c2h_log(rtwdev: rtw89_dev, c2h: bytes, attr: rtw89_fw_c2h_attr) -> None:
