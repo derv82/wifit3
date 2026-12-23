@@ -1,7 +1,7 @@
 """rtl8852au interface start (core.c:6731): what the captures don't reach or show. Its failures, a bulk-IN stall while
 it runs, the firmware's AFE element (phy.c:1968), the page counts read back (mac.c:1000, 1053), cut B's RMAC setup
 (mac.c:2967), the bulk size at each USB speed (usb.c:901), the BB and RF table parser (phy.c:1402-2101) and the coex
-setup of each antenna layout (rtw8852a.c:1836-1935, fw.c:6205, 7403)."""
+setup of each antenna layout and mode (rtw8852a.c:1836-1935, fw.c:6205, 7403, coex.c:5936-6111, mac.c:6505-6661)."""
 import errno
 import struct
 import threading
@@ -12,9 +12,9 @@ import usb.core
 import usb.util
 
 from wifit3.chips.rtl8852au import core, driver as driver_module, mac
-from wifit3.chips.rtl8852au.coex import rtw89_btc_init
+from wifit3.chips.rtl8852au.coex import rtw89_btc_init, rtw89_btc_ntfy_init
 from wifit3.chips.rtl8852au.constants import (
-    CHIP_CBV, CHIP_CCV, RTW89_FLAG_CMAC0_FUNC, RTW89_FLAG_DMAC_FUNC, RTW89_FLAG_POWERON, RTW89_FLAG_PROBE_DONE,
+    BTC_MODE_BT, BTC_MODE_COTX, BTC_MODE_NORMAL, BTC_MODE_WL, BTC_MODE_WLOFF, CHIP_CBV, CHIP_CCV, RTW89_FLAG_CMAC0_FUNC, RTW89_FLAG_DMAC_FUNC, RTW89_FLAG_POWERON, RTW89_FLAG_PROBE_DONE,
     RTW89_FLAG_RUNNING,
 )
 from wifit3.chips.rtl8852au.driver import RTL8852AUDriver
@@ -43,7 +43,8 @@ RF_BASE = (CR_BASE + 0xC000, CR_BASE + 0xD000)      # rtw8852a.c rf_base_addr
 RF_PAGE_SIZE = 500                          # fw.h:4739
 OUTSRC_RF_REG_B = 9 << 2 | 2                 # class, category: fw.h:4968
 BTFC_SET_DRV_INFO = bytes((0x10 << 2 | 2, 5))       # class, category, function: fw.h:2388-2399
-LTE_CTRL, WL_PRI_MSK, TDMA_MODE = 0xDAF0, 0xDA10, 0xDA4C
+LTE_CTRL, LTE_WDATA, WL_PRI_MSK, TDMA_MODE = 0xDAF0, 0xDAF4, 0xDA10, 0xDA4C
+CTRL_PATH, BT_PLT = 0x73, 0xC67C
 LUTWA, LUTWD0, LUTWE = 0x33, 0x3F, 0xEF     # RF registers
 EPIPE = usb.core.USBError("Pipe error", errno=errno.EPIPE)
 
@@ -372,11 +373,30 @@ async def test_only_firmware_before_0_13_37_gets_the_trace_step(sub_ver, ctrl):
 async def test_an_lte_block_that_never_gets_ready_only_ends_the_mac_side(caplog):
     card = await _start_coex(1)
     assert "Read R_AX_LTE_SW_CFG_2 fail!" in caplog.text
+    assert "Write LTE fail!" in caplog.text
     addrs = [addr for addr, _ in card.writes]
-    assert [data for addr, data in card.writes if addr == LTE_CTRL] == [(0x800F003C).to_bytes(4, "little")]
+    assert [int.from_bytes(data, "little") for addr, data in card.writes if addr == LTE_CTRL] == [0x800F003C, 0xC00F0038]
+    assert BT_PLT in addrs
     assert TDMA_MODE not in addrs
     assert WL_PRI_MSK in addrs
-    assert len(_drv_info(card)) == 2
+    assert len(_drv_info(card)) == 4
+
+
+@pytest.mark.parametrize("mode, gnt, wl_owns_pta", [
+    (BTC_MODE_NORMAL, 0xDD00DD00, True),        # _action_wl_init: WL grant forced low, BT grant forced high
+    (BTC_MODE_WL, 0x77007700, True),            # _action_wl_only: WL high, BT low
+    (BTC_MODE_BT, 0xDD00DD00, False),           # _action_wl_off
+    (BTC_MODE_WLOFF, 0xDD00DD00, False),
+    (BTC_MODE_COTX, 0xFF00FF00, True),          # _action_freerun: both high
+])
+async def test_the_coex_mode_picks_the_grants(mode, gnt, wl_owns_pta):
+    card = await _start_coex(1)
+    card.regs[CTRL_PATH] = 0x82 if wl_owns_pta else 0x86
+    card.writes.clear()
+    rtw89_btc_ntfy_init(card.driver.rtwdev, mode)
+    assert [(addr, int.from_bytes(data, "little")) for addr, data in card.writes
+            if addr in (LTE_WDATA, CTRL_PATH, BT_PLT)] == [
+        (LTE_WDATA, gnt), (CTRL_PATH, 0x86 if wl_owns_pta else 0x82), (BT_PLT, 0x0111)]
 
 
 async def test_no_coex_setup_without_btc_init():

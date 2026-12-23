@@ -9,9 +9,9 @@ import usb.core
 from .constants import (
     BTC_ALL_BT, BTC_ALL_BT_EZL, BTC_NCNT_NUM, BTC_RF_NUM, CFO_TRACK_MAX_USER, CXTD_OFF, NUM_OF_RTW89_CHANCTX,
     RF_PATH_MAX, RTW89_BAND_2G, RTW89_BAND_NUM, RTW89_BYR_BW_NUM, RTW89_DMA_CH_NUM, RTW89_FW_TXPWR_TRK_TYPE_NR,
-    RTW89_HCI_DLE_TYPE_USB2, RTW89_NSS_HEDCM_NUM, RTW89_NSS_NUM, RTW89_OFDMA_NUM, RTW89_PHY_0, RTW89_PHY_1,
-    RTW89_PHY_NUM, RTW89_QTA_SCC, RTW89_RATE_CCK_NUM, RTW89_RATE_HEDCM_NUM, RTW89_RATE_OFDM_NUM, TSSI_CCK_CH_GROUP_NUM,
-    TSSI_MCS_CH_GROUP_NUM, TSSI_TRIM_CH_GROUP_NUM,
+    RTW89_HCI_DLE_TYPE_USB2, RTW89_MAC_NUM, RTW89_NSS_HEDCM_NUM, RTW89_NSS_NUM, RTW89_OFDMA_NUM, RTW89_PHY_0,
+    RTW89_PHY_1, RTW89_PHY_NUM, RTW89_QTA_SCC, RTW89_RATE_CCK_NUM, RTW89_RATE_HEDCM_NUM, RTW89_RATE_OFDM_NUM,
+    TSSI_CCK_CH_GROUP_NUM, TSSI_MCS_CH_GROUP_NUM, TSSI_TRIM_CH_GROUP_NUM,
 )
 # Renamed: a class body mangles names that start with two underscores.
 from .constants import __RTW89_RATE_MCS_NUM as RTW89_RATE_MCS_NUM, __RTW89_RATE_OFFSET_NUM as RTW89_RATE_OFFSET_NUM
@@ -305,9 +305,21 @@ class rtw89_btc_wl_state_map:
 
 
 @dataclass
+class rtw89_btc_wl_rfk_info:
+    state: int = 0          # enum btc_wl_rfk_state
+
+
+@dataclass
+class rtw89_btc_wl_role_info:
+    link_mode: list[int] = field(default_factory=lambda: [0] * RTW89_MAC_NUM)       # enum btc_wl_link_mode_v1
+
+
+@dataclass
 class rtw89_btc_wl_info:
     """scbd, scbd_chg: indexed by enum rtw89_fbtc_bt_index."""
     status: rtw89_btc_wl_state_map = field(default_factory=rtw89_btc_wl_state_map)
+    rfk_info: rtw89_btc_wl_rfk_info = field(default_factory=rtw89_btc_wl_rfk_info)
+    role_info: rtw89_btc_wl_role_info = field(default_factory=rtw89_btc_wl_role_info)
     coex_mode: int = 0      # enum btc_mode
     scbd_chg: list[bool] = field(default_factory=lambda: [False] * BTC_ALL_BT)
     scbd: list[int] = field(default_factory=lambda: [0] * BTC_ALL_BT)
@@ -363,6 +375,13 @@ class rtw89_btc_init_info:
 
 
 @dataclass
+class rtw89_btc_bind_info:
+    """No rf_band or bt_sel: always 0, see _set_coex_binding."""
+    wl_hwb_sel: int = 0     # bitmap of enum rtw89_mac_idx
+    wl_link_mode: int = 0   # enum btc_wl_link_mode_v1
+
+
+@dataclass
 class rtw89_btc_dm:
     """slot, slot_now: indexed by btc_slot_type; the C's v1 and v7 layouts of one table. ant_xmap: [btc_rf_path]
     [rtw89_fbtc_bt_index]."""
@@ -377,6 +396,9 @@ class rtw89_btc_dm:
     wl_pre_agc_rb: int = 0
     run_reason: int = 0
     run_action: int = 0
+    set_ant_path: int = 0
+    tdd_bind: rtw89_btc_bind_info = field(default_factory=rtw89_btc_bind_info)
+    fdd_bind: rtw89_btc_bind_info = field(default_factory=rtw89_btc_bind_info)
     cnt_notify: list[int] = field(default_factory=lambda: [0] * BTC_NCNT_NUM)
     ant_xmap: list[list[int]] = field(default_factory=lambda: [[0] * BTC_ALL_BT_EZL for _ in range(BTC_RF_NUM)])
     wl_only: bool = False
