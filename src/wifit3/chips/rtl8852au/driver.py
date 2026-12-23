@@ -121,7 +121,8 @@ class RTL8852AUDriver(Driver):
         self.rtwdev.flags.add(RTW89_FLAG_PROBE_DONE)
 
         await self._p(progress_cb, 0.40, "Starting the MAC")
-        ret = await loop.run_in_executor(None, rtw89_core_start, self.rtwdev)
+        async with self.rtwdev.wiphy_lock:
+            ret = await loop.run_in_executor(None, rtw89_core_start, self.rtwdev)
         if ret:
             raise BringUpError("core start", errno.errorcode[-ret])
         return True

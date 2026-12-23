@@ -25,6 +25,7 @@ from .constants import (
 from .firmware import rtw89_fw_c2h_dummy_handler, rtw89_fw_h2c_rf_reg, rtw89_fw_h2c_rf_reg_info
 from .mac import rtw89_mac_txpwr_write32
 from .state import rtw89_dev, rtw89_fw_c2h_attr, rtw89_info_once, rtw89_phy_table, rtw89_rx_phy_ppdu
+from .tables import rtw89_phy_reg3_tbl, rtw8852a_btc_preagc_dis_defs_tbl, rtw8852a_btc_preagc_en_defs_tbl
 
 logger = logging.getLogger(__name__)
 
@@ -256,6 +257,15 @@ def rtw89_phy_cfo_parse(rtwdev: rtw89_dev, cfo_val: int, phy_ppdu: rtw89_rx_phy_
     rtwdev.cfo_tracking.cfo_tail[macid] += cfo_val
     rtwdev.cfo_tracking.cfo_cnt[macid] += 1
     rtwdev.cfo_tracking.packet_count += 1
+
+
+def rtw89_phy_write_reg3_tbl(rtwdev: rtw89_dev, tbl: rtw89_phy_reg3_tbl) -> None:
+    for reg3 in tbl.reg3:
+        rtwdev.phy_write32_mask(reg3.addr, reg3.mask, reg3.data)
+
+
+def rtw8852a_ctrl_nbtg_bt_tx(rtwdev: rtw89_dev, en: bool) -> None:
+    rtw89_phy_write_reg3_tbl(rtwdev, rtw8852a_btc_preagc_en_defs_tbl if en else rtw8852a_btc_preagc_dis_defs_tbl)
 
 
 # class -> func -> handler. Every one is a dummy. RA: per-station rates and a debugfs counter. RFK_LOG, RFK_REPORT:

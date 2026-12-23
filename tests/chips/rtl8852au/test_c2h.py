@@ -6,8 +6,10 @@ import struct
 
 import pytest
 
+from wifit3.chips.rtl8852au import driver as driver_module
 from wifit3.chips.rtl8852au.constants import RTW89_FLAG_RUNNING
 from wifit3.chips.rtl8852au.driver import RTL8852AUDriver
+from wifit3.chips.rtl8852au.firmware import rtw89_coex_recognize_ver
 
 from .test_power_on import Card
 
@@ -29,6 +31,7 @@ async def card(monkeypatch):
         pass
     monkeypatch.setattr(RTL8852AUDriver, "_chip_info_setup", _chip_info_setup)
     card = Card()
+    rtw89_coex_recognize_ver(card.driver.rtwdev)
     await card.driver._bringup()
     card.driver.rtwdev.flags.add(RTW89_FLAG_RUNNING)
     return card
@@ -49,6 +52,37 @@ async def test_c2hs_are_dropped_until_the_core_runs(card, caplog):
     _dispatch(card, log)
     await asyncio.sleep(0)
     assert [record.getMessage() for record in caplog.records] == ["C2H log: hello"]
+
+
+def _logs(caplog):
+    return [record.getMessage() for record in caplog.records if record.getMessage().startswith("C2H log")]
+
+
+async def test_a_c2h_during_the_core_start_waits_for_its_end(monkeypatch, caplog):
+    """ieee80211_do_open holds the wiphy lock around rtw89_ops_start, and rtw89_fw_c2h_work needs it."""
+    caplog.set_level(logging.INFO)
+    card = Card()
+    loop = asyncio.get_running_loop()
+    logged_during_start = []
+
+    async def receive():
+        _dispatch(card, _c2h(MAC, INFO, C2H_LOG, b"hello"))
+        await asyncio.sleep(0.01)
+
+    def rtw89_core_start(rtwdev):
+        rtwdev.flags.add(RTW89_FLAG_RUNNING)
+        asyncio.run_coroutine_threadsafe(receive(), loop).result()
+        logged_during_start.extend(_logs(caplog))
+        return 0
+
+    async def _chip_info_setup(driver, progress_cb):
+        pass
+    monkeypatch.setattr(RTL8852AUDriver, "_chip_info_setup", _chip_info_setup)
+    monkeypatch.setattr(driver_module, "rtw89_core_start", rtw89_core_start)
+    await card.driver._bringup()
+    await asyncio.sleep(0.01)
+    assert not logged_during_start
+    assert _logs(caplog) == ["C2H log: hello"]
 
 
 @pytest.mark.parametrize("c2h, message", [

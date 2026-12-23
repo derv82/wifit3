@@ -35,6 +35,8 @@
   with a bad-FCS mark in its radiotap header, if the chip passes it (`fcsfail`, mac80211.c:337).
 - Frames from another channel (`rx.py` `rtw8852a_fill_freq_with_ppdu`, rtw8852a.c:2176): delivered; mac80211 drops the
   ones whose frequency isn't the tuned channel's (rx.c:931). A `Packet` has no channel.
+- Bluetooth packet counters (`coex.py` `_parse_btc_report`, coex.c:2252): not read or reset when the firmware's coex
+  control report arrives. Only Bluetooth coexistence and debugfs use them.
 
 ## Driver Entry Points
 

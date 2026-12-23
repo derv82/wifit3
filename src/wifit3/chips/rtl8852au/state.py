@@ -1,4 +1,5 @@
 """Device state of the rtw89 driver (core.h)."""
+import asyncio
 import logging
 from collections import deque
 from dataclasses import dataclass, field
@@ -8,10 +9,10 @@ import usb.core
 
 from .constants import (
     BTC_ALL_BT, BTC_ALL_BT_EZL, BTC_NCNT_NUM, BTC_RF_NUM, CFO_TRACK_MAX_USER, CXTD_OFF, NUM_OF_RTW89_CHANCTX,
-    RF_PATH_MAX, RTW89_BAND_2G, RTW89_BAND_NUM, RTW89_BYR_BW_NUM, RTW89_DMA_CH_NUM, RTW89_FW_TXPWR_TRK_TYPE_NR,
-    RTW89_HCI_DLE_TYPE_USB2, RTW89_MAC_NUM, RTW89_NSS_HEDCM_NUM, RTW89_NSS_NUM, RTW89_OFDMA_NUM, RTW89_PHY_0,
-    RTW89_PHY_1, RTW89_PHY_NUM, RTW89_QTA_SCC, RTW89_RATE_CCK_NUM, RTW89_RATE_HEDCM_NUM, RTW89_RATE_OFDM_NUM,
-    TSSI_CCK_CH_GROUP_NUM, TSSI_MCS_CH_GROUP_NUM, TSSI_TRIM_CH_GROUP_NUM,
+    RF_PATH_MAX, RTW89_BAND_2G, RTW89_BAND_NUM, RTW89_BE_BTC_WL_MAX_ROLE_NUMBER, RTW89_BYR_BW_NUM, RTW89_DMA_CH_NUM,
+    RTW89_FW_TXPWR_TRK_TYPE_NR, RTW89_HCI_DLE_TYPE_USB2, RTW89_MAC_NUM, RTW89_NSS_HEDCM_NUM, RTW89_NSS_NUM,
+    RTW89_OFDMA_NUM, RTW89_PHY_0, RTW89_PHY_1, RTW89_PHY_NUM, RTW89_QTA_SCC, RTW89_RATE_CCK_NUM, RTW89_RATE_HEDCM_NUM,
+    RTW89_RATE_OFDM_NUM, TSSI_CCK_CH_GROUP_NUM, TSSI_MCS_CH_GROUP_NUM, TSSI_TRIM_CH_GROUP_NUM,
 )
 # Renamed: a class body mangles names that start with two underscores.
 from .constants import __RTW89_RATE_MCS_NUM as RTW89_RATE_MCS_NUM, __RTW89_RATE_OFFSET_NUM as RTW89_RATE_OFFSET_NUM
@@ -310,7 +311,21 @@ class rtw89_btc_wl_rfk_info:
 
 
 @dataclass
+class rtw89_btc_wl_rlink:
+    """No connected: a monitor role never links. The members left out are 0 without a link."""
+    pid: int = 0
+    phy: int = 0
+    rf_band: int = 0        # enum rtw89_band
+    bw: int = 0             # enum rtw89_bandwidth
+    role: int = 0           # enum rtw89_wifi_role
+    ch: int = 0
+
+
+@dataclass
 class rtw89_btc_wl_role_info:
+    """rlink: [role][mac_idx]. The members left out are 0 without a link."""
+    rlink: list[list[rtw89_btc_wl_rlink]] = field(default_factory=lambda: [
+        [rtw89_btc_wl_rlink() for _ in range(RTW89_MAC_NUM)] for _ in range(RTW89_BE_BTC_WL_MAX_ROLE_NUMBER)])
     link_mode: list[int] = field(default_factory=lambda: [0] * RTW89_MAC_NUM)       # enum btc_wl_link_mode_v1
 
 
@@ -414,12 +429,18 @@ class rtw89_btc_ctrl:
 
 
 @dataclass
+class rtw89_btc_btf_fwinfo:
+    rpt_en_map: int = 0     # the firmware's, from its last BTC_RPT_TYPE_CTRL report
+
+
+@dataclass
 class rtw89_btc:
     ver: Optional[rtw89_btc_ver] = None
     cx: rtw89_btc_cx = field(default_factory=rtw89_btc_cx)
     dm: rtw89_btc_dm = field(default_factory=rtw89_btc_dm)
     ctrl: rtw89_btc_ctrl = field(default_factory=rtw89_btc_ctrl)
     mdinfo: rtw89_btc_module = field(default_factory=rtw89_btc_module)
+    fwinfo: rtw89_btc_btf_fwinfo = field(default_factory=rtw89_btc_btf_fwinfo)
     ant_type: int = 0
     btg_pos: int = 0
 
@@ -541,7 +562,10 @@ class rtw89_dev(RTL8852AUTransport):
         self.ppdu_sts = rtw89_ppdu_sts_info()
         self.stats = rtw89_traffic_stats()
         self.cfo_tracking = rtw89_cfo_tracking_info()
+        # hw->wiphy's mutex. RTL8852AUDriver holds it around each executor step that the C runs under it.
+        self.wiphy_lock = asyncio.Lock()
         self.c2h_queue: deque[tuple[bytes, rtw89_fw_c2h_attr]] = deque()
+        self.c2h_work: Optional[asyncio.Task[None]] = None      # runs rtw89_fw_c2h_work
         self.info_once: set[str] = set()    # the messages rtw89_info_once has logged
         self.ieee80211_rx_napi: Callable[[bytes, ieee80211_rx_status], None]    # set by RTL8852AUDriver._start_rx
         self.total_sta_assoc = 0

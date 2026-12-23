@@ -66,6 +66,7 @@ btc_rfctrl btc_lps_state btc_ant_div_pos btc_get_reg_status btc_preagc_type btc_
 btc_fddt_type btc_chip_feature btc_extsoc_interface btc_wl_mode btc_mlo_rf_combin rtw89_efuse_bank
 rtw89_efuse_mss_dev_type btc_fbtc_tdma_template rtw89_hcifc_mode btc_reset_module btc_wl_max_tx_time
 btc_wl_max_tx_retry btc_reason_and_action btc_w2b_scoreboard btc_phymap btc_ant_phase btc_plt btc_gnt_state btc_ctr_path
+btf_fw_event_report btc_btf_set_report_en btc_btf_set_cx_policy btc_cx_poicy_type
 """
 
 # One block per C file. A name may hold * for a family of #defines.
@@ -358,7 +359,7 @@ R_BTC_BB_PRE_AGC_S1 R_BTC_BB_PRE_AGC_S0 B_BTC_BB_GNT_MUX B_BTC_BB_PRE_AGC_MASK B
 BTC_REG_NOTFOUND R_BTC_ZB_COEX_TBL_0 R_BTC_ZB_COEX_TBL_1
 
 # coex.c
-FCXDEF_STEP BTC_DEFAULT_SIR_THRES BTF_SET_SLOT_TABLE_VER
+FCXDEF_STEP BTC_DEFAULT_SIR_THRES BTF_SET_SLOT_TABLE_VER BTC_RPT_HDR_SIZE
 
 # cam.h
 ADDR_CAM_W*

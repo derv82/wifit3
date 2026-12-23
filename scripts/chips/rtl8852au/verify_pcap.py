@@ -28,6 +28,10 @@ import usb_capture
 from pcap_slicer import parse_log
 from usb_capture import TransferType, UsbOp
 from wifit3.chips.rtl8852au import SUPPORTED_IDS
+from wifit3.chips.rtl8852au.constants import (
+    B_AX_BT_CNT_RST, B_AX_BT_PLT_RST, B_AX_DIS_BTC_CLK_G, R_AX_BTC_CFG, R_AX_BT_PLT, R_AX_BT_STAST_HIGH,
+    R_AX_BT_STAST_LOW, R_AX_CSR_MODE,
+)
 from wifit3.chips.rtl8852au.driver import RTL8852AUDriver
 from wifit3.chips.rx_reader import RxReaderThread
 from wifit3.dot11.packet import Packet
@@ -83,9 +87,39 @@ def _rfkill_get(ops: list[UsbOp], i: int) -> int:
                and op.length == 1 and op.value | op.index << 16 == R_AX_GPIO_EXT_CTRL)
 
 
+def _btc_rpt_ctrl(ops: list[UsbOp], i: int) -> int:
+    """rtw8852a_btc_update_bt_cnt (rtw8852a.c:2083), then rtw89_mac_get_plt_cnt_ax (mac.c:6696), whole. Each write must
+    be the C's change of the value read just before it."""
+    reads = R_AX_BT_STAST_HIGH, R_AX_BT_STAST_LOW
+    changes = ((R_AX_BTC_CFG, 4, B_AX_DIS_BTC_CLK_G, True), (R_AX_CSR_MODE, 4, B_AX_BT_CNT_RST, False),
+               (R_AX_CSR_MODE, 4, B_AX_BT_CNT_RST, True), (R_AX_BTC_CFG, 4, B_AX_DIS_BTC_CLK_G, False),
+               (R_AX_BT_PLT, 2, B_AX_BT_PLT_RST, True))
+    expected: list[tuple[int, int, int, bytes | None]] = [(RTW89_USB_VENQT_READ, addr, 4, None) for addr in reads]
+    for addr, length, bit, state in changes:
+        if addr == R_AX_BT_PLT:
+            expected.append((RTW89_USB_VENQT_READ, addr, 4, None))      # the count
+        at = i + len(expected)
+        if at >= len(ops):
+            return 0
+        val = int.from_bytes(ops[at].data[:length], "little")
+        val = val | bit if state else val & ~bit
+        expected += [(RTW89_USB_VENQT_READ, addr, 4, None),
+                     (RTW89_USB_VENQT_WRITE, addr, length, val.to_bytes(length, "little"))]
+    wire = ops[i:i + len(expected)]
+    if len(wire) < len(expected):
+        return 0
+    for op, (request_type, addr, length, data) in zip(wire, expected):
+        if (op.transfer_type != TransferType.CONTROL or op.request_type != request_type
+                or op.value | op.index << 16 != addr or op.length != length or data not in (None, op.data)):
+            return 0
+    return len(expected)
+
+
 WAIVERS: tuple[Waiver, ...] = (
     Waiver("No rfkill", "core.c:7435 rtw89_core_rfkill_get, polled at probe (core.c:7448), by mac80211 "
            "(mac80211.c:2059) and by track_work (core.c:5601): wifit3 never reads the radio switch", _rfkill_get),
+    Waiver("No BT-coex", "coex.c:2252-2259, the Bluetooth packet counters that the firmware's BTC control report makes "
+           "the C read and reset: wifit3 takes the report map from it and leaves the counters", _btc_rpt_ctrl),
 )
 ASYNC_SIGNATURES: tuple[AsyncSignature, ...] = ()
 

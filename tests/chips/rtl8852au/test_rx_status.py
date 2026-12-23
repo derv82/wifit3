@@ -14,6 +14,7 @@ from wifit3.chips.rtl8852au.constants import (
     RX_FLAG_NO_SIGNAL_VAL,
 )
 from wifit3.chips.rtl8852au.driver import RTL8852AUDriver
+from wifit3.chips.rtl8852au.firmware import rtw89_coex_recognize_ver
 from wifit3.chips.rtl8852au.tables import rtw89_channels_5ghz
 
 from .test_power_on import Card
@@ -50,6 +51,7 @@ async def driver(monkeypatch):
         pass
     monkeypatch.setattr(RTL8852AUDriver, "_chip_info_setup", _chip_info_setup)
     driver = Card().driver
+    rtw89_coex_recognize_ver(driver.rtwdev)
     await driver._bringup()
     return driver
 

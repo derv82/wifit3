@@ -1,7 +1,9 @@
 """rtl8852au interface start (core.c:6731): what the captures don't reach or show. Its failures, a bulk-IN stall while
 it runs, the firmware's AFE element (phy.c:1968), the page counts read back (mac.c:1000, 1053), cut B's RMAC setup
 (mac.c:2967), the bulk size at each USB speed (usb.c:901), the BB and RF table parser (phy.c:1402-2101) and the coex
-setup of each antenna layout and mode (rtw8852a.c:1836-1935, fw.c:6205, 7403, coex.c:5936-6111, mac.c:6505-6661)."""
+setup of each antenna layout and mode (rtw8852a.c:1836-1935, fw.c:6205, 7403, coex.c:5936-6111, mac.c:6505-6661), and
+the coex policy, role and report H2Cs with the firmware's report (coex.c:1878-3096, 5094, 6952-7167, fw.c:6491-6660)."""
+import asyncio
 import errno
 import struct
 import threading
@@ -14,8 +16,8 @@ import usb.util
 from wifit3.chips.rtl8852au import core, driver as driver_module, mac
 from wifit3.chips.rtl8852au.coex import rtw89_btc_init, rtw89_btc_ntfy_init
 from wifit3.chips.rtl8852au.constants import (
-    BTC_MODE_BT, BTC_MODE_COTX, BTC_MODE_NORMAL, BTC_MODE_WL, BTC_MODE_WLOFF, CHIP_CBV, CHIP_CCV, RTW89_FLAG_CMAC0_FUNC, RTW89_FLAG_DMAC_FUNC, RTW89_FLAG_POWERON, RTW89_FLAG_PROBE_DONE,
-    RTW89_FLAG_RUNNING,
+    BTC_MODE_BT, BTC_MODE_COTX, BTC_MODE_NORMAL, BTC_MODE_WL, BTC_MODE_WLOFF, CHIP_CBV, CHIP_CCV,
+    RTW89_FLAG_CMAC0_FUNC, RTW89_FLAG_DMAC_FUNC, RTW89_FLAG_POWERON, RTW89_FLAG_PROBE_DONE, RTW89_FLAG_RUNNING,
 )
 from wifit3.chips.rtl8852au.driver import RTL8852AUDriver
 from wifit3.chips.rtl8852au.firmware import rtw89_coex_recognize_ver
@@ -43,6 +45,7 @@ RF_BASE = (CR_BASE + 0xC000, CR_BASE + 0xD000)      # rtw8852a.c rf_base_addr
 RF_PAGE_SIZE = 500                          # fw.h:4739
 OUTSRC_RF_REG_B = 9 << 2 | 2                 # class, category: fw.h:4968
 BTFC_SET_DRV_INFO = bytes((0x10 << 2 | 2, 5))       # class, category, function: fw.h:2388-2399
+SET_REPORT_EN, SET_CX_POLICY = 0, 3        # enum rtw89_btc_btf_set
 LTE_CTRL, LTE_WDATA, WL_PRI_MSK, TDMA_MODE = 0xDAF0, 0xDAF4, 0xDA10, 0xDA4C
 CTRL_PATH, BT_PLT = 0x73, 0xC67C
 LUTWA, LUTWD0, LUTWE = 0x33, 0x3F, 0xEF     # RF registers
@@ -345,6 +348,12 @@ async def _start_coex(rfe_type, minor_ver=13, sub_ver=36):
     return card
 
 
+def _btc_h2cs(card, func):
+    """The BTFC_SET H2Cs of one function, without their header."""
+    h2cs = [call.args[1][24:] for call in card.dev.write.call_args_list]        # after struct rtw89_txwd_body
+    return [h2c[8:] for h2c in h2cs if h2c[:2] == bytes((0x10 << 2 | 2, func))]
+
+
 def _drv_info(card):
     h2cs = [call.args[1][24:] for call in card.dev.write.call_args_list]        # after struct rtw89_txwd_body
     return [h2c[8:] for h2c in h2cs if h2c[:2] == BTFC_SET_DRV_INFO]
@@ -379,7 +388,7 @@ async def test_an_lte_block_that_never_gets_ready_only_ends_the_mac_side(caplog)
     assert BT_PLT in addrs
     assert TDMA_MODE not in addrs
     assert WL_PRI_MSK in addrs
-    assert len(_drv_info(card)) == 4
+    assert len(_drv_info(card)) == 5
 
 
 @pytest.mark.parametrize("mode, gnt, wl_owns_pta", [
@@ -404,3 +413,73 @@ async def test_no_coex_setup_without_btc_init():
     await card.driver._bringup()
     assert WL_PRI_MSK not in [addr for addr, _ in card.writes]
     assert _drv_info(card) == []
+
+
+def _slot_off(cxtbl):
+    """The CXPOLICY_SLOT TLV of CXST_OFF: s_def's duration (coex.c:85) and type, with this table."""
+    return bytes((1, 10, 1, 0)) + struct.pack("<HIH", 100, cxtbl, 0)
+
+
+@pytest.mark.parametrize("sub_ver, tdma", [
+    (36, bytes((0, 8, 0, 0, 0, 1, 0, 0, 0, 0))),
+    (37, bytes((0, 12, 3, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0))),       # struct rtw89_btc_fbtc_tdma_v3
+])
+async def test_the_first_policy_binds_the_mac_and_a_repeated_one_is_not_sent(sub_ver, tdma):
+    card = await _start_coex(1, sub_ver=sub_ver)
+    assert _btc_h2cs(card, SET_CX_POLICY) == [tdma + _slot_off(0xE5555555)]
+    rtw89_btc_ntfy_init(card.driver.rtwdev, BTC_MODE_NORMAL)
+    assert len(_btc_h2cs(card, SET_CX_POLICY)) == 1
+
+
+@pytest.mark.parametrize("mode, policies, preagc_writes", [
+    (BTC_MODE_NORMAL, [], 8), (BTC_MODE_WL, [], 0), (BTC_MODE_COTX, [], 0),
+    (BTC_MODE_BT, [_slot_off(0xFFFFFFFF)], 0), (BTC_MODE_WLOFF, [_slot_off(0xFFFFFFFF)], 0),       # BTC_CXP_OFF_EQ0
+])
+async def test_the_coex_mode_picks_the_policy_and_the_pre_agc(mode, policies, preagc_writes):
+    card = await _start_coex(1)
+    card.dev.write.reset_mock()
+    card.writes.clear()
+    rtw89_btc_ntfy_init(card.driver.rtwdev, mode)
+    assert _btc_h2cs(card, SET_CX_POLICY) == policies
+    assert sum(CR_BASE + 0x4624 <= addr <= CR_BASE + 0x475C for addr, _ in card.writes) == preagc_writes
+
+
+@pytest.mark.parametrize("sub_ver, size", [(36, 66), (37, 98)])
+async def test_the_role_h2c_has_the_size_of_the_firmware_version(sub_ver, size):
+    card = await _start_coex(1, sub_ver=sub_ver)
+    assert _drv_info(card)[-1] == bytes((1, size - 2)) + bytes(size - 2)
+
+
+def _report(rpt_type, content, length=None):
+    return struct.pack("<BH", rpt_type, len(content) if length is None else length) + content
+
+
+CTRL_V1 = _report(0, bytes(16) + struct.pack("<I", 0xD) + bytes(56))
+CTRL_V4 = _report(0, bytes(8) + struct.pack("<I", 0xED) + bytes(116))
+
+
+@pytest.mark.parametrize("sub_ver, reports, resent", [
+    (36, CTRL_V1, True),
+    (37, CTRL_V4, True),
+    (36, _report(1, bytes(8)) + CTRL_V1, True),
+    (36, _report(12, bytes(8)) + CTRL_V1, False),       # no such type
+    (36, CTRL_V4, False), (37, CTRL_V1, False),         # the other version's length
+    (36, CTRL_V1[:-1], False), (36, CTRL_V1[:2], False), (36, b"", False),
+])
+async def test_a_control_report_with_another_map_has_the_reports_enabled_again(sub_ver, reports, resent):
+    card = await _start_coex(1, sub_ver=sub_ver)
+    enables = [struct.pack("<BII", 1 if sub_ver == 36 else 4, i, i < 5) for i in range(14)]
+    assert _btc_h2cs(card, SET_REPORT_EN) == enables
+    card.dev.write.reset_mock()
+    skb = struct.pack("<2I", 2 | 0x12 << 2, 8 + len(reports)) + reports             # BTFC_FW_EVENT, BTF_EVNT_RPT
+    card.driver._rx_reader._dispatch_batch([struct.pack("<4I", len(skb) | 10 << 24, 0, 0, 0) + skb])
+    await asyncio.sleep(0)
+    rtw89_btc_ntfy_init(card.driver.rtwdev, BTC_MODE_NORMAL)
+    assert _btc_h2cs(card, SET_REPORT_EN) == (enables if resent else [])
+
+
+async def test_radio_off_disables_every_report():
+    card = await _start_coex(1)
+    card.dev.write.reset_mock()
+    rtw89_btc_ntfy_init(card.driver.rtwdev, BTC_MODE_WLOFF)
+    assert _btc_h2cs(card, SET_REPORT_EN) == [struct.pack("<BII", 1, i, 0) for i in range(14)]

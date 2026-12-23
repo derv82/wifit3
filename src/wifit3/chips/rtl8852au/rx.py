@@ -41,6 +41,7 @@ from .constants import (
     RX_FLAG_FAILED_FCS_CRC, RX_FLAG_MACTIME_START, RX_FLAG_NO_SIGNAL_VAL, VAR_LEN, VAR_LEN_UNIT,
     sizeof_rtw89_rxdesc_long, sizeof_rtw89_rxdesc_short,
 )
+from .coex import rtw89_btc_c2h_handle
 from .mac import rtw89_mac_c2h_chk_atomic, rtw89_mac_c2h_handle
 from .phy import rtw89_phy_c2h_chk_atomic, rtw89_phy_c2h_handle, rtw89_phy_cfo_parse
 from .state import ieee80211_rx_status, rtw89_dev, rtw89_fw_c2h_attr, rtw89_rx_phy_ppdu
@@ -497,19 +498,21 @@ def rtw89_fw_c2h_chk_atomic(attr: rtw89_fw_c2h_attr) -> bool:
 
 
 def rtw89_fw_c2h_cmd_handle(rtwdev: rtw89_dev, skb: bytes, attr: rtw89_fw_c2h_attr) -> None:
-    """No rtw89_btc_c2h_handle: wifit3 has no BT-coex."""
     if RTW89_FLAG_RUNNING not in rtwdev.flags:
         return
     if attr.category == RTW89_C2H_CAT_MAC:
         rtw89_mac_c2h_handle(rtwdev, skb, attr)
     elif attr.category == RTW89_C2H_CAT_OUTSRC:
-        if not RTW89_PHY_C2H_CLASS_BTC_MIN <= attr.class_ <= RTW89_PHY_C2H_CLASS_BTC_MAX:
+        if RTW89_PHY_C2H_CLASS_BTC_MIN <= attr.class_ <= RTW89_PHY_C2H_CLASS_BTC_MAX:
+            rtw89_btc_c2h_handle(rtwdev, skb, attr)
+        else:
             rtw89_phy_c2h_handle(rtwdev, skb, attr)
 
 
-def rtw89_fw_c2h_work(rtwdev: rtw89_dev) -> None:
-    while rtwdev.c2h_queue:
-        rtw89_fw_c2h_cmd_handle(rtwdev, *rtwdev.c2h_queue.popleft())
+async def rtw89_fw_c2h_work(rtwdev: rtw89_dev) -> None:
+    async with rtwdev.wiphy_lock:
+        while rtwdev.c2h_queue:
+            rtw89_fw_c2h_cmd_handle(rtwdev, *rtwdev.c2h_queue.popleft())
 
 
 def rtw89_fw_c2h_irqsafe(rtwdev: rtw89_dev, c2h: bytes) -> None:
@@ -522,7 +525,8 @@ def rtw89_fw_c2h_irqsafe(rtwdev: rtw89_dev, c2h: bytes) -> None:
         rtw89_fw_c2h_cmd_handle(rtwdev, c2h, attr)
         return
     rtwdev.c2h_queue.append((c2h, attr))
-    asyncio.get_running_loop().call_soon(rtw89_fw_c2h_work, rtwdev)
+    if rtwdev.c2h_work is None or rtwdev.c2h_work.done():
+        rtwdev.c2h_work = asyncio.create_task(rtw89_fw_c2h_work(rtwdev))
 
 
 def rtw89_core_rx_process_report(rtwdev: rtw89_dev, desc_info: rtw89_rx_desc_info, skb: bytes) -> None:

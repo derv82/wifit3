@@ -39,13 +39,14 @@ from .constants import (
     RTW89_H2C_CXINIT_ANT_INFO_STREAM_CNT, RTW89_H2C_CXINIT_INFO_BT_ONLY, RTW89_H2C_CXINIT_INFO_CX_OTHER,
     RTW89_H2C_CXINIT_INFO_DBCC_EN, RTW89_H2C_CXINIT_INFO_WL_INITOK, RTW89_H2C_CXINIT_INFO_WL_ONLY,
     RTW89_H2C_CXINIT_MOD_INFO_BT_POS, RTW89_H2C_CXINIT_MOD_INFO_BT_SOLO, RTW89_H2C_CXINIT_MOD_INFO_SW_TYPE,
-    RTW89_H2C_CXINIT_MOD_INFO_WA_TYPE, RTW89_H2C_RF_PAGE_SIZE, RTW89_MFW_SIG, RTW89_TXPWR_CONF_DFLT_RFE_TYPE,
-    R_AX_BOOT_DBG, R_AX_BOOT_REASON, R_AX_DBG_CTRL, R_AX_DBG_PORT_SEL, R_AX_FILTER_MODEL_ADDR, R_AX_HALT_C2H,
-    R_AX_HALT_C2H_CTRL, R_AX_HALT_H2C, R_AX_HALT_H2C_CTRL, R_AX_INDIR_ACCESS_ENTRY, R_AX_PLATFORM_ENABLE,
-    R_AX_SYS_CLK_CTRL, R_AX_SYS_STATUS1, R_AX_UDM1, R_AX_UDM2, R_AX_WCPU_FW_CTRL, R_AX_WDT_CTRL, R_AX_WDT_STATUS,
-    SET_DRV_INFO, WDT_CTRL_ALL_DIS, __RTW89_FW_ELEMENT_ID_INTL_TRANSITION, __RTW89_FW_TXPWR_TRK_TYPE_2GHZ_MAX,
-    __RTW89_FW_TXPWR_TRK_TYPE_2GHZ_START, __RTW89_FW_TXPWR_TRK_TYPE_5GHZ_MAX, __RTW89_FW_TXPWR_TRK_TYPE_5GHZ_START,
-    __RTW89_FW_TXPWR_TRK_TYPE_6GHZ_MAX, __RTW89_FW_TXPWR_TRK_TYPE_6GHZ_START,
+    RTW89_H2C_CXINIT_MOD_INFO_WA_TYPE, RTW89_H2C_RF_PAGE_SIZE, RTW89_MAC_0, RTW89_MFW_SIG, RTW89_PORT_NUM,
+    RTW89_TXPWR_CONF_DFLT_RFE_TYPE, R_AX_BOOT_DBG, R_AX_BOOT_REASON, R_AX_DBG_CTRL, R_AX_DBG_PORT_SEL,
+    R_AX_FILTER_MODEL_ADDR, R_AX_HALT_C2H, R_AX_HALT_C2H_CTRL, R_AX_HALT_H2C, R_AX_HALT_H2C_CTRL,
+    R_AX_INDIR_ACCESS_ENTRY, R_AX_PLATFORM_ENABLE, R_AX_SYS_CLK_CTRL, R_AX_SYS_STATUS1, R_AX_UDM1, R_AX_UDM2,
+    R_AX_WCPU_FW_CTRL, R_AX_WDT_CTRL, R_AX_WDT_STATUS, SET_DRV_INFO, WDT_CTRL_ALL_DIS,
+    __RTW89_FW_ELEMENT_ID_INTL_TRANSITION, __RTW89_FW_TXPWR_TRK_TYPE_2GHZ_MAX, __RTW89_FW_TXPWR_TRK_TYPE_2GHZ_START,
+    __RTW89_FW_TXPWR_TRK_TYPE_5GHZ_MAX, __RTW89_FW_TXPWR_TRK_TYPE_5GHZ_START, __RTW89_FW_TXPWR_TRK_TYPE_6GHZ_MAX,
+    __RTW89_FW_TXPWR_TRK_TYPE_6GHZ_START,
 )
 from .iopoll import read_poll_timeout, read_poll_timeout_atomic
 from .state import (
@@ -69,6 +70,7 @@ _REG2_DEF = struct.Struct("<II")            # struct rtw89_reg2_def
 _DELTA_SWINGIDX = struct.Struct(f"{DELTA_SWINGIDX_SIZE}b")
 _H2C_CXINIT = struct.Struct("<12B2x")      # struct rtw89_h2c_cxinit
 _CXDRVINFO_CTRL = struct.Struct("<BBI")     # struct rtw89_h2c_cxhdr, then the RTW89_SET_FWCMD_CXCTRL_* word
+_CXDRVINFO_ROLE = struct.Struct("<4B2x")     # struct rtw89_h2c_cxhdr, then connect_cnt, link_mode and the role map
 _FWCMD_HDR = struct.Struct("<2I")           # struct fwcmd_hdr
 # struct rtw89_fw_mss_pool_hdr: signature, key_raw_offset, defen, rmpfmt, mssdev_max, keypair_num, msscust_max,
 # msskey_num_max
@@ -771,6 +773,28 @@ def rtw89_fw_h2c_cxdrv_ctrl(rtwdev: rtw89_dev, type: int) -> int:
     if rtwdev.btc.ver.fcxctrl == 0:
         val |= u32_encode_bits(ctrl.trace_step, 0x7FFF8)
     cmd = _CXDRVINFO_CTRL.pack(type, _CXDRVINFO_CTRL.size - H2C_LEN_CXDRVHDR, val)
+    skb = rtw89_h2c_pkt_set_hdr(rtwdev, cmd, FWCMD_TYPE_H2C, H2C_CAT_OUTSRC, BTFC_SET, SET_DRV_INFO, False, False)
+    ret = rtw89_h2c_tx(rtwdev, skb, False)
+    if ret:
+        logger.error("failed to send h2c")
+    return ret
+
+
+def rtw89_fw_h2c_cxdrv_role(rtwdev: rtw89_dev, type: int) -> int:
+    """fwlrole 0, and 1 (rtw89_fw_h2c_cxdrv_role_v1): that one adds noa_dur to each port, and the mrole and dbcc words
+    at the end. Those, connect_cnt and the role map are 0 without a link."""
+    r = rtwdev.btc.cx.wl.role_info
+    v1 = rtwdev.btc.ver.fwlrole == 1
+    ports = b""
+    for i in range(RTW89_PORT_NUM):
+        rl = r.rlink[i][RTW89_MAC_0]
+        # RTW89_SET_FWCMD_CXROLE_ACT_* (fw.h:2784)
+        ports += bytes((rl.pid << 1 | rl.phy << 4 | rl.rf_band << 6, rl.bw << 1, rl.role, rl.ch))
+        ports += bytes(12 if v1 else 8)
+    if v1:
+        ports += bytes(12)      # H2C_LEN_CXDRVINFO_ROLE_DBCC_LEN
+    cmd = _CXDRVINFO_ROLE.pack(type, _CXDRVINFO_ROLE.size + len(ports) - H2C_LEN_CXDRVHDR, 0,
+                               r.link_mode[RTW89_MAC_0]) + ports
     skb = rtw89_h2c_pkt_set_hdr(rtwdev, cmd, FWCMD_TYPE_H2C, H2C_CAT_OUTSRC, BTFC_SET, SET_DRV_INFO, False, False)
     ret = rtw89_h2c_tx(rtwdev, skb, False)
     if ret:
