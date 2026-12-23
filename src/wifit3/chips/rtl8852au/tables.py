@@ -799,6 +799,8 @@ rtw89_btc_ver_defs: tuple[rtw89_btc_ver, ...] = (
     ),
 )
 
+rtw89_ww_regd = rtw89_regd(alpha2="00", txpwr_regd=(0, 0, 0), func_bitmap=(0x00,))
+
 rtw89_regd_map: tuple[rtw89_regd, ...] = (
     rtw89_regd(alpha2="AR", txpwr_regd=(9, 9, 2), func_bitmap=(0x00,)),
     rtw89_regd(alpha2="BO", txpwr_regd=(2, 2, 4), func_bitmap=(0x00,)),

@@ -5,7 +5,7 @@ from typing import NamedTuple, Optional
 import usb.core
 
 from .constants import (
-    RF_PATH_MAX, RTW89_BAND_NUM, RTW89_BYR_BW_NUM, RTW89_DMA_CH_NUM, RTW89_FW_TXPWR_TRK_TYPE_NR,
+    CXTD_OFF, RF_PATH_MAX, RTW89_BAND_NUM, RTW89_BYR_BW_NUM, RTW89_DMA_CH_NUM, RTW89_FW_TXPWR_TRK_TYPE_NR,
     RTW89_HCI_DLE_TYPE_USB2, RTW89_NSS_HEDCM_NUM, RTW89_NSS_NUM, RTW89_OFDMA_NUM, RTW89_PHY_0, RTW89_PHY_1,
     RTW89_PHY_NUM, RTW89_QTA_SCC, RTW89_RATE_CCK_NUM, RTW89_RATE_HEDCM_NUM, RTW89_RATE_OFDM_NUM,
     TSSI_CCK_CH_GROUP_NUM, TSSI_MCS_CH_GROUP_NUM, TSSI_TRIM_CH_GROUP_NUM,
@@ -13,7 +13,8 @@ from .constants import (
 # Renamed: a class body mangles names that start with two underscores.
 from .constants import __RTW89_RATE_MCS_NUM as RTW89_RATE_MCS_NUM, __RTW89_RATE_OFFSET_NUM as RTW89_RATE_OFFSET_NUM
 from .tables import (
-    rtw89_btc_ver, rtw89_chip_info, rtw89_hfc_ch_cfg, rtw89_hfc_prec_cfg, rtw89_hfc_pub_cfg, rtw89_usb_info,
+    rtw89_btc_fbtc_slot, rtw89_btc_fbtc_tdma, rtw89_btc_ver, rtw89_chip_info, rtw89_hfc_ch_cfg, rtw89_hfc_prec_cfg,
+    rtw89_hfc_pub_cfg, rtw89_regd, rtw89_usb_info, rtw89_ww_regd, t_def,
 )
 from .transport import RTL8852AUTransport
 
@@ -233,8 +234,96 @@ class rtw89_power_trim_info:
 
 
 @dataclass
+class rtw89_regulatory_info:
+    """regd: until rtw89_regd_init_hint, what cfg80211's world domain sets when the wiphy registers."""
+    regd: rtw89_regd = rtw89_ww_regd
+
+
+@dataclass
+class rtw89_btc_bt_txpwr_desc:
+    br_dbm: int = 0
+    le_dbm: int = 0
+
+
+@dataclass
+class rtw89_btc_bt_link_info:
+    bt_txpwr_desc: rtw89_btc_bt_txpwr_desc = field(default_factory=rtw89_btc_bt_txpwr_desc)
+
+
+@dataclass
+class rtw89_btc_bt_info:
+    link_info: rtw89_btc_bt_link_info = field(default_factory=rtw89_btc_bt_link_info)
+    link_info_56g: rtw89_btc_bt_link_info = field(default_factory=rtw89_btc_bt_link_info)
+    ant_iso_to_wl: int = 0
+
+
+@dataclass
+class rtw89_btc_extsoc_info:
+    max_tx_pwr: int = 0
+    ant_iso_to_wl: int = 0
+
+
+@dataclass
+class rtw89_btc_wl_state_map:
+    init_ok: bool = False
+
+
+@dataclass
+class rtw89_btc_wl_info:
+    status: rtw89_btc_wl_state_map = field(default_factory=rtw89_btc_wl_state_map)
+
+
+@dataclass
+class rtw89_btc_cx:
+    wl: rtw89_btc_wl_info = field(default_factory=rtw89_btc_wl_info)
+    bt0: rtw89_btc_bt_info = field(default_factory=rtw89_btc_bt_info)
+    bt1: rtw89_btc_bt_info = field(default_factory=rtw89_btc_bt_info)
+    bt_ext: rtw89_btc_extsoc_info = field(default_factory=rtw89_btc_extsoc_info)
+
+
+@dataclass
+class rtw89_btc_wl_tx_limit_para:
+    tx_time: int = 0
+    tx_retry: int = 0
+
+
+@dataclass
+class rtw89_btc_dm:
+    """slot, slot_now: indexed by btc_slot_type; the C's v1 and v7 layouts of one table."""
+    slot: list[rtw89_btc_fbtc_slot] = field(default_factory=list)
+    slot_now: list[rtw89_btc_fbtc_slot] = field(default_factory=list)
+    tdma: rtw89_btc_fbtc_tdma = t_def[CXTD_OFF]
+    tdma_now: rtw89_btc_fbtc_tdma = t_def[CXTD_OFF]
+    wl_tx_limit: rtw89_btc_wl_tx_limit_para = field(default_factory=rtw89_btc_wl_tx_limit_para)
+    sir_thres: int = 0
+    wl_btg_rx_rb: int = 0
+    wl_pre_agc_rb: int = 0
+    run_reason: int = 0
+    run_action: int = 0
+
+
+@dataclass
+class rtw89_btc_ctrl:
+    trace_step: int = 0
+
+
+@dataclass
+class rtw89_btc_ant_info:
+    isolation: int = 0
+
+
+@dataclass
+class rtw89_btc_module:
+    ant: rtw89_btc_ant_info = field(default_factory=rtw89_btc_ant_info)
+
+
+@dataclass
 class rtw89_btc:
     ver: Optional[rtw89_btc_ver] = None
+    cx: rtw89_btc_cx = field(default_factory=rtw89_btc_cx)
+    dm: rtw89_btc_dm = field(default_factory=rtw89_btc_dm)
+    ctrl: rtw89_btc_ctrl = field(default_factory=rtw89_btc_ctrl)
+    mdinfo: rtw89_btc_module = field(default_factory=rtw89_btc_module)
 
 
 @dataclass
@@ -266,6 +355,7 @@ class rtw89_dev(RTL8852AUTransport):
         self.byr = [[rtw89_txpwr_byrate() for _ in range(RTW89_BYR_BW_NUM)] for _ in range(RTW89_BAND_NUM)]
         self.tssi = rtw89_tssi_info()
         self.pwr_trim = rtw89_power_trim_info()
+        self.regulatory = rtw89_regulatory_info()
         self.btc = rtw89_btc()
         self.dbcc_en = False
         self.mlo_dbcc_mode = 0

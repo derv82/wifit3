@@ -14,13 +14,15 @@ from wifit3.device.backend import usb_backend
 from wifit3.errors import BringUpError
 
 from ..driver import Driver, DeviceID, ProgressCallback
-from .constants import RTW89_HCI_DLE_TYPE_USB2, RTW89_HCI_DLE_TYPE_USB3
+from ..rx_reader import RxReaderThread
+from .constants import RTW89_FLAG_PROBE_DONE, RTW89_HCI_DLE_TYPE_USB2, RTW89_HCI_DLE_TYPE_USB3
 from .core import (
     rtw89_alloc_ieee80211_hw, rtw89_chip_board_info_setup, rtw89_chip_efuse_info_setup, rtw89_core_init,
-    rtw89_core_setup_rfe_parms, rtw89_read_chip_ver,
+    rtw89_core_register, rtw89_core_setup_rfe_parms, rtw89_read_chip_ver,
 )
 from .firmware import rtw89_fw_recognize, rtw89_fw_recognize_elements, rtw89_wait_firmware_completion
 from .mac import rtw89_mac_pwr_off, rtw89_mac_pwr_on
+from .rx import rtw89_usb_rx_handler
 from .state import rtw89_dev
 
 logger = logging.getLogger(__name__)
@@ -32,7 +34,7 @@ class RTL8852AUDriver(Driver):
     # The USB 3 mode switch re-enumerates the card inside connect() (usb.c:1286-1291).
     DEVICE_REENUMERATES = True
 
-    # 2.4 GHz + 5 GHz. [SRC] rtw8852a.c:2410-2411 (support_bands).
+    # rtw89_channels_2ghz + rtw89_channels_5ghz. The 8852A has no UNII-4 (169, 173, 177): regd.c:376, rtw8852a.c:2415.
     SUPPORTED_CHANNELS = Driver.CHANNELS_2G + Driver.CHANNELS_5G + Driver.CHANNELS_DFS
 
     def __init__(self) -> None:
@@ -44,6 +46,8 @@ class RTL8852AUDriver(Driver):
         self.switch_usb_mode = False
         self._vid: Optional[int] = None
         self._pid: Optional[int] = None
+        self._disconnect_cb: Optional[Callable[[Exception], None]] = None
+        self._rx_reader: Optional[RxReaderThread] = None
 
     @classmethod
     def from_usb_device(cls, dev: usb.core.Device, id_entry: DeviceID) -> "RTL8852AUDriver":
@@ -57,7 +61,7 @@ class RTL8852AUDriver(Driver):
         ...
 
     def register_disconnect_callback(self, cb: Callable[[Exception], None]) -> None:
-        ...
+        self._disconnect_cb = cb
 
     async def _p(self, progress_cb: Optional[ProgressCallback], pct: float, msg: str) -> None:
         """Reports a bring-up step and yields so the UI can repaint."""
@@ -104,7 +108,24 @@ class RTL8852AUDriver(Driver):
             self.rtwdev.hci.dle_type = RTW89_HCI_DLE_TYPE_USB2
         rtw89_core_init(self.rtwdev)
         await self._chip_info_setup(progress_cb)
+        await loop.run_in_executor(None, rtw89_core_register, self.rtwdev)
+        self.mac_address = ":".join(f"{b:02x}" for b in self.rtwdev.efuse.addr)
+        self._start_rx()
+        self.rtwdev.flags.add(RTW89_FLAG_PROBE_DONE)
         return True
+
+    def _start_rx(self) -> None:
+        """rtw89_usb_start_rx."""
+        self._rx_reader = RxReaderThread(
+            asyncio.get_running_loop(), self.rtwdev.read_port, lambda buf: rtw89_usb_rx_handler(self.rtwdev, buf),
+            name="rtl8852au-rx", on_fatal=self._on_rx_fatal)
+        self._rx_reader.start()
+
+    def _on_rx_fatal(self, e: Exception) -> None:
+        """The RX reader stopped by itself. The C sets RTW89_FLAG_UNPLUGGED at the first stall (usb.c:611-616)."""
+        self.rtwdev.unplugged = True
+        if self._disconnect_cb:
+            self._disconnect_cb(e)
 
     async def _chip_info_setup(self, progress_cb: Optional[ProgressCallback]) -> None:
         """rtw89_chip_info_setup (core.c:7481). Ends with the MAC powered off, whether or not a step failed. Not when
@@ -182,7 +203,10 @@ class RTL8852AUDriver(Driver):
         ...
 
     async def close(self) -> None:
-        ...
+        """rtw89_usb_cancel_rx_bufs. TODO: usb.c:1359-1367, the rest of rtw89_usb_disconnect, is unported."""
+        if self._rx_reader is not None:
+            await self._rx_reader.stop()
+            self._rx_reader = None
 
     async def _inject_frame(self, frame_bytes: bytes) -> None:
         ...

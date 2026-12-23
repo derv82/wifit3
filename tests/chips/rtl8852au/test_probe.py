@@ -62,6 +62,7 @@ def _no_usb(monkeypatch):
     monkeypatch.setattr(driver_module, "rtw89_fw_recognize_elements", lambda rtwdev: 0)
     monkeypatch.setattr(driver_module, "rtw89_core_setup_rfe_parms", lambda rtwdev: None)
     monkeypatch.setattr(driver_module, "rtw89_mac_pwr_off", lambda rtwdev: None)
+    monkeypatch.setattr(driver_module, "rtw89_core_register", lambda rtwdev: None)
 
 
 async def test_a_failed_read_warns_and_is_retried(caplog):

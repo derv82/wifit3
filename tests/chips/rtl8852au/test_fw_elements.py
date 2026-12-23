@@ -10,7 +10,7 @@ import pytest
 from wifit3.chips.rtl8852au import driver as driver_module
 from wifit3.chips.rtl8852au.constants import (
     CHIP_CAV, CHIP_CBV, CHIP_CCV, RTW89_BAND_2G, RTW89_BAND_5G, RTW89_FW_ELEMENT_ID_AFE_PWR_SEQ, RTW89_FW_ELEMENT_ID_BB_GAIN,
-    RTW89_FW_ELEMENT_ID_BB_REG, RTW89_FW_ELEMENT_ID_RADIO_A, RTW89_FW_ELEMENT_ID_RADIO_B,
+    RTW89_FLAG_PROBE_DONE, RTW89_FW_ELEMENT_ID_BB_REG, RTW89_FW_ELEMENT_ID_RADIO_A, RTW89_FW_ELEMENT_ID_RADIO_B,
     RTW89_FW_ELEMENT_ID_RF_NCTL, RTW89_FW_ELEMENT_ID_TXPWR_BYRATE, RTW89_FW_ELEMENT_ID_TXPWR_LMT_2GHZ,
     RTW89_FW_ELEMENT_ID_TXPWR_LMT_5GHZ, RTW89_FW_ELEMENT_ID_TXPWR_LMT_RU_2GHZ,
     RTW89_FW_ELEMENT_ID_TXPWR_LMT_RU_5GHZ, RTW89_FW_ELEMENT_ID_TXPWR_TRK,
@@ -32,6 +32,11 @@ def _clock(monkeypatch):
     now = iter(range(10**9))
     monkeypatch.setattr(time, "perf_counter", lambda: next(now) / 100)
     monkeypatch.setattr(time, "sleep", lambda seconds: None)
+
+
+@pytest.fixture(autouse=True)
+def _no_register(monkeypatch):
+    monkeypatch.setattr(driver_module, "rtw89_core_register", lambda rtwdev: None)
 
 
 def _elm(id, contents=b"", u=bytes(8), aid=0):
@@ -65,7 +70,7 @@ async def _bringup(*elms, without=(), rfe_type=1, tail=bytes(16)):
         await card.driver._bringup()
     except BringUpError as e:
         error = str(e)
-    assert card.driver.rtwdev.flags == set()
+    assert card.driver.rtwdev.flags == (set() if error else {RTW89_FLAG_PROBE_DONE})
     assert card.writes[-1] == (SCOREBOARD_3, b"\x80")
     return card.driver.rtwdev, error
 
@@ -84,7 +89,7 @@ async def test_the_probe_ends_with_the_power_off_entries_of_the_cut(cv):
     assert power[:len(ON[cv]) + 1] == ON[cv] + [SCOREBOARD_3]
     assert power[-len(OFF[cv]) - 1:] == OFF[cv] + [SCOREBOARD_3]
     assert card.writes[-1] == (SCOREBOARD_3, b"\x80")
-    assert card.driver.rtwdev.flags == set()
+    assert card.driver.rtwdev.flags == {RTW89_FLAG_PROBE_DONE}
     assert card.driver.rtwdev.hal.thermal_prot_vlv == 0
 
 

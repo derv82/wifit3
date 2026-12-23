@@ -62,7 +62,8 @@ rtw89_phy_status_bitmap rtw89_dig_gain_type rtw89_rfk_flag btc_mode btc_wl_rfk_t
 btc_bt_trs btc_rssi_st btc_fddt_en btc_ant btc_bt_btg btc_switch btc_ant_switch_type btc_pkt_type btc_role_state
 btc_rfctrl btc_lps_state btc_ant_div_pos btc_get_reg_status btc_preagc_type btc_btgctrl_type btc_wa_type
 btc_fddt_type btc_chip_feature btc_extsoc_interface btc_wl_mode btc_mlo_rf_combin rtw89_efuse_bank
-rtw89_efuse_mss_dev_type btc_fbtc_tdma_template rtw89_hcifc_mode
+rtw89_efuse_mss_dev_type btc_fbtc_tdma_template rtw89_hcifc_mode btc_reset_module btc_wl_max_tx_time
+btc_wl_max_tx_retry btc_reason_and_action
 """
 
 # One block per C file. A name may hold * for a family of #defines.
@@ -351,6 +352,9 @@ NM_EXEC FC_EXEC RTW89_COEX_ACT1_WORK_PERIOD RTW89_COEX_BT_DEVINFO_WORK_PERIOD RT
 BTC_RFK_PATH_MAP BTC_RFK_PHY_MAP BTC_RFK_BAND_MAP BTC_ANT_TX_MASK BTC_ANT_RX_MASK R_BTC_BB_BTG_RX
 R_BTC_BB_PRE_AGC_S1 R_BTC_BB_PRE_AGC_S0 B_BTC_BB_GNT_MUX B_BTC_BB_PRE_AGC_MASK B_BTC_BB_PRE_AGC_VAL
 BTC_REG_NOTFOUND R_BTC_ZB_COEX_TBL_0 R_BTC_ZB_COEX_TBL_1
+
+# coex.c
+FCXDEF_STEP BTC_DEFAULT_SIR_THRES
 
 # cam.h
 ADDR_CAM_W*
@@ -690,9 +694,15 @@ class CSource:
                 end = i + 1
                 while tokens[end:end + 1] == ["["]:
                     end = closing(tokens, end) + 1
-                if tokens[end:end + 2] != ["=", "{"]:
+                if tokens[end:end + 1] != ["="] or tokens[end + 1] != "{" and tokens[end + 1] not in self.macros:
                     continue
-                body = tokens[end + 2:closing(tokens, end + 1)]
+                if tokens[end + 1] == "{":
+                    body = tokens[end + 2:closing(tokens, end + 1)]
+                else:       # a macro that expands to the braces
+                    expanded = self.expand(tokens[end + 1:tokens.index(";", end)])
+                    if expanded[0] != "{":
+                        continue
+                    body = expanded[1:closing(expanded, 0)]
                 if UNDECIDED in body:
                     raise CError(f"{file}:{lines[i]}: {name} holds an undecided #if")
                 before = [t for t in tokens[max(0, i - 6):i] if t not in ("const", "*", "static")]

@@ -2,6 +2,7 @@
 import errno
 import logging
 from collections import deque
+from typing import Optional
 
 import usb.core
 import usb.util
@@ -15,7 +16,8 @@ from .constants import (
     B_AX_USB3_FORCE, B_AX_USB3_USB2_TRANSITION, B_AX_USBRX_RST, B_AX_USBTX_RST,
     MAC_REG_POOL_COUNT, R_AX_CK_EN, R_AX_CMAC_REG_END, R_AX_CMAC_REG_START, R_AX_PAD_CTRL2,
     RTW89_MAX_BULKIN_NUM, RTW89_MAX_BULKOUT_NUM, RTW89_MAX_ENDPOINT_NUM, RTW89_R32_DEAD, RTW89_TXCH_NUM,
-    RTW89_USB_VENQT, RTW89_USB_VENQT_READ, RTW89_USB_VENQT_WRITE, USB_MODE_U3, USB_SWITCH_DELAY,
+    RTW89_USB_RECVBUF_SZ, RTW89_USB_VENQT, RTW89_USB_VENQT_READ, RTW89_USB_VENQT_WRITE, USB_MODE_U3, USB_SWITCH_DELAY,
+    sizeof_rtw89_rxdesc_short,
 )
 from .tables import rtw89_usb_info
 
@@ -235,6 +237,25 @@ class RTL8852AUTransport:
                 raise
             return -(e.errno or errno.EIO)
         return 0
+
+    def read_port(self) -> Optional[bytes]:
+        """One bulk-IN transfer: rtw89_usb_rx_resubmit and rtw89_usb_read_port_complete. None if nothing arrived in
+        100 ms or the transfer is shorter than an RX descriptor. An error is raised for the RX reader, which stops
+        after 5 in a row, and isn't counted in continual_io_error, which the C shares with register I/O."""
+        if self.unplugged:
+            raise usb.core.USBError("device unplugged", errno=errno.ENODEV)
+        try:
+            data = bytes(self.udev.read(self.in_pipe[0], RTW89_USB_RECVBUF_SZ, 100))
+        except usb.core.USBTimeoutError:
+            return None
+        except usb.core.USBError as e:
+            if is_device_gone(e):
+                self.unplugged = True
+            raise
+        if len(data) < sizeof_rtw89_rxdesc_short:
+            logger.error("failed to get urb length: %d", len(data))
+            return None
+        return data
 
     def ops_tx_kick_off(self, txch: int) -> int:
         """Returns the last failed transfer's -errno, which the C drops."""

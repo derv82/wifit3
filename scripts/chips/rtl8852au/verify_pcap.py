@@ -45,6 +45,7 @@ RTW89_TXWD_BODY2_TXPKT_SIZE = 0x3FFF        # txrx.h:92 GENMASK(13, 0)
 RTW89_DMA_H2C = 12                          # core.h:5290
 TXWD_BODY_SIZE = 24                         # sizeof(struct rtw89_txwd_body) core.h:1279, rtw8852a.c:2475
 TXWD_INFO_SIZE = 24                         # sizeof(struct rtw89_txwd_info) core.h:1310, rtw8852a.c:2476
+R_AX_GPIO_EXT_CTRL = 0x0060                 # reg.h, read8 of B_AX_GPIO_IN_9: rtw8852a.c:2498
 LIBUSB_ERROR_TIMEOUT = -7
 
 PLUG_IN = "<hardware_plugin_and_initialization>"
@@ -76,7 +77,16 @@ class AsyncSignature(NamedTuple):
     match: Callable[[list[UsbOp], int], int]
 
 
-WAIVERS: tuple[Waiver, ...] = ()
+def _rfkill_get(ops: list[UsbOp], i: int) -> int:
+    op = ops[i]
+    return int(op.transfer_type == TransferType.CONTROL and op.request_type == RTW89_USB_VENQT_READ
+               and op.length == 1 and op.value | op.index << 16 == R_AX_GPIO_EXT_CTRL)
+
+
+WAIVERS: tuple[Waiver, ...] = (
+    Waiver("No rfkill", "core.c:7435 rtw89_core_rfkill_get, polled at probe (core.c:7448), by mac80211 "
+           "(mac80211.c:2059) and by track_work (core.c:5601): wifit3 never reads the radio switch", _rfkill_get),
+)
 ASYNC_SIGNATURES: tuple[AsyncSignature, ...] = ()
 
 

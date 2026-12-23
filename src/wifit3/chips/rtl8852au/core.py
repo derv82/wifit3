@@ -6,9 +6,11 @@ from .constants import (
     R_AX_SYS_CFG1, RTL8852A, RTW89_PHY_NUM, RTW89_QTA_SCC,
     RTW89_QUIRK_THERMAL_PROT_110C, RTW89_QUIRK_THERMAL_PROT_120C, RTW89_R32_DEAD,
 )
+from .coex import rtw89_btc_init
 from .efuse import rtw89_parse_efuse_map_ax, rtw89_parse_phycap_map_ax
 from .firmware import rtw89_early_fw_feature_recognize
 from .mac import rtw89_mac_partial_init, rtw89_mac_setup_phycap
+from .regd import rtw89_regd_init_hint
 from .state import rtw89_dev
 from .tables import rtw8852a_chip_info, rtw8852a_usb_info
 from .txpwr import rtw89_fw_load_txpwr_byrate, rtw89_load_rfe_data_from_fw
@@ -97,3 +99,17 @@ def rtw8852a_fem_setup(rtwdev: rtw89_dev) -> None:
 
 def rtw89_chip_board_info_setup(rtwdev: rtw89_dev) -> None:
     rtw8852a_fem_setup(rtwdev)
+
+
+def rtw89_core_rfkill_init(rtwdev: rtw89_dev) -> None:
+    regs = rtwdev.chip.rfkill_init
+    rtwdev.write16_mask(regs.pinmux.addr, regs.pinmux.mask, regs.pinmux.data)
+    rtwdev.write16_mask(regs.mode.addr, regs.mode.mask, regs.mode.data)
+
+
+def rtw89_core_register(rtwdev: rtw89_dev) -> None:
+    """With rtw89_core_register_hw; its supported bands are RTL8852AUDriver.SUPPORTED_CHANNELS. No rfkill polling.
+    No rtw89_phy_dm_init_data: its noise history is only read by the cfg80211 survey (mac80211.c:2014)."""
+    rtw89_regd_init_hint(rtwdev)
+    rtw89_core_rfkill_init(rtwdev)
+    rtw89_btc_init(rtwdev)

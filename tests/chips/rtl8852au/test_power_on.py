@@ -8,6 +8,7 @@ import pytest
 from wifit3.chips.rtl8852au import SUPPORTED_IDS, driver as driver_module
 from wifit3.chips.rtl8852au.constants import (
     CHIP_CAV, CHIP_CBV, CHIP_CCV, RTW89_FLAG_CMAC0_FUNC, RTW89_FLAG_DMAC_FUNC, RTW89_FLAG_POWERON,
+    RTW89_FLAG_PROBE_DONE,
 )
 from wifit3.chips.rtl8852au.driver import RTL8852AUDriver
 from wifit3.chips.rtl8852au.state import rtw89_fw_secure
@@ -81,6 +82,7 @@ def _power_on_only(monkeypatch):
     monkeypatch.setattr(driver_module, "rtw89_fw_recognize_elements", lambda rtwdev: 0)
     monkeypatch.setattr(driver_module, "rtw89_core_setup_rfe_parms", lambda rtwdev: None)
     monkeypatch.setattr(driver_module, "rtw89_mac_pwr_off", lambda rtwdev: None)
+    monkeypatch.setattr(driver_module, "rtw89_core_register", lambda rtwdev: None)
 
 
 @pytest.mark.parametrize("cv", [CHIP_CAV, CHIP_CBV, CHIP_CCV])
@@ -89,7 +91,8 @@ async def test_a_card_that_is_off_runs_the_power_on_entries_of_its_cut(cv):
     await card.driver._bringup()
     assert card.byte_writes() == ON[cv] + [SCOREBOARD_3]
     assert card.writes[-1] == (SCOREBOARD_3, b"\x81")
-    assert card.driver.rtwdev.flags == {RTW89_FLAG_POWERON, RTW89_FLAG_DMAC_FUNC, RTW89_FLAG_CMAC0_FUNC}
+    assert card.driver.rtwdev.flags == {RTW89_FLAG_POWERON, RTW89_FLAG_DMAC_FUNC, RTW89_FLAG_CMAC0_FUNC,
+                                        RTW89_FLAG_PROBE_DONE}
 
 
 @pytest.mark.parametrize("cv", [CHIP_CAV, CHIP_CBV, CHIP_CCV])

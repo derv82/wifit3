@@ -43,6 +43,7 @@ TABLES = (
     Table("s_def"),
     Table("cxtbl"),
     Table("rtw89_btc_ver_defs", rows={"chip_id": "RTL8852A"}),
+    Table("rtw89_ww_regd"),
     Table("rtw89_regd_map"),
     Table("rtw89_phy_gen_ax"),
     Table("rtw89_mac_size", fields=("wde_size1", "wde_size4", "ple_size1", "ple_size4", "wde_qt1", "wde_qt4",

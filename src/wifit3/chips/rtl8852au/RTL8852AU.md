@@ -20,6 +20,11 @@
   over USB takes minutes when the EFUSE never answers.
 - Bulk-OUT (`transport.py` `write_port`, usb.c:264): each transfer is waited for, up to 500 ms, and a failed one is
   logged; the C queues the URB with no timeout and ignores stall and protocol errors.
+- Bulk-IN (`transport.py` `read_port`, usb.c:581): one reader with one 20480-byte read at a time and a 100 ms timeout;
+  the C keeps 8 URBs queued. A failed read is retried and the 5th failure in a row stops RX and register
+  access; the C stops at the first stall, and counts other failures together with those of register access.
+- Regulatory domain (`regd.py`, regd.c:738): the TX power limits follow the country programmed in the EFUSE, or the
+  worldwide ones if there is none; the C also takes a country from the user or an AP.
 - Firmware ready poll (`firmware.py` `rtw89_fw_check_rdy`, fw.c:113): gives up after 1 s of wall time per download try;
   the C counts 400,000 tries, about 93 s at the captures' 233 us per read. The slowest capture took 8.5 ms.
 - Firmware download (`tx.py` `rtw89_h2c_tx`, core.c:1417): a chunk that times out or goes out short ends the download
