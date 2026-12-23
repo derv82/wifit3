@@ -11,10 +11,11 @@ from .constants import (
     BTC_ALL_BT, BTC_ALL_BT_EZL, BTC_NCNT_NUM, BTC_RF_NUM, CFO_TRACK_MAX_USER, CXTD_OFF, LNA_GAIN_NUM,
     NUM_OF_RTW89_CHANCTX, RF_PATH_MAX, RTW89_BAND_2G, RTW89_BAND_NUM, RTW89_BE_BTC_WL_MAX_ROLE_NUMBER, RTW89_BYR_BW_NUM,
     RTW89_CHANNEL_WIDTH_20, RTW89_DACK_IDX_NR, RTW89_DACK_MSBK_NR, RTW89_DACK_PATH_NR, RTW89_DMA_CH_NUM,
-    RTW89_FW_TXPWR_TRK_TYPE_NR, RTW89_HCI_DLE_TYPE_USB2, RTW89_IFS_CLM_NUM, RTW89_MAC_0, RTW89_MAC_NUM,
-    RTW89_NET_TYPE_NO_LINK, RTW89_NSS_HEDCM_NUM, RTW89_NSS_NUM, RTW89_OFDMA_NUM, RTW89_PHY_0, RTW89_PHY_1,
-    RTW89_PHY_NUM, RTW89_QTA_SCC, RTW89_RATE_CCK_NUM, RTW89_RATE_HEDCM_NUM, RTW89_RATE_OFDM_NUM, RTW89_SELF_ROLE_CLIENT,
-    RTW89_WIFI_ROLE_NONE, TIA_GAIN_NUM, TSSI_CCK_CH_GROUP_NUM, TSSI_MCS_CH_GROUP_NUM, TSSI_TRIM_CH_GROUP_NUM,
+    RTW89_FW_TXPWR_TRK_TYPE_NR, RTW89_HCI_DLE_TYPE_USB2, RTW89_IFS_CLM_NUM, RTW89_IQK_PATH_NR, RTW89_MAC_0,
+    RTW89_MAC_NUM, RTW89_NET_TYPE_NO_LINK, RTW89_NSS_HEDCM_NUM, RTW89_NSS_NUM, RTW89_OFDMA_NUM, RTW89_PHY_0,
+    RTW89_PHY_1, RTW89_PHY_NUM, RTW89_QTA_SCC, RTW89_RATE_CCK_NUM, RTW89_RATE_HEDCM_NUM, RTW89_RATE_OFDM_NUM,
+    RTW89_SELF_ROLE_CLIENT, RTW89_WIFI_ROLE_NONE, TIA_GAIN_NUM, TSSI_CCK_CH_GROUP_NUM, TSSI_MCS_CH_GROUP_NUM,
+    TSSI_TRIM_CH_GROUP_NUM,
 )
 # Renamed: a class body mangles names that start with two underscores.
 from .constants import __RTW89_RATE_MCS_NUM as RTW89_RATE_MCS_NUM, __RTW89_RATE_OFFSET_NUM as RTW89_RATE_OFFSET_NUM
@@ -704,6 +705,19 @@ class rtw89_dack_info:
 
 
 @dataclass
+class rtw89_iqk_info:
+    """The lists: [path]. Left out: what never changes (the fail flags, is_nbiqk, the debug dump flags, iqk_table_idx,
+    iqk_bw), what is only printed or used where it is set, and is_iqk_init, which guards zeroing fields that are still
+    zero."""
+    iqk_fail_cnt: int = 0
+    iqk_band: list[int] = field(default_factory=lambda: [RTW89_BAND_2G] * RTW89_IQK_PATH_NR)
+    iqk_times: int = 0          # u8
+    nb_txcfir: list[int] = field(default_factory=lambda: [0] * RTW89_IQK_PATH_NR)
+    nb_rxcfir: list[int] = field(default_factory=lambda: [0] * RTW89_IQK_PATH_NR)
+    syn1to2: int = 0
+
+
+@dataclass
 class ieee80211_conf:
     """hw->conf. flags: mac80211 sets IEEE80211_CONF_MONITOR after rtw89_ops_start (iface.c, ieee80211_do_open).
     chandef: mac80211 starts on the first channel (main.c:1262)."""
@@ -750,6 +764,7 @@ class rtw89_dev(RTL8852AUTransport):
         self.phystat = rtw89_phy_stat()
         self.is_tssi_mode = [False] * RF_PATH_MAX
         self.dack = rtw89_dack_info()
+        self.iqk = rtw89_iqk_info()
         self.cfo_tracking = rtw89_cfo_tracking_info()
         # hw->wiphy's mutex. RTL8852AUDriver holds it around each executor step that the C runs under it.
         self.wiphy_lock = asyncio.Lock()

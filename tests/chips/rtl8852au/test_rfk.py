@@ -1,6 +1,6 @@
 """rtl8852au RF calibration branches the captures don't reach (rtw8852a_rfk.c): the RCK, ADDCK, DACK and RX mode
-timeouts, a DAC offset below 8, the TSSI pause, a dedicated antenna's coex policy and a TX scheduler that can't be
-stopped (mac.c:3344-3500)."""
+timeouts, a DAC offset below 8, the TSSI pause, the IQK's LOK retries, timeout and fail count, a dedicated antenna's
+coex policy and a TX scheduler that can't be stopped (mac.c:3344-3500)."""
 import struct
 import time
 
@@ -10,7 +10,8 @@ from wifit3.chips.rtl8852au.coex import rtw89_btc_init, rtw89_btc_ntfy_init
 from wifit3.chips.rtl8852au.constants import BTC_MODE_NORMAL, RTW89_FLAG_FW_RDY, RTW89_FLAG_POWERON
 from wifit3.chips.rtl8852au.firmware import rtw89_coex_recognize_ver
 from wifit3.chips.rtl8852au.mac import rtw89_mac_stop_sch_tx
-from wifit3.chips.rtl8852au.rfk import rtw8852a_rfk_init, rtw8852a_rx_dck
+from wifit3.chips.rtl8852au.rfk import rtw8852a_iqk, rtw8852a_rfk_init, rtw8852a_rx_dck
+from wifit3.chips.rtl8852au.state import rtw89_chan
 
 from .test_power_on import READ, Card
 from .test_probe import _device
@@ -20,6 +21,8 @@ RF_BASE = (CR_BASE + 0xC000, CR_BASE + 0xD000)
 H2CREG_DATA0, H2CREG_CTRL, C2HREG_DATA0, C2HREG_CTRL = 0x8140, 0x8160, 0x8150, 0x8164
 CTN_TXEN, CMAC_FUNC_EN, LTE_CTRL, LTE_WDATA = 0xC348, 0xC000, 0xDAF0, 0xDAF4
 RR_MOD, RR_RSV1, RR_RCKC, RR_RCKS, RR_DCK, RR_DCK1 = 0x00, 0x05, 0x1B, 0x1C, 0x92, 0x93
+RR_RXKPLL, RR_LUTWD0, RR_TXMO = 0x1E, 0x3F, 0x58
+NCTL_CFG, IQK_DONE, IQKINF, IQKINF2 = 0x8000, 0xBFF8, 0x9FE0, 0x9FE8
 SET_CX_POLICY = bytes((0x10 << 2 | 2, 3))   # class BTFC_SET, category: fw.h:2388
 TX_PAUSE_RPT = 4                            # enum rtw89_mac_c2h_type
 BIT15, BIT17 = {1: 0x80}, {2: 0x02}         # {byte: value}
@@ -80,6 +83,30 @@ class RfkCard(Card):
 @pytest.fixture(autouse=True)
 def _no_sleep(monkeypatch):
     monkeypatch.setattr(time, "sleep", lambda seconds: None)
+
+
+class IqkCard(RfkCard):
+    """Tuned to channel 1 or 36, and every LOK passes."""
+
+    def __init__(self, band=0):
+        super().__init__()
+        self.never_ends = None      # the command of a shot that never gets done
+        self.rtwdev.hal.chanctx[0].chan = rtw89_chan(channel=36 if band else 1, band_type=band)
+        self.set_phy(IQK_DONE, {0: 0x55})
+        for path in (0, 1):
+            self.set_lok(path, 0x10, 0x10)
+
+    def set_lok(self, path, core_i, core_q):
+        txmo = core_i << 15 | core_q << 10
+        self.stuck |= {RF_BASE[path] + RR_TXMO * 4 + i: byte for i, byte in enumerate(txmo.to_bytes(3, "little"))}
+
+    def _ctrl_transfer(self, reqtype, request, value, index, data, timeout):
+        if reqtype != READ and value | index << 16 == CR_BASE + NCTL_CFG:
+            self.set_phy(IQK_DONE, {0: 0 if int.from_bytes(data, "little") == self.never_ends else 0x55})
+        return super()._ctrl_transfer(reqtype, request, value, index, data, timeout)
+
+    def shots(self):
+        return [val for _, val in self.phy_writes(NCTL_CFG)]
 
 
 def _timeouts(card):
@@ -186,6 +213,75 @@ def test_the_rx_dc_calibration_gets_600_us(monkeypatch):
         rr_dck = RF_BASE[path] + RR_DCK * 4
         (before, on), (after, off) = card.writes[i - 1], card.writes[i + 1]
         assert (before, on[0] & 1, after, off[0] & 1) == (rr_dck, 1, rr_dck, 0)      # RR_DCK_LV
+
+
+# The command of each shot (rtw8852a_rfk.c:807) on paths A and B: coarse and fine LOK, 4 x TXK, then NBRXK or 4 x RXK.
+SHOTS = {
+    0: ([0x119, 0x219, *[0x819] * 4, 0x619], [0x129, 0x229, *[0x829] * 4, 0x629]),
+    1: ([0x119, 0x219, *[0x819] * 4, *[0xB19] * 4], [0x129, 0x229, *[0x829] * 4, *[0xB29] * 4]),
+}
+
+
+@pytest.mark.parametrize("band", [0, 1])
+@pytest.mark.parametrize("core_i, core_q, passes", [
+    (0x02, 0x1D, True), (0x1D, 0x02, True), (0x01, 0x10, False), (0x1E, 0x10, False), (0x10, 0x01, False),
+    (0x10, 0x1E, False)])
+def test_a_failed_lok_is_tried_three_times_then_the_calibration_goes_on(band, core_i, core_q, passes):
+    card = IqkCard(band)
+    card.set_lok(1, core_i, core_q)
+    rtw8852a_iqk(card.rtwdev)
+    tries = 1 if passes else 3
+    path_a, path_b = SHOTS[band]
+    assert card.shots() == path_a + path_b[:2] * tries + path_b[2:]
+    ibias = [val for _, val in card.rf_writes(1, RR_LUTWD0)]
+    assert ibias == ([1, 1, 0, 2, 1, 0, 3, 1, 0] if band else [1, 2, 3])[:tries * (3 if band else 1)]
+    assert card.rtwdev.iqk.iqk_fail_cnt == 0        # the C doesn't count it
+
+
+@pytest.mark.parametrize("band, stuck, timeouts", [
+    (0, 0x119, 1), (0, 0x829, 4), (0, 0x619, 1), (1, 0x229, 1), (1, 0xB19, 4)])
+def test_a_shot_that_never_ends_is_not_a_failure(band, stuck, timeouts, caplog):
+    card = IqkCard(band)
+    card.never_ends = stuck
+    with caplog.at_level("DEBUG"):
+        rtw8852a_iqk(card.rtwdev)
+    assert caplog.text.count("[IQK]IQK timeout!!!") == timeouts
+    path_a, path_b = SHOTS[band]
+    assert card.shots() == path_a + path_b
+    assert {val & 0xFFFFFF for _, val in card.phy_writes(IQKINF)} == {0}       # no fail bit
+    assert card.rtwdev.iqk.iqk_fail_cnt == 0
+
+
+@pytest.mark.parametrize("reg_35c", [0, 2, 3])
+def test_only_a_35c_field_of_1_sets_syn1to2(reg_35c):
+    card = IqkCard()
+    card.set_phy(0x35C, {1: reg_35c << 2})                  # bits 11:10
+    rtw8852a_iqk(card.rtwdev)
+    for path in (0, 1):
+        rf_modes = [val for _, val in card.rf_writes(path, RR_MOD)]
+        assert 0x403E0 in rf_modes and 0x403E1 not in rf_modes
+
+
+def test_fail_bits_read_back_are_counted_and_reported():
+    card = IqkCard()
+    card.set_phy(IQKINF, {0: 0x40})                     # a fail bit of path B, bits 7:4
+    for count in (1, 2):
+        rtw8852a_iqk(card.rtwdev)
+        assert card.rtwdev.iqk.iqk_fail_cnt == count
+        _, iqkinf2 = card.phy_writes(IQKINF2)[-1]
+        assert iqkinf2 >> 20 & 0xFF == count            # path B: 0x00ff0000 << 4
+        assert iqkinf2 >> 8 & 0xFF == 2 * count         # B_IQKINF2_KCNT: iqk_times
+
+
+def test_the_rx_pll_gets_128_us(monkeypatch):
+    card = IqkCard()
+    monkeypatch.setattr(time, "sleep", lambda seconds: card.writes.append(("sleep", seconds)))
+    rtw8852a_iqk(card.rtwdev)
+    sleeps = [i for i, write in enumerate(card.writes) if write == ("sleep", 0.000128)]
+    assert len(sleeps) == 2
+    for path, i in enumerate(sleeps):
+        addr, data = card.writes[i - 1]
+        assert (addr, data[2] >> 3 & 1) == (RF_BASE[path] + RR_RXKPLL * 4, 1)       # RR_RXKPLL_POW
 
 
 @pytest.mark.parametrize("rfe_type, cxtbl", [
