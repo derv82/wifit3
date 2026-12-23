@@ -1,7 +1,7 @@
 """rtl8852au RF calibration branches the captures don't reach (rtw8852a_rfk.c): the RCK, ADDCK, DACK and RX mode
 timeouts, a DAC offset below 8, the TSSI pause, the IQK's LOK retries, timeout and fail count, a blank EFUSE thermal
-value, the power of the TSSI's packets, a dedicated antenna's coex policy and a TX scheduler that can't be stopped
-(mac.c:3344-3500)."""
+value, the power of the TSSI's packets, the DPK's failed sync, TX AGC limits, bypass and cut B, a dedicated antenna's
+coex policy and a TX scheduler that can't be stopped (mac.c:3344-3500)."""
 import struct
 import time
 
@@ -14,8 +14,10 @@ from wifit3.chips.rtl8852au.firmware import (
     rtw89_coex_recognize_ver, rtw89_fw_recognize, rtw89_fw_recognize_elements,
 )
 from wifit3.chips.rtl8852au.mac import rtw89_mac_stop_sch_tx
-from wifit3.chips.rtl8852au.rfk import rtw8852a_iqk, rtw8852a_rfk_init, rtw8852a_rx_dck, rtw8852a_tssi
-from wifit3.chips.rtl8852au.state import rtw89_chan
+from wifit3.chips.rtl8852au.rfk import (
+    rtw8852a_dpk, rtw8852a_iqk, rtw8852a_rfk_init, rtw8852a_rx_dck, rtw8852a_tssi,
+)
+from wifit3.chips.rtl8852au.state import rtw89_chan, rtw89_dpk_bkup_para
 
 from .test_power_on import READ, Card
 from .test_probe import _device
@@ -25,11 +27,12 @@ RF_BASE = (CR_BASE + 0xC000, CR_BASE + 0xD000)
 H2CREG_DATA0, H2CREG_CTRL, C2HREG_DATA0, C2HREG_CTRL = 0x8140, 0x8160, 0x8150, 0x8164
 CTN_TXEN, CMAC_FUNC_EN, LTE_CTRL, LTE_WDATA = 0xC348, 0xC000, 0xDAF0, 0xDAF4
 RR_MOD, RR_RSV1, RR_RCKC, RR_RCKS, RR_DCK, RR_DCK1 = 0x00, 0x05, 0x1B, 0x1C, 0x92, 0x93
-RR_RXKPLL, RR_LUTWD0, RR_TXMO = 0x1E, 0x3F, 0x58
+RR_MODOPT, RR_RXKPLL, RR_LUTWD0, RR_TXMO = 0x01, 0x1E, 0x3F, 0x58
 NCTL_CFG, IQK_DONE, IQKINF, IQKINF2 = 0x8000, 0xBFF8, 0x9FE0, 0x9FE8
 SET_CX_POLICY = bytes((0x10 << 2 | 2, 3))   # class BTFC_SET, category: fw.h:2388
 TX_PAUSE_RPT = 4                            # enum rtw89_mac_c2h_type
 PMAC_TX_PRD, TXPWR = 0x09C4, 0x4594
+KIP_RPT1, RPT_COM, DPK_CFG3, DPD_CH0A, DPD_COM = 0x80D4, 0x80FC, 0x80C0, 0x81BC, 0x81C8
 BIT15, BIT17 = {1: 0x80}, {2: 0x02}         # {byte: value}
 ADDCK_DONE = {0x1E00: {0: 1}, 0x3E00: {0: 1}}
 MSBK_DONE = {0x5E28: BIT15, 0x5E78: BIT15, 0x7E28: BIT15, 0x7E78: BIT15}
@@ -327,6 +330,83 @@ def test_the_tssi_packets_go_out_at_the_1tx_ofdm_limit_or_17_dbm(limit, pwr_dbm,
     tssi_card.writes = [write for write in tssi_card.writes if write[0] != "sleep"]
     powers = [val >> 22 & 0x1FF for _, val in tssi_card.phy_writes(TXPWR)]
     assert (powers[2], powers[5]) == (pwr_dbm, pwr_dbm)     # after the two writes of rtw8852a_pmac_ht20_mcs7_tbl
+
+
+class DpkCard(RfkCard):
+    """Tuned to channel 1 or 36. R_RPT_COM shows the report that R_KIP_RPT1 selects: 0 gain (bits 27:16) and correlation
+    (15:8), 9 DC I (27:16) and Q (11:0), 6 gain loss (7:4), or the PAS sample that R_DPK_CFG3 selects."""
+
+    def __init__(self, band=0, corr=170, dc_i=0, dc_q=0, gain_loss=1, pas=(0, 0)):
+        super().__init__()
+        self.rtwdev.hal.chanctx[0].chan = rtw89_chan(channel=36 if band else 1, band_type=band)
+        self.set_phy(IQK_DONE, {0: 0x55})
+        self.reports = {0: 0x400 << 16 | corr << 8, 9: (dc_i & 0xFFF) << 16 | dc_q & 0xFFF, 6: gain_loss << 4}
+        self.pas = {0x00: pas[0], 0x1F: pas[1]}
+        self.pas_on = False
+
+    def _ctrl_transfer(self, reqtype, request, value, index, data, timeout):
+        addr = (value | index << 16) - CR_BASE
+        if reqtype == READ and addr == RPT_COM:
+            report = self.regs.get(CR_BASE + KIP_RPT1 + 2, 0) & 0x3F
+            val = self.pas[self.regs[CR_BASE + DPK_CFG3 + 3]] << 16 if self.pas_on else self.reports[report]
+            return val.to_bytes(4, "little")
+        if reqtype != READ:
+            self.pas_on = addr == DPK_CFG3
+        return super()._ctrl_transfer(reqtype, request, value, index, data, timeout)
+
+    def dpd(self, path):
+        """The top byte R_DPD_CH0A ends on: 7 is DPD on, 6 off."""
+        return self.phy_writes(DPD_CH0A + (path << 8))[-1][1] >> 24
+
+
+@pytest.mark.parametrize("report, passes", [
+    ({}, True), ({"corr": 169}, False), ({"dc_i": 200}, True), ({"dc_i": 201}, False), ({"dc_i": -200}, True),
+    ({"dc_i": -201}, False), ({"dc_q": 200}, True), ({"dc_q": 201}, False), ({"dc_q": -201}, False)])
+def test_a_failed_dpk_sync_leaves_dpd_off(report, passes):
+    card = DpkCard(**report)
+    card.rtwdev.phystat.avg_thermal[1].internal = 0x1C << 4
+    rtw8852a_dpk(card.rtwdev)
+    shots = [val for _, val in card.phy_writes(NCTL_CFG) if val & 0xFF == 0x29]     # path B
+    assert shots == ([0x1029, 0x1329, 0x1129] if passes else [0x1029, 0x1129])      # sync, gain loss, MDPK
+    for path in (0, 1):
+        assert card.dpd(path) == (7 if passes else 6)
+    dpk = card.rtwdev.dpk
+    assert (dpk.cur_idx[1], dpk.bp[1][0]) == (0, rtw89_dpk_bkup_para(
+        band=0, ch=1, path_ok=passes, ther_dpk=0x1C, pwsf=0x78))
+
+
+@pytest.mark.parametrize("report, txagc", [
+    ({"gain_loss": 7}, [0x38, 0x31]),
+    ({"gain_loss": 8}, [0x38, 0x35, 0x32, 0x2F, 0x2E]),                             # DPK_TXAGC_LOWER
+    ({"gain_loss": 0, "pas": (0, 100)}, [0x38, 0x3A, 0x3C, 0x3E, 0x3F]),            # DPK_TXAGC_UPPER
+    ({"gain_loss": 0, "pas": (127, 100)}, [0x38, 0x35, 0x32, 0x2F, 0x2E]),          # 127^2 >= 100^2 * 8 / 5
+    ({"gain_loss": 0, "pas": (126, 100)}, [0x38, 0x3A, 0x3C, 0x3E, 0x3F]),
+])
+def test_the_dpk_moves_the_tx_agc_by_the_gain_loss_up_to_its_limits(report, txagc):
+    card = DpkCard(1, **report)
+    rtw8852a_dpk(card.rtwdev)
+    for path in (0, 1):
+        assert [val for _, val in card.rf_writes(path, RR_MODOPT)] == txagc
+        assert card.dpd(path) == 7
+
+
+@pytest.mark.parametrize("band, epa_2g, epa_5g, bypass", [
+    (0, True, False, True), (1, False, True, True), (0, False, True, False), (1, True, False, False)])
+def test_an_external_pa_on_the_band_bypasses_the_dpk(band, epa_2g, epa_5g, bypass):
+    card = DpkCard(band)
+    card.rtwdev.fem.epa_2g, card.rtwdev.fem.epa_5g = epa_2g, epa_5g
+    rtw8852a_dpk(card.rtwdev)
+    assert (card.phy_writes(NCTL_CFG) == []) == bypass
+    assert [card.dpd(path) for path in (0, 1)] == ([6, 6] if bypass else [7, 7])
+
+
+@pytest.mark.parametrize("cv, bit15", [(1, []), (2, [1 << 15])])
+def test_only_cuts_after_b_set_bit_15_of_dpd_com(cv, bit15):
+    card = DpkCard()
+    card.rtwdev.hal.cv = cv
+    rtw8852a_dpk(card.rtwdev)
+    for path in (0, 1):
+        assert [val for _, val in card.phy_writes(DPD_COM + (path << 8))] == bit15
 
 
 @pytest.mark.parametrize("rfe_type, cxtbl", [

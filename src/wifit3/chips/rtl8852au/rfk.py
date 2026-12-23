@@ -10,36 +10,44 @@ from .coex import rtw89_btc_ntfy_wl_rfk
 from .constants import (
     BTC_WRFK_START, BTC_WRFK_STOP, B_ADC_FIFO_RXK, B_ANAPAR_15, B_ANAPAR_ADCCLK, B_ANAPAR_CRXBB, B_ANAPAR_FLTRST,
     B_ANAPAR_PW15, B_ANAPAR_PW15_H, B_ANAPAR_PW15_H2, B_CFIR_LUT_G2, B_CFIR_LUT_G3, B_CFIR_LUT_GP, B_CFIR_LUT_SEL,
-    B_COEF_SEL_IQC, B_DPK_CTL_EN, B_GAPK_ADR, B_IOQ_IQK_DPK_EN, B_IQKINF2_KCNT, B_IQKINF_VER, B_IQK_CFG_SET,
-    B_IQK_DIF1_TXPI, B_IQK_DIF2_RXPI, B_IQK_DIF4_RXT, B_IQK_DIF4_TXT, B_IQK_RES_RXCFIR, B_IQK_RES_TXCFIR,
-    B_KIP_IQP_IQSW, B_KIP_RFGAIN, B_NCTL_N1_CIP, B_P0_NRBW_DBG, B_P0_RFCTM_VAL, B_P0_RXCK_ON, B_P0_RXCK_VAL,
-    B_P0_TMETER, B_P0_TMETER_DIS, B_P0_TMETER_TRK, B_P1_DBGMOD_ON, B_RFGAIN_BND, B_S0_ADDCK_I, B_S0_ADDCK_Q,
-    B_S0_DACKI2_K, B_S0_DACKI7_K, B_S0_DACKI8_K, B_S0_DACKI_AR, B_S0_DACKI_EN, B_S0_DACKQ2_K, B_S0_DACKQ7_K,
-    B_S0_DACKQ8_K, B_S0_DACKQ_AR, B_S0_DACKQ_EN, B_S0_RXDC2_AVG, B_S0_RXDC2_MEN, B_S0_RXDC2_Q2, B_S0_RXDC2_SEL,
-    B_S0_RXDC_I, B_S0_RXDC_Q, B_S1_ADDCK_I, B_S1_ADDCK_Q, B_S1_DACKI2_K, B_S1_DACKI8_K, B_S1_DACKI_AR, B_S1_DACKI_EN,
-    B_S1_DACKI_K, B_S1_DACKQ2_K, B_S1_DACKQ7_K, B_S1_DACKQ8_K, B_S1_DACKQ_AR, B_S1_DACKQ_EN, B_S1_RXDC2_EN,
-    B_S1_RXDC2_Q2, B_S1_RXDC2_SEL, B_S1_RXDC_I, B_S1_RXDC_Q, B_UPD_CLK_ADC_ON, B_UPD_CLK_ADC_VAL, DELTA_SWINGIDX_SIZE,
-    MASKBYTE0, MASKBYTE3, MASKDWORD, MASKHWORD, MASKLWORD, RFREG_MASK, RF_PATH_A, RF_PATH_B, RF_PATH_NUM_8852A, RR_BIAS,
-    RR_BIASA, RR_BIASA_A, RR_BIAS_GAPK, RR_CFGCH, RR_DCK, RR_DCK1, RR_DCK1_SEL, RR_DCK2, RR_DCK2_CYCLE, RR_DCK_FINE,
-    RR_DCK_LV, RR_DTXLOK, RR_GAINTX, RR_GAINTX_ALL, RR_LUTDBG, RR_LUTDBG_LOK, RR_LUTWA, RR_LUTWA_MASK, RR_LUTWD0,
-    RR_LUTWE, RR_LUTWE_LOK, RR_MOD, RR_MODOPT, RR_MOD_MASK, RR_MOD_M_RXG, RR_MOD_V_RX, RR_MOD_V_RXK2, RR_RCKC,
-    RR_RCKC_CA, RR_RCKD, RR_RCKD_POW, RR_RCKO, RR_RCKO_OFF, RR_RCKS, RR_RFC, RR_RFC_CKEN, RR_RSV1, RR_RSV1_RST, RR_RSV2,
-    RR_RSV4, RR_RXA2, RR_RXA2_C1, RR_RXA2_C2, RR_RXBB, RR_RXBB_C1G, RR_RXBB_C2G, RR_RXK, RR_RXKPLL, RR_RXKPLL_OFF,
-    RR_RXKPLL_POW, RR_RXK_SEL2G, RR_RXK_SEL5G, RR_TXG1, RR_TXG1_ATT1, RR_TXG1_ATT2, RR_TXG2, RR_TXG2_ATT0, RR_TXGA,
-    RR_TXGA_LOK_EN, RR_TXMO, RR_TXMO_COI, RR_TXMO_COQ, RR_TXPOW, RR_TXPOW_TXA, RR_TXPOW_TXG, RR_TXRSV, RR_TXRSV_GAPK,
-    RR_WLSEL, RR_WLSEL_AG, RR_XALNA2, RR_XALNA2_SW, RR_XGLNA2, RR_XGLNA2_SW, RTW89_1TX, RTW89_BAND_2G, RTW89_BAND_5G,
-    RTW89_CHANCTX_0, RTW89_CHANNEL_WIDTH_20, RTW89_CH_2G, RTW89_CH_5G_BAND_1, RTW89_CH_5G_BAND_3, RTW89_CH_5G_BAND_4,
-    RTW89_DACK_IDX_NR, RTW89_DACK_MSBK_NR, RTW89_FW_TXPWR_TRK_TYPE_2GA_N, RTW89_FW_TXPWR_TRK_TYPE_2GA_P,
-    RTW89_FW_TXPWR_TRK_TYPE_2GB_N, RTW89_FW_TXPWR_TRK_TYPE_2GB_P, RTW89_FW_TXPWR_TRK_TYPE_5GA_N,
-    RTW89_FW_TXPWR_TRK_TYPE_5GA_P, RTW89_FW_TXPWR_TRK_TYPE_5GB_N, RTW89_FW_TXPWR_TRK_TYPE_5GB_P, RTW89_NONBF,
-    RTW89_RS_OFDM, R_ADC_FIFO, R_ANAPAR, R_ANAPAR_PW15, R_CFIR_LUT, R_CFIR_MAP, R_CFIR_SYS, R_COEF_SEL,
-    R_DBG32_D, R_DPK_CTL, R_GAPK, R_IOQ_IQK_DPK, R_IQKCH, R_IQKINF, R_IQKINF2, R_IQK_CFG, R_IQK_COM, R_IQK_DIF1,
-    R_IQK_DIF2, R_IQK_DIF4, R_IQK_RES, R_KIP, R_KIP_IQP, R_KIP_SYSCFG, R_KPATH_CFG, R_LOAD_COEF, R_MDPK_RX_DCK,
-    R_NCTL_CFG, R_NCTL_N1, R_NCTL_RPT, R_NCTL_RW, R_P0_NRBW, R_P0_RFCTM, R_P0_RFCTM_RDY, R_P0_RXCK, R_P0_TMETER,
-    R_P0_TSSI_BASE, R_P1_DBGMOD, R_RFGAIN_BND, R_RXIQC, R_S0_ADDCK, R_S0_DACKI, R_S0_DACKI2, R_S0_DACKI7, R_S0_DACKI8,
-    R_S0_DACKQ, R_S0_DACKQ2, R_S0_DACKQ7, R_S0_DACKQ8, R_S0_RXDC, R_S0_RXDC2, R_S1_ADDCK, R_S1_DACKI, R_S1_DACKI2,
-    R_S1_DACKI7, R_S1_DACKI8, R_S1_DACKQ, R_S1_DACKQ2, R_S1_DACKQ7, R_S1_DACKQ8, R_S1_RXDC, R_S1_RXDC2, R_TXAGC_BB,
-    R_TXAGC_BB_S1, R_TXIQC, R_TX_COUNTER, R_UPD_CLK_ADC,
+    B_COEF_SEL_IQC, B_COEF_SEL_MDPD, B_DPK_CFG2_ST, B_DPK_CFG_IDX, B_DPK_CTL_EN, B_GAPK_ADR, B_IOQ_IQK_DPK_EN,
+    B_IQKINF2_KCNT, B_IQKINF_VER, B_IQK_CFG_SET, B_IQK_DIF1_TXPI, B_IQK_DIF2_RXPI, B_IQK_DIF4_RXT, B_IQK_DIF4_TXT,
+    B_IQK_RES_RXCFIR, B_IQK_RES_TXCFIR, B_KIP_IQP_IQSW, B_KIP_RFGAIN, B_KIP_RPT1_SEL, B_LDL_NORM_OP, B_LDL_NORM_PN,
+    B_LOAD_COEF_CFIR, B_LOAD_COEF_MDPD, B_MDPK_SYNC_MAN, B_MDPK_SYNC_SEL, B_NCTL_CFG_SPAGE, B_NCTL_N1_CIP,
+    B_P0_NRBW_DBG, B_P0_RFCTM_VAL, B_P0_RXCK_ON, B_P0_RXCK_VAL, B_P0_TMETER, B_P0_TMETER_DIS, B_P0_TMETER_TRK,
+    B_P0_TSSI_TRK_EN, B_P1_DBGMOD_ON, B_PRT_COM_CORI, B_PRT_COM_CORV, B_PRT_COM_DCI, B_PRT_COM_DCQ, B_PRT_COM_GL,
+    B_PRT_COM_SYNERR, B_RFGAIN_BND, B_RFGAIN_PAD, B_RFGAIN_TXBB, B_RXIQC_BYPASS, B_RXIQC_BYPASS2, B_S0_ADDCK_I,
+    B_S0_ADDCK_Q, B_S0_DACKI2_K, B_S0_DACKI7_K, B_S0_DACKI8_K, B_S0_DACKI_AR, B_S0_DACKI_EN, B_S0_DACKQ2_K,
+    B_S0_DACKQ7_K, B_S0_DACKQ8_K, B_S0_DACKQ_AR, B_S0_DACKQ_EN, B_S0_RXDC2_AVG, B_S0_RXDC2_MEN, B_S0_RXDC2_Q2,
+    B_S0_RXDC2_SEL, B_S0_RXDC_I, B_S0_RXDC_Q, B_S1_ADDCK_I, B_S1_ADDCK_Q, B_S1_DACKI2_K, B_S1_DACKI8_K, B_S1_DACKI_AR,
+    B_S1_DACKI_EN, B_S1_DACKI_K, B_S1_DACKQ2_K, B_S1_DACKQ7_K, B_S1_DACKQ8_K, B_S1_DACKQ_AR, B_S1_DACKQ_EN,
+    B_S1_RXDC2_EN, B_S1_RXDC2_Q2, B_S1_RXDC2_SEL, B_S1_RXDC_I, B_S1_RXDC_Q, B_TPG_MOD_F, B_UPD_CLK_ADC_ON,
+    B_UPD_CLK_ADC_VAL, CHIP_CBV, DELTA_SWINGIDX_SIZE, MASKBYTE0, MASKBYTE3, MASKDWORD, MASKHWORD, MASKLWORD, RFREG_MASK,
+    RF_PATH_A, RF_PATH_B, RF_PATH_NUM_8852A, RR_BIAS, RR_BIASA, RR_BIASA2, RR_BIASA2_LB, RR_BIASA_A, RR_BIAS_GAPK,
+    RR_BTC, RR_BTC_RXBB, RR_BTC_TXBB, RR_CFGCH, RR_DCK, RR_DCK1, RR_DCK1_SEL, RR_DCK2, RR_DCK2_CYCLE, RR_DCK_FINE,
+    RR_DCK_LV, RR_DTXLOK, RR_EN_TIA_IDA, RR_GAINTX, RR_GAINTX_ALL, RR_GAINTX_BB, RR_GAINTX_PAD, RR_LUTDBG,
+    RR_LUTDBG_LOK, RR_LUTWA, RR_LUTWA_MASK, RR_LUTWD0, RR_LUTWE, RR_LUTWE_LOK, RR_MIXER, RR_MIXER_GN, RR_MOD, RR_MODOPT,
+    RR_MOD_DPK, RR_MOD_MASK, RR_MOD_M_RXBB, RR_MOD_M_RXG, RR_MOD_V_RX, RR_MOD_V_RXK2, RR_RCKC, RR_RCKC_CA, RR_RCKD,
+    RR_RCKD_BW, RR_RCKD_POW, RR_RCKO, RR_RCKO_OFF, RR_RCKS, RR_RFC, RR_RFC_CKEN, RR_RSV1, RR_RSV1_RST, RR_RSV2, RR_RSV4,
+    RR_RXA, RR_RXA2, RR_RXA2_C1, RR_RXA2_C2, RR_RXA_DPK, RR_RXBB, RR_RXBB2, RR_RXBB_ATTC, RR_RXBB_ATTR, RR_RXBB_C1G,
+    RR_RXBB_C2G, RR_RXK, RR_RXKPLL, RR_RXKPLL_OFF, RR_RXKPLL_POW, RR_RXK_SEL2G, RR_RXK_SEL5G, RR_TXATANK,
+    RR_TXATANK_LBSW, RR_TXG1, RR_TXG1_ATT1, RR_TXG1_ATT2, RR_TXG2, RR_TXG2_ATT0, RR_TXGA, RR_TXGA_LOK_EN, RR_TXMO,
+    RR_TXMO_COI, RR_TXMO_COQ, RR_TXPOW, RR_TXPOW_TXA, RR_TXPOW_TXG, RR_TXRSV, RR_TXRSV_GAPK, RR_WLSEL, RR_WLSEL_AG,
+    RR_XALNA2, RR_XALNA2_SW, RR_XGLNA2, RR_XGLNA2_SW, RTW89_1TX, RTW89_BAND_2G, RTW89_BAND_5G, RTW89_CHANCTX_0,
+    RTW89_CHANNEL_WIDTH_20, RTW89_CH_2G, RTW89_CH_5G_BAND_1, RTW89_CH_5G_BAND_3, RTW89_CH_5G_BAND_4, RTW89_DACK_IDX_NR,
+    RTW89_DACK_MSBK_NR, RTW89_FW_TXPWR_TRK_TYPE_2GA_N, RTW89_FW_TXPWR_TRK_TYPE_2GA_P, RTW89_FW_TXPWR_TRK_TYPE_2GB_N,
+    RTW89_FW_TXPWR_TRK_TYPE_2GB_P, RTW89_FW_TXPWR_TRK_TYPE_5GA_N, RTW89_FW_TXPWR_TRK_TYPE_5GA_P,
+    RTW89_FW_TXPWR_TRK_TYPE_5GB_N, RTW89_FW_TXPWR_TRK_TYPE_5GB_P, RTW89_NONBF, RTW89_RS_OFDM, R_ADC_FIFO, R_ANAPAR,
+    R_ANAPAR_PW15, R_CFIR_LUT, R_CFIR_MAP, R_CFIR_SYS, R_COEF_SEL, R_DBG32_D, R_DPD_BND, R_DPD_CH0, R_DPD_CH0A,
+    R_DPD_COM, R_DPD_V1, R_DPK_CFG, R_DPK_CFG2, R_DPK_CFG3, R_DPK_CTL, R_GAPK, R_IOQ_IQK_DPK, R_IQKCH, R_IQKINF,
+    R_IQKINF2, R_IQK_CFG, R_IQK_COM, R_IQK_DIF1, R_IQK_DIF2, R_IQK_DIF4, R_IQK_RES, R_KIP, R_KIP_CLK, R_KIP_IQP,
+    R_KIP_RPT1, R_KIP_SYSCFG, R_KPATH_CFG, R_LDL_NORM, R_LOAD_COEF, R_MDPK_RX_DCK, R_MDPK_SYNC, R_NCTL_CFG, R_NCTL_N1,
+    R_NCTL_RPT, R_NCTL_RW, R_P0_NRBW, R_P0_RFCTM, R_P0_RFCTM_RDY, R_P0_RXCK, R_P0_TMETER, R_P0_TSSI_BASE, R_P0_TSSI_TRK,
+    R_P1_DBGMOD, R_RFGAIN, R_RFGAIN_BND, R_RPT_COM, R_RXIQC, R_S0_ADDCK, R_S0_DACKI,
+    R_S0_DACKI2, R_S0_DACKI7, R_S0_DACKI8, R_S0_DACKQ, R_S0_DACKQ2, R_S0_DACKQ7, R_S0_DACKQ8, R_S0_RXDC, R_S0_RXDC2,
+    R_S1_ADDCK, R_S1_DACKI, R_S1_DACKI2, R_S1_DACKI7, R_S1_DACKI8, R_S1_DACKQ, R_S1_DACKQ2, R_S1_DACKQ7, R_S1_DACKQ8,
+    R_S1_RXDC, R_S1_RXDC2, R_TPG_MOD, R_TXAGC_BB, R_TXAGC_BB_S1, R_TXAGC_RFK, R_TXIQC, R_TX_COUNTER,
+    R_UPD_CLK_ADC,
 )
 from .iopoll import read_poll_timeout_atomic
 from .mac import rtw89_mac_resume_sch_tx, rtw89_mac_stop_sch_tx
@@ -54,7 +62,8 @@ from .rfk_tables import (
     rtw8852a_rfk_check_dadc_defs_f_a, rtw8852a_rfk_check_dadc_defs_f_b, rtw8852a_rfk_check_dadc_defs_r_a,
     rtw8852a_rfk_check_dadc_defs_r_b, rtw8852a_rfk_dack_defs_f_a, rtw8852a_rfk_dack_defs_f_b,
     rtw8852a_rfk_dack_defs_m_a, rtw8852a_rfk_dack_defs_m_b, rtw8852a_rfk_dack_defs_r_a, rtw8852a_rfk_dack_defs_r_b,
-    rtw8852a_rfk_dack_reload_defs_a, rtw8852a_rfk_dack_reload_defs_b, rtw8852a_rfk_iqk_restore_defs_nondbcc_path01,
+    rtw8852a_rfk_dack_reload_defs_a, rtw8852a_rfk_dack_reload_defs_b, rtw8852a_rfk_dpk_bb_afe_r_defs_ab,
+    rtw8852a_rfk_dpk_bb_afe_s_defs_ab, rtw8852a_rfk_dpk_pas_read_defs, rtw8852a_rfk_iqk_restore_defs_nondbcc_path01,
     rtw8852a_rfk_iqk_set_defs_nondbcc_path01, rtw8852a_tssi_dac_gain_tbl_defs_a, rtw8852a_tssi_dac_gain_tbl_defs_b,
     rtw8852a_tssi_dck_defs_a, rtw8852a_tssi_dck_defs_b, rtw8852a_tssi_disable_defs, rtw8852a_tssi_enable_defs_a,
     rtw8852a_tssi_enable_defs_b, rtw8852a_tssi_pak_defs_a_2g, rtw8852a_tssi_pak_defs_a_5g_1,
@@ -68,7 +77,7 @@ from .rfk_tables import (
     rtw8852a_tssi_txpwr_ctrl_bb_defs_b, rtw8852a_tssi_txpwr_ctrl_bb_he_tb_defs_a,
     rtw8852a_tssi_txpwr_ctrl_bb_he_tb_defs_b,
 )
-from .state import rtw89_chan, rtw89_dev
+from .state import ewma_thermal_read, rtw89_chan, rtw89_dev
 
 logger = logging.getLogger(__name__)
 
@@ -78,8 +87,27 @@ RTW8852A_IQK_VER = 0x2a
 # enum rtw8852a_iqk_type; ID_TXAGC, ID_RXAGC and ID_NBTXK never run
 ID_FLOK_COARSE, ID_FLOK_FINE, ID_TXK, ID_RXK, ID_NBRXK = 1, 2, 3, 5, 7
 
+# enum rtw8852a_dpk_id; LBK_RXIQK, MDPK_MPA and GAIN_CAL never run
+SYNC, MDPK_IDL, GAIN_LOSS = 0x10, 0x11, 0x13
+DPK_SYNC_TH_DC_I = 200
+DPK_SYNC_TH_DC_Q = 200
+DPK_SYNC_TH_CORR = 170
+DPK_TXAGC_LOWER = 0x2e
+DPK_TXAGC_UPPER = 0x3f
+DPK_TXAGC_INVAL = 0xff
+DPK_AGC_ADJ_LMT = 6
+DPK_DGAIN_UPPER = 1922
+DPK_DGAIN_LOWER = 342
+DPK_RXBB_UPPER = 0x1f
+DPK_RXBB_LOWER = 0
+DPK_GL_CRIT = 7
+# enum dpk_agc_step
+(DPK_AGC_STEP_SYNC_DGAIN, DPK_AGC_STEP_GAIN_ADJ, DPK_AGC_STEP_GAIN_LOSS_IDX, DPK_AGC_STEP_GL_GT_CRITERION,
+ DPK_AGC_STEP_GL_LT_CRITERION, DPK_AGC_STEP_SET_TX_GAIN) = range(6)
+
 rtw8852a_backup_bb_regs = (0x2344, 0x58f0, 0x78f0)
 rtw8852a_backup_rf_regs = (0xef, 0xde, 0x0, 0x1e, 0x2, 0x85, 0x90, 0x5)
+kip_reg = (R_RXIQC, R_IQK_RES)          # _dpk_cal_select
 
 
 def _rfk_backup_bb_reg(rtwdev: rtw89_dev) -> list[int]:
@@ -765,6 +793,420 @@ def _rx_dck(rtwdev: rtw89_dev, is_afe: bool) -> None:
             rtwdev.phy_write32_clr(0x5818 + (path << 13), 1 << 30)      # TSSI resume
 
 
+def _dpk_bkup_kip(rtwdev: rtw89_dev, path: int) -> list[int]:
+    return [rtwdev.phy_read32_mask(reg + (path << 8), MASKDWORD) for reg in kip_reg]
+
+
+def _dpk_reload_kip(rtwdev: rtw89_dev, reg_bkup: list[int], path: int) -> None:
+    for reg, val in zip(kip_reg, reg_bkup):
+        rtwdev.phy_write32_mask(reg + (path << 8), MASKDWORD, val)
+
+
+def _dpk_one_shot(rtwdev: rtw89_dev, path: int, id_: int) -> None:
+    """No result: no caller in the C looks at it."""
+    dpk_cmd = id_ << 8 | 0x19 + (path << 4)
+
+    rtwdev.phy_write32_mask(R_NCTL_CFG, MASKDWORD, dpk_cmd)
+    rtwdev.phy_write32_set(R_DPK_CTL, B_DPK_CTL_EN)
+
+    ok, _ = read_poll_timeout_atomic(lambda: rtwdev.phy_read32_mask(0xbff8, MASKBYTE0),
+                                     lambda val: val == 0x55, 10, 20000)
+
+    rtwdev.phy_write32_clr(R_NCTL_N1, MASKBYTE0)
+    logger.debug("[DPK] one-shot 0x%x (ok = %s)", dpk_cmd, ok)
+
+
+def _dpk_information(rtwdev: rtw89_dev, path: int) -> None:
+    dpk = rtwdev.dpk
+    chan = rtw89_chan_get(rtwdev, RTW89_CHANCTX_0)
+    kidx = dpk.cur_idx[path]
+
+    dpk.bp[path][kidx].band = chan.band_type
+    dpk.bp[path][kidx].ch = chan.channel
+    logger.debug("[DPK] S%d[%d]: TSSI %s, CH%d", path, kidx, rtwdev.is_tssi_mode[path], chan.channel)
+
+
+def _dpk_tssi_pause(rtwdev: rtw89_dev, path: int, is_pause: bool) -> None:
+    rtwdev.phy_write32_mask(R_P0_TSSI_TRK + (path << 13), B_P0_TSSI_TRK_EN, is_pause)
+
+
+def _dpk_kip_setting(rtwdev: rtw89_dev, path: int, kidx: int) -> None:
+    rtwdev.phy_write32_mask(R_NCTL_RPT, MASKDWORD, 0x00000080)
+    rtwdev.phy_write32_mask(R_KIP_CLK, MASKDWORD, 0x00093f3f)
+    rtwdev.phy_write32_mask(R_KIP_SYSCFG, MASKDWORD, 0x807f030a)
+    rtwdev.phy_write32_mask(R_CFIR_SYS + (path << 8), MASKDWORD, 0xce000a08)
+    rtwdev.phy_write32_mask(R_DPK_CFG, B_DPK_CFG_IDX, 0x2)
+    rtwdev.phy_write32_mask(R_NCTL_CFG, B_NCTL_CFG_SPAGE, path)     # subpage_id
+    rtwdev.phy_write32_mask(R_DPD_CH0 + (path << 8) + (kidx << 2), MASKDWORD, 0x003f2e2e)
+    rtwdev.phy_write32_mask(R_DPD_CH0A + (path << 8) + (kidx << 2), MASKDWORD, 0x005b5b5b)
+
+
+def _dpk_kip_restore(rtwdev: rtw89_dev, path: int) -> None:
+    rtwdev.phy_write32_clr(R_NCTL_RPT, MASKDWORD)
+    rtwdev.phy_write32_mask(R_KIP_SYSCFG, MASKDWORD, 0x80000000)
+    rtwdev.phy_write32_mask(R_CFIR_SYS + (path << 8), MASKDWORD, 0x10010000)
+    rtwdev.phy_write32_clr(R_KIP_CLK, MASKDWORD)
+
+    if rtwdev.hal.cv > CHIP_CBV:
+        rtwdev.phy_write32_mask(R_DPD_COM + (path << 8), 1 << 15, 0x1)
+
+
+def _dpk_get_thermal(rtwdev: rtw89_dev, kidx: int, path: int) -> None:
+    ther_dpk = ewma_thermal_read(rtwdev.phystat.avg_thermal[path])
+    rtwdev.dpk.bp[path][kidx].ther_dpk = ther_dpk
+    logger.debug("[DPK] thermal@DPK = 0x%x", ther_dpk)
+
+
+def _dpk_rf_setting(rtwdev: rtw89_dev, path: int, kidx: int) -> None:
+    if rtwdev.dpk.bp[path][kidx].band == RTW89_BAND_2G:
+        rtw89_write_rf(rtwdev, path, RR_MOD, RR_MOD_DPK, 0x280b)
+        rtw89_write_rf(rtwdev, path, RR_RXBB, RR_RXBB_ATTC, 0x0)
+        rtw89_write_rf(rtwdev, path, RR_RXBB, RR_RXBB_ATTR, 0x4)
+        rtw89_write_rf(rtwdev, path, RR_MIXER, RR_MIXER_GN, 0x0)
+    else:
+        rtw89_write_rf(rtwdev, path, RR_MOD, RR_MOD_DPK, 0x282e)
+        rtw89_write_rf(rtwdev, path, RR_BIASA2, RR_BIASA2_LB, 0x7)
+        rtw89_write_rf(rtwdev, path, RR_TXATANK, RR_TXATANK_LBSW, 0x3)
+        rtw89_write_rf(rtwdev, path, RR_RXA, RR_RXA_DPK, 0x3)
+    rtw89_write_rf(rtwdev, path, RR_RCKD, RR_RCKD_BW, 0x1)
+    rtw89_write_rf(rtwdev, path, RR_BTC, RR_BTC_TXBB, RTW89_CHANNEL_WIDTH_20 + 1)
+    rtw89_write_rf(rtwdev, path, RR_BTC, RR_BTC_RXBB, 0x0)
+
+    # Arguments of one rtw89_debug: last to first, as in _rck.
+    btc = rtw89_read_rf(rtwdev, path, RR_BTC, RFREG_MASK)
+    modopt = rtw89_read_rf(rtwdev, path, RR_MODOPT, RFREG_MASK)
+    mod = rtw89_read_rf(rtwdev, path, RR_MOD, RFREG_MASK)
+    logger.debug("[DPK] RF 0x0/0x1/0x1a = 0x%x/ 0x%x/ 0x%x", mod, modopt, btc)
+
+
+def _dpk_manual_txcfir(rtwdev: rtw89_dev, path: int, is_manual: bool) -> None:
+    if is_manual:
+        rtwdev.phy_write32_mask(R_KIP + (path << 8), B_KIP_RFGAIN, 0x1)
+        tmp_pad = rtw89_read_rf(rtwdev, path, RR_GAINTX, RR_GAINTX_PAD)
+        rtwdev.phy_write32_mask(R_RFGAIN + (path << 8), B_RFGAIN_PAD, tmp_pad)
+
+        tmp_txbb = rtw89_read_rf(rtwdev, path, RR_GAINTX, RR_GAINTX_BB)
+        rtwdev.phy_write32_mask(R_RFGAIN + (path << 8), B_RFGAIN_TXBB, tmp_txbb)
+
+        rtwdev.phy_write32_mask(R_LOAD_COEF + (path << 8), B_LOAD_COEF_CFIR, 0x1)
+        rtwdev.phy_write32_clr(R_LOAD_COEF + (path << 8), B_LOAD_COEF_CFIR)
+
+        rtwdev.phy_write32_mask(R_LOAD_COEF + (path << 8), 1 << 1, 0x1)
+        logger.debug("[DPK] PAD_man / TXBB_man = 0x%x / 0x%x", tmp_pad, tmp_txbb)
+    else:
+        rtwdev.phy_write32_clr(R_KIP + (path << 8), B_KIP_RFGAIN)
+
+
+def _dpk_bypass_rxcfir(rtwdev: rtw89_dev, path: int) -> None:
+    """No is_bypass: nothing calls it with false."""
+    rtwdev.phy_write32_mask(R_RXIQC + (path << 8), B_RXIQC_BYPASS2, 0x1)
+    rtwdev.phy_write32_mask(R_RXIQC + (path << 8), B_RXIQC_BYPASS, 0x1)
+    logger.debug("[DPK] Bypass RXIQC (0x8%d3c = 0x%x)", 1 + path,
+                 rtwdev.phy_read32_mask(R_RXIQC + (path << 8), MASKDWORD))
+
+
+def _dpk_table_select(rtwdev: rtw89_dev, path: int, kidx: int, gain: int) -> None:
+    rtwdev.phy_write32_mask(R_DPD_CH0 + (path << 8), MASKBYTE3, 0x80 + kidx * 0x20 + gain * 0x10)
+
+
+def _dpk_sync_check(rtwdev: rtw89_dev, path: int) -> bool:
+    """True is a failure. dc_i, dc_q, corr_idx and corr_val are not kept: nothing reads them again."""
+    rtwdev.phy_write32_clr(R_KIP_RPT1, B_KIP_RPT1_SEL)
+
+    corr_idx = rtwdev.phy_read32_mask(R_RPT_COM, B_PRT_COM_CORI)
+    corr_val = rtwdev.phy_read32_mask(R_RPT_COM, B_PRT_COM_CORV)
+    logger.debug("[DPK] S%d Corr_idx / Corr_val = %d / %d", path, corr_idx, corr_val)
+
+    rtwdev.phy_write32_mask(R_KIP_RPT1, B_KIP_RPT1_SEL, 0x9)
+
+    dc_i = abs(sign_extend32(rtwdev.phy_read32_mask(R_RPT_COM, B_PRT_COM_DCI), 11))
+    dc_q = abs(sign_extend32(rtwdev.phy_read32_mask(R_RPT_COM, B_PRT_COM_DCQ), 11))
+    logger.debug("[DPK] S%d DC I/Q, = %d / %d", path, dc_i, dc_q)
+
+    return dc_i > DPK_SYNC_TH_DC_I or dc_q > DPK_SYNC_TH_DC_Q or corr_val < DPK_SYNC_TH_CORR
+
+
+def _dpk_sync(rtwdev: rtw89_dev, path: int) -> bool:
+    rtwdev.phy_write32_mask(R_TPG_MOD, B_TPG_MOD_F, 0x1)        # _dpk_tpg_sel
+    _dpk_one_shot(rtwdev, path, SYNC)
+    return _dpk_sync_check(rtwdev, path)
+
+
+def _dpk_dgain_read(rtwdev: rtw89_dev) -> int:
+    rtwdev.phy_write32_clr(R_KIP_RPT1, B_KIP_RPT1_SEL)
+
+    rtwdev.phy_read32_mask(R_RPT_COM, B_PRT_COM_SYNERR)
+
+    dgain = rtwdev.phy_read32_mask(R_RPT_COM, B_PRT_COM_DCI)
+    logger.debug("[DPK] DGain = 0x%x", dgain)
+    return dgain
+
+
+def _dpk_dgain_mapping(dgain: int) -> int:
+    if dgain >= 0x783:
+        return 0x6
+    if dgain >= 0x551:
+        return 0x3
+    if dgain >= 0x3c4:
+        return 0x0
+    if dgain >= 0x2aa:
+        return -3
+    if dgain >= 0x1e3:
+        return -6
+    if dgain >= 0x156:
+        return -9
+    return -12
+
+
+def _dpk_gainloss_read(rtwdev: rtw89_dev) -> int:
+    rtwdev.phy_write32_mask(R_KIP_RPT1, B_KIP_RPT1_SEL, 0x6)
+    rtwdev.phy_write32_mask(R_DPK_CFG2, B_DPK_CFG2_ST, 0x1)
+    return rtwdev.phy_read32_mask(R_RPT_COM, B_PRT_COM_GL)
+
+
+def _dpk_gainloss(rtwdev: rtw89_dev, path: int, kidx: int) -> None:
+    _dpk_table_select(rtwdev, path, kidx, 1)
+    _dpk_one_shot(rtwdev, path, GAIN_LOSS)
+
+
+def _dpk_set_offset(rtwdev: rtw89_dev, path: int, gain_offset: int) -> int:
+    txagc = rtw89_read_rf(rtwdev, path, RR_MODOPT, RFREG_MASK) & 0xff
+
+    if txagc - gain_offset < DPK_TXAGC_LOWER:
+        txagc = DPK_TXAGC_LOWER
+    elif txagc - gain_offset > DPK_TXAGC_UPPER:
+        txagc = DPK_TXAGC_UPPER
+    else:
+        txagc = txagc - gain_offset
+
+    rtw89_write_rf(rtwdev, path, RR_MODOPT, RFREG_MASK, txagc)
+    logger.debug("[DPK] tmp_txagc (GL=%d) = 0x%x", gain_offset, txagc)
+    return txagc
+
+
+def _dpk_pas_read(rtwdev: rtw89_dev) -> bool:
+    """No is_check: nothing calls it with false."""
+    rtw89_rfk_parser(rtwdev, rtw8852a_rfk_dpk_pas_read_defs)
+
+    rtwdev.phy_write32_mask(R_DPK_CFG3, MASKBYTE3, 0x00)
+    val1_i = abs(sign_extend32(rtwdev.phy_read32_mask(R_RPT_COM, MASKHWORD), 11))
+    val1_q = abs(sign_extend32(rtwdev.phy_read32_mask(R_RPT_COM, MASKLWORD), 11))
+    rtwdev.phy_write32_mask(R_DPK_CFG3, MASKBYTE3, 0x1f)
+    val2_i = abs(sign_extend32(rtwdev.phy_read32_mask(R_RPT_COM, MASKHWORD), 11))
+    val2_q = abs(sign_extend32(rtwdev.phy_read32_mask(R_RPT_COM, MASKLWORD), 11))
+
+    return val1_i * val1_i + val1_q * val1_q >= (val2_i * val2_i + val2_q * val2_q) * 8 // 5
+
+
+def _dpk_agc(rtwdev: rtw89_dev, path: int, kidx: int, init_txagc: int) -> int:
+    """No loss_only: its only caller passes false. No _dpk_lbk_rxiqk: only 80 MHz channels take it."""
+    tmp_txagc = init_txagc
+    tmp_rxbb = 0
+    tmp_gl_idx = 0
+    agc_cnt = 0
+    limited_rxbb = False
+    dgain = 0
+    step = DPK_AGC_STEP_SYNC_DGAIN
+    goout = False
+
+    while True:
+        if step == DPK_AGC_STEP_SYNC_DGAIN:
+            if _dpk_sync(rtwdev, path):
+                tmp_txagc = DPK_TXAGC_INVAL
+                goout = True
+            else:
+                dgain = _dpk_dgain_read(rtwdev)
+                step = DPK_AGC_STEP_GAIN_LOSS_IDX if limited_rxbb else DPK_AGC_STEP_GAIN_ADJ
+
+        elif step == DPK_AGC_STEP_GAIN_ADJ:
+            tmp_rxbb = rtw89_read_rf(rtwdev, path, RR_MOD, RR_MOD_M_RXBB)
+            offset = _dpk_dgain_mapping(dgain)
+
+            if tmp_rxbb + offset > DPK_RXBB_UPPER:
+                tmp_rxbb = DPK_RXBB_UPPER
+                limited_rxbb = True
+            elif tmp_rxbb + offset < DPK_RXBB_LOWER:
+                tmp_rxbb = DPK_RXBB_LOWER
+                limited_rxbb = True
+            else:
+                tmp_rxbb = tmp_rxbb + offset
+
+            rtw89_write_rf(rtwdev, path, RR_MOD, RR_MOD_M_RXBB, tmp_rxbb)
+            logger.debug("[DPK] Adjust RXBB (%d) = 0x%x", offset, tmp_rxbb)
+            if offset != 0 or agc_cnt == 0:
+                _dpk_bypass_rxcfir(rtwdev, path)
+            if dgain > DPK_DGAIN_UPPER or dgain < DPK_DGAIN_LOWER:
+                step = DPK_AGC_STEP_SYNC_DGAIN
+            else:
+                step = DPK_AGC_STEP_GAIN_LOSS_IDX
+            agc_cnt += 1
+
+        elif step == DPK_AGC_STEP_GAIN_LOSS_IDX:
+            _dpk_gainloss(rtwdev, path, kidx)
+            tmp_gl_idx = _dpk_gainloss_read(rtwdev)
+
+            if (tmp_gl_idx == 0 and _dpk_pas_read(rtwdev)) or tmp_gl_idx > DPK_GL_CRIT:
+                step = DPK_AGC_STEP_GL_GT_CRITERION
+            elif tmp_gl_idx == 0:
+                step = DPK_AGC_STEP_GL_LT_CRITERION
+            else:
+                step = DPK_AGC_STEP_SET_TX_GAIN
+
+        elif step == DPK_AGC_STEP_GL_GT_CRITERION:
+            if tmp_txagc == DPK_TXAGC_LOWER:
+                goout = True
+                logger.debug("[DPK] Txagc@lower bound!!")
+            else:
+                tmp_txagc = _dpk_set_offset(rtwdev, path, 3)
+            step = DPK_AGC_STEP_GAIN_LOSS_IDX
+            agc_cnt += 1
+
+        elif step == DPK_AGC_STEP_GL_LT_CRITERION:
+            if tmp_txagc == DPK_TXAGC_UPPER:
+                goout = True
+                logger.debug("[DPK] Txagc@upper bound!!")
+            else:
+                tmp_txagc = _dpk_set_offset(rtwdev, path, -2)
+            step = DPK_AGC_STEP_GAIN_LOSS_IDX
+            agc_cnt += 1
+
+        elif step == DPK_AGC_STEP_SET_TX_GAIN:
+            tmp_txagc = _dpk_set_offset(rtwdev, path, tmp_gl_idx)
+            goout = True
+            agc_cnt += 1
+
+        if goout or agc_cnt >= DPK_AGC_ADJ_LMT:
+            break
+
+    logger.debug("[DPK] Txagc / RXBB for DPK = 0x%x / 0x%x", tmp_txagc, tmp_rxbb)
+    return tmp_txagc
+
+
+def _dpk_set_mdpd_para(rtwdev: rtw89_dev) -> None:
+    """order 0, the only one the C asks for."""
+    rtwdev.phy_write32_mask(R_LDL_NORM, B_LDL_NORM_OP, 0)
+    rtwdev.phy_write32_mask(R_LDL_NORM, B_LDL_NORM_PN, 0x3)
+    rtwdev.phy_write32_mask(R_MDPK_SYNC, B_MDPK_SYNC_MAN, 0x1)
+
+
+def _dpk_idl_mpa(rtwdev: rtw89_dev, path: int, kidx: int) -> None:
+    _dpk_set_mdpd_para(rtwdev)
+    _dpk_table_select(rtwdev, path, kidx, 1)
+    _dpk_one_shot(rtwdev, path, MDPK_IDL)
+
+
+def _dpk_fill_result(rtwdev: rtw89_dev, path: int, kidx: int, gain: int, txagc: int) -> None:
+    pwsf = 0x78
+
+    rtwdev.phy_write32_mask(R_COEF_SEL + (path << 8), B_COEF_SEL_MDPD, kidx)
+    logger.debug("[DPK] Fill txagc/ pwsf = 0x%x/ 0x%x", txagc, pwsf)
+
+    rtwdev.phy_write32_mask(R_TXAGC_RFK + (path << 8), 0x3F << (gain << 3) + (kidx << 4), txagc)
+
+    rtwdev.dpk.bp[path][kidx].pwsf = pwsf
+    rtwdev.phy_write32_mask(R_DPD_BND + (path << 8) + (kidx << 2), 0x1FF << (gain << 4), pwsf)
+
+    rtwdev.phy_write32_mask(R_LOAD_COEF + (path << 8), B_LOAD_COEF_MDPD, 0x1)
+    rtwdev.phy_write32_clr(R_LOAD_COEF + (path << 8), B_LOAD_COEF_MDPD)
+
+    rtwdev.phy_write32_mask(R_DPD_CH0A + (path << 8) + (kidx << 2), MASKDWORD, 0x065b5b5b)
+
+    rtwdev.phy_write32_clr(R_DPD_V1 + (path << 8), MASKDWORD)
+
+    rtwdev.phy_write32_clr(R_MDPK_SYNC, B_MDPK_SYNC_SEL)
+
+
+def _dpk_main(rtwdev: rtw89_dev, path: int, gain: int) -> bool:
+    """True is a failure."""
+    dpk = rtwdev.dpk
+    kidx = dpk.cur_idx[path]
+    txagc = 0x38
+
+    rtw89_write_rf(rtwdev, path, RR_RSV1, RR_RSV1_RST, 0x0)         # _rf_direct_cntrl
+    rtw89_write_rf(rtwdev, path, RR_MODOPT, RFREG_MASK, txagc)      # _dpk_set_tx_pwr
+    _dpk_rf_setting(rtwdev, path, kidx)
+    rtw89_write_rf(rtwdev, path, RR_RXBB2, RR_EN_TIA_IDA, 0x3)      # _dpk_rx_dck
+    _set_rx_dck(rtwdev, path, False)
+
+    _dpk_kip_setting(rtwdev, path, kidx)
+    _dpk_manual_txcfir(rtwdev, path, True)
+    txagc = _dpk_agc(rtwdev, path, kidx, txagc)
+    is_fail = txagc == DPK_TXAGC_INVAL
+    _dpk_get_thermal(rtwdev, kidx, path)
+
+    _dpk_idl_mpa(rtwdev, path, kidx)
+    rtw89_write_rf(rtwdev, path, RR_MOD, RR_MOD_MASK, RR_MOD_V_RX)
+    _dpk_fill_result(rtwdev, path, kidx, gain, txagc)
+    _dpk_manual_txcfir(rtwdev, path, False)
+
+    dpk.bp[path][kidx].path_ok = not is_fail
+    logger.debug("[DPK] S%d[%d] DPK %s", path, kidx, "Check" if is_fail else "Success")
+    return is_fail
+
+
+def _dpk_cal_select(rtwdev: rtw89_dev) -> None:
+    """No _dpk_reload_check: is_dpk_reload_en is always false (rtw8852a_rfk.c:3693)."""
+    dpk = rtwdev.dpk
+    backup_rf_val = []
+    kip_bkup = []
+
+    for path in range(RF_PATH_NUM_8852A):
+        dpk.cur_idx[path] = 0
+
+    backup_bb_val = _rfk_backup_bb_reg(rtwdev)
+
+    for path in range(RF_PATH_NUM_8852A):
+        if rtwdev.is_tssi_mode[path]:
+            _dpk_tssi_pause(rtwdev, path, True)
+        kip_bkup.append(_dpk_bkup_kip(rtwdev, path))
+        backup_rf_val.append(_rfk_backup_rf_reg(rtwdev, path))
+        _dpk_information(rtwdev, path)
+
+    rtw89_rfk_parser(rtwdev, rtw8852a_rfk_dpk_bb_afe_s_defs_ab)     # _dpk_bb_afe_setting
+
+    for path in range(RF_PATH_NUM_8852A):
+        is_fail = _dpk_main(rtwdev, path, 1)
+        _dpk_onoff(rtwdev, path, is_fail)
+
+    rtw89_rfk_parser(rtwdev, rtw8852a_rfk_dpk_bb_afe_r_defs_ab)     # _dpk_bb_afe_restore
+    _rfk_restore_bb_reg(rtwdev, backup_bb_val)
+
+    for path in range(RF_PATH_NUM_8852A):
+        _dpk_kip_restore(rtwdev, path)
+        _dpk_reload_kip(rtwdev, kip_bkup[path], path)
+        _rfk_restore_rf_reg(rtwdev, backup_rf_val[path], path)
+        if rtwdev.is_tssi_mode[path]:
+            _dpk_tssi_pause(rtwdev, path, False)
+
+
+def _dpk_bypass_check(rtwdev: rtw89_dev) -> bool:
+    fem = rtwdev.fem
+    chan = rtw89_chan_get(rtwdev, RTW89_CHANCTX_0)
+
+    if fem.epa_2g and chan.band_type == RTW89_BAND_2G:
+        logger.debug("[DPK] Skip DPK due to 2G_ext_PA exist!!")
+        return True
+    if fem.epa_5g and chan.band_type == RTW89_BAND_5G:
+        logger.debug("[DPK] Skip DPK due to 5G_ext_PA exist!!")
+        return True
+    return False
+
+
+def _dpk_force_bypass(rtwdev: rtw89_dev) -> None:
+    for path in range(RF_PATH_NUM_8852A):
+        _dpk_onoff(rtwdev, path, True)
+
+
+def _dpk_onoff(rtwdev: rtw89_dev, path: int, off: bool) -> None:
+    """No is_dpk_enable: rtw8852a_dpk sets it before the only calls."""
+    dpk = rtwdev.dpk
+    kidx = dpk.cur_idx[path]
+    val = not off and dpk.bp[path][kidx].path_ok
+
+    rtwdev.phy_write32_mask(R_DPD_CH0A + (path << 8) + (kidx << 2), MASKBYTE3, 0x6 | val)
+    logger.debug("[DPK] S%d[%d] DPK %s !!!", path, kidx, "disable" if off else "enable")
+
+
 def _tssi_rf_setting(rtwdev: rtw89_dev, path: int, chan: rtw89_chan) -> None:
     if chan.band_type == RTW89_BAND_2G:
         rtw89_write_rf(rtwdev, path, RR_TXPOW, RR_TXPOW_TXG, 0x1)
@@ -1001,6 +1443,21 @@ def rtw8852a_rx_dck(rtwdev: rtw89_dev, is_afe: bool) -> None:
     rtw89_btc_ntfy_wl_rfk(rtwdev, BTC_WRFK_STOP)
 
 
+def rtw8852a_dpk(rtwdev: rtw89_dev) -> None:
+    """With _dpk."""
+    rtw89_btc_ntfy_wl_rfk(rtwdev, BTC_WRFK_START)
+    _, tx_en = rtw89_mac_stop_sch_tx(rtwdev)
+    _wait_rx_mode(rtwdev)
+
+    if _dpk_bypass_check(rtwdev):
+        _dpk_force_bypass(rtwdev)
+    else:
+        _dpk_cal_select(rtwdev)
+
+    rtw89_mac_resume_sch_tx(rtwdev, tx_en)
+    rtw89_btc_ntfy_wl_rfk(rtwdev, BTC_WRFK_STOP)
+
+
 def rtw8852a_rfk_init(rtwdev: rtw89_dev) -> None:
     """rtw8852a.c:1486."""
     rtwdev.is_tssi_mode[RF_PATH_A] = False
@@ -1067,4 +1524,4 @@ def rtw8852a_rfk_channel(rtwdev: rtw89_dev) -> None:
     rtw8852a_rx_dck(rtwdev, True)
     rtw8852a_iqk(rtwdev)
     rtw8852a_tssi(rtwdev)
-    raise NotImplementedError("rtw8852a.c:1509, rtw8852a_dpk, is unported")
+    rtw8852a_dpk(rtwdev)

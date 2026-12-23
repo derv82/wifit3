@@ -115,11 +115,16 @@ def _btc_rpt_ctrl(ops: list[UsbOp], i: int) -> int:
     return len(expected)
 
 
+ONE_TUNE = Waiver(
+    "One tune per set_channel", "mac80211 (cfg.c:1082-1083, main.c:287-295) tunes back to channel 1 before every new "
+    "monitor channel, wifit3 straight to the new one. _walk runs the extra tune as set_channel(1), so its ops are "
+    "compared too and the state it leaves is the C's", lambda ops, i: 0)
 WAIVERS: tuple[Waiver, ...] = (
     Waiver("No rfkill", "core.c:7435 rtw89_core_rfkill_get, polled at probe (core.c:7448), by mac80211 "
            "(mac80211.c:2059) and by track_work (core.c:5601): wifit3 never reads the radio switch", _rfkill_get),
     Waiver("No BT-coex", "coex.c:2252-2259, the Bluetooth packet counters that the firmware's BTC control report makes "
            "the C read and reset: wifit3 takes the report map from it and leaves the counters", _btc_rpt_ctrl),
+    ONE_TUNE,
 )
 ASYNC_SIGNATURES: tuple[AsyncSignature, ...] = ()
 
@@ -188,6 +193,20 @@ class ReplayDev:
             return array("B", op.data)
         raise usb.core.USBTimeoutError("no captured bulk-IN before the next wire op",
                                        LIBUSB_ERROR_TIMEOUT, errno.ETIMEDOUT)
+
+    def take_bulk_in(self) -> list[bytes]:
+        """The captured bulk-IN completions not taken yet that arrived before the wire op at the cursor."""
+        first = self.bulk_in_i
+        before = self.ops[self.i].frame_number if self.i < len(self.ops) else sys.maxsize
+        while self.bulk_in_i < len(self.bulk_in) and self.bulk_in[self.bulk_in_i].frame_number < before:
+            self.bulk_in_i += 1
+        return [op.data for op in self.bulk_in[first:self.bulk_in_i]]
+
+    def waive_claimed(self, waiver: Waiver) -> None:
+        """Counts the ops claimed in this step so far as waived."""
+        n = self.claimed.pop(self.step, 0)
+        self.waived[self.step] += n
+        self.waived_by_name[waiver.name] += n
 
     def absorb(self) -> bool:
         """Absorbs one async event or waived run of wire ops at the cursor; False if none matches."""
@@ -286,8 +305,15 @@ def _card(driver_log: Path) -> tuple[int, int, str, DeviceID]:
     raise LookupError(f"no rtl8852au device enumerated in {driver_log}")
 
 
+async def _deliver_rx(dev: ReplayDev, dispatch: Callable[[bytes], None]) -> None:
+    """What the RX reader delivers between two entry points, where the C runs its C2H work."""
+    for buf in dev.take_bulk_in():
+        dispatch(buf)
+    await asyncio.sleep(0)
+
+
 async def _walk(dev: ReplayDev, steps: list[dict], step_lo: list[int], device_id: DeviceID,
-                packets: list[Packet]) -> None:
+                packets: list[Packet], dispatches: list[Callable[[bytes], None]]) -> None:
     """Drives each main.log step's entry point, then the step's TX URBs through _inject_frame().
     Raises the Divergence where the walk stops: a port op that differs, or an op nothing claims."""
     driving = [k for k, step in enumerate(steps) if not NO_DRIVER_CALL.search(step["cmd"])]
@@ -295,20 +321,30 @@ async def _walk(dev: ReplayDev, steps: list[dict], step_lo: list[int], device_id
     for n, k in enumerate(driving):
         cmd = steps[k]["cmd"]
         dev.step = k
-        dev.limit = step_lo[driving[n + 1]] if n + 1 < len(driving) else len(dev.ops)
+        ends = [step_lo[later] for later in driving[n + 1:]] + [len(dev.ops)]
+        dev.limit = ends[0]
         channel = SET_CHANNEL.search(cmd)
+        # Not inside a step: the C holds the wiphy lock over both tunes of a `set channel`.
+        if dispatches and dev.i == step_lo[k]:
+            await _deliver_rx(dev, dispatches[-1])
         if cmd == PLUG_IN or MODPROBE.search(cmd):
             driver = RTL8852AUDriver.from_usb_device(dev, device_id)
             driver.rtwdev.parse(dev.interface)
             driver.register_rx_callback(packets.append)
             entry = "_bringup()"
+            # Its tune to channel 1 is the first of the two in the next step with ops: see ONE_TUNE.
+            dev.limit = next((end for end in ends if end > ends[0]), ends[0])
             await driver._bringup()
+            dev.limit = ends[0]
         elif driver is None:
             raise Divergence(f"{dev.labels[k]} comes before any plug-in or modprobe")
         elif channel:
             entry = f"set_channel({channel[1]})"
             # No wire ops but TX: cfg80211 didn't call the driver, the channel was unchanged.
             if any(_tx_mpdu(op) is None for op in dev.ops[dev.i:dev.limit]):
+                if dev.i == step_lo[k]:
+                    await driver.set_channel(1)
+                    dev.waive_claimed(ONE_TUNE)
                 await driver.set_channel(int(channel[1]))
         elif RMMOD.search(cmd):
             entry = "close()"
@@ -316,6 +352,7 @@ async def _walk(dev: ReplayDev, steps: list[dict], step_lo: list[int], device_id
         else:
             raise Divergence(f"no entry point for {dev.labels[k]}")
         while dev.divergence is None and dev.i < dev.limit:
+            await _deliver_rx(dev, dispatches[-1])
             at = dev.i
             mpdu = _tx_mpdu(dev.ops[at])
             if mpdu is not None:
@@ -353,7 +390,7 @@ async def _replay(dev: ReplayDev, steps: list[dict], step_lo: list[int], device_
     packets: list[Packet] = []
     stop = None
     try:
-        await _walk(dev, steps, step_lo, device_id, packets)
+        await _walk(dev, steps, step_lo, device_id, packets, dispatches)
     except Divergence as divergence:
         stop = str(divergence)
     except Exception as error:

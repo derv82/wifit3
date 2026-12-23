@@ -750,6 +750,8 @@ def rtw8852a_get_thermal(rtwdev: rtw89_dev, rf_path: int) -> int:
     rtw89_write_rf(rtwdev, rf_path, RR_TM, RR_TM_TRI, 0x0)
     rtw89_write_rf(rtwdev, rf_path, RR_TM, RR_TM_TRI, 0x1)
 
+    time.sleep(0.0002)      # nothing polls for the end of the conversion
+
     return rtw89_read_rf(rtwdev, rf_path, RR_TM, RR_TM_VAL)
 
 

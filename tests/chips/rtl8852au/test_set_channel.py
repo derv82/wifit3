@@ -11,6 +11,7 @@ import usb.core
 from wifit3.chips.rtl8852au import core, driver as driver_module
 from wifit3.chips.rtl8852au.driver import RTL8852AUDriver
 from wifit3.chips.rtl8852au.firmware import rtw89_fw_recognize, rtw89_fw_recognize_elements
+from wifit3.chips.rtl8852au.mac80211 import ieee80211_hw_conf_chan
 from wifit3.chips.rtl8852au.state import rtw89_chan, rtw89_chan_rcd, rtw89_vif_link
 from wifit3.errors import SetChannelError
 
@@ -33,6 +34,11 @@ CHANNELS_5G = {
     140: (5700, 3, 1), 144: (5720, 3, 1), 149: (5745, 4, 2), 153: (5765, 4, 2), 157: (5785, 4, 2), 161: (5805, 4, 2),
     165: (5825, 4, 2),
 }
+
+
+@pytest.fixture(autouse=True)
+def _tune(monkeypatch):
+    monkeypatch.setattr(driver_module, "ieee80211_hw_conf_chan", ieee80211_hw_conf_chan)
 
 
 @pytest.fixture

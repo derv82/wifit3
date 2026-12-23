@@ -107,7 +107,8 @@ class RTL8852AUDriver(Driver):
 
     async def _bringup(self, progress_cb: Optional[ProgressCallback] = None) -> bool:
         """rtw89_usb_probe (usb.c:1248) after rtw89_usb_intf_init, then rtw89_ops_start
-        (mac80211.c:57) and the rest of mac80211's ieee80211_do_open for the monitor interface."""
+        (mac80211.c:57), the rest of mac80211's ieee80211_do_open for the monitor interface, and a tune to
+        channel 1."""
         loop = asyncio.get_running_loop()
         await self._p(progress_cb, 0.05, "USB mode switch")
         await loop.run_in_executor(None, self._switch_usb_mode)
@@ -124,6 +125,8 @@ class RTL8852AUDriver(Driver):
 
         await self._p(progress_cb, 0.40, "Starting the MAC")
         await self._run_with_wiphy_lock(self._ieee80211_open)
+        await self._p(progress_cb, 0.90, "Tuning to channel 1")
+        await self.set_channel(1)
         return True
 
     async def _run_with_wiphy_lock(self, step: Callable[[], None]) -> None:

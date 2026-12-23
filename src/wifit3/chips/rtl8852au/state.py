@@ -9,13 +9,13 @@ import usb.core
 
 from .constants import (
     BTC_ALL_BT, BTC_ALL_BT_EZL, BTC_NCNT_NUM, BTC_RF_NUM, CFO_TRACK_MAX_USER, CXTD_OFF, LNA_GAIN_NUM,
-    NUM_OF_RTW89_CHANCTX, RF_PATH_MAX, RTW89_BAND_2G, RTW89_BAND_NUM, RTW89_BE_BTC_WL_MAX_ROLE_NUMBER, RTW89_BYR_BW_NUM,
-    RTW89_CHANNEL_WIDTH_20, RTW89_DACK_IDX_NR, RTW89_DACK_MSBK_NR, RTW89_DACK_PATH_NR, RTW89_DMA_CH_NUM,
-    RTW89_FW_TXPWR_TRK_TYPE_NR, RTW89_HCI_DLE_TYPE_USB2, RTW89_IFS_CLM_NUM, RTW89_IQK_PATH_NR, RTW89_MAC_0,
-    RTW89_MAC_NUM, RTW89_NET_TYPE_NO_LINK, RTW89_NSS_HEDCM_NUM, RTW89_NSS_NUM, RTW89_OFDMA_NUM, RTW89_PHY_0,
-    RTW89_PHY_1, RTW89_PHY_NUM, RTW89_QTA_SCC, RTW89_RATE_CCK_NUM, RTW89_RATE_HEDCM_NUM, RTW89_RATE_OFDM_NUM,
-    RTW89_SELF_ROLE_CLIENT, RTW89_WIFI_ROLE_NONE, TIA_GAIN_NUM, TSSI_CCK_CH_GROUP_NUM, TSSI_MCS_CH_GROUP_NUM,
-    TSSI_TRIM_CH_GROUP_NUM,
+    NUM_OF_RTW89_CHANCTX, RF_PATH_MAX, RF_PATH_NUM_8852A, RTW89_BAND_2G, RTW89_BAND_NUM,
+    RTW89_BE_BTC_WL_MAX_ROLE_NUMBER, RTW89_BYR_BW_NUM, RTW89_CHANNEL_WIDTH_20, RTW89_DACK_IDX_NR, RTW89_DACK_MSBK_NR,
+    RTW89_DACK_PATH_NR, RTW89_DMA_CH_NUM, RTW89_DPK_BKUP_NUM, RTW89_FW_TXPWR_TRK_TYPE_NR, RTW89_HCI_DLE_TYPE_USB2,
+    RTW89_IFS_CLM_NUM, RTW89_IQK_PATH_NR, RTW89_MAC_0, RTW89_MAC_NUM, RTW89_NET_TYPE_NO_LINK, RTW89_NSS_HEDCM_NUM,
+    RTW89_NSS_NUM, RTW89_OFDMA_NUM, RTW89_PHY_0, RTW89_PHY_1, RTW89_PHY_NUM, RTW89_QTA_SCC, RTW89_RATE_CCK_NUM,
+    RTW89_RATE_HEDCM_NUM, RTW89_RATE_OFDM_NUM, RTW89_SELF_ROLE_CLIENT, RTW89_WIFI_ROLE_NONE, TIA_GAIN_NUM,
+    TSSI_CCK_CH_GROUP_NUM, TSSI_MCS_CH_GROUP_NUM, TSSI_TRIM_CH_GROUP_NUM,
 )
 # Renamed: a class body mangles names that start with two underscores.
 from .constants import __RTW89_RATE_MCS_NUM as RTW89_RATE_MCS_NUM, __RTW89_RATE_OFFSET_NUM as RTW89_RATE_OFFSET_NUM
@@ -723,6 +723,25 @@ class rtw89_iqk_info:
 
 
 @dataclass
+class rtw89_dpk_bkup_para:
+    """No bw (20 MHz only), mdpd_en, txagc_dpk or gs: nothing reads them."""
+    band: int = RTW89_BAND_2G
+    ch: int = 0             # 0: no calibration yet
+    path_ok: bool = False
+    ther_dpk: int = 0       # the average thermal value at the calibration
+    pwsf: int = 0
+
+
+@dataclass
+class rtw89_dpk_info:
+    """bp: [path][cur_idx[path]]. cur_idx stays 0: the 8852A turns the reload of an earlier result off
+    (rtw8852a_rfk.c:3693). Left out: is_dpk_enable and is_dpk_reload_en (constant), and what is only printed."""
+    cur_idx: list[int] = field(default_factory=lambda: [0] * RF_PATH_NUM_8852A)
+    bp: list[list[rtw89_dpk_bkup_para]] = field(default_factory=lambda: [
+        [rtw89_dpk_bkup_para() for _ in range(RTW89_DPK_BKUP_NUM)] for _ in range(RF_PATH_NUM_8852A)])
+
+
+@dataclass
 class ieee80211_conf:
     """hw->conf. flags: mac80211 sets IEEE80211_CONF_MONITOR after rtw89_ops_start (iface.c, ieee80211_do_open).
     chandef: mac80211 starts on the first channel (main.c:1262)."""
@@ -770,6 +789,7 @@ class rtw89_dev(RTL8852AUTransport):
         self.is_tssi_mode = [False] * RF_PATH_MAX
         self.dack = rtw89_dack_info()
         self.iqk = rtw89_iqk_info()
+        self.dpk = rtw89_dpk_info()
         self.cfo_tracking = rtw89_cfo_tracking_info()
         # hw->wiphy's mutex. RTL8852AUDriver holds it around each executor step that the C runs under it.
         self.wiphy_lock = asyncio.Lock()

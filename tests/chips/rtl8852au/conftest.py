@@ -13,6 +13,7 @@ def rx_reader(monkeypatch):
 @pytest.fixture(autouse=True)
 def core_start(monkeypatch):
     """_bringup() ends after the probe; test_core_start.py puts rtw89_core_start back, and test_add_interface.py
-    ieee80211_do_open."""
+    ieee80211_do_open. test_set_channel.py puts back the tune to channel 1 that ends it, ieee80211_hw_conf_chan."""
     monkeypatch.setattr(driver_module, "rtw89_core_start", lambda rtwdev: 0)
     monkeypatch.setattr(driver_module, "ieee80211_do_open", lambda rtwdev: 0)
+    monkeypatch.setattr(driver_module, "ieee80211_hw_conf_chan", lambda rtwdev, chandef, scan: None)
