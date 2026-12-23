@@ -41,11 +41,11 @@ def rtw89_ops_add_interface(rtwdev: rtw89_dev) -> int:
     return 0
 
 
-def rtw89_ops_config(rtwdev: rtw89_dev, changed: int) -> None:
-    """No IEEE80211_CONF_CHANGE_IDLE: wifit3 has no power save."""
+def rtw89_ops_config(rtwdev: rtw89_dev, changed: int, scan: bool = False) -> None:
+    """No IEEE80211_CONF_CHANGE_IDLE: wifit3 has no power save. scan: see __rtw89_set_channel."""
     if changed & IEEE80211_CONF_CHANGE_CHANNEL:
         rtw89_config_entity_chandef(rtwdev, RTW89_CHANCTX_0, rtwdev.conf.chandef)
-        rtw89_set_channel(rtwdev)
+        rtw89_set_channel(rtwdev, scan)
     if changed & IEEE80211_CONF_CHANGE_MONITOR:
         rtw89_physts_parsing_init(rtwdev)
 
@@ -118,7 +118,7 @@ def ieee80211_do_open(rtwdev: rtw89_dev) -> int:
     return 0
 
 
-def ieee80211_hw_conf_chan(rtwdev: rtw89_dev, chandef: cfg80211_chan_def) -> None:
+def ieee80211_hw_conf_chan(rtwdev: rtw89_dev, chandef: cfg80211_chan_def, scan: bool) -> None:
     """mac80211's main.c:242. Also tunes to the current channel, which mac80211 skips."""
     rtwdev.conf.chandef = chandef
-    rtw89_ops_config(rtwdev, IEEE80211_CONF_CHANGE_CHANNEL)
+    rtw89_ops_config(rtwdev, IEEE80211_CONF_CHANGE_CHANNEL, scan)

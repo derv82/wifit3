@@ -356,3 +356,19 @@ def rtw8852a_rfk_init(rtwdev: rtw89_dev) -> None:
     rtw8852a_rck(rtwdev)
     rtw8852a_dack(rtwdev)
     rtw8852a_rx_dck(rtwdev, True)
+
+
+def rtw8852a_tssi_scan(rtwdev: rtw89_dev) -> None:
+    """With rtw8852a_rfk_band_changed (rtw8852a.c:1514)."""
+    if not rtwdev.is_tssi_mode[RF_PATH_A]:
+        return
+    if not rtwdev.is_tssi_mode[RF_PATH_B]:
+        return
+    raise NotImplementedError("rtw8852a_rfk.c:3749-3759, the rest of rtw8852a_tssi_scan, is unported")
+
+
+def rtw8852a_rfk_channel(rtwdev: rtw89_dev) -> None:
+    """rtw8852a.c:1496. Left out, because without Bluetooth they change nothing: rtw89_btc_ntfy_conn_rfk, whose con_rfk
+    only a WiFi scan or link checks, and rtw89_btc_ntfy_preserve_bt_time, which waits only for A2DP."""
+    rtw8852a_rx_dck(rtwdev, True)
+    raise NotImplementedError("rtw8852a.c:1505-1509, rtw8852a_iqk, rtw8852a_tssi and rtw8852a_dpk, is unported")

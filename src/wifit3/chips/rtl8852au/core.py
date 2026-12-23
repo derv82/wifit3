@@ -3,18 +3,21 @@ import logging
 
 import usb.core
 
-from .chan import rtw89_chan_get, rtw89_entity_recalc
+from .chan import rtw89_chan_get, rtw89_entity_recalc, rtw89_get_entity_state, rtw89_set_entity_state
 from .constants import (
     BTC_MODE_NORMAL, BTC_RFCTRL_WL_ON, B_AX_CHIP_VER_MASK, CHIP_CAV, CHIP_CBV, DEFAULT_AX_RX_FLTR, MLO_DBCC_NOT_SUPPORT,
-    RTL8852A, RTW89_CHANCTX_0, RTW89_FLAG_RUNNING, RTW89_PHY_NUM, RTW89_QTA_SCC, RTW89_QUIRK_THERMAL_PROT_110C,
-    RTW89_QUIRK_THERMAL_PROT_120C, RTW89_R32_DEAD, R_AX_GPIO0_7_FUNC_SEL, R_AX_SYS_CFG1,
+    RFREG_MASK, RF_PATH_NUM_8852A, RR_CFGCH, RR_CFGCH_BAND0, RR_CFGCH_CH, RR_SYNFB, RR_VCO, RR_VCO_SEL, RR_VCO_STS,
+    RTL8852A, RTW89_CHANCTX_0, RTW89_FLAG_RUNNING, RTW89_PHY_0, RTW89_PHY_NUM, RTW89_QTA_SCC,
+    RTW89_QUIRK_THERMAL_PROT_110C, RTW89_QUIRK_THERMAL_PROT_120C, RTW89_R32_DEAD, R_AX_GPIO0_7_FUNC_SEL, R_AX_SYS_CFG1,
 )
-from .coex import rtw89_btc_init, rtw89_btc_ntfy_init, rtw89_btc_ntfy_poweron, rtw89_btc_ntfy_radio_state
+from .coex import (
+    rtw89_btc_init, rtw89_btc_ntfy_init, rtw89_btc_ntfy_poweron, rtw89_btc_ntfy_radio_state, rtw89_btc_ntfy_switch_band,
+)
 from .efuse import rtw89_parse_efuse_map_ax, rtw89_parse_phycap_map_ax
 from .firmware import rtw89_early_fw_feature_recognize, rtw89_fw_h2c_fw_log
 from .mac import (
     rtw8852a_set_channel_mac, rtw89_chip_reset_bb_rf, rtw89_mac_cfg_ppdu_status_ax, rtw89_mac_init,
-    rtw89_mac_partial_init, rtw89_mac_pwr_on, rtw89_mac_setup_phycap, rtw89_mac_stop_sch_tx,
+    rtw89_mac_partial_init, rtw89_mac_pwr_on, rtw89_mac_resume_sch_tx, rtw89_mac_setup_phycap, rtw89_mac_stop_sch_tx,
     rtw89_mac_update_rts_threshold,
 )
 from .phy import (
@@ -22,10 +25,10 @@ from .phy import (
     rtw8852a_set_channel_bb, rtw8852a_set_txpwr, rtw8852a_set_txpwr_ctrl, rtw8852a_tssi_cont_en_phyidx,
     rtw89_phy_cfo_init, rtw89_phy_dig_init, rtw89_phy_edcca_init, rtw89_phy_env_monitor_init, rtw89_phy_init_bb_afe,
     rtw89_phy_init_bb_reg, rtw89_phy_init_rf_nctl, rtw89_phy_init_rf_reg, rtw89_phy_nhm_setting_init,
-    rtw89_phy_stat_init, rtw89_physts_parsing_init,
+    rtw89_phy_stat_init, rtw89_physts_parsing_init, rtw89_read_rf,
 )
 from .regd import rtw89_regd_init_hint
-from .rfk import rtw8852a_rfk_init
+from .rfk import rtw8852a_rfk_channel, rtw8852a_rfk_init, rtw8852a_tssi_scan
 from .state import rtw89_chan, rtw89_channel_help_params, rtw89_dev
 from .tables import rtw8852a_chip_info, rtw8852a_usb_info
 from .txpwr import rtw89_fw_load_txpwr_byrate, rtw89_load_rfe_data_from_fw
@@ -191,7 +194,6 @@ def rtw8852a_set_channel(rtwdev: rtw89_dev, chan: rtw89_chan) -> None:
 
 
 def rtw8852a_set_channel_help(rtwdev: rtw89_dev, enter: bool, p: rtw89_channel_help_params) -> None:
-    """TODO: the exit (rtw8852a.c:1451-1456) is unported."""
     if enter:
         _, p.tx_en = rtw89_mac_stop_sch_tx(rtwdev)
         rtw89_mac_cfg_ppdu_status_ax(rtwdev, False)
@@ -199,22 +201,62 @@ def rtw8852a_set_channel_help(rtwdev: rtw89_dev, enter: bool, p: rtw89_channel_h
         rtw8852a_tssi_cont_en_phyidx(rtwdev, False)
         rtw8852a_adc_en(rtwdev, False)
         rtw8852a_bb_reset_en(rtwdev, False)
+    else:
+        rtw89_mac_cfg_ppdu_status_ax(rtwdev, True)
+        rtw8852a_adc_en(rtwdev, True)
+        rtw8852a_dfs_en(rtwdev, True)
+        rtw8852a_tssi_cont_en_phyidx(rtwdev, True)
+        rtw8852a_bb_reset_en(rtwdev, True)
+        rtw89_mac_resume_sch_tx(rtwdev, p.tx_en)
 
 
-def __rtw89_set_channel(rtwdev: rtw89_dev) -> None:
+def rtw89_core_rfk_record(rtwdev: rtw89_dev) -> None:
+    """The start only, and nothing is kept: the end moves on to the next record, and only debugfs shows them."""
+    for path in range(RF_PATH_NUM_8852A):
+        ch = rtw89_read_rf(rtwdev, path, RR_CFGCH, RR_CFGCH_BAND0 | RR_CFGCH_CH)
+        cv = rtw89_read_rf(rtwdev, path, RR_VCO, RR_VCO_SEL | RR_VCO_STS)
+        c5 = rtw89_read_rf(rtwdev, path, RR_SYNFB, RFREG_MASK)
+        logger.debug("RFK S%d: ch 0x%x, cv 0x%x, c5 0x%x", path, ch, cv, c5)
+
+
+def rtw89_chip_rfk_channel(rtwdev: rtw89_dev) -> None:
+    """No prehdl_link: not on AX chips."""
+    rtw89_core_rfk_record(rtwdev)
+    rtw8852a_rfk_channel(rtwdev)
+
+
+def rtw89_chip_rfk_channel_for_pure_mon_vif(rtwdev: rtw89_dev) -> None:
+    if rtwdev.pure_monitor_mode_vif is None:
+        return
+    rtw89_chip_rfk_channel(rtwdev)
+
+
+def __rtw89_set_channel(rtwdev: rtw89_dev, scan: bool) -> None:
+    """scan: a tune while scan-hopping, which leaves out the calibrations the C runs on every tune (core.c:605)."""
+    entity_active = rtw89_get_entity_state(rtwdev, RTW89_PHY_0)
+    chan_rcd = rtwdev.hal.chanctx[RTW89_CHANCTX_0].rcd
     chan = rtw89_chan_get(rtwdev, RTW89_CHANCTX_0)
     bak = rtw89_channel_help_params()
 
     rtw8852a_set_channel_help(rtwdev, True, bak)
     rtw8852a_set_channel(rtwdev, chan)
     rtw8852a_set_txpwr(rtwdev, chan)
-    raise NotImplementedError("core.c:596-605, the end of the channel change, is unported")
+    rtw8852a_set_channel_help(rtwdev, False, bak)
+
+    if not entity_active or chan_rcd.band_changed:
+        rtw89_btc_ntfy_switch_band(rtwdev)
+        rtw8852a_tssi_scan(rtwdev)
+
+    rtw89_set_entity_state(rtwdev, RTW89_PHY_0, True)
+
+    if not scan:
+        rtw89_chip_rfk_channel_for_pure_mon_vif(rtwdev)
 
 
-def rtw89_set_channel(rtwdev: rtw89_dev) -> None:
+def rtw89_set_channel(rtwdev: rtw89_dev, scan: bool) -> None:
     """AX chips tune RTW89_PHY_0 only. Can't fail: rtw89_entity_recalc's mode is always valid."""
     rtw89_entity_recalc(rtwdev)
-    __rtw89_set_channel(rtwdev)
+    __rtw89_set_channel(rtwdev, scan)
 
 
 def rtw89_core_acquire_bit_map(addr: set[int], size: int) -> int:

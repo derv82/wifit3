@@ -266,7 +266,7 @@ class RTL8852AUDriver(Driver):
             raise usb.core.USBError("device unplugged", errno=errno.ENODEV)
         chandef = cfg80211_chan_def(next(
             chan for chan in rtw89_channels_2ghz + rtw89_channels_5ghz if chan.hw_value == channel))
-        await self._run_with_wiphy_lock(lambda: ieee80211_hw_conf_chan(self.rtwdev, chandef))
+        await self._run_with_wiphy_lock(lambda: ieee80211_hw_conf_chan(self.rtwdev, chandef, scan))
 
     async def close(self) -> None:
         """rtw89_usb_cancel_rx_bufs. TODO: usb.c:1359-1367, the rest of rtw89_usb_disconnect, is unported."""

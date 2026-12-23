@@ -1,6 +1,6 @@
 """rtl8852au set_channel: the channel parameters of every channel (core.c:410, chan.c:131), the record of the previous
 one (chan.c:201), the failures, and the wiphy lock when a caller is cancelled, with a stub as the hardware part. Then
-rtw8852a_set_channel_help (rtw8852a.c:1435) when the TX scheduler doesn't stop."""
+whole tunes: a TX scheduler that doesn't stop (rtw8852a.c:1442), and scan=True, which leaves out the calibrations."""
 import asyncio
 import errno
 import threading
@@ -10,7 +10,8 @@ import usb.core
 
 from wifit3.chips.rtl8852au import core, driver as driver_module
 from wifit3.chips.rtl8852au.driver import RTL8852AUDriver
-from wifit3.chips.rtl8852au.state import rtw89_chan, rtw89_chan_rcd, rtw89_channel_help_params
+from wifit3.chips.rtl8852au.firmware import rtw89_fw_recognize, rtw89_fw_recognize_elements
+from wifit3.chips.rtl8852au.state import rtw89_chan, rtw89_chan_rcd, rtw89_vif_link
 from wifit3.errors import SetChannelError
 
 from .test_power_on import Card
@@ -39,7 +40,7 @@ def tuned(monkeypatch):
     """The channel of each run of the hardware part."""
     channels = []
     monkeypatch.setattr(core, "__rtw89_set_channel",
-                        lambda rtwdev: channels.append(rtwdev.hal.chanctx[0].chan.channel))
+                        lambda rtwdev, scan: channels.append(rtwdev.hal.chanctx[0].chan.channel))
     return channels
 
 
@@ -90,7 +91,7 @@ async def test_an_unplugged_card_raises_enodev(driver, tuned):
 
 
 async def test_a_failed_tune_is_not_taken_for_done(driver, tuned, monkeypatch):
-    def fail(rtwdev):
+    def fail(rtwdev, scan):
         raise usb.core.USBError("No such device", errno=errno.ENODEV)
 
     with monkeypatch.context() as patch:
@@ -108,7 +109,7 @@ async def test_a_failed_tune_is_not_taken_for_done(driver, tuned, monkeypatch):
 async def test_a_cancelled_step_keeps_the_lock_until_its_thread_ends(entry, error, driver, monkeypatch, caplog):
     started, release = threading.Event(), threading.Event()
 
-    def step(rtwdev):
+    def step(rtwdev, scan=False):
         started.set()
         release.wait(10)
         if error:
@@ -139,18 +140,48 @@ async def test_a_cancelled_step_keeps_the_lock_until_its_thread_ends(entry, erro
     assert logged == ([error] if error else [])
 
 
-@pytest.mark.parametrize("c2h_id, cmac", [(3, 0x40), (TX_PAUSE_RPT, 0)])
-def test_a_tx_scheduler_that_does_not_stop_does_not_end_the_tune(c2h_id, cmac):
-    """rtw8852a.c:1442 drops the error of rtw89_chip_stop_sch_tx."""
+@pytest.fixture
+def card():
+    """A started card with its TX power tables and monitor interface, whose TX queues are 0x1234."""
     card = RfkCard()
-    card.c2h_id = c2h_id
-    card.stuck[CMAC_FUNC_EN + 3] = cmac
+    rtwdev = card.rtwdev
+    assert rtw89_fw_recognize(rtwdev) == rtw89_fw_recognize_elements(rtwdev) == 0
+    core.rtw89_core_setup_rfe_parms(rtwdev)
+    rtwdev.pure_monitor_mode_vif = rtw89_vif_link(0, 0)
     card.regs |= {CTN_TXEN: 0x34, CTN_TXEN + 1: 0x12, PPDU_STAT: 0xFF}
     card.regs |= {PHY + addr + i: 0xFF for addr in (UPD_P0, RSTB_ASYNC) for i in range(4)}
-    bak = rtw89_channel_help_params()
-    core.rtw8852a_set_channel_help(card.rtwdev, True, bak)
-    assert bak.tx_en == 0x1234
-    assert [data[0] for addr, data in card.writes if addr == PPDU_STAT] == ([0xFE] if cmac else [])
-    assert [(addr - PHY, int.from_bytes(data, "little")) for addr, data in card.writes if addr >= PHY] == [
-        (UPD_P0, 0x7FFFFFFF), (0x58DC, 1 << 30), (0x5818, 1 << 30), (0x78DC, 1 << 30), (0x7818, 1 << 30),
-        (ADC_FIFO, 0xF << 24), (RSTB_ASYNC, 0xFFFFFFFF & ~RSTB_ASYNC_ALL)]
+    return card
+
+
+STOP, RESUME = (2 << 8 | 5, 0xFFFF), (0x1234 << 16 | 2 << 8 | 5, 0xFFFF)     # struct rtw89_h2creg_sch_tx_en
+
+
+@pytest.mark.parametrize("c2h_id, cmac, h2cregs", [
+    (TX_PAUSE_RPT, 0x40, [STOP, RESUME]),
+    (3, 0x40, [STOP, RESUME]),      # the firmware's answer is not the one to a stop
+    (TX_PAUSE_RPT, 0, []),          # the CMAC is off: neither the stop nor the resume is sent
+])
+async def test_a_scan_tune_gives_tx_and_the_baseband_back(c2h_id, cmac, h2cregs, card):
+    card.c2h_id = c2h_id
+    card.stuck[CMAC_FUNC_EN + 3] = cmac
+    await card.driver.set_channel(36, scan=True)
+    assert card.h2cregs == h2cregs
+    assert [data[0] for addr, data in card.writes if addr == PPDU_STAT] == ([0xFE, 0x2B] if cmac else [])
+    ends = {}
+    for addr, val in card.phy_writes(UPD_P0, 0x58DC, 0x5818, 0x78DC, 0x7818, ADC_FIFO, RSTB_ASYNC):
+        ends.setdefault(addr, []).append(val)
+    assert ends[UPD_P0] == [0x7FFFFFFF, 0xFFFFFFFF]
+    assert ends[ADC_FIFO] == [0xF << 24, 0]
+    for addr in 0x58DC, 0x5818, 0x78DC, 0x7818:
+        assert (ends[addr][0], ends[addr][-1]) == (1 << 30, 0)
+    assert (ends[RSTB_ASYNC][0], ends[RSTB_ASYNC][-1]) == (0xFFFFFFFF & ~RSTB_ASYNC_ALL, 0xFFFFFFFF)
+
+
+@pytest.mark.parametrize("scan", [True, False])
+async def test_only_a_scan_tune_leaves_out_the_calibrations(scan, card, monkeypatch):
+    h2cregs_before = []
+    monkeypatch.setattr(core, "rtw8852a_rfk_channel", lambda rtwdev: h2cregs_before.append(list(card.h2cregs)))
+    await card.driver.set_channel(36, scan=scan)
+    await card.driver.set_channel(36, scan=scan)
+    assert h2cregs_before == ([] if scan else [[STOP, RESUME], [STOP, RESUME] * 2])
+    assert card.rtwdev.hal.entity_active[0]

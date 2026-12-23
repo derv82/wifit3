@@ -37,6 +37,8 @@
   ones whose frequency isn't the tuned channel's (rx.c:931). A `Packet` has no channel.
 - Bluetooth packet counters (`coex.py` `_parse_btc_report`, coex.c:2252): not read or reset when the firmware's coex
   control report arrives. Only Bluetooth coexistence and debugfs use them.
+- Calibrations while scan-hopping (`core.py` `__rtw89_set_channel`, core.c:605): `set_channel(scan=True)` skips them;
+  the C runs them on every tune. A tune without `scan` runs them all.
 
 ## Driver Entry Points
 

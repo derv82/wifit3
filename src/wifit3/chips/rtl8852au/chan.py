@@ -7,6 +7,10 @@ from .constants import (
 from .state import cfg80211_chan_def, rtw89_chan, rtw89_chan_rcd, rtw89_dev
 
 
+def rtw89_get_entity_state(rtwdev: rtw89_dev, phy_idx: int) -> bool:
+    return rtwdev.hal.entity_active[phy_idx]
+
+
 def rtw89_set_entity_state(rtwdev: rtw89_dev, phy_idx: int, active: bool) -> None:
     rtwdev.hal.entity_active[phy_idx] = active
 
