@@ -1,6 +1,6 @@
 # Firmware provenance
 
-Wifit3 is licensed **GPL-2.0-only**, but the 24 firmware blobs it ships under
+Wifit3 is licensed **GPL-2.0-only**, but the 25 firmware blobs it ships under
 `src/wifit3/chips/<chip>/assets/` (`*.bin`, plus the ath9k `*.fw`) are **not** GPL. Each is a vendor binary that the
 silicon needs loaded at bring-up, redistributed here *verbatim* under its own
 manufacturer's license, exactly as Linux's
@@ -29,6 +29,7 @@ the verification detail, frame ranges, and hashes; this file is the licensing su
 | `rtl8822bu_fw.bin` | RTL8822BU (vendor DKMS) | morrownr `88x2bu` DKMS (`array_mp_8822b_fw_nic` v30.20) | Realtek redistributable (same Realtek FW terms) | ✅ download byte-exact in `verify_pcap` (161240 B) |
 | `rtl8822c_fw_nic.bin` | RTL8822CU (vendor DKMS) | `rtl88x2cu` GPL `hal/rtl8822c/hal8822c_fw.c` (`array_mp_8822c_fw_nic` v9.17) | Realtek redistributable (same Realtek FW terms) | ✅ HALMAC container parse (v9.17, 200624 B) |
 | `rtl8188eufw.bin` (dkms) | RTL8188EUS (vendor DKMS) | aircrack-ng/kimocoder `8188eus` DKMS (`array_mp_8188e_t_fw_nic`) | Realtek redistributable (`LICENCE.rtlwifi_firmware.txt`) | ✅ SHA-256 == linux-firmware copy |
+| `rtw8852a_fw-1.bin` | RTL8852AU (vendor DKMS) | [morrownr `rtw89`](https://github.com/morrownr/rtw89) DKMS `firmware/rtw8852a_fw-1.bin` v0.13.36.2 (`52acc807`) | Realtek redistributable (`LICENCE.rtlwifi_firmware.txt`) | ✅ SHA-256 `fdb5513c…` (1958648 B) == the DKMS copy; FW download byte-exact in `verify_pcap` |
 | `WIFI_MT7961_patch_mcu_1_2_hdr.bin` | MT7921AU | `linux-firmware` `mediatek/WIFI_MT7961_patch_mcu_1_2_hdr.bin` | MediaTek redistributable (`LICENCE.mediatek`) | ✅ SHA-256 vs linux-firmware |
 | `WIFI_RAM_CODE_MT7961_1.bin` | MT7921AU | `linux-firmware` `mediatek/WIFI_RAM_CODE_MT7961_1.bin` | MediaTek redistributable (`LICENCE.mediatek`) | ✅ SHA-256 vs linux-firmware |
 | `WIFI_MT7925_PATCH_MCU_1_1_hdr.bin` | MT7925AU | `linux-firmware` `mediatek/mt7925/WIFI_MT7925_PATCH_MCU_1_1_hdr.bin` | MediaTek redistributable (`LICENCE.mediatek`) | ✅ FW download byte-exact in `verify_pcap` (197792 B, sha256 `8b68c73d…`) |
@@ -72,7 +73,7 @@ the PyInstaller bundle. The governing-license wording quoted below is from that 
 
 ### Realtek — `LICENCE.rtlwifi_firmware.txt`
 
-Covers the `rtw88/rtw88xx` and `rtlwifi/rtl8188eufw` / `rtlwifi/rtl8188fufw` blobs, and (by the same Realtek terms)
+Covers the `rtw88/rtw88xx`, `rtw89/rtw8852a_fw-1` and `rtlwifi/rtl8188eufw` / `rtlwifi/rtl8188fufw` blobs, and (by the same Realtek terms)
 the vendor-DKMS Realtek blobs. `WHENCE` marks every one:
 
 > Licence: Redistributable. See LICENCE.rtlwifi_firmware.txt for details.
