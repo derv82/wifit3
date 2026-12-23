@@ -119,12 +119,17 @@ ONE_TUNE = Waiver(
     "One tune per set_channel", "mac80211 (cfg.c:1082-1083, main.c:287-295) tunes back to channel 1 before every new "
     "monitor channel, wifit3 straight to the new one. _walk runs the extra tune as set_channel(1), so its ops are "
     "compared too and the state it leaves is the C's", lambda ops, i: 0)
+NO_DFS_CALIBRATION = Waiver(
+    "No calibration on DFS channels", "rtw8852a_rfk.c:3584 _tssi_pre_tx sends packets on every tune, wifit3 calibrates "
+    "on no DFS channel. _walk runs the tune with its calibrations, so its ops are compared too and the state it leaves "
+    "is the C's", lambda ops, i: 0)
 WAIVERS: tuple[Waiver, ...] = (
     Waiver("No rfkill", "core.c:7435 rtw89_core_rfkill_get, polled at probe (core.c:7448), by mac80211 "
            "(mac80211.c:2059) and by track_work (core.c:5601): wifit3 never reads the radio switch", _rfkill_get),
     Waiver("No BT-coex", "coex.c:2252-2259, the Bluetooth packet counters that the firmware's BTC control report makes "
            "the C read and reset: wifit3 takes the report map from it and leaves the counters", _btc_rpt_ctrl),
     ONE_TUNE,
+    NO_DFS_CALIBRATION,
 )
 ASYNC_SIGNATURES: tuple[AsyncSignature, ...] = ()
 
@@ -345,7 +350,13 @@ async def _walk(dev: ReplayDev, steps: list[dict], step_lo: list[int], device_id
                 if dev.i == step_lo[k]:
                     await driver.set_channel(1)
                     dev.waive_claimed(ONE_TUNE)
-                await driver.set_channel(int(channel[1]))
+                if int(channel[1]) in RTL8852AUDriver.CHANNELS_DFS:
+                    driver.CHANNELS_DFS = []
+                    await driver.set_channel(int(channel[1]))
+                    del driver.CHANNELS_DFS
+                    dev.waive_claimed(NO_DFS_CALIBRATION)
+                else:
+                    await driver.set_channel(int(channel[1]))
         elif RMMOD.search(cmd):
             entry = "close()"
             await driver.close()

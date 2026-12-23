@@ -185,13 +185,13 @@ async def test_a_scan_tune_gives_tx_and_the_baseband_back(c2h_id, cmac, h2cregs,
     assert ends[RSTB_ASYNC][-3:] == [0xFFFFFFFF, in_reset, 0xFFFFFFFF]      # the BB reset that ends a scan tune
 
 
-@pytest.mark.parametrize("scan", [True, False])
-async def test_only_a_scan_tune_leaves_out_the_calibrations(scan, card, monkeypatch):
+@pytest.mark.parametrize("channel, scan, calibrates", [(36, True, False), (36, False, True), (52, False, False)])
+async def test_scan_tunes_and_dfs_channels_leave_out_the_calibrations(channel, scan, calibrates, card, monkeypatch):
     h2cregs_before = []
     monkeypatch.setattr(core, "rtw8852a_rfk_channel", lambda rtwdev: h2cregs_before.append(list(card.h2cregs)))
-    await card.driver.set_channel(36, scan=scan)
-    await card.driver.set_channel(36, scan=scan)
-    assert h2cregs_before == ([] if scan else [[STOP, RESUME], [STOP, RESUME] * 2])
+    await card.driver.set_channel(channel, scan=scan)
+    await card.driver.set_channel(channel, scan=scan)
+    assert h2cregs_before == ([[STOP, RESUME], [STOP, RESUME] * 2] if calibrates else [])
     assert card.rtwdev.hal.entity_active[0]
 
 
