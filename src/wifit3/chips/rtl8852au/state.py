@@ -9,11 +9,11 @@ import usb.core
 
 from .constants import (
     BTC_ALL_BT, BTC_ALL_BT_EZL, BTC_NCNT_NUM, BTC_RF_NUM, CFO_TRACK_MAX_USER, CXTD_OFF, LNA_GAIN_NUM,
-    NUM_OF_RTW89_CHANCTX, RF_PATH_MAX, RTW89_BAND_2G, RTW89_BAND_NUM, RTW89_BE_BTC_WL_MAX_ROLE_NUMBER,
-    RTW89_BYR_BW_NUM, RTW89_DMA_CH_NUM, RTW89_FW_TXPWR_TRK_TYPE_NR, RTW89_HCI_DLE_TYPE_USB2, RTW89_IFS_CLM_NUM,
-    RTW89_MAC_NUM, RTW89_NSS_HEDCM_NUM, RTW89_NSS_NUM, RTW89_OFDMA_NUM, RTW89_PHY_0, RTW89_PHY_1, RTW89_PHY_NUM,
-    RTW89_QTA_SCC, RTW89_RATE_CCK_NUM, RTW89_RATE_HEDCM_NUM, RTW89_RATE_OFDM_NUM, TIA_GAIN_NUM, TSSI_CCK_CH_GROUP_NUM,
-    TSSI_MCS_CH_GROUP_NUM, TSSI_TRIM_CH_GROUP_NUM,
+    NUM_OF_RTW89_CHANCTX, RF_PATH_MAX, RTW89_BAND_2G, RTW89_BAND_NUM, RTW89_BE_BTC_WL_MAX_ROLE_NUMBER, RTW89_BYR_BW_NUM,
+    RTW89_DACK_IDX_NR, RTW89_DACK_MSBK_NR, RTW89_DACK_PATH_NR, RTW89_DMA_CH_NUM, RTW89_FW_TXPWR_TRK_TYPE_NR,
+    RTW89_HCI_DLE_TYPE_USB2, RTW89_IFS_CLM_NUM, RTW89_MAC_NUM, RTW89_NSS_HEDCM_NUM, RTW89_NSS_NUM, RTW89_OFDMA_NUM,
+    RTW89_PHY_0, RTW89_PHY_1, RTW89_PHY_NUM, RTW89_QTA_SCC, RTW89_RATE_CCK_NUM, RTW89_RATE_HEDCM_NUM,
+    RTW89_RATE_OFDM_NUM, TIA_GAIN_NUM, TSSI_CCK_CH_GROUP_NUM, TSSI_MCS_CH_GROUP_NUM, TSSI_TRIM_CH_GROUP_NUM,
 )
 # Renamed: a class body mangles names that start with two underscores.
 from .constants import __RTW89_RATE_MCS_NUM as RTW89_RATE_MCS_NUM, __RTW89_RATE_OFFSET_NUM as RTW89_RATE_OFFSET_NUM
@@ -315,7 +315,9 @@ class rtw89_btc_wl_state_map:
 
 @dataclass
 class rtw89_btc_wl_rfk_info:
+    """No type, path_map or phy_map: the 8852A's coex only prints them."""
     state: int = 0          # enum btc_wl_rfk_state
+    band: int = 0           # enum rtw89_band
 
 
 @dataclass
@@ -625,6 +627,23 @@ class rtw89_cfo_tracking_info:
 
 
 @dataclass
+class rtw89_dack_info:
+    """The _d lists: [path][index], index 0 for I and 1 for Q (addck_d: 0 for Q, 1 for I). No dack_done or dack_cnt:
+    the C never reads them."""
+    msbk_d: list[list[list[int]]] = field(default_factory=lambda: [
+        [[0] * RTW89_DACK_MSBK_NR for _ in range(RTW89_DACK_IDX_NR)] for _ in range(RTW89_DACK_PATH_NR)])
+    dadck_d: list[list[int]] = field(
+        default_factory=lambda: [[0] * RTW89_DACK_IDX_NR for _ in range(RTW89_DACK_PATH_NR)])
+    addck_d: list[list[int]] = field(
+        default_factory=lambda: [[0] * RTW89_DACK_IDX_NR for _ in range(RTW89_DACK_PATH_NR)])
+    biask_d: list[list[int]] = field(
+        default_factory=lambda: [[0] * RTW89_DACK_IDX_NR for _ in range(RTW89_DACK_PATH_NR)])
+    addck_timeout: list[bool] = field(default_factory=lambda: [False] * RTW89_DACK_PATH_NR)
+    dadck_timeout: list[bool] = field(default_factory=lambda: [False] * RTW89_DACK_PATH_NR)
+    msbk_timeout: list[bool] = field(default_factory=lambda: [False] * RTW89_DACK_PATH_NR)
+
+
+@dataclass
 class ieee80211_conf:
     """hw->conf. flags: mac80211 sets IEEE80211_CONF_MONITOR after rtw89_ops_start (iface.c, ieee80211_do_open)."""
     flags: int = 0
@@ -667,6 +686,7 @@ class rtw89_dev(RTL8852AUTransport):
         self.stats = rtw89_traffic_stats()
         self.phystat = rtw89_phy_stat()
         self.is_tssi_mode = [False] * RF_PATH_MAX
+        self.dack = rtw89_dack_info()
         self.cfo_tracking = rtw89_cfo_tracking_info()
         # hw->wiphy's mutex. RTL8852AUDriver holds it around each executor step that the C runs under it.
         self.wiphy_lock = asyncio.Lock()
@@ -689,6 +709,9 @@ class rtw89_dev(RTL8852AUTransport):
 
     def phy_write32_mask(self, addr: int, mask: int, data: int) -> None:
         self.write32_mask(addr + self.chip.phy_def.cr_base, mask, data)
+
+    def phy_read32(self, addr: int) -> int:
+        return self.read32(addr + self.chip.phy_def.cr_base)
 
     def phy_read32_mask(self, addr: int, mask: int) -> int:
         return self.read32_mask(addr + self.chip.phy_def.cr_base, mask)

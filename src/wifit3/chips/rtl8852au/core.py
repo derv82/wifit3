@@ -15,11 +15,13 @@ from .mac import (
     rtw89_chip_reset_bb_rf, rtw89_mac_init, rtw89_mac_partial_init, rtw89_mac_pwr_on, rtw89_mac_setup_phycap,
 )
 from .phy import (
-    rtw8852a_bb_sethw, rtw89_phy_cfo_init, rtw89_phy_dig_init, rtw89_phy_edcca_init, rtw89_phy_env_monitor_init,
-    rtw89_phy_init_bb_afe, rtw89_phy_init_bb_reg, rtw89_phy_init_rf_reg, rtw89_phy_nhm_setting_init,
-    rtw89_phy_stat_init, rtw89_physts_parsing_init,
+    rtw8852a_bb_sethw, rtw8852a_power_trim, rtw8852a_set_txpwr_ctrl, rtw89_phy_cfo_init, rtw89_phy_dig_init,
+    rtw89_phy_edcca_init, rtw89_phy_env_monitor_init, rtw89_phy_init_bb_afe, rtw89_phy_init_bb_reg,
+    rtw89_phy_init_rf_nctl, rtw89_phy_init_rf_reg, rtw89_phy_nhm_setting_init, rtw89_phy_stat_init,
+    rtw89_physts_parsing_init,
 )
 from .regd import rtw89_regd_init_hint
+from .rfk import rtw8852a_rfk_init
 from .state import rtw89_dev
 from .tables import rtw8852a_chip_info, rtw8852a_usb_info
 from .txpwr import rtw89_fw_load_txpwr_byrate, rtw89_load_rfe_data_from_fw
@@ -128,8 +130,7 @@ def rtw89_core_register(rtwdev: rtw89_dev) -> None:
 
 def rtw89_phy_dm_init(rtwdev: rtw89_dev) -> None:
     """phy.c:8327. No rtw89_phy_diag_init: only debugfs shows its counters. The other steps left out do nothing on the
-    8852A: bb_wrap, ch_info, ul_tb, antdiv (one RF path only, mac.c:3264), rfe_gpio, rfk_hw_init, cfg_txrx_path.
-    TODO: phy.c:8348-8351 is unported."""
+    8852A: bb_wrap, ch_info, ul_tb, antdiv (one RF path only, mac.c:3264), rfe_gpio, rfk_hw_init, cfg_txrx_path."""
     rtw89_phy_stat_init(rtwdev)
     rtw8852a_bb_sethw(rtwdev)
     rtw89_phy_env_monitor_init(rtwdev)
@@ -138,6 +139,10 @@ def rtw89_phy_dm_init(rtwdev: rtw89_dev) -> None:
     rtw89_phy_dig_init(rtwdev)
     rtw89_phy_cfo_init(rtwdev)
     rtw89_phy_edcca_init(rtwdev)
+    rtw89_phy_init_rf_nctl(rtwdev)
+    rtw8852a_rfk_init(rtwdev)
+    rtw8852a_set_txpwr_ctrl(rtwdev)
+    rtw8852a_power_trim(rtwdev)
 
 
 def rtw89_core_start(rtwdev: rtw89_dev) -> int:

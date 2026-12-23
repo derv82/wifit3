@@ -16,10 +16,11 @@ from .constants import (
     CFO_TRACK_MAX_USER, CHIP_CCV, DIG_GAIN, DIG_GAIN_SHIFT, IEEE80211_CONF_MONITOR, IFS_CLM_TH0_UPPER, IFS_CLM_TH_MUL,
     IFS_CLM_TH_START_IDX, IGI_RSSI_MAX, INV_RF_DATA, LNA0_GAIN, LNA_IDX_MAX, MASKDWORD, PD_TH_BW20_CMP_VAL,
     PD_TH_MAX_RSSI, PD_TH_MIN_RSSI, PD_TH_SB_FLTR_CMP_VAL, PHY_COND_BRANCH_ELIF, PHY_COND_BRANCH_ELSE,
-    PHY_COND_BRANCH_END, PHY_COND_BRANCH_IF, PHY_COND_CHECK, PHY_COND_DONT_CARE, PHY_HEADLINE_VALID, RFREG_MASK, RR_TM,
-    RR_TM_TRI, RR_TM_VAL, RTW89_BAND_2G, RTW89_CCK_PKT, RTW89_CCX_32_US, RTW89_CCX_EDCCA_BW20_0,
-    RTW89_CFO_UL_OFDMA_ACC_ENABLE, RTW89_CHANCTX_0, RTW89_DIG_GAIN_LNA_A, RTW89_DIG_GAIN_LNA_G, RTW89_DIG_GAIN_MAX,
-    RTW89_DIG_GAIN_TIA_G, RTW89_EHT_PKT, RTW89_FW_AFE_ACTION_DELAY, RTW89_FW_AFE_ACTION_POLL, RTW89_FW_AFE_ACTION_WRITE,
+    PHY_COND_BRANCH_END, PHY_COND_BRANCH_IF, PHY_COND_CHECK, PHY_COND_DONT_CARE, PHY_HEADLINE_VALID, RFREG_MASK,
+    RF_PATH_NUM_8852A, RR_BIASA, RR_BIASA_TXA, RR_BIASA_TXG, RR_TM, RR_TM2, RR_TM2_OFF, RR_TM_TRI, RR_TM_VAL,
+    RTW89_BAND_2G, RTW89_CCK_PKT, RTW89_CCX_32_US, RTW89_CCX_EDCCA_BW20_0, RTW89_CFO_UL_OFDMA_ACC_ENABLE,
+    RTW89_CHANCTX_0, RTW89_DIG_GAIN_LNA_A, RTW89_DIG_GAIN_LNA_G, RTW89_DIG_GAIN_MAX, RTW89_DIG_GAIN_TIA_G,
+    RTW89_EHT_PKT, RTW89_FW_AFE_ACTION_DELAY, RTW89_FW_AFE_ACTION_POLL, RTW89_FW_AFE_ACTION_WRITE,
     RTW89_FW_AFE_CAT_AFEDIG, RTW89_FW_AFE_CAT_AFEDIG1, RTW89_FW_AFE_CAT_BB, RTW89_FW_AFE_CAT_BB1, RTW89_FW_AFE_CAT_MAC,
     RTW89_FW_AFE_CAT_MAC1, RTW89_FW_AFE_CLASS_CMN, RTW89_FW_AFE_CLASS_P0, RTW89_FW_AFE_CLASS_P1, RTW89_H2C_RF_PAGE_NUM,
     RTW89_H2C_RF_PAGE_SIZE, RTW89_HE_MU, RTW89_HE_PKT, RTW89_HT_PKT, RTW89_IFS_CLM_BACKGROUND, RTW89_IFS_CLM_INIT,
@@ -33,15 +34,19 @@ from .constants import (
     RTW89_PHY_C2H_RFK_LOG_FUNC_RXDCK, RTW89_PHY_C2H_RFK_LOG_FUNC_TAS_PWR, RTW89_PHY_C2H_RFK_LOG_FUNC_TSSI,
     RTW89_PHY_C2H_RFK_LOG_FUNC_TXGAPK, RTW89_PHY_C2H_RFK_LOG_FUNC_TXIQK, RTW89_PHY_C2H_RFK_REPORT,
     RTW89_PHY_C2H_RFK_REPORT_FUNC_STATE, RTW89_PHY_C2H_RFK_REPORT_FUNC_TAS_PWR, RTW89_PHY_DCFO_STATE_NORMAL,
-    RTW89_RAC_RELEASE, RTW89_RSVD_9, RTW89_TP_BASED_AVG_MODE, RTW89_TRIG_BASE_PPDU, RTW89_VHT_MU, RTW89_VHT_PKT,
-    RXB_IDX_MAX, R_AX_PWR_COEXT_CTRL, R_AX_PWR_MACID_LMT_TABLE0, R_AX_PWR_MACID_LMT_TABLE127, R_AX_PWR_UL_CTRL0,
-    R_AX_PWR_UL_CTRL2, R_BRK_ASYNC_RST_EN_1, R_BRK_ASYNC_RST_EN_2, R_BRK_ASYNC_RST_EN_3, R_CFO_TRK0, R_CFO_TRK1, R_DCFO,
-    R_MAC_SEL, R_NDP_BRK0, R_NDP_BRK1, R_P0_EN_SOUND_WO_NDP, R_P0_TSSI_TRK, R_P0_TXPW_RSTB, R_P1_EN_SOUND_WO_NDP,
-    R_P1_TSSI_TRK, R_P1_TXPW_RSTB, R_PATH0_IB_PBK, R_PATH0_IB_PKPW, R_PLCP_HISTOGRAM, R_RSTB_ASYNC, R_RSTB_WATCH_DOG,
-    R_SPOOF_ASYNC_RST, TIA0_GAIN_A, TIA0_GAIN_G, TIA_IDX_MAX, U4_MAX_BIT, U8_MAX_BIT,
+    RTW89_RAC_RELEASE, RTW89_RFK_F_WC, RTW89_RFK_F_WM, RTW89_RFK_F_WRF, RTW89_RFK_F_WS, RTW89_RSVD_9,
+    RTW89_TP_BASED_AVG_MODE, RTW89_TRIG_BASE_PPDU, RTW89_VHT_MU, RTW89_VHT_PKT, RXB_IDX_MAX, R_AX_PWR_COEXT_CTRL,
+    R_AX_PWR_MACID_LMT_TABLE0, R_AX_PWR_MACID_LMT_TABLE127, R_AX_PWR_RATE_CTRL, R_AX_PWR_UL_CTRL0, R_AX_PWR_UL_CTRL2,
+    R_BRK_ASYNC_RST_EN_1, R_BRK_ASYNC_RST_EN_2, R_BRK_ASYNC_RST_EN_3, R_CFO_TRK0, R_CFO_TRK1, R_DCFO, R_GNT_BT_WGT_EN,
+    R_IOQ_IQK_DPK, R_MAC_SEL, R_NCTL_CFG, R_NDP_BRK0, R_NDP_BRK1, R_P0_EN_SOUND_WO_NDP, R_P0_PATH_RST, R_P0_TSSI_TRK,
+    R_P0_TXPW_RSTB, R_P1_EN_SOUND_WO_NDP, R_P1_PATH_RST, R_P1_TSSI_TRK, R_P1_TXPW_RSTB, R_PATH0_IB_PBK, R_PATH0_IB_PKPW,
+    R_PLCP_HISTOGRAM, R_RSTB_ASYNC, R_RSTB_WATCH_DOG, R_SPOOF_ASYNC_RST, TIA0_GAIN_A, TIA0_GAIN_G, TIA_IDX_MAX,
+    U4_MAX_BIT, U8_MAX_BIT,
 )
 from .firmware import rtw89_fw_c2h_dummy_handler, rtw89_fw_h2c_rf_reg, rtw89_fw_h2c_rf_reg_info
-from .mac import rtw89_mac_txpwr_write32
+from .iopoll import read_poll_timeout
+from .mac import rtw89_mac_txpwr_write32, rtw89_mac_txpwr_write32_mask
+from .rfk_tables import rtw89_reg5_def
 from .state import (
     ewma_thermal, ewma_thermal_add, rtw89_agc_gaincode_set, rtw89_bb_ctx, rtw89_dev, rtw89_edcca_bak, rtw89_fw_c2h_attr,
     rtw89_info_once, rtw89_phy_table, rtw89_rx_phy_ppdu,
@@ -272,6 +277,93 @@ def rtw89_phy_init_rf_reg(rtwdev: rtw89_dev) -> None:
         rtw89_phy_init_reg(rtwdev, rf_table, rtw89_phy_config_rf_reg, rf_reg_info)
         if rtw89_phy_config_rf_reg_fw(rtwdev, rf_reg_info):
             logger.warning("rf path %d reg h2c config failed", rf_reg_info.rf_path)
+
+
+def rtw89_phy_nctl_poll(rtwdev: rtw89_dev) -> int:
+    rtwdev.phy_write32(0x8080, 0x4)
+    return rtwdev.phy_read32(0x8080)
+
+
+def rtw89_phy_preinit_rf_nctl_ax(rtwdev: rtw89_dev) -> None:
+    rtwdev.phy_write32_set(R_IOQ_IQK_DPK, 0x3)
+    rtwdev.phy_write32_set(R_GNT_BT_WGT_EN, 0x1)
+    rtwdev.phy_write32_set(R_P0_PATH_RST, 0x8000000)
+    rtwdev.phy_write32_set(R_P1_PATH_RST, 0x8000000)
+
+    rtwdev.phy_write32(R_NCTL_CFG, 0x8)
+
+    ready, _ = read_poll_timeout(lambda: rtw89_phy_nctl_poll(rtwdev), lambda val: val == 0x4, 10, 1000)
+    if not ready:
+        logger.error("failed to poll nctl block")
+
+
+def rtw89_phy_init_rf_nctl(rtwdev: rtw89_dev) -> None:
+    """No nctl_post_table: the 8852A has none (rtw8852a.c:2397). The table: see rtw89_phy_init_bb_reg."""
+    rtw89_phy_preinit_rf_nctl_ax(rtwdev)
+    rtw89_phy_init_reg(rtwdev, rtwdev.fw.elm_info.rf_nctl, rtw89_phy_config_bb_reg, None)
+
+
+def rtw89_rfk_parser(rtwdev: rtw89_dev, defs: tuple[rtw89_reg5_def, ...]) -> None:
+    """RTW89_RFK_F_DELAY is 1 us in every table: no sleep."""
+    for flag, path, addr, mask, data in defs:
+        if flag == RTW89_RFK_F_WRF:
+            rtw89_write_rf(rtwdev, path, addr, mask, data)
+        elif flag == RTW89_RFK_F_WM:
+            rtwdev.phy_write32_mask(addr, mask, data)
+        elif flag == RTW89_RFK_F_WS:
+            rtwdev.phy_write32_set(addr, mask)
+        elif flag == RTW89_RFK_F_WC:
+            rtwdev.phy_write32_clr(addr, mask)
+
+
+def rtw8852a_bb_cal_txpwr_ref(ref: int) -> int:
+    """ref: s16."""
+    base_cw_0db = 0x27
+    tssi_16dbm_cw = 0x12c
+
+    pwr_s10_3 = (ref << 1) + (base_cw_0db << 3)
+    bb_pwr_cw = pwr_s10_3 & 0x7
+    rf_pwr_cw = min(max(pwr_s10_3 >> 3 & 0x3F, 15), 63)
+    pwr_cw = rf_pwr_cw << 3 | bb_pwr_cw
+
+    tssi_ofst_cw = tssi_16dbm_cw + (ref << 1) - (16 << 3)
+    return tssi_ofst_cw << 18 | pwr_cw << 9 | ref & 0x1FF
+
+
+def rtw8852a_set_txpwr_ctrl(rtwdev: rtw89_dev) -> None:
+    """rtw8852a_set_txpwr_ref (rtw8852a.c:1585)."""
+    ref_ofdm = 0
+    ref_cck = 0
+    rtw89_mac_txpwr_write32_mask(rtwdev, R_AX_PWR_RATE_CTRL, 0x0FFFFC00, 0x0)
+    for ref, ofst in ((ref_ofdm, 0x4), (ref_cck, 0x8)):
+        val = rtw8852a_bb_cal_txpwr_ref(ref)
+        for addr in (0x5800, 0x7800):
+            rtwdev.phy_write32_mask(addr + ofst, 0x7FFFFFF, val)
+
+
+def rtw8852a_thermal_trim(rtwdev: rtw89_dev) -> None:
+    info = rtwdev.pwr_trim
+    if not info.pg_thermal_trim:
+        logger.debug("[THERMAL][TRIM] no PG, do nothing")
+        return
+    for i in range(RF_PATH_NUM_8852A):
+        raw = info.thermal_trim[i]
+        rtw89_write_rf(rtwdev, i, RR_TM2, RR_TM2_OFF, (raw & 0x1) << 3 | (raw & 0x1F) >> 1)
+
+
+def rtw8852a_pa_bias_trim(rtwdev: rtw89_dev) -> None:
+    info = rtwdev.pwr_trim
+    if not info.pg_pa_bias_trim:
+        logger.debug("[PA_BIAS][TRIM] no PG, do nothing")
+        return
+    for i in range(RF_PATH_NUM_8852A):
+        rtw89_write_rf(rtwdev, i, RR_BIASA, RR_BIASA_TXG, info.pa_bias_trim[i] & 0xF)
+        rtw89_write_rf(rtwdev, i, RR_BIASA, RR_BIASA_TXA, info.pa_bias_trim[i] >> 4)
+
+
+def rtw8852a_power_trim(rtwdev: rtw89_dev) -> None:
+    rtw8852a_thermal_trim(rtwdev)
+    rtw8852a_pa_bias_trim(rtwdev)
 
 
 def rtw89_phy_cfo_parse(rtwdev: rtw89_dev, cfo_val: int, phy_ppdu: rtw89_rx_phy_ppdu) -> None:

@@ -3,8 +3,8 @@ it runs, the firmware's AFE element (phy.c:1968), the page counts read back (mac
 (mac.c:2967), the bulk size at each USB speed (usb.c:901), the BB and RF table parser (phy.c:1402-2101) and the coex
 setup of each antenna layout and mode (rtw8852a.c:1836-1935, fw.c:6205, 7403, coex.c:5936-6111, mac.c:6505-6661), and
 the coex policy, role and report H2Cs with the firmware's report (coex.c:1878-3096, 5094, 6952-7167, fw.c:6491-6660),
-and rtw89_phy_dm_init on other cuts, bands and EFUSE crystal caps (phy.c:5165, 5904, 7249, 7361-7806,
-rtw8852a.c:1317, 1819)."""
+and rtw89_phy_dm_init on other cuts, bands, EFUSE crystal caps and power trims (phy.c:2100, 5165, 5904, 7249, 7361-7806,
+rtw8852a.c:786-867, 1317, 1534, 1819)."""
 import asyncio
 import errno
 import struct
@@ -30,7 +30,7 @@ from wifit3.chips.rx_reader import RxReaderThread
 from wifit3.errors import BringUpError
 
 from .test_mac_pre_init import DMAC_FUNC_EN, INI_RDY, PLE_INI_STATUS, WDE_INI_STATUS
-from .test_power_on import ADDR_CAM_CTRL, OFF, ON, RESPBA_CAM_CTRL, SCOREBOARD_3, Card
+from .test_power_on import ADDR_CAM_CTRL, OFF, ON, READ, RESPBA_CAM_CTRL, SCOREBOARD_3, Card
 from .test_probe import _device
 
 REAL_READER_START = RxReaderThread.start    # conftest.py replaces it in every test
@@ -53,7 +53,7 @@ SET_REPORT_EN, SET_CX_POLICY = 0, 3        # enum rtw89_btc_btf_set
 LTE_CTRL, LTE_WDATA, WL_PRI_MSK, TDMA_MODE = 0xDAF0, 0xDAF4, 0xDA10, 0xDA4C
 CTRL_PATH, BT_PLT = 0x73, 0xC67C
 LUTWA, LUTWD0, LUTWE = 0x33, 0x3F, 0xEF     # RF registers
-RR_TM = 0x42                                # reg.h:8657
+RR_TM, RR_TM2, RR_BIASA = 0x42, 0x43, 0x60    # reg.h:8657-8693
 XTAL_ON_CTRL0 = 0x0280
 PHY_STS_BITMAP_START = 0x73C                # reg.h, page 0
 EPIPE = usb.core.USBError("Pipe error", errno=errno.EPIPE)
@@ -77,6 +77,7 @@ def _core_start_only(monkeypatch, core_start):
     monkeypatch.setattr(driver_module, "rtw89_core_register", lambda rtwdev: None)
     monkeypatch.setattr(driver_module, "rtw89_core_start", core.rtw89_core_start)
     monkeypatch.setattr(mac, "rtw89_fw_download", lambda rtwdev: 0)
+    monkeypatch.setattr(core, "rtw8852a_rfk_init", lambda rtwdev: None)     # test_rfk.py
 
 
 def _card(cv=CHIP_CCV, **kwargs) -> Card:
@@ -87,6 +88,7 @@ def _card(cv=CHIP_CCV, **kwargs) -> Card:
     elm_info = card.driver.rtwdev.fw.elm_info
     elm_info.bb_tbl = rtw89_phy_table([(0x100, 0)])
     elm_info.rf_radio[:2] = rtw89_phy_table([(0x18, 0)], 0), rtw89_phy_table([(0x18, 0)], 1)
+    elm_info.rf_nctl = rtw89_phy_table([(0x8088, 0x81)])
     card.regs |= {WDE_INI_STATUS: INI_RDY, PLE_INI_STATUS: INI_RDY, SS_CTRL + 3: SS_INIT_DONE_1_BYTE}
     return card
 
@@ -629,3 +631,46 @@ async def test_the_crystal_cap_comes_from_the_efuse(xtal_cap, crystal_cap, bound
     cfo = rtwdev.cfo_tracking
     assert (cfo.crystal_cap, cfo.crystal_cap_default, cfo.def_x_cap) == (crystal_cap,) * 3
     assert (cfo.x_cap_lb, cfo.x_cap_ub) == bounds
+
+
+@pytest.mark.parametrize("answers", [True, False])
+async def test_the_nctl_table_loads_whether_or_not_the_block_answers(answers, caplog):
+    card = _card()
+    if not answers:
+        read = card.dev.ctrl_transfer.side_effect
+
+        def _ctrl_transfer(reqtype, request, value, index, data, timeout):
+            if reqtype == READ and value | index << 16 == CR_BASE + 0x8080:
+                return bytes(4)
+            return read(reqtype, request, value, index, data, timeout)
+
+        card.dev.ctrl_transfer.side_effect = _ctrl_transfer
+    await card.driver._bringup()
+    writes = _table_writes(card, 0x8000, 0x8080, 0x8088)
+    assert (writes[0], writes[1], writes[-1]) == ((0x8000, 8), (0x8080, 4), (0x8088, 0x81))
+    assert ("failed to poll nctl block" in caplog.text) is not answers
+
+
+async def test_the_tx_power_reference_is_0_dbm():
+    card = _card()
+    await card.driver._bringup()
+    # TSSI codeword 0x12C - 128, then RF 0x27 and BB 0, then the reference (rtw8852a.c:1534-1558)
+    ref = (0x12C - 128) << 18 | 0x27 << 12
+    assert _table_writes(card, 0x5804, 0x7804, 0x5808, 0x7808) == [
+        (0x5804, ref), (0x7804, ref), (0x5808, ref), (0x7808, ref)]
+
+
+@pytest.mark.parametrize("programmed", [True, False])
+async def test_only_a_programmed_efuse_trims_the_thermal_meter_and_the_pa_bias(programmed):
+    card = _card()
+    pwr_trim = card.driver.rtwdev.pwr_trim
+    pwr_trim.pg_thermal_trim = pwr_trim.pg_pa_bias_trim = programmed
+    pwr_trim.thermal_trim[:2] = 0x15, 0xFF      # the C checks one flag for both paths: a blank path is written too
+    pwr_trim.pa_bias_trim[:2] = 0x5A, 0xFF
+    await card.driver._bringup()
+    rf = {RF_BASE[path] + reg * 4: (path, reg) for path in (0, 1) for reg in (RR_TM2, RR_BIASA)}
+    writes = [(*rf[addr], int.from_bytes(data, "little")) for addr, data in card.writes if addr in rf]
+    assert writes == ([
+        (0, RR_TM2, 0b1010 << 16), (1, RR_TM2, 0b1111 << 16),
+        (0, RR_BIASA, 0xA << 12), (0, RR_BIASA, 0xA << 12 | 0x5 << 16),
+        (1, RR_BIASA, 0xF << 12), (1, RR_BIASA, 0xF << 12 | 0xF << 16)] if programmed else [])
