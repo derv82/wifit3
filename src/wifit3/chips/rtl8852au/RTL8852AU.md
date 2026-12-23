@@ -31,6 +31,8 @@
   try, and the 5-try loop starts over; the C sends the remaining chunks and lets the ready poll fail.
 - Firmware elements (`firmware.py` `rtw89_fw_recognize_elements`, fw.c:1822): bring-up fails when the firmware file
   lacks a table the 8852A needs; the C uses the older one compiled into `rtw8852a_table.c`. The shipped file has all ten.
+- Failed FCS (`driver.py` `_ieee80211_rx_napi`, core.c:4434): the frame is dropped; on Linux a monitor interface gets it
+  with a bad-FCS mark in its radiotap header, if the chip passes it (`fcsfail`, mac80211.c:337).
 
 ## Driver Entry Points
 

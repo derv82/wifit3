@@ -23,6 +23,8 @@ HEADERS = ("reg.h", "core.h", "mac.h", "fw.h", "txrx.h", "usb.h", "phy.h", "coex
 KERNEL_HEADERS = (
     REPO / "driver_sources" / "linux-mac80211-v6.19.14" / "include" / "uapi" / "linux" / "nl80211.h",
     REPO / "driver_sources" / "linux-mac80211-v6.19.14" / "include" / "net" / "cfg80211.h",
+    REPO / "driver_sources" / "linux-mac80211-v6.19.14" / "include" / "net" / "mac80211.h",
+    REPO / "driver_sources" / "linux-mac80211-v6.19.14" / "include" / "linux" / "ieee80211.h",
     REPO / "driver_sources" / "morrownr-8821au-20210708" / "include" / "if_ether.h",
 )
 # The kernel the captures were taken on: vermagic in capture-*_logs/driver.log.
@@ -370,6 +372,20 @@ PWR_POLL_CNT
 
 # descriptor sizes
 sizeof_rtw89_rxdesc_short sizeof_rtw89_rxdesc_long
+
+# nl80211.h
+NL80211_BAND_2GHZ NL80211_RATE_INFO_HE_GI_0_8 NL80211_RATE_INFO_HE_GI_1_6 NL80211_RATE_INFO_HE_GI_3_2
+
+# cfg80211.h
+RATE_INFO_BW_20 RATE_INFO_BW_40 RATE_INFO_BW_80 RATE_INFO_BW_160
+
+# mac80211.h
+RX_FLAG_DECRYPTED RX_FLAG_FAILED_FCS_CRC RX_FLAG_NO_SIGNAL_VAL RX_FLAG_AMPDU_DETAILS RX_FLAG_MACTIME_START
+RX_ENC_LEGACY RX_ENC_HT RX_ENC_VHT RX_ENC_HE RX_ENC_FLAG_SHORT_GI RX_ENC_FLAG_LDPC RX_ENC_FLAG_STBC_MASK
+RX_ENC_FLAG_BF
+
+# ieee80211.h
+FCS_LEN
 """
 
 _TOKEN = re.compile(

@@ -1,22 +1,35 @@
 """Device state of the rtw89 driver (core.h)."""
+from collections import deque
 from dataclasses import dataclass, field
-from typing import NamedTuple, Optional
+from typing import Callable, NamedTuple, Optional
 
 import usb.core
 
 from .constants import (
-    CXTD_OFF, RF_PATH_MAX, RTW89_BAND_NUM, RTW89_BYR_BW_NUM, RTW89_DMA_CH_NUM, RTW89_FW_TXPWR_TRK_TYPE_NR,
-    RTW89_HCI_DLE_TYPE_USB2, RTW89_NSS_HEDCM_NUM, RTW89_NSS_NUM, RTW89_OFDMA_NUM, RTW89_PHY_0, RTW89_PHY_1,
-    RTW89_PHY_NUM, RTW89_QTA_SCC, RTW89_RATE_CCK_NUM, RTW89_RATE_HEDCM_NUM, RTW89_RATE_OFDM_NUM,
-    TSSI_CCK_CH_GROUP_NUM, TSSI_MCS_CH_GROUP_NUM, TSSI_TRIM_CH_GROUP_NUM,
+    CXTD_OFF, NUM_OF_RTW89_CHANCTX, RF_PATH_MAX, RTW89_BAND_NUM, RTW89_BYR_BW_NUM, RTW89_DMA_CH_NUM,
+    RTW89_FW_TXPWR_TRK_TYPE_NR, RTW89_HCI_DLE_TYPE_USB2, RTW89_NSS_HEDCM_NUM, RTW89_NSS_NUM, RTW89_OFDMA_NUM,
+    RTW89_PHY_0, RTW89_PHY_1, RTW89_PHY_NUM, RTW89_QTA_SCC, RTW89_RATE_CCK_NUM, RTW89_RATE_HEDCM_NUM,
+    RTW89_RATE_OFDM_NUM, TSSI_CCK_CH_GROUP_NUM, TSSI_MCS_CH_GROUP_NUM, TSSI_TRIM_CH_GROUP_NUM,
 )
 # Renamed: a class body mangles names that start with two underscores.
 from .constants import __RTW89_RATE_MCS_NUM as RTW89_RATE_MCS_NUM, __RTW89_RATE_OFFSET_NUM as RTW89_RATE_OFFSET_NUM
 from .tables import (
-    rtw89_btc_fbtc_slot, rtw89_btc_fbtc_tdma, rtw89_btc_ver, rtw89_chip_info, rtw89_hfc_ch_cfg, rtw89_hfc_prec_cfg,
-    rtw89_hfc_pub_cfg, rtw89_regd, rtw89_usb_info, rtw89_ww_regd, t_def,
+    ieee80211_channel, rtw89_btc_fbtc_slot, rtw89_btc_fbtc_tdma, rtw89_btc_ver, rtw89_channels_2ghz, rtw89_chip_info,
+    rtw89_hfc_ch_cfg, rtw89_hfc_prec_cfg, rtw89_hfc_pub_cfg, rtw89_regd, rtw89_usb_info, rtw89_ww_regd, t_def,
 )
 from .transport import RTL8852AUTransport
+
+
+@dataclass
+class cfg80211_chan_def:
+    """No width: always 20 MHz."""
+    chan: ieee80211_channel
+
+
+@dataclass
+class rtw89_chanctx:
+    """chandef: until the first tune, what rtw89_config_default_chandef (chan.c:298) sets."""
+    chandef: cfg80211_chan_def = field(default_factory=lambda: cfg80211_chan_def(rtw89_channels_2ghz[0]))
 
 
 @dataclass
@@ -34,6 +47,8 @@ class rtw89_hal:
     thermal_prot_th: int = 0
     thermal_prot_vlv: int = 0
     entity_active: list[bool] = field(default_factory=lambda: [False] * RTW89_PHY_NUM)
+    chanctx: list[rtw89_chanctx] = field(
+        default_factory=lambda: [rtw89_chanctx() for _ in range(NUM_OF_RTW89_CHANCTX)])
 
 
 @dataclass
@@ -332,7 +347,41 @@ class rtw89_bb_ctx:
 
 
 @dataclass
+class rtw89_traffic_stats:
+    """Unicast data frames since rtw89_traffic_stats_track last cleared the counters."""
+    rx_unicast: int = 0     # bytes
+    rx_cnt: int = 0
+
+
+@dataclass
+class ieee80211_rx_status:
+    """struct ieee80211_rx_status (mac80211.h). No boottime_ns: only cfg80211's scan results use it."""
+    mactime: int = 0
+    ampdu_reference: int = 0
+    flag: int = 0           # bitmap of RX_FLAG_*
+    freq: int = 0
+    enc_flags: int = 0      # bitmap of RX_ENC_FLAG_*
+    encoding: int = 0       # RX_ENC_*
+    bw: int = 0             # RATE_INFO_BW_*
+    he_gi: int = 0          # enum nl80211_he_gi
+    rate_idx: int = 0
+    nss: int = 0
+    band: int = 0           # enum nl80211_band
+    signal: int = 0         # dBm
+
+
+@dataclass
+class rtw89_rx_phy_ppdu:
+    ldpc: bool = False
+    stbc: bool = False
+    bf: bool = False
+
+
+@dataclass
 class rtw89_ppdu_sts_info:
+    """rx_queue: the frames of the current PPDU that wait for its status."""
+    rx_queue: list[deque[tuple[bytes, ieee80211_rx_status]]] = field(
+        default_factory=lambda: [deque() for _ in range(RTW89_PHY_NUM)])
     curr_rx_ppdu_cnt: list[int] = field(default_factory=lambda: [0] * RTW89_PHY_NUM)
 
 
@@ -361,4 +410,6 @@ class rtw89_dev(RTL8852AUTransport):
         self.mlo_dbcc_mode = 0
         self.bbs = (rtw89_bb_ctx(RTW89_PHY_0), rtw89_bb_ctx(RTW89_PHY_1))
         self.ppdu_sts = rtw89_ppdu_sts_info()
+        self.stats = rtw89_traffic_stats()
+        self.ieee80211_rx_napi: Callable[[bytes, ieee80211_rx_status], None]    # set by RTL8852AUDriver._start_rx
         self.total_sta_assoc = 0

@@ -11,11 +11,16 @@ import usb.core
 import usb.util
 
 from wifit3.device.backend import usb_backend
+from wifit3.dot11.packet import Packet
+from wifit3.dot11.parser import WlanFrameParser
 from wifit3.errors import BringUpError
 
 from ..driver import Driver, DeviceID, ProgressCallback
 from ..rx_reader import RxReaderThread
-from .constants import RTW89_FLAG_PROBE_DONE, RTW89_HCI_DLE_TYPE_USB2, RTW89_HCI_DLE_TYPE_USB3
+from .constants import (
+    FCS_LEN, RTW89_FLAG_PROBE_DONE, RTW89_HCI_DLE_TYPE_USB2, RTW89_HCI_DLE_TYPE_USB3, RX_FLAG_FAILED_FCS_CRC,
+    RX_FLAG_NO_SIGNAL_VAL,
+)
 from .core import (
     rtw89_alloc_ieee80211_hw, rtw89_chip_board_info_setup, rtw89_chip_efuse_info_setup, rtw89_core_init,
     rtw89_core_register, rtw89_core_setup_rfe_parms, rtw89_read_chip_ver,
@@ -23,7 +28,7 @@ from .core import (
 from .firmware import rtw89_fw_recognize, rtw89_fw_recognize_elements, rtw89_wait_firmware_completion
 from .mac import rtw89_mac_pwr_off, rtw89_mac_pwr_on
 from .rx import rtw89_usb_rx_handler
-from .state import rtw89_dev
+from .state import ieee80211_rx_status, rtw89_dev
 
 logger = logging.getLogger(__name__)
 
@@ -46,6 +51,7 @@ class RTL8852AUDriver(Driver):
         self.switch_usb_mode = False
         self._vid: Optional[int] = None
         self._pid: Optional[int] = None
+        self._rx_cb: Optional[Callable[[Packet], None]] = None
         self._disconnect_cb: Optional[Callable[[Exception], None]] = None
         self._rx_reader: Optional[RxReaderThread] = None
 
@@ -57,8 +63,8 @@ class RTL8852AUDriver(Driver):
         self._vid, self._pid = id_entry.vid, id_entry.pid
         return self
 
-    def register_rx_callback(self, cb: Callable) -> None:
-        ...
+    def register_rx_callback(self, cb: Callable[[Packet], None]) -> None:
+        self._rx_cb = cb
 
     def register_disconnect_callback(self, cb: Callable[[Exception], None]) -> None:
         self._disconnect_cb = cb
@@ -116,10 +122,32 @@ class RTL8852AUDriver(Driver):
 
     def _start_rx(self) -> None:
         """rtw89_usb_start_rx."""
+        self.rtwdev.ieee80211_rx_napi = self._ieee80211_rx_napi
         self._rx_reader = RxReaderThread(
             asyncio.get_running_loop(), self.rtwdev.read_port, lambda buf: rtw89_usb_rx_handler(self.rtwdev, buf),
             name="rtl8852au-rx", on_fatal=self._on_rx_fatal)
         self._rx_reader.start()
+
+    def _ieee80211_rx_napi(self, skb: bytes, rx_status: ieee80211_rx_status) -> None:
+        """mac80211's side of ieee80211_rx_napi: hands the frame, without its FCS, to the RX callback. mac80211 passes a
+        frame with a bad FCS to monitor interfaces with a radiotap mark (rx.c:417); a Packet can't carry one, so it is
+        dropped."""
+        if rx_status.flag & RX_FLAG_FAILED_FCS_CRC:
+            return
+        mpdu = skb[:-FCS_LEN]
+        if len(mpdu) == 10 and mpdu[0] == 0xD4:     # an ACK
+            self.record_ack(mpdu)
+            return
+        if self._rx_cb is None:
+            return
+        rssi = -100 if rx_status.flag & RX_FLAG_NO_SIGNAL_VAL else rx_status.signal
+        packet = WlanFrameParser.parse_80211_frame(mpdu, rssi)
+        if packet is None:
+            return
+        try:
+            self._rx_cb(packet)
+        except Exception:       # keep the other frames of the bulk-IN buffer
+            logger.exception("RTL8852AU RX callback raised")
 
     def _on_rx_fatal(self, e: Exception) -> None:
         """The RX reader stopped by itself. The C sets RTW89_FLAG_UNPLUGGED at the first stall (usb.c:611-616)."""
