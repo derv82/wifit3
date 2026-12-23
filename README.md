@@ -128,7 +128,7 @@ wifit3 automatically handles hardware configuration within the app, after clicki
 - **VirtualBox:** Add your device(s) to VirtualBox's `USB Filters` *before* plugging in.
 
 ## Uninstalling
-Return the previously-installed device to your operating system's Wi-Fi stack:
+Return the previously-installed device to your operating system's Wi-Fi3 stack:
 
 1. Select the card on the wifit3 splash screen.
 2. Click the `Uninstall` button and confirm.
