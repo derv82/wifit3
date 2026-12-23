@@ -203,3 +203,12 @@ async def test_a_scan_tune_to_the_other_band_sets_tssi_up_again_without_sending(
     assert len(card.phy_writes(0x5C00, 0x7C00)) == 2        # the thermal table of each path
     assert card.phy_writes(PMAC_TX_PRD) == []
     assert card.rtwdev.is_tssi_mode[:2] == [True, True]
+
+
+@pytest.mark.parametrize("scan", [True, False])
+async def test_a_tune_keeps_the_active_monitor_address(scan, card):
+    await card.driver.enter_active_monitor(bytes.fromhex("021122334455"))
+    await card.driver.set_channel(36, scan=scan)
+    await card.driver.set_channel(1, scan=scan)
+    h2cs = [call.args[1][24:26] for call in card.dev.write.call_args_list]      # class, category and function
+    assert h2cs.count(bytes((6 << 2 | 1, 0x0))) == 1        # ADDR_CAM_UPD

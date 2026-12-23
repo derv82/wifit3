@@ -1,10 +1,13 @@
 """rtl8852au monitor interface (mac80211.c:177): the state it leaves, what a failure gives back, and what the captures
 don't reach: a port that is still on (mac.c:4574), other ports, mac_ids and antennas, a secure-boot card (mac.c:4409,
-4424), an address in the CAM (cam.c:817) and the other filter flags (mac80211.c:316)."""
+4424), an address in the CAM (cam.c:817), active monitor and the other filter flags (mac80211.c:316)."""
+import asyncio
+import errno
 import struct
 import time
 
 import pytest
+import usb.core
 
 from wifit3.chips.rtl8852au import driver as driver_module, mac80211
 from wifit3.chips.rtl8852au.constants import (
@@ -17,6 +20,8 @@ from wifit3.chips.rtl8852au.mac80211 import rtw89_ops_configure_filter
 from wifit3.chips.rtl8852au.state import rtw89_addr_cam_entry, rtw89_bssid_cam_entry, rtw89_vif_link
 from wifit3.errors import BringUpError
 
+from .test_fw_download import ENODEV
+from .test_inject import AUTH
 from .test_power_on import Card
 from .test_probe import _device
 
@@ -29,6 +34,9 @@ PORT_FUNC_EN, TSFTR_RST = 1 << 2, 1 << 5
 MACID_PAUSE = bytes((9 << 2 | 1, 0x8))      # class, category, function: fw.h:4767, 4841-4844
 FWROLE_MAINTAIN, JOININFO = bytes((8 << 2 | 1, 0x4)), bytes((8 << 2 | 1, 0x0))
 ADDR_CAM_UPD, CCTLINFO_UD = bytes((6 << 2 | 1, 0x0)), bytes((5 << 2 | 1, 0x2))
+STATION, OTHER_STATION, AP = bytes.fromhex("021122334455"), bytes.fromhex("02aabbccddee"), bytes.fromhex("020000000001")
+# Printed by rtw89_cam_fill_addr_cam_info and rtw89_cam_fill_bssid_cam_info compiled from the C, for STATION.
+C_ADDR_CAM = (0, 0x00400000, 0x00130001, 0, 0x33221102, 0x00005544, 0, 0, 0, 0x00020000, 0, 0, 0x00080000, 0xFD, 0)
 
 
 @pytest.fixture
@@ -169,6 +177,40 @@ async def test_the_address_cam_takes_the_addresses_of_the_interface(card):
     assert h2c[2] == 1 | sma_hash << 16 | tma_hash << 24
     assert h2c[4:7] == (0x33221102, 0xA1025544, 0xE5D4C3B2)
     assert h2c[13:] == (1 | 0x3F << 2 | 0xA102 << 16, 0xE5D4C3B2)
+
+
+async def test_active_monitor_programs_each_address_and_goes_back(card):
+    await card.driver._bringup()
+    [before] = _h2cs(card, ADDR_CAM_UPD)
+    card.writes.clear()
+    assert await card.driver.enter_active_monitor(STATION, AP) == STATION
+    assert await card.driver.enter_active_monitor(OTHER_STATION) == OTHER_STATION
+    await card.driver.exit_active_monitor()
+    _, first, second, after = _h2cs(card, ADDR_CAM_UPD)
+    assert first == C_ADDR_CAM
+    assert struct.pack("<2I", *second[4:6]) == OTHER_STATION + bytes(2)
+    assert after == before
+    assert card.writes == []                # no register: the RX filter stays as it is
+
+
+async def test_active_monitor_waits_for_a_tune_and_a_frame_does_not(card):
+    await card.driver._bringup()
+    async with card.driver.rtwdev.wiphy_lock:
+        enter = asyncio.create_task(card.driver.enter_active_monitor(STATION))
+        await card.driver.inject_frame(AUTH)
+        assert not enter.done()
+        assert len(_h2cs(card, ADDR_CAM_UPD)) == 1
+    assert await enter == STATION
+    assert _h2cs(card, ADDR_CAM_UPD)[1:] == [C_ADDR_CAM]
+
+
+async def test_active_monitor_on_an_unplugged_card_raises_enodev(card):
+    await card.driver._bringup()
+    card.dev.write.side_effect = ENODEV
+    for step in card.driver.enter_active_monitor(STATION), card.driver.exit_active_monitor():
+        with pytest.raises(usb.core.USBError) as e:
+            await step
+        assert e.value.errno == errno.ENODEV
 
 
 @pytest.mark.parametrize("changed, new, rx_fltr", [     # from the monitor's 0x03004439

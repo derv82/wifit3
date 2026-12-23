@@ -50,6 +50,9 @@
   writes back what the registers hold.
 - BB reset after a scan tune (`core.py` `__rtw89_set_channel`): the C has none. Without it RX heard nothing on 22 of 30
   scan tunes to channels 36, 40 and 44; with it, 0 of 150 (1 card, 2026-12-23).
+- Active monitor (`driver.py` `enter_active_monitor`): the C has none. The port puts the address in the interface's address
+  CAM entry, as the C does with a scan's random address (core.c:7137). 100/100 ACKed with it on,
+  0/100 with it off, on channels 1 and 157 (1 card, 2026-12-23).
 
 ## Driver Entry Points
 

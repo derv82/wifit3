@@ -15,7 +15,7 @@ from wifit3.dot11.packet import Packet
 from wifit3.dot11.parser import WlanFrameParser
 from wifit3.errors import BringUpError, SetChannelError
 
-from ..driver import Driver, DeviceID, ProgressCallback
+from ..driver import DeviceID, Driver, FakeMacSupport, ProgressCallback
 from ..rx_reader import RxReaderThread
 from .constants import (
     FCS_LEN, IEEE80211_FCTL_FTYPE, IEEE80211_FTYPE_CTL, RTW89_FLAG_PROBE_DONE, RTW89_HCI_DLE_TYPE_USB2,
@@ -25,7 +25,9 @@ from .core import (
     rtw89_alloc_ieee80211_hw, rtw89_chip_board_info_setup, rtw89_chip_efuse_info_setup, rtw89_core_init,
     rtw89_core_register, rtw89_core_setup_rfe_parms, rtw89_core_start, rtw89_read_chip_ver,
 )
-from .firmware import rtw89_fw_recognize, rtw89_fw_recognize_elements, rtw89_wait_firmware_completion
+from .firmware import (
+    rtw89_fw_h2c_cam, rtw89_fw_recognize, rtw89_fw_recognize_elements, rtw89_wait_firmware_completion,
+)
 from .mac import rtw89_mac_pwr_off, rtw89_mac_pwr_on
 from .mac80211 import ieee80211_do_open, ieee80211_hw_conf_chan, ieee80211_monitor_start_xmit
 from .rx import rtw89_usb_rx_handler
@@ -40,6 +42,9 @@ class RTL8852AUDriver(Driver):
 
     # The USB 3 mode switch re-enumerates the card inside connect() (usb.c:1286-1291).
     DEVICE_REENUMERATES = True
+
+    # The address CAM takes any address: the C puts a random one there for a scan (rtw89_core_scan_start).
+    FAKE_MAC = FakeMacSupport.SPOOFABLE
 
     # rtw89_channels_2ghz + rtw89_channels_5ghz. The 8852A has no UNII-4 (169, 173, 177): regd.c:376, rtw8852a.c:2415.
     SUPPORTED_CHANNELS = Driver.CHANNELS_2G + Driver.CHANNELS_5G + Driver.CHANNELS_DFS
@@ -294,7 +299,22 @@ class RTL8852AUDriver(Driver):
         return frame_bytes[:22] + seq_ctrl.to_bytes(2, "little") + frame_bytes[24:]
 
     async def _enable_rx_acks(self) -> None:
-        ...
+        """Nothing to switch on: rx_fltr_init_ax passes every control frame to the host."""
 
     async def _disable_rx_acks(self) -> None:
-        ...
+        """Nothing to switch off: _ieee80211_rx_napi never hands an ACK to the RX callback."""
+
+    async def enter_active_monitor(self, mac: bytes, bssid: Optional[bytes] = None) -> bytes:
+        """Not in the C, which has no active monitor. bssid is ignored."""
+        await self._run_with_lock(self.rtwdev.wiphy_lock, lambda: self._set_mac_addr(mac))
+        return mac
+
+    async def exit_active_monitor(self) -> None:
+        """Back to the zero address of mac80211's virtual monitor interface."""
+        await self._run_with_lock(self.rtwdev.wiphy_lock, lambda: self._set_mac_addr(bytes(6)))
+
+    def _set_mac_addr(self, mac_addr: bytes) -> None:
+        """The two steps of rtw89_core_scan_start and rtw89_core_scan_complete that change the interface's address."""
+        rtwvif_link = self.rtwdev.pure_monitor_mode_vif
+        rtwvif_link.mac_addr = mac_addr
+        rtw89_fw_h2c_cam(self.rtwdev, rtwvif_link)
