@@ -16,6 +16,7 @@ from wifit3.errors import BringUpError
 
 READ = 0xC0
 EFUSE_CTRL, EFUSE_CTRL_1, SCOREBOARD_3 = 0x0030, 0x0038, 0x00AF
+ADDR_CAM_CTRL, RESPBA_CAM_CTRL = 0xCE34, 0xCE3C
 EF_RDY = 1 << 29
 
 ON_START = [0x05, 0x05, 0x05, 0x06, 0x05]
@@ -30,7 +31,8 @@ OFF = {CHIP_CAV: OFF_START + [0x05, 0x07],
 
 
 class Card:
-    """Register model: the power bits the sequences poll, and the EFUSE behind R_AX_EFUSE_CTRL."""
+    """Register model: the power bits the sequences poll, the EFUSE behind R_AX_EFUSE_CTRL and the reset bits
+    that clear themselves."""
 
     def __init__(self, cv=CHIP_CCV, mac_on=False, efuse=(0xFF, 0xFF)):
         self.regs = {0x06: 0x02, 0xF1: cv << 4, 0x3F1: int(mac_on)}
@@ -39,6 +41,7 @@ class Card:
         self.efuse = dict(zip((0x5EC, 0x5ED), efuse))
         self.efuse_not_ready_dumps = 0
         self.power_on_stuck = False
+        self.self_clearing = {ADDR_CAM_CTRL + 1: 0x01, RESPBA_CAM_CTRL: 0x03}     # ADDR_CAM_CLR, BACAM_RST
         self.writes = []
         self.dev = MagicMock(speed=3)
         self.dev.ctrl_transfer.side_effect = self._ctrl_transfer
@@ -50,6 +53,8 @@ class Card:
             return bytes(self.regs.get(addr + i, 0) for i in range(data))
         self.writes.append((addr, data))
         self.regs |= {addr + i: byte for i, byte in enumerate(data)}
+        for reg, bits in self.self_clearing.items():
+            self.regs[reg] = self.regs.get(reg, 0) & ~bits
         if addr == 0x05:
             if data[0] & 0x02:                              # APFM_OFFMAC: the MAC powers off, the bit clears
                 self.regs[0x3F1] = 0

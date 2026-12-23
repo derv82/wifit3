@@ -1,5 +1,6 @@
 """rtl8852au interface start (core.c:6731): what the captures don't reach or show. Its failures, a bulk-IN stall while it
-runs, the firmware's AFE element (phy.c:1968) and the page counts read back (mac.c:1000, 1053)."""
+runs, the firmware's AFE element (phy.c:1968), the page counts read back (mac.c:1000, 1053) and cut B's RMAC setup
+(mac.c:2967)."""
 import errno
 import struct
 import threading
@@ -10,7 +11,7 @@ import usb.core
 
 from wifit3.chips.rtl8852au import core, driver as driver_module, mac
 from wifit3.chips.rtl8852au.constants import (
-    CHIP_CCV, RTW89_FLAG_CMAC0_FUNC, RTW89_FLAG_DMAC_FUNC, RTW89_FLAG_POWERON, RTW89_FLAG_PROBE_DONE,
+    CHIP_CBV, CHIP_CCV, RTW89_FLAG_CMAC0_FUNC, RTW89_FLAG_DMAC_FUNC, RTW89_FLAG_POWERON, RTW89_FLAG_PROBE_DONE,
     RTW89_FLAG_RUNNING,
 )
 from wifit3.chips.rtl8852au.driver import RTL8852AUDriver
@@ -18,13 +19,14 @@ from wifit3.chips.rx_reader import RxReaderThread
 from wifit3.errors import BringUpError
 
 from .test_mac_pre_init import DMAC_FUNC_EN, INI_RDY, PLE_INI_STATUS, WDE_INI_STATUS
-from .test_power_on import OFF, ON, SCOREBOARD_3, Card
+from .test_power_on import ADDR_CAM_CTRL, OFF, ON, RESPBA_CAM_CTRL, SCOREBOARD_3, Card
 from .test_probe import _device
 
 REAL_READER_START = RxReaderThread.start    # conftest.py replaces it in every test
 SS_CTRL, ACTION_FWD0 = 0x9E10, 0x9C04
 ACH_PAGE_CTRL, ACH_PAGE_INFO = 0x8A10, 0x8A50
 PUB_PAGE_INFO3, PUB_PAGE_INFO1, PUB_PAGE_INFO2, WP_PAGE_INFO1 = 0x8A8C, 0x8A98, 0x8A9C, 0x8AA8
+RCR, DLK_PROTECT_CTL, MGNT_FLTR, AGG_LEN_VHT_0 = 0xCE00, 0xCE02, 0xCE28, 0xC618
 CR_BASE = 0x10000                           # phy.c:9134
 SS_INIT_DONE_1_BYTE = 0x80                  # BIT(31), in the top byte
 WRITE, DELAY, POLL = 0, 1, 2                # enum rtw89_fw_afe_action
@@ -53,9 +55,9 @@ def _core_start_only(monkeypatch, core_start):
     monkeypatch.setattr(mac, "rtw89_fw_download", lambda rtwdev: 0)
 
 
-def _card(**kwargs) -> Card:
-    card = Card(CHIP_CCV, **kwargs)
-    card.driver.rtwdev.hal.cv = CHIP_CCV
+def _card(cv=CHIP_CCV, **kwargs) -> Card:
+    card = Card(cv, **kwargs)
+    card.driver.rtwdev.hal.cv = cv
     card.regs |= {WDE_INI_STATUS: INI_RDY, PLE_INI_STATUS: INI_RDY, SS_CTRL + 3: SS_INIT_DONE_1_BYTE}
     return card
 
@@ -103,6 +105,37 @@ async def test_a_sta_scheduler_that_never_gets_ready_powers_the_mac_off(caplog):
     assert card.byte_writes()[-len(OFF[CHIP_CCV]) - 1:] == OFF[CHIP_CCV] + [SCOREBOARD_3]
     assert card.writes[-1] == (SCOREBOARD_3, b"\x80")
     assert card.driver.rtwdev.flags == {RTW89_FLAG_PROBE_DONE}
+
+
+async def test_an_address_cam_reset_that_never_ends_powers_the_mac_off(caplog):
+    card = _card()
+    del card.self_clearing[ADDR_CAM_CTRL + 1]
+    with pytest.raises(BringUpError, match="ETIMEDOUT"):
+        await card.driver._bringup()
+    assert "[ERR]CMAC0 ADDR_CAM reset" in caplog.text
+    assert MGNT_FLTR not in [addr for addr, _ in card.writes]
+    assert card.byte_writes()[-len(OFF[CHIP_CCV]) - 1:] == OFF[CHIP_CCV] + [SCOREBOARD_3]
+    assert card.driver.rtwdev.flags == {RTW89_FLAG_PROBE_DONE}
+
+
+async def test_a_ba_cam_reset_that_never_ends_only_warns(caplog):
+    card = _card()
+    del card.self_clearing[RESPBA_CAM_CTRL]
+    await card.driver._bringup()
+    assert "failed to reset BA CAM" in caplog.text
+    assert AGG_LEN_VHT_0 in [addr for addr, _ in card.writes]
+    assert RTW89_FLAG_RUNNING in card.driver.rtwdev.flags
+
+
+@pytest.mark.parametrize("cv, dlk_protect, rcr", [
+    (CHIP_CBV, [0x20F0, 0x00F0], [0x01, 0x1001]),   # CCA time 32 then 0, data time 15; RCR BIT(12)
+    (CHIP_CCV, [0x20F0], [0x01]),
+])
+async def test_only_cut_b_clears_the_dlk_cca_time(cv, dlk_protect, rcr):
+    card = _card(cv)
+    await card.driver._bringup()
+    assert [int.from_bytes(data, "little") for addr, data in card.writes if addr == DLK_PROTECT_CTL] == dlk_protect
+    assert [int.from_bytes(data, "little") for addr, data in card.writes if addr == RCR] == rcr
 
 
 async def test_a_bulk_in_stall_ends_the_bring_up(monkeypatch):
