@@ -998,6 +998,7 @@ EFUSE_BLOCK_SIZE_MASK = 0x0000FFFF  # GENMASK(15, 0). efuse.h:11
 EFUSE_HDR_PAGE_MASK = 0x000E0000    # GENMASK(19, 17). efuse_be.c:196
 EFUSE_HDR_OFFSET_MASK = 0x0001FFF0  # GENMASK(16, 4). efuse_be.c:197
 EFUSE_HDR_WORD_EN_MASK = 0x0000000F # GENMASK(3, 0). efuse_be.c:199
+EFUSE_COUNTRY_CODE_OFST = 0x00   # struct rtw8922a_efuse.country_code[2]. rtw8922a.h:41
 EFUSE_RFE_TYPE_OFST = 0xCA       # struct rtw8922a_efuse.rfe_type. rtw8922a.h:51
 EFUSE_XTAL_K_OFST = 0xB9         # struct rtw8922a_efuse.xtal_k. rtw8922a.h:47
 
@@ -1308,6 +1309,7 @@ RTW89_FW_ELEMENT_ID_TXPWR_LMT_2GHZ = 10       # fw.h:4338
 RTW89_FW_ELEMENT_ID_TXPWR_LMT_5GHZ = 11       # fw.h:4339
 RTW89_FW_ELEMENT_ID_TXPWR_LMT_RU_2GHZ = 13    # fw.h:4341
 RTW89_FW_ELEMENT_ID_TXPWR_LMT_RU_5GHZ = 14    # fw.h:4342
+RTW89_FW_ELEMENT_ID_REGD = 20                 # fw.h:4348
 RTW89_FW_ELEMENT_ID_TX_SHAPE_LMT = 16         # fw.h:4344
 RTW89_RS_LMT_NUM = 3                     # RTW89_RS_MCS + 1. core.h:879
 RTW89_RS_TX_SHAPE_NUM = 2               # RTW89_RS_OFDM + 1. core.h:880

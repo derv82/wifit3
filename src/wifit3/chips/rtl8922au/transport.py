@@ -87,6 +87,7 @@ class RTL8922AUTransport:
         self.lmt_5g = None          # 5G txpwr limit table from the fw element, cached lazily
         self.lmt_ru_5g = None       # 5G txpwr limit-RU table from the fw element, cached lazily
         self.tx_shape_lmt = None    # tx-shape limit table from the fw element, cached lazily
+        self.regd_map = None        # the firmware's countries -> TX power limit set per band. [SRC] fw.c:1370
         self.gain_offset = [[0] * 5, [0] * 5]   # efuse rx-gain offset per path (2G_CCK/OFDM, 5G L/M/H)
         self.gain_offset_valid = False          # efuse_gain.offset_valid. rtw8922a.c:826
         self.mlo_1_1 = True         # mlo_dbcc_mode == MLO_1_PLUS_1_1RF: core_init default for BE;
@@ -106,6 +107,7 @@ class RTL8922AUTransport:
         self.tssi_mcs = [0, 0]      # efuse TSSI bw40_tssi[0] per path (2G group 0)
         self.tssi_therm = [0, 0]    # efuse per-path thermal (path_a/b_therm)
         self.xtal_cap = 0           # efuse->xtal_cap. [SRC] rtw8922a.c:867
+        self.country_code = b""     # efuse->country_code. [SRC] rtw8922a.c:868
         self.pg_pa_bias_trim = False   # phycap PA/PAD-bias PG present. [SRC] rtw8922a.c:954
         self.pa_bias_trim = [0, 0]     # per-path PA bias nibbles from phycap. [SRC] rtw8922a.c:957
         self.pad_bias_trim = [0, 0]    # per-path PAD bias nibbles. [SRC] rtw8922a.c:1000
