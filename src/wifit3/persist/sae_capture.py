@@ -51,6 +51,13 @@ def hc49800_line(pwe_x: int, ap_mac: bytes, client_mac: bytes, ssid_bytes: bytes
     return f"SAE*01*{pwe_x:0{_HEX_LENGTH}x}*{ap_mac.hex()}*{client_mac.hex()}*{ssid_bytes.hex()}"
 
 
+def hc51200_line(pt_x: int, ap_mac: bytes, client_mac: bytes, ssid_bytes: bytes,
+                 password_identifier: bytes) -> str:
+    """The SAE*02 hashcat line of a hash-to-element group-19 PT; password_identifier is b"" when absent."""
+    return (f"SAE*02*{pt_x:0{_HEX_LENGTH}x}*{ap_mac.hex()}*{client_mac.hex()}*{ssid_bytes.hex()}"
+            f"*{password_identifier.hex()}")
+
+
 def write_sae_capture(capture: SaeCapture, path: Path) -> None:
     """Write or overwrite ``path``: both for a new capture and to store a recovered PWE."""
     document = {

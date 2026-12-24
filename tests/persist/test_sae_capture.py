@@ -7,6 +7,7 @@ from wifit3.persist.sae_capture import (
     SAE_SUFFIX,
     SaeCapture,
     hc49800_line,
+    hc51200_line,
     read_sae_capture,
     save_sae_capture,
     write_sae_capture,
@@ -52,6 +53,19 @@ def test_hc49800_line_of_a_hunting_and_pecking_pwe():
 def test_a_hidden_ssid_leaves_the_hc49800_essid_field_empty():
     line = hc49800_line(_ELEMENT_X, bytes.fromhex("020000000001"), bytes.fromhex("020000000002"), b"")
     assert line.endswith("*020000000001*020000000002*")
+
+
+def test_hc51200_line_of_a_hash_to_element_pt():
+    assert hc51200_line(_ELEMENT_X, bytes.fromhex("020000000001"), bytes.fromhex("020000000002"), b"example",
+                        b"") == (
+        "SAE*02*00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff"
+        "*020000000001*020000000002*6578616d706c65*")
+
+
+def test_hc51200_line_ends_with_the_password_identifier():
+    line = hc51200_line(_ELEMENT_X, bytes.fromhex("020000000001"), bytes.fromhex("020000000002"), b"example",
+                        b"alice")
+    assert line.endswith("*6578616d706c65*616c696365")
 
 
 def test_sae_capture_keeps_an_ssid_that_is_not_utf8(tmp_path: Path):
