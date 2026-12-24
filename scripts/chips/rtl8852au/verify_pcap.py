@@ -27,7 +27,7 @@ import usb.util
 import usb_capture
 from pcap_slicer import parse_log
 from usb_capture import TransferType, UsbOp
-from wifit3.chips.rtl8852au import SUPPORTED_IDS
+from wifit3.chips.rtl8852au import SUPPORTED_IDS, regd
 from wifit3.chips.rtl8852au.constants import (
     B_AX_BT_CNT_RST, B_AX_BT_PLT_RST, B_AX_DIS_BTC_CLK_G, R_AX_BTC_CFG, R_AX_BT_PLT, R_AX_BT_STAST_HIGH,
     R_AX_BT_STAST_LOW, R_AX_CSR_MODE,
@@ -566,6 +566,7 @@ def _verify(pcap: Path) -> int:
 
 def run(cap: str | None) -> int:
     logging.getLogger("wifit3").setLevel(logging.CRITICAL)
+    regd.DEFAULT_COUNTRY = b"00"    # the captures' country (driver.log); wifit3 uses US for a card without one
     pcaps = [Path(cap)] if cap else sorted(CAPTURE_DIR.glob("capture-*.pcap"))
     if not pcaps or not all(pcap.is_file() for pcap in pcaps):
         print(f"FAIL: no capture at {cap or CAPTURE_DIR}")

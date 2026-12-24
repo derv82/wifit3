@@ -4,7 +4,7 @@ import pytest
 
 from wifit3.chips.rtl8852au.constants import (
     CXST_E2G, CXST_W1, RTW89_BAND_2G, RTW89_BAND_5G, RTW89_CHILE, RTW89_ETSI, RTW89_FCC, RTW89_FLAG_PROBE_DONE,
-    RTW89_MEXICO, RTW89_WW,
+    RTW89_MEXICO,
 )
 from wifit3.chips.rtl8852au.driver import RTL8852AUDriver
 from wifit3.chips.rtl8852au.regd import rtw89_regd_get
@@ -24,10 +24,10 @@ def _register_only(monkeypatch):
 
 @pytest.mark.parametrize("country_code, regd_2g, regd_5g", [
     (b"US", RTW89_FCC, RTW89_FCC), (b"DE", RTW89_ETSI, RTW89_ETSI), (b"MX", RTW89_MEXICO, RTW89_MEXICO),
-    (b"CL", RTW89_CHILE, RTW89_CHILE), (b"00", RTW89_WW, RTW89_WW), (b"\xff\xff", RTW89_WW, RTW89_WW),
-    (b"us", RTW89_WW, RTW89_WW),
+    (b"CL", RTW89_CHILE, RTW89_CHILE), (b"00", RTW89_FCC, RTW89_FCC), (b"\xff\xff", RTW89_FCC, RTW89_FCC),
+    (b"us", RTW89_FCC, RTW89_FCC),
 ])
-async def test_the_efuse_country_picks_the_tx_power_limits(country_code, regd_2g, regd_5g):
+async def test_the_efuse_country_picks_the_tx_power_limits_and_us_without_one(country_code, regd_2g, regd_5g):
     card = Card()
     card.driver.rtwdev.efuse.country_code = country_code
     await card.driver._bringup()
