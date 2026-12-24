@@ -8,7 +8,7 @@ import pytest
 
 from wifit3.chips.rtl8852au.constants import (
     NL80211_RATE_INFO_HE_GI_0_8, NL80211_RATE_INFO_HE_GI_1_6, NL80211_RATE_INFO_HE_GI_3_2, RATE_INFO_BW_20,
-    RATE_INFO_BW_40, RATE_INFO_BW_80, RATE_INFO_BW_160, RTW89_FLAG_RUNNING, RX_ENC_FLAG_BF, RX_ENC_FLAG_LDPC,
+    RATE_INFO_BW_40, RATE_INFO_BW_80, RATE_INFO_BW_160, RF_B, RTW89_FLAG_RUNNING, RX_ENC_FLAG_BF, RX_ENC_FLAG_LDPC,
     RX_ENC_FLAG_SHORT_GI, RX_ENC_FLAG_STBC_MASK, RX_ENC_HE, RX_ENC_HT, RX_ENC_LEGACY,
     RX_ENC_VHT, RX_FLAG_AMPDU_DETAILS, RX_FLAG_DECRYPTED, RX_FLAG_FAILED_FCS_CRC, RX_FLAG_MACTIME_START,
     RX_FLAG_NO_SIGNAL_VAL,
@@ -181,7 +181,7 @@ IE01 = struct.pack("<8I", 1, *[0] * 7)
 CCK_1M, OFDM_6M = 0x000, 0x004
 
 
-def _phy_sts(rssi=(100, 60), ies=IE01, valid=True, length=None, header2=b""):
+def _phy_sts(rssi=(120, 100), ies=IE01, valid=True, length=None, header2=b""):
     """struct rtw89_phy_sts_hdr and the IEs. length: the header's own idea of its length."""
     length = 8 + len(header2) + len(ies) if length is None else length
     w0 = bool(header2) << 5 | valid << 7 | length >> 3 << 8
@@ -205,8 +205,12 @@ def _report(skb, pkt_type, mac_info=False, ppdu_cnt=0, rate=0, gi_ltf=0, bw=0, d
     return packet + bytes(-len(packet) % 8)
 
 
-@pytest.mark.parametrize("rssi, dbm", [((100, 60), -60), ((60, 101), -60), ((1, 0), -110), ((255, 0), 17)])
-async def test_the_stronger_path_of_the_ppdu_status_gives_the_rssi_and_releases_the_frames(rssi, dbm, driver, packets):
+@pytest.mark.parametrize("antenna_rx, rssi, dbm", [
+    (0, (100, 60), -80), (0, (60, 101), -80), (0, (1, 0), -110), (0, (255, 255), 17),
+    (RF_B, (0, 100), -60), (RF_B, (100, 60), -60),
+])
+async def test_the_weaker_of_two_antennas_gives_the_rssi_and_releases_the_frames(antenna_rx, rssi, dbm, driver, packets):
+    driver.rtwdev.hal.antenna_rx = antenna_rx
     _receive(driver, _packet(_beacon(b"one")) + _packet(_data(), DATA) + _ppdu_sts(_phy_sts(rssi)))
     assert [packet.rssi for packet in packets] == [dbm, dbm]
 

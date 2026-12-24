@@ -424,10 +424,15 @@ def rtw8852a_fill_freq_with_ppdu(phy_ppdu: rtw89_rx_phy_ppdu, status: ieee80211_
 
 
 def rtw8852a_query_ppdu(rtwdev: rtw89_dev, phy_ppdu: rtw89_rx_phy_ppdu, status: ieee80211_rx_status) -> None:
-    """No bcn_rssi: the average of the associated AP's beacons."""
+    """No bcn_rssi: the average of the associated AP's beacons. The C takes the stronger of two antennas. Here the weaker
+    one: each calibration leaves a random floor on each antenna, up to 25 dB too high, and the stronger one shows it."""
     rx_power = phy_ppdu.rssi
     if not status.signal:
-        status.signal = RTW89_RSSI_RAW_TO_DBM(max(rx_power[RF_PATH_A], rx_power[RF_PATH_B]))
+        if rtwdev.hal.antenna_rx:       # one antenna
+            raw = max(rx_power[RF_PATH_A], rx_power[RF_PATH_B])
+        else:
+            raw = min(rx_power[RF_PATH_A], rx_power[RF_PATH_B])
+        status.signal = RTW89_RSSI_RAW_TO_DBM(raw)
     for path in range(rtwdev.chip.rf_path_num):
         status.chains |= 1 << path
         status.chain_signal[path] = RTW89_RSSI_RAW_TO_DBM(rx_power[path])
