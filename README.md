@@ -69,7 +69,8 @@
 | Realtek RTL8814AU | 2.4 / 5 GHz | ALFA AWUS1900, ASUS USB-AC68 |
 | Realtek RTL8821AU | 2.4 / 5 GHz | ALFA AWUS036**ACS**, TP-Link Archer T2U Plus/Nano |
 | Realtek RTL8821CU | 2.4 / 5 GHz | Auscoumer 600 Mbps, Mercusys MU6H v1.0/v1.3 |
-| Realtek RTL8922AU | 2.4 / 5 GHz | ASUS USB-BE93 |
+| Realtek RTL8852AU | 2.4 / 5 GHz | TP-Link Archer TX20U Plus |
+| Realtek RTL8922AU | 2.4 / 5 GHz | ASUS USB-BE93, TP-Link TL-7DN9200 |
 | Realtek RTL8822BU | 2.4 / 5 GHz | TP-Link T3U Plus, Archer T4U v3 / T4U+ |
 | Realtek RTL8822CU | 2.4 / 5 GHz | D-Link AC13U |
 | Realtek RTL8187L/B | 2.4 GHz | ALFA AWUS036**H** |

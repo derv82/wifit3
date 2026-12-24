@@ -30,6 +30,7 @@ live in each chip's `<CHIP>.md` (linked under its table).
 | [RTL8812AU](#rtl8812au) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | A |
 | [RTL8821AU](#rtl8821au) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | A |
 | [RTL8821CU](#rtl8821cu) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | A |
+| [RTL8852AU](#rtl8852au) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | A |
 | [RTL8922AU](#rtl8922au) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | A |
 | [RTL8822BU](#rtl8822bu) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | A |
 | [RTL8822CU](#rtl8822cu) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | A |
@@ -331,6 +332,27 @@ live in each chip's `<CHIP>.md` (linked under its table).
 | Stress | ✅ | 2026-11-04 | 30-min 23-ch dual-band soak (trend 0.88). |
 
 → [RTL8822CU.md](../src/wifit3/chips/rtl8822cu/RTL8822CU.md)
+
+### RTL8852AU
+<img align="right" width="140" src="../assets/cardart/card-archertx20uplus.png" alt="TP-Link Archer TX20U Plus">
+
+*TP-Link Archer TX20U Plus · 2.4 / 5 GHz · Wi-Fi 6 (rtw89 8852A)*
+
+| Capability | Status | Date | Notes |
+|---|:--:|---|---|
+| **Grade** | **A** | 2026-12-23 | Hears the most APs of any card so far on both bands; full attack suite. |
+| RX | ✅ | 2026-12-23 | Matches linux: 2G 7.3 vs 7.0/s, 5G 9.3 vs 9.1/s; 141/94 vs 142/87 APs. |
+| Port | ✅ | 2026-12-23 | Replays 100% of 3 linux captures (waived: linux's extra ch1 tunes, DFS calibration). |
+| TX | ✅ | 2026-12-23 | Deauth works; TX Lab flood 500/500 (2G+5G). |
+| Handshake | ✅ | 2026-12-23 | Deauth → M1–M4; passive. |
+| PMKID | ✅ | 2026-12-23 | Works (2G+5G). |
+| WEP | ✅ | 2026-12-23 | ChopChop + ARP replay ~125 IVs/s. |
+| WPS | ✅ | 2026-12-23 | PIN (2G), PBC (5G), WPS probe. |
+| ACKs | ✅ | 2026-12-23 | Auto-ACK spoofed MAC via active monitor; TX stops on ACK. |
+| AP | ✅ | 2026-12-23 | beacons and completes auth/assoc/m2 (2G+5G) |
+| Stress | ✅ | 2026-12-23 | 30-min 23-ch dual-band soak (trend 0.92). |
+
+→ [RTL8852AU.md](../src/wifit3/chips/rtl8852au/RTL8852AU.md)
 
 ### RTL8922AU
 <img align="right" width="140" src="../assets/cardart/stack-rtl8922au.png" alt="ASUS USB-BE93 (top) / TP-Link TL-7DN9200 (bottom)">
