@@ -24,6 +24,7 @@ from wifit3.persist.pcap import (
     PCAPNG_IF_TSRESOL,
     PCAPNG_INTERFACE_DESCRIPTION_BLOCK,
     PCAPNG_SECTION_HEADER_BLOCK,
+    RADIOTAP_FLAGS_BAD_FCS,
     RADIOTAP_FLAGS_FCS,
     RADIOTAP_PRESENT_EXT,
     RADIOTAP_PRESENT_FLAGS,
@@ -163,6 +164,16 @@ def test_read_pcap_strips_radiotap_header_and_fcs(tmp_path):
     path.write_bytes(_pcapng_section("<") + _pcapng_interface("<", LINKTYPE_IEEE802_11_RADIOTAP)
                      + _pcapng_packet("<", 0, 0, radiotap + _beacon_body() + b"FCS!"))
     assert _frames(path) == [_beacon_body()]
+
+
+def test_read_pcap_drops_a_radiotap_frame_with_a_bad_fcs(tmp_path):
+    present = RADIOTAP_PRESENT_EXT | RADIOTAP_PRESENT_FLAGS | RADIOTAP_PRESENT_TSFT
+    radiotap = (struct.pack("<BBHII", 0, 0, 25, present, 0) + bytes(4) + bytes(8)
+                + bytes([RADIOTAP_FLAGS_FCS | RADIOTAP_FLAGS_BAD_FCS]))
+    path = tmp_path / "a.pcapng"
+    path.write_bytes(_pcapng_section("<") + _pcapng_interface("<", LINKTYPE_IEEE802_11_RADIOTAP)
+                     + _pcapng_packet("<", 0, 0, radiotap + _beacon_body() + b"FCS!"))
+    assert _frames(path) == []
 
 
 def test_read_pcap_keeps_the_frame_tail_without_radiotap_flags(tmp_path):

@@ -25,10 +25,10 @@ channel, the run is invalid (the test router hops channels): reject it, don't sc
 
 ## What it measures, per card
 Each line reads `value | gap from Linux | gap from the best card so far`:
-- Breadth: access points heard, 2.4 and 5 GHz separately.
+- Breadth: access points heard, 2.4 and 5 GHz separately, by the channel each one advertises.
 - Beacon rate: beacons/sec from the reference AP.
 - RSSI: per-BSSID against Linux. Same card, so a consistent gap is a decode bug.
-- Channel tune: `N/N channels heard their own beacons | silent | cross-channel`.
+- Channel tune: `N/N channels heard their own beacons`.
 
 Per-channel numbers stay in the JSON; the terminal shows the rollup. "Best card" is just the max
 across the JSONs collected so far: no matrix or letter grades (that's GRADING.md).

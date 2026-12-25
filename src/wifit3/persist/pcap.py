@@ -43,6 +43,7 @@ RADIOTAP_PRESENT_TSFT = 1 << 0
 RADIOTAP_PRESENT_FLAGS = 1 << 1
 RADIOTAP_PRESENT_EXT = 1 << 31
 RADIOTAP_FLAGS_FCS = 0x10
+RADIOTAP_FLAGS_BAD_FCS = 0x40
 
 
 def write_pcap(path: Path, records: Iterable[tuple[bytes, float]]) -> int:
@@ -233,8 +234,12 @@ def _strip_link_header(linktype: int, fcs_length: int, packet: bytes) -> Optiona
             fields_offset += 4
         if present & RADIOTAP_PRESENT_TSFT:
             fields_offset = (fields_offset + 7) // 8 * 8 + 8
-        if fields_offset < header_length and packet[fields_offset] & RADIOTAP_FLAGS_FCS:
-            frame = frame[:-4]
+        if fields_offset < header_length:
+            flags = packet[fields_offset]
+            if flags & RADIOTAP_FLAGS_BAD_FCS:
+                return None
+            if flags & RADIOTAP_FLAGS_FCS:
+                frame = frame[:-4]
     return frame
 
 

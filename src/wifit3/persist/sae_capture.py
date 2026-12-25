@@ -7,7 +7,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
-from wifit3.dot11.mac import str_to_mac
 from wifit3.dot11.sae import SaeGroup, SaeCommitStatus
 from wifit3.persist.common import bssid_to_colon
 from wifit3.persist.config import Config
@@ -47,13 +46,16 @@ def _optional_int(value: Optional[str]) -> Optional[int]:
     return None if value is None else int(value, 16)
 
 
-def hc49800_line(capture: SaeCapture) -> Optional[str]:
-    """The SAE*01 hashcat line of a recovered hunting-and-pecking group-19 PWE, else None."""
-    if (capture.pwe_x is None or capture.ssid_bytes is None
-            or capture.method != SaeCommitStatus.HUNT_AND_PECK or capture.group != SaeGroup.P256):
-        return None
-    return (f"SAE*01*{capture.pwe_x:0{_HEX_LENGTH}x}*{str_to_mac(capture.bssid).hex()}"
-            f"*{str_to_mac(capture.client_mac).hex()}*{capture.ssid_bytes.hex()}")
+def hc49800_line(pwe_x: int, ap_mac: bytes, client_mac: bytes, ssid_bytes: bytes) -> str:
+    """The SAE*01 hashcat line of a hunting-and-pecking group-19 PWE; b"" for a hidden SSID."""
+    return f"SAE*01*{pwe_x:0{_HEX_LENGTH}x}*{ap_mac.hex()}*{client_mac.hex()}*{ssid_bytes.hex()}"
+
+
+def hc51200_line(pt_x: int, ap_mac: bytes, client_mac: bytes, ssid_bytes: bytes,
+                 password_identifier: bytes) -> str:
+    """The SAE*02 hashcat line of a hash-to-element group-19 PT; password_identifier is b"" when absent."""
+    return (f"SAE*02*{pt_x:0{_HEX_LENGTH}x}*{ap_mac.hex()}*{client_mac.hex()}*{ssid_bytes.hex()}"
+            f"*{password_identifier.hex()}")
 
 
 def write_sae_capture(capture: SaeCapture, path: Path) -> None:

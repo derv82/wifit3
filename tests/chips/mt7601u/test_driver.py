@@ -587,7 +587,15 @@ class TestTeardown:
             calls.append("reader_stop")
 
         driver._reader = SimpleNamespace(stop=stop)
+        driver._initialized = True
         return calls
+
+    def test_close_without_a_finished_bring_up_touches_no_register(self, driver) -> None:
+        """init.c:424 returns unless MT7601U_STATE_INITIALIZED is set."""
+        calls = self._recorded(driver)
+        driver._initialized = False
+        asyncio.run(driver.close())
+        assert calls == ["reader_stop", "tx_close", "release", "dispose"]
 
     def test_close_stops_the_mac_then_powers_the_chip_down(self, driver) -> None:
         calls = self._recorded(driver)
@@ -658,6 +666,7 @@ class TestFailedBringUpPowersDown:
         driver._init_hardware = fine
         assert asyncio.run(driver._bringup()) is True
         assert calls == []
+        assert driver._initialized
 
 
 class TestDelayedWorks:

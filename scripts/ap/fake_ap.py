@@ -177,6 +177,7 @@ async def _run(args, ap_iface, auth_iface) -> None:
     if not await ap_iface.connect():
         print("[-] ap-card connect failed")
         return
+    await ap_iface.set_channel(args.channel)
     if support in (FakeMacSupport.NONE, FakeMacSupport.UNIMPLEMENTED):
         print(f"[-] ap-card cannot ACK a chosen MAC ({support.value}); it cannot host a BSS")
         return

@@ -45,6 +45,23 @@ every item in [`docs/porting/FINAL-CHECKLIST.md`](docs/porting/FINAL-CHECKLIST.m
 - Keep real network identifiers out of commits, PR bodies, committed logs, and fixtures (SSIDs,
   BSSIDs, MACs, hostnames): generalize ("the WPA2 AP under test") or redact to `aa:bb:cc:**:**:**`.
 
+### Third-party Vault tools (`vault/tools/`)
+
+Every tool listed in the Vault creates ongoing maintenance and carries real security risk: remote
+and distributed crackers handle captured hashes and recovered passwords over the network, and
+listing a tool implies that wifit3's maintainers endorse and trust that tool.
+
+Pull requests adding new Vault tools must meet a high bar before being considered:
+
+- **Demanded:** There is an existing feature request asking for the tool to be adopted, *not from
+  the tool author themself*.
+- **Established:** The upstream project has been actively maintained for >90 days and has an
+  active, organic user base.
+- **Unique:** It solves a real problem that built-in CPU Crack, Hashcat, or Hashtopolis don't
+  already cover.
+- **Maintainer discretion:** The maintainers reserve the right to refuse tool adoption for any
+  reason, such as security or maintenance.
+
 ## Licensing
 
 By submitting a PR you agree your contribution is licensed under **GPL-2.0-only** (wifit3 is a

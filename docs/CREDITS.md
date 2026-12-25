@@ -27,7 +27,7 @@ Realtek USB Wi-Fi working for the Linux community, year after year, outside the 
   **Our biggest thanks.** Christian took over **wifite2** when its original maintainer
   stepped away, and has kept it alive and evolving for years since. wifit3 owes its
   lineage to that work. (He also maintains `aircrack-ng`'s RTL8188EUS driver, ported here.)
-- **Nick Morrow** ([@morrownr](https://github.com/morrownr)) — RTL8812AU, RTL8821AU, RTL8814AU, RTL8822BU, MT7921AU
+- **Nick Morrow** ([@morrownr](https://github.com/morrownr)) — RTL8812AU, RTL8821AU, RTL8814AU, RTL8822BU, MT7921AU, RTL8852AU
 - **@5kft** ([@5kft](https://github.com/5kft)) — RTL8821AU, RTL8822BU
 - **jose guzman** ([@joseguzman1337](https://github.com/joseguzman1337)) — RTL8814AU
 - **Andras Gemes** ([@gemesa](https://github.com/gemesa)) — RTL8821AU
@@ -45,7 +45,7 @@ Realtek USB Wi-Fi working for the Linux community, year after year, outside the 
 ## Mainline (Linux kernel) authors & maintainers
 
 The people who wrote and maintained these drivers in `drivers/net/wireless/`, across the
-Ralink (`rt2x00`), MediaTek (`mt76`), Atheros (`ath9k`), and Realtek (`rtl818x`, `rtw88`, `rtl8xxxu`, `rtlwifi`)
+Ralink (`rt2x00`), MediaTek (`mt76`), Atheros (`ath9k`), and Realtek (`rtl818x`, `rtw88`, `rtw89`, `rtl8xxxu`, `rtlwifi`)
 trees.
 
 - **Stanislaw Gruszka** ([@sgruszka](https://github.com/sgruszka)) — RT2500USB, RT2800USB, RT2870, RT3070, RT5370, RT5372, RT5572, MT7610U, MT7612U, MT7921AU, MT7925AU, AR9271
@@ -56,26 +56,26 @@ trees.
 - **Helmut Schaa** — RT2500USB, RT2800USB, RT2870, RT3070, RT5370, RT5372, RT5572
 - **Jes Sorensen** — RTL8188EUS, RTL8192FU, RTL8192EU
 - **Sujith Manoharan** — AR9271
-- **Bitterblue Smith** — RTL8812AU, RTL8821AU, RTL8814AU, RTL8822BU, RTL8188EUS, RTL8192FU, RTL8192CU, RTL8192EU
+- **Bitterblue Smith** — RTL8812AU, RTL8821AU, RTL8814AU, RTL8822BU, RTL8188EUS, RTL8192FU, RTL8192CU, RTL8192EU, RTL8852AU
 - **Sean Wang** ([@moore-bros](https://github.com/moore-bros)) — MT7610U, MT7612U, MT7921AU, MT7925AU
 - **Ryder Lee** ([@ryderlee1110](https://github.com/ryderlee1110)) — MT7610U, MT7612U, MT7921AU, MT7925AU
 - **Yan-Hsuan Chuang** — RTL8812AU, RTL8821AU, RTL8814AU, RTL8822BU
-- **Ping-Ke Shih** — RTL8812AU, RTL8821AU, RTL8814AU, RTL8822BU, RTL8188EUS, RTL8192FU, RTL8192CU
+- **Ping-Ke Shih** — RTL8812AU, RTL8821AU, RTL8814AU, RTL8822BU, RTL8188EUS, RTL8192FU, RTL8192CU, RTL8852AU
 - **Martin Kaistra** ([@djfun](https://github.com/djfun)) — RTL8188EUS, RTL8192FU, RTL8192EU
 - **Gabor Juhos** ([@juhosg](https://github.com/juhosg)) — RT2800USB, RT2870, RT3070, RT5370, RT5372, RT5572, AR9271
 - **John W. Linville** ([@linvjw](https://github.com/linvjw)) — RT2500USB, RT2800USB, RT2870, RT3070, RT5370, RT5372, RT5572, AR9271, RTL8187, RTL8192CU
 - **Luis R. Rodriguez** ([@mcgrof](https://github.com/mcgrof)) — AR9271
 - **Shayne Chen** ([@csyuanc](https://github.com/csyuanc)) — MT7610U, MT7612U, MT7921AU, MT7925AU
-- **Po-Hao Huang** — RTL8812AU, RTL8821AU, RTL8814AU, RTL8822BU
-- **Ching-Te Ku** ([@ku920601](https://github.com/ku920601)) — RTL8812AU, RTL8821AU, RTL8814AU, RTL8822BU
+- **Po-Hao Huang** — RTL8812AU, RTL8821AU, RTL8814AU, RTL8822BU, RTL8852AU
+- **Ching-Te Ku** ([@ku920601](https://github.com/ku920601)) — RTL8812AU, RTL8821AU, RTL8814AU, RTL8822BU, RTL8852AU
 - **Deren Wu** ([@deren](https://github.com/deren)) — MT7610U, MT7612U, MT7921AU, MT7925AU
-- **Larry Finger** ([@lwfinger](https://github.com/lwfinger)) — RTL8187, RTL8822BU, RTL8192CU
+- **Larry Finger** ([@lwfinger](https://github.com/lwfinger)) — RTL8187, RTL8822BU, RTL8192CU, RTL8852AU
 - **Chris Chiu** ([@mschiu77](https://github.com/mschiu77)) — RTL8188EUS, RTL8192FU
 - **Michael Wu** — RTL8187
 - **Bartlomiej Zolnierkiewicz** — RT2800USB, RT2870, RT3070, RT5370, RT5372, RT5572
 - **Ming Yen Hsieh** — MT7610U, MT7612U, MT7921AU, MT7925AU
-- **Zong-Zhe Yang** — RTL8812AU, RTL8821AU, RTL8814AU, RTL8822BU
-- **Chin-Yen Lee** — RTL8812AU, RTL8821AU, RTL8814AU, RTL8822BU
+- **Zong-Zhe Yang** — RTL8812AU, RTL8821AU, RTL8814AU, RTL8822BU, RTL8852AU
+- **Chin-Yen Lee** — RTL8812AU, RTL8821AU, RTL8814AU, RTL8822BU, RTL8852AU
 - **Tzu-En Huang** — RTL8812AU, RTL8821AU, RTL8814AU, RTL8822BU
 - **Oleksij Rempel** ([@olerem](https://github.com/olerem)) — AR9271
 - **Rajkumar Manoharan** — AR9271
@@ -84,7 +84,7 @@ trees.
 - **Tomislav Požega** ([@psyborg55](https://github.com/psyborg55)) — RT2800USB, RT2870, RT3070, RT5370, RT5372, RT5572
 - **Xose Vazquez Perez** ([@xosevp](https://github.com/xosevp)) — RT2800USB, RT2870, RT3070, RT5370, RT5372, RT5572
 - **Andrey Skvortsov** ([@AndreySV](https://github.com/AndreySV)) — RTL8812AU, RTL8821AU, RTL8814AU, RTL8822BU
-- **Chih-Kang Chang** — RTL8812AU, RTL8821AU, RTL8814AU, RTL8822BU
+- **Chih-Kang Chang** — RTL8812AU, RTL8821AU, RTL8814AU, RTL8822BU, RTL8852AU
 - **Sascha Hauer** ([@saschahauer](https://github.com/saschahauer)) — RTL8812AU, RTL8821AU, RTL8814AU, RTL8822BU
 - **Martin Blumenstingl** ([@xdarklight](https://github.com/xdarklight)) — RTL8822BU, AR9271
 - **Howard Hsu** ([@haogroot](https://github.com/haogroot)) — MT7610U, MT7612U, MT7921AU, MT7925AU
@@ -98,7 +98,7 @@ trees.
 - **Jakub Sitnicki** ([@jsitnicki](https://github.com/jsitnicki)) — RTL8188EUS, RTL8192FU
 - **Bruno Randolf** — RTL8188EUS, RTL8192FU
 - **Kim Wooseok** — RTL8188EUS, RTL8192FU
-- **Zenm Chen** ([@a5a5aa555oo](https://github.com/a5a5aa555oo)) — RTL8192FU
+- **Zenm Chen** ([@a5a5aa555oo](https://github.com/a5a5aa555oo)) — RTL8192FU, RTL8852AU
 - **Jun ASAKA** — RTL8192EU
 - **Pascal Terjan** ([@pterjan](https://github.com/pterjan)) — RTL8192EU
 - **Miaoqing Pan** ([@miaoqing-pan](https://github.com/miaoqing-pan)) — AR9271
@@ -112,6 +112,11 @@ trees.
 - **Mark Cave-Ayland** ([@mcayland](https://github.com/mcayland)) — RTL8192CU
 - **Mike McCormack** ([@mikemccormack](https://github.com/mikemccormack)) — RTL8192CU
 - **Karsten Wiese** ([@fzuuzf](https://github.com/fzuuzf)) — RTL8192CU
+- **Kuan-Chung Chen** — RTL8852AU
+- **Eric Huang** — RTL8852AU
+- **Chia-Yuan Li** — RTL8852AU
+- **Fedor Pchelkin** ([@pchelkin91](https://github.com/pchelkin91)) — RTL8852AU
+- **Johnson Tsai** ([@wenjie-tsai-realtek](https://github.com/wenjie-tsai-realtek)) — RTL8852AU
 
 ### Foundational maintainers
 

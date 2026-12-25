@@ -186,7 +186,7 @@ from .constants import (
     SEC_CTRL_EFUSE_SIZE, EFUSE_RF_BLOCK_OFFSET, EFUSE_RF_BLOCK_SIZE,
     EFUSE_BLOCK_ID_MASK, EFUSE_BLOCK_SIZE_MASK,
     EFUSE_HDR_PAGE_MASK, EFUSE_HDR_OFFSET_MASK, EFUSE_HDR_WORD_EN_MASK,
-    EFUSE_RFE_TYPE_OFST, EFUSE_XTAL_K_OFST,
+    EFUSE_COUNTRY_CODE_OFST, EFUSE_RFE_TYPE_OFST, EFUSE_XTAL_K_OFST,
     EFUSE_RX_GAIN_A_OFST, EFUSE_RX_GAIN_B_OFST, EFUSE_RX_GAIN_ENUM_ORDER,
     R_BE_PORT_CFG_P0, R_BE_TBTT_PROHIB_P0, R_BE_BCNERLYINT_CFG_P0, R_BE_TBTTERLYINT_CFG_P0,
     R_BE_TBTT_AGG_P0, R_BE_BCN_SPACE_CFG_P0, R_BE_BCN_AREA_P0, R_BE_DTIM_CTRL_P0,
@@ -1095,6 +1095,7 @@ def parse_efuse_map(t, cv: int) -> dict:
         raise
     t.rfe_type = rf[EFUSE_RFE_TYPE_OFST]             # rtw8922a_read_efuse_rf. rtw8922a.c:866
     t.xtal_cap = rf[EFUSE_XTAL_K_OFST]
+    t.country_code = rf[EFUSE_COUNTRY_CODE_OFST:EFUSE_COUNTRY_CODE_OFST + 2]
     _parse_gain_offset(t, rf)                        # rtw8922a_efuse_parsing_gain_offset. rtw8922a.c:778
     _parse_tssi(t, rf)                               # rtw8922a_efuse_parsing_tssi. rtw8922a.c:744
     return {"phy_map": phy_map, "mac_addr": bytes(addr),

@@ -86,6 +86,8 @@ REGISTRY: dict[str, Chip] = {
                            "Realtek RTL8821CU 1T1R 11ac DKMS (vendor 0x05) — SCAFFOLD, M1 power-on"),
     "rtl8922au": Chip("rtl8922au", "chips/rtl8922au/verify_pcap.py",
                       "Realtek RTL8922AU rtw89 802.11be (vendor 0x05); SCAFFOLD, M1 register access"),
+    "rtl8852au": Chip("rtl8852au", "chips/rtl8852au/verify_pcap.py",
+                      "Realtek RTL8852AU rtw89 802.11ax (vendor 0x05)"),
     "rt2500usb": Chip("rt2500usb", "chips/rt2500usb/verify_pcap.py",
                       "Ralink RT2570 rt2x00 (vendor 0x06/0x07)"),
     "rt3572": Chip("rt3572", "chips/rt3572/verify_pcap.py",

@@ -14,6 +14,8 @@ from typing import Callable, Iterable, List
 import usb.core
 import usb.util
 
+from wifit3.device import zerocd_windows
+
 logger = logging.getLogger(__name__)
 
 VidPid = tuple[int, int]
@@ -38,7 +40,9 @@ def eject(dev: usb.core.Device) -> bool:
     was sent. Never raises: a permission/backend failure is logged and reported as False."""
     try:
         if sys.platform == "win32":
-            return _eject_windows(dev.idVendor, dev.idProduct)
+            if _eject_windows(dev.idVendor, dev.idProduct):
+                return True
+            return zerocd_windows.eject(dev.idVendor, dev.idProduct)
         return _eject_libusb(dev)
     except (usb.core.USBError, NotImplementedError, OSError) as e:
         logger.info("ZeroCD eject of %04x:%04x failed: %s", dev.idVendor, dev.idProduct, e)
@@ -212,6 +216,8 @@ def _instance_id(cm: ctypes.WinDLL, devnode: int) -> str:
 
 
 def _interface_paths(cm: ctypes.WinDLL, guid_text: str, instance_id: str) -> List[str]:
+    if not instance_id:      # an empty ID lists every disk and CD drive
+        return []
     guid = _guid(guid_text)
     size = wintypes.ULONG()
     if cm.CM_Get_Device_Interface_List_SizeW(

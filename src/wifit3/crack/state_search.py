@@ -20,7 +20,7 @@ def rand_and_mask(state: int) -> tuple[int, int]:
 
 
 def scalar_of(rand: int, mask: int) -> int:
-    """The C's candidate_is(): one conditional subtraction of r, truncated to 256 bits."""
+    """(rand + mask) mod r for rand and mask below r: r subtracted once if needed, truncated to 256 bits."""
     total = rand + mask
     if total >= P256_ORDER:
         total = (total - P256_ORDER) & MASK_256
@@ -89,7 +89,7 @@ def search_carries(total: int, bit: int, carry: int, equations: dict[int, tuple[
 
 def recover_state(scalar: int) -> Optional[int]:
     """The RandomByte state whose stream yields ``scalar``, or None if no state does."""
-    candidate_totals = [scalar + P256_ORDER, scalar + P256_ORDER + (1 << 256)]
+    candidate_totals = [scalar + P256_ORDER]
     if scalar < P256_ORDER:
         candidate_totals.append(scalar)
     for total in candidate_totals:

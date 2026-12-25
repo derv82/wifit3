@@ -25,6 +25,8 @@ Batch <n> in scratchpad/<driver>-fixes/progress.md. C: <path> at <commit>.
 - Port the C as written: its order, values and names.
 - Waits: >= 1 ms is time.sleep. Sub-ms (udelay, usleep < 1 ms) is no sleep: where the C
   polls a register, re-read it at once; otherwise continue.
+- A batch that touches set_channel, inject_frame or the transport under them: read
+  docs/porting/SET-CHANNEL-INJECT-FRAME.md first.
 - No seams for verify_pcap. No new .md files.
 - Tests only for paths the captures don't hit, with expected values from the
   C, driven through a real entry point and an existing fake transport. If it

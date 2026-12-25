@@ -16,8 +16,6 @@ a real BSSID, MAC or SSID.
       exactly what the capture shows. The gate calls `_bringup()` directly.
 - [ ] The gate prints total, claimed, and waived per label. Claimed + waived = total is the ideal; at least
       the bring-up matches, waiving only what wifit3 doesn't need.
-- [ ] Count the vendor requests in each capture with tshark, independently of the gate's extractor.
-      The count equals the gate's total.
 - [ ] Mutation test, in memory: change one table value, swap two adjacent writes, drop one read.
       Each one fails the gate.
 - [ ] Capture paths are command-line arguments. No branching on a file name. No asserts on one

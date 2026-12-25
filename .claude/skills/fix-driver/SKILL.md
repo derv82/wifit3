@@ -28,9 +28,8 @@ Ask, in one message:
   (sniffer/prober for the TX and ACK labs; optional).
 - Reference AP(s): 2.4 GHz and 5 GHz, BSSID and channel.
 - Branch name.
-- The C's build flags the captures were taken with (BT-coex, LED mode). Captures must come from
-  the build that matches what the port does: BT-coex off (`CONFIG_BT_COEXIST = n`) and no LED
-  timer (the driver's LED-control module option set to off). If they don't, ask the user to recapture.
+- The C's build flags the captures were taken with. If they don't match docs/porting/METHODOLOGY.md
+  Step 1 "Build flags", ask the user to recapture.
 Then read the chip doc's "## Deviations from the C" section (create it if
 missing). Ask the questions it leaves open
 (anything a won't-fix rule leaves per-driver, such as cold or warm bring-up

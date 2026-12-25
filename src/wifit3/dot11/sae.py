@@ -20,6 +20,7 @@ _FRAGMENT_NUMBER_MASK = 0x0F
 _FIELDS_OFFSET = 30   # 24B MAC header + algorithm, sequence, status
 _GROUP_LENGTH = 2
 _ELEMENT_ID_EXTENSION = 255
+_EXTENSION_ID_PASSWORD_IDENTIFIER = 33
 _EXTENSION_ID_ANTI_CLOGGING_TOKEN = 93
 
 
@@ -67,6 +68,7 @@ class SaeCommit:
     scalar: int
     element_x: int
     element_y: int
+    password_identifier: bytes = b""   # only H2E mixes it into the password element
 
 
 def sae_commit_group(pkt: AuthPacket) -> Optional[int]:
@@ -85,6 +87,19 @@ def sae_commit_group(pkt: AuthPacket) -> Optional[int]:
     return struct.unpack_from("<H", pkt.raw, _FIELDS_OFFSET)[0]
 
 
+def _password_identifier(raw: bytes, start: int) -> bytes:
+    position = start
+    while position + 3 <= len(raw):
+        element_id, length = raw[position], raw[position + 1]
+        if position + 2 + length > len(raw):
+            break
+        if (element_id == _ELEMENT_ID_EXTENSION and length >= 1
+                and raw[position + 2] == _EXTENSION_ID_PASSWORD_IDENTIFIER):
+            return raw[position + 3:position + 2 + length]
+        position += 2 + length
+    return b""
+
+
 def parse_sae_commit(pkt: AuthPacket) -> Optional[SaeCommit]:
     """The Commit in a known group in an Authentication frame without an anti-clogging token, else
     None. The AP's Commit never carries a token."""
@@ -101,7 +116,8 @@ def parse_sae_commit(pkt: AuthPacket) -> Optional[SaeCommit]:
         int.from_bytes(raw[start + i * length:start + (i + 1) * length], "big")
         for i in range(3))
     return SaeCommit(sender=raw[10:16], receiver=raw[4:10], method=SaeCommitStatus(pkt.status),
-                     group=group, scalar=scalar, element_x=element_x, element_y=element_y)
+                     group=group, scalar=scalar, element_x=element_x, element_y=element_y,
+                     password_identifier=_password_identifier(raw, start + 3 * length))
 
 
 def build_sae_commit(commit: SaeCommit, token: bytes = b"") -> bytes:

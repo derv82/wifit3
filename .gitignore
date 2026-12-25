@@ -55,3 +55,7 @@ scripts/wps/lab_results.jsonl
 
 # AP lists from scripts/station/assoc.py --scan (real BSSIDs)
 *.csv
+
+# pcap2hashcat output (real BSSIDs); rename .hc51200 when hashcat assigns the H2E mode number
+*.hc49800
+*.hc51200

@@ -1,14 +1,13 @@
 from pathlib import Path
 from typing import Optional
 
-import pytest
-
 from wifit3.dot11.sae import SaeCommitStatus
 from wifit3.persist.config import Config
 from wifit3.persist.sae_capture import (
     SAE_SUFFIX,
     SaeCapture,
     hc49800_line,
+    hc51200_line,
     read_sae_capture,
     save_sae_capture,
     write_sae_capture,
@@ -45,18 +44,28 @@ def test_sae_capture_round_trips_a_recovered_pwe(tmp_path: Path):
     assert read_sae_capture(path) == recovered
 
 
-def test_hc49800_line_of_a_recovered_hunting_and_pecking_capture():
-    capture = _capture(method=SaeCommitStatus.HUNT_AND_PECK, pwe_x=_ELEMENT_X, pwe_y=_ELEMENT_Y)
-    assert hc49800_line(capture) == (
+def test_hc49800_line_of_a_hunting_and_pecking_pwe():
+    assert hc49800_line(_ELEMENT_X, bytes.fromhex("020000000001"), bytes.fromhex("020000000002"), b"example") == (
         "SAE*01*00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff"
         "*020000000001*020000000002*6578616d706c65")
 
 
-@pytest.mark.parametrize("method", [SaeCommitStatus.HASH_TO_ELEMENT,
-                                    SaeCommitStatus.HASH_TO_ELEMENT_PUBLIC_KEY])
-def test_a_hash_to_element_capture_has_no_hc49800_line(method):
-    capture = _capture(method=method, pwe_x=_ELEMENT_X, pwe_y=_ELEMENT_Y)
-    assert hc49800_line(capture) is None
+def test_a_hidden_ssid_leaves_the_hc49800_essid_field_empty():
+    line = hc49800_line(_ELEMENT_X, bytes.fromhex("020000000001"), bytes.fromhex("020000000002"), b"")
+    assert line.endswith("*020000000001*020000000002*")
+
+
+def test_hc51200_line_of_a_hash_to_element_pt():
+    assert hc51200_line(_ELEMENT_X, bytes.fromhex("020000000001"), bytes.fromhex("020000000002"), b"example",
+                        b"") == (
+        "SAE*02*00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff"
+        "*020000000001*020000000002*6578616d706c65*")
+
+
+def test_hc51200_line_ends_with_the_password_identifier():
+    line = hc51200_line(_ELEMENT_X, bytes.fromhex("020000000001"), bytes.fromhex("020000000002"), b"example",
+                        b"alice")
+    assert line.endswith("*6578616d706c65*616c696365")
 
 
 def test_sae_capture_keeps_an_ssid_that_is_not_utf8(tmp_path: Path):

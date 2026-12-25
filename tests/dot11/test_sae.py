@@ -79,6 +79,26 @@ def test_parse_rejects_fragments_and_protected_frames():
         assert parse_sae_commit(_auth_packet(bytes(damaged))) is None
 
 
+def test_commit_without_elements_has_no_password_identifier():
+    assert parse_sae_commit(_auth_packet(build_sae_commit(_COMMIT))).password_identifier == b""
+
+
+def test_parse_reads_the_password_identifier():
+    frame = build_sae_commit(_COMMIT) + bytes([255, 1 + 5, 33]) + b"alice"
+    assert parse_sae_commit(_auth_packet(frame)).password_identifier == b"alice"
+
+
+def test_parse_skips_rejected_groups_before_the_password_identifier():
+    rejected_groups = bytes([255, 1 + 2, 92]) + struct.pack("<H", 20)
+    frame = build_sae_commit(_COMMIT) + rejected_groups + bytes([255, 1 + 3, 33]) + b"bob"
+    assert parse_sae_commit(_auth_packet(frame)).password_identifier == b"bob"
+
+
+def test_parse_ignores_an_element_that_runs_past_the_frame():
+    frame = build_sae_commit(_COMMIT) + bytes([255, 40, 33]) + b"short"
+    assert parse_sae_commit(_auth_packet(frame)).password_identifier == b""
+
+
 def test_sae_commit_group_names_another_group():
     frame = bytearray(build_sae_commit(_COMMIT))
     frame[30:32] = struct.pack("<H", 20)
