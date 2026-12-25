@@ -50,9 +50,11 @@ async def _receive(monkeypatch, *reads):
     pairs that reached rtw89_core_rx and the error that stopped the reader."""
     received, reads, loop = [], [*reads, ENODEV], asyncio.get_running_loop()
     stopped = loop.create_future()      # a second disconnect callback would raise InvalidStateError
+    brought_up = threading.Event()
 
     def read(endpoint, size, timeout):
         assert (endpoint, size) == (0x84, 20480)
+        assert brought_up.wait(10)      # an error before that would fail the bring-up
         asyncio.run_coroutine_threadsafe(asyncio.sleep(0), loop).result(10)     # the loop has the previous buffer
         result = reads.pop(0)
         while callable(result):
@@ -70,6 +72,7 @@ async def _receive(monkeypatch, *reads):
         for ep in (0x84, 0x85, 5, 6, 7, 9, 10, 11, 12)))
     card.driver.register_disconnect_callback(stopped.set_result)
     await card.driver._bringup()
+    brought_up.set()
     error = await asyncio.wait_for(stopped, 10)
     return card.driver, received, error
 
