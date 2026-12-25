@@ -44,6 +44,14 @@ CAPTURE_MAGICS = (
     PCAP_MAGIC_NANOSECONDS.to_bytes(4, "big"),
     PCAPNG_SECTION_HEADER_BLOCK.to_bytes(4, "little"),
 )
+PARSED_FRAME_TYPES = tuple(bytes([subtype << 4]) for subtype in (
+    WlanFrameParser.SUBTYPE_BEACON,
+    WlanFrameParser.SUBTYPE_PROBE_RESP,
+    WlanFrameParser.SUBTYPE_PROBE_REQ,
+    WlanFrameParser.SUBTYPE_ASSOC_REQ,
+    WlanFrameParser.SUBTYPE_REASSOC_REQ,
+    WlanFrameParser.SUBTYPE_AUTH,
+))
 
 CommitEntry = tuple[float, SaeCommit, bytes]
 TargetKey = tuple[str, SaeCommitStatus, bytes, bytes]  # (bssid, method, password_identifier, file_ssid)
@@ -227,10 +235,15 @@ def main() -> None:
                 ap_ssid_by_bssid: dict[str, bytes] = {}
                 client_ssid_by_bssid: dict[str, bytes] = {}
                 file_commits: list[tuple[float, SaeCommit]] = []
+                parsed_ap_frames: set[bytes] = set()  # frame type + BSSID of parsed beacons and probe responses
                 for frame, timestamp in pcap_frames(capture_bytes):
                     frame_count += 1
+                    frame_type_and_bssid = frame[:1] + frame[16:22]
+                    if frame[:1] not in PARSED_FRAME_TYPES or frame_type_and_bssid in parsed_ap_frames:
+                        continue
                     packet = WlanFrameParser.parse_80211_frame(frame, 0)
                     if isinstance(packet, (BeaconPacket, ProbeResponsePacket)):
+                        parsed_ap_frames.add(frame_type_and_bssid)
                         beacon_bssids.add(packet.bssid)
                         if packet.ssid is not None and packet.ssid_bytes is not None:
                             ap_ssid_by_bssid[packet.bssid] = packet.ssid_bytes
