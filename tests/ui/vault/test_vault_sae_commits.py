@@ -12,7 +12,8 @@ from wifit3.persist.ap_state import PasswordStatus, SaeCommitFile, load_ap_state
 from wifit3.persist.config import Config
 from wifit3.persist.exhaustion import (STATE_SEARCH_IDENTITY, STATE_SEARCH_NAME,
                                       record_exhausted, wordlist_identity)
-from wifit3.persist.sae_capture import SaeCapture, read_sae_capture, sae_capture_id, write_sae_capture
+from wifit3.persist.sae_capture import (SaeCapture, hc49800_path, read_sae_capture, sae_capture_id,
+                                       write_sae_capture)
 from wifit3.persist.vault import Vault
 from wifit3.ui.screens.vault.item import _ApStatePanel
 from wifit3.ui.screens.vault.hashlines import exhausted_count_text, exhausted_tooltip
@@ -75,6 +76,38 @@ def test_ap_state_reports_a_commit_whose_pwe_is_stored():
     write_sae_capture(capture, result.path)
     state = load_ap_state(_BSSID, vault.persisted(_BSSID))
     assert state.sae_commits[0].target is not None
+
+
+def test_only_missing_hc49800_files_are_written_at_startup():
+    old_commit = Path(_vault_with_hunting_and_pecking_commit("password").persisted(_BSSID)[0].path)
+    hashcat_path = hc49800_path(old_commit)
+    line = hashcat_path.read_bytes()
+    hashcat_path.unlink()
+    Vault().write_missing_hc49800_files()
+    assert hashcat_path.read_bytes() == line
+    hashcat_path.write_text("edited", encoding="utf-8")
+    Vault().write_missing_hc49800_files()
+    assert hashcat_path.read_text(encoding="utf-8") == "edited"
+
+
+def test_a_malformed_mac_does_not_stop_the_other_hc49800_files(caplog):
+    good_commit = Path(_vault_with_hunting_and_pecking_commit("password").persisted(_BSSID)[0].path)
+    hc49800_path(good_commit).unlink()
+    bad_commit = good_commit.with_name("example_aa-bb-cc-dd-ee-ff_1765900001_sae.json")
+    bad_commit.write_text(good_commit.read_text(encoding="utf-8").replace(_CLIENT, "not a MAC"), encoding="utf-8")
+    Vault().write_missing_hc49800_files()
+    assert hc49800_path(good_commit).exists() and not hc49800_path(bad_commit).exists()
+    assert hc49800_path(bad_commit).name in caplog.text
+
+
+def test_the_vault_does_not_list_a_hc49800_and_deletes_it_with_its_ap():
+    vault = _vault_with_hunting_and_pecking_commit("password")
+    hashcat_path = hc49800_path(Path(vault.persisted(_BSSID)[0].path))
+    assert hashcat_path.exists()
+    vault.refresh()
+    assert [capture.type for capture in vault.persisted(_BSSID)] == [CaptureType.SAE]
+    vault.delete_ap(_BSSID)
+    assert not hashcat_path.exists()
 
 
 def test_an_unreadable_commit_file_is_skipped():

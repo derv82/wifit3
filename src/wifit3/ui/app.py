@@ -199,6 +199,7 @@ class WifiteApp(App):
                 self.vault.move_nicknames_to_config()
             except ConfigError as e:
                 self._config_error = str(e)
+        self.vault.write_missing_hc49800_files()
         self._vault_notices_lock = threading.Lock()
         self._vault_refresh_pending = False     # a table refresh is scheduled for the notices so far
         self._vault_last_notice = 0.0

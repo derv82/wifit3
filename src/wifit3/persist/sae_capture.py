@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
+from wifit3.dot11.mac import str_to_mac
 from wifit3.dot11.sae import SaeGroup, SaeCommitStatus
 from wifit3.persist.common import bssid_to_colon
 from wifit3.persist.config import Config
@@ -58,8 +59,22 @@ def hc51200_line(pt_x: int, ap_mac: bytes, client_mac: bytes, ssid_bytes: bytes,
             f"*{password_identifier.hex()}")
 
 
+def hc49800_path(sae_path: Path) -> Path:
+    """The .hc49800 beside a Commit's _sae.json, with the same name."""
+    return sae_path.with_name(sae_path.name.removesuffix(SAE_SUFFIX) + ".hc49800")
+
+
+def write_hc49800(capture: SaeCapture, sae_path: Path) -> None:
+    """Write or overwrite the .hc49800 of a hunting-and-pecking Commit with a recovered PWE; nothing for others."""
+    if capture.method != SaeCommitStatus.HUNT_AND_PECK or capture.pwe_x is None:
+        return
+    line = hc49800_line(capture.pwe_x, str_to_mac(capture.bssid), str_to_mac(capture.client_mac),
+                        capture.ssid_bytes or b"")
+    hc49800_path(sae_path).write_text(f"{line}\n", encoding="utf-8", newline="\n")
+
+
 def write_sae_capture(capture: SaeCapture, path: Path) -> None:
-    """Write or overwrite ``path``: both for a new capture and to store a recovered PWE."""
+    """Write or overwrite ``path``, for a new capture or to store a recovered PWE, and its .hc49800."""
     document = {
         "bssid": capture.bssid,
         "ssid": capture.ssid,
@@ -77,6 +92,7 @@ def write_sae_capture(capture: SaeCapture, path: Path) -> None:
         "pwe_y": None if capture.pwe_y is None else f"{capture.pwe_y:0{_HEX_LENGTH}x}",
     }
     path.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
+    write_hc49800(capture, path)
 
 
 def read_sae_capture(path: Path) -> Optional[SaeCapture]:

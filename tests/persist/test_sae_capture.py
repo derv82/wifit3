@@ -1,12 +1,15 @@
 from pathlib import Path
 from typing import Optional
 
+import pytest
+
 from wifit3.dot11.sae import SaeCommitStatus
 from wifit3.persist.config import Config
 from wifit3.persist.sae_capture import (
     SAE_SUFFIX,
     SaeCapture,
     hc49800_line,
+    hc49800_path,
     hc51200_line,
     read_sae_capture,
     save_sae_capture,
@@ -48,6 +51,30 @@ def test_hc49800_line_of_a_hunting_and_pecking_pwe():
     assert hc49800_line(_ELEMENT_X, bytes.fromhex("020000000001"), bytes.fromhex("020000000002"), b"example") == (
         "SAE*01*00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff"
         "*020000000001*020000000002*6578616d706c65")
+
+
+def test_writing_a_hunting_and_pecking_commit_with_its_pwe_writes_its_hc49800(tmp_path: Path):
+    path = tmp_path / f"example_02-00-00-00-00-01_1765900000{SAE_SUFFIX}"
+    capture = _capture(method=SaeCommitStatus.HUNT_AND_PECK, pwe_x=_ELEMENT_X, pwe_y=_ELEMENT_Y)
+    write_sae_capture(capture, path)
+    write_sae_capture(capture, path)
+    hashcat_path = tmp_path / "example_02-00-00-00-00-01_1765900000.hc49800"
+    assert hc49800_path(path) == hashcat_path
+    assert hashcat_path.read_bytes() == (
+        b"SAE*01*00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff"
+        b"*020000000001*020000000002*6578616d706c65\n")
+
+
+@pytest.mark.parametrize("method, pwe_x", [
+    (SaeCommitStatus.HUNT_AND_PECK, None),
+    (SaeCommitStatus.HASH_TO_ELEMENT, _ELEMENT_X),
+    (SaeCommitStatus.HASH_TO_ELEMENT_PUBLIC_KEY, _ELEMENT_X),
+])
+def test_a_commit_without_a_pwe_or_not_hunting_and_pecking_gets_no_hc49800(
+        tmp_path: Path, method: SaeCommitStatus, pwe_x: Optional[int]):
+    path = tmp_path / f"example{SAE_SUFFIX}"
+    write_sae_capture(_capture(method=method, pwe_x=pwe_x), path)
+    assert list(tmp_path.iterdir()) == [path]
 
 
 def test_a_hidden_ssid_leaves_the_hc49800_essid_field_empty():
