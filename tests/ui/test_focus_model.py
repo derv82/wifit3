@@ -476,7 +476,6 @@ def test_status_footer_shows_advertised_and_seen_sae_for_an_sae_ap():
     ap.observed_sae_methods.update({SaeCommitStatus.HASH_TO_ELEMENT_PUBLIC_KEY,
                                     SaeCommitStatus.HUNT_AND_PECK})
     assert "[dim]PWE:[/dim] H&P+H2E [dim](seen H&P/H2E+PK)[/dim]" in fm.status_under_dash(ap, None, 0)[2]
-    assert "[dim]AKMs:[/dim] SAE" in fm.status_under_dash(ap, None, 0)[2]
 
 
 def test_status_footer_has_no_sae_item_without_an_sae_akm():

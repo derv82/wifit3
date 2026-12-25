@@ -100,7 +100,7 @@ _STACKED_CLIENT_ROWS_MAX = 6
 # Mid-band height
 _CENTER_MAX = 13
 _CENTER_MIN = 7
-_COMPACT_CENTER_H = 7
+_COMPACT_CENTER_H = 8
 _BOTTOM_MIN = 6
 # Horizontal padding on the mid row
 _PAD_START = 80

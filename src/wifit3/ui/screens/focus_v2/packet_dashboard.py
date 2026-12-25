@@ -150,8 +150,7 @@ class PacketDashboard(Static):
             w = self.content_size.width or 50
             for footer_line in self._footer:
                 line = footer_line.copy()
-                line.no_wrap = True
-                line.overflow = "ellipsis"
+                line.truncate(w, overflow="ellipsis")
                 lead = max(0, (w - line.cell_len) // 2)
                 lines.append(Text(" " * lead) + line)
         # Vertically centre the block so it lines up with the vertically-centred
