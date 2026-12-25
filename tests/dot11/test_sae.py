@@ -1,16 +1,18 @@
 """SAE Commit frame build / parse (802.11-2020 9.4.1.x)."""
 import struct
 
+import pytest
+
 from wifit3.dot11.packet import AuthPacket
 from wifit3.dot11.parser import WlanFrameParser
-from wifit3.dot11.sae import (GROUP_P256, PweMethod, SaeCommit, anti_clogging_token,
+from wifit3.dot11.sae import (SaeGroup, SaeCommitStatus, SaeCommit, anti_clogging_token,
                               build_sae_commit, parse_sae_commit, sae_commit_group)
 
 _STATION = bytes.fromhex("02aabbccddee")
 _BSSID = bytes.fromhex("020000000001")
-_COMMIT = SaeCommit(sender=_STATION, receiver=_BSSID, method=PweMethod.HUNT_AND_PECK,
-                    group=GROUP_P256, scalar=0x1122334455667788 << 192, element_x=3, element_y=4)
-_TOKEN_REQUEST = b"\xb0\x00" + bytes(22) + struct.pack("<HHHH", 3, 1, 76, GROUP_P256)
+_COMMIT = SaeCommit(sender=_STATION, receiver=_BSSID, method=SaeCommitStatus.HUNT_AND_PECK,
+                    group=SaeGroup.P256, scalar=0x1122334455667788 << 192, element_x=3, element_y=4)
+_TOKEN_REQUEST = b"\xb0\x00" + bytes(22) + struct.pack("<HHHH", 3, 1, 76, SaeGroup.P256)
 
 
 def _auth_packet(frame: bytes) -> AuthPacket:
@@ -24,8 +26,8 @@ def test_commit_round_trip_hunting_and_pecking():
 
 
 def test_commit_round_trip_hash_to_element():
-    commit = SaeCommit(sender=_STATION, receiver=_BSSID, method=PweMethod.HASH_TO_ELEMENT,
-                       group=GROUP_P256, scalar=5, element_x=6, element_y=7)
+    commit = SaeCommit(sender=_STATION, receiver=_BSSID, method=SaeCommitStatus.HASH_TO_ELEMENT,
+                       group=SaeGroup.P256, scalar=5, element_x=6, element_y=7)
     assert parse_sae_commit(_auth_packet(build_sae_commit(commit))) == commit
 
 
@@ -41,9 +43,40 @@ def test_hunting_and_pecking_token_precedes_the_scalar():
 
 
 def test_hash_to_element_token_is_a_trailing_container():
-    commit = SaeCommit(sender=_STATION, receiver=_BSSID, method=PweMethod.HASH_TO_ELEMENT,
-                       group=GROUP_P256, scalar=5, element_x=6, element_y=7)
+    commit = SaeCommit(sender=_STATION, receiver=_BSSID, method=SaeCommitStatus.HASH_TO_ELEMENT,
+                       group=SaeGroup.P256, scalar=5, element_x=6, element_y=7)
     assert build_sae_commit(commit, b"TOKEN").endswith(bytes([255, 6, 93]) + b"TOKEN")
+
+
+def _commit_frame(body: bytes) -> bytes:
+    return b"\xb0\x00" + bytes(22) + body
+
+
+@pytest.mark.parametrize("status", list(SaeCommitStatus))
+@pytest.mark.parametrize("group", list(SaeGroup))
+def test_parse_reads_every_status_and_group(status, group):
+    body = struct.pack("<HHHH", 3, 1, status, group) + b"\x02" * (3 * group.prime_length)
+    commit = parse_sae_commit(_auth_packet(_commit_frame(body)))
+    assert commit is not None and commit.method == status and commit.group == group
+    assert parse_sae_commit(_auth_packet(_commit_frame(body[:-1]))) is None
+
+
+@pytest.mark.parametrize("algorithm,transaction,status,group", [
+    (0, 1, 0, 19), (2, 1, 126, 19), (3, 2, 0, 19),
+    (3, 1, 76, 19), (3, 1, 77, 19), (3, 1, 1, 19),
+    (3, 1, 126, 0), (3, 1, 127, 0xffff), (3, 1, 0, 0x1300),
+])
+def test_parse_rejects_other_authentication(algorithm, transaction, status, group):
+    body = struct.pack("<HHHH", algorithm, transaction, status, group) + b"\x02" * 198
+    assert parse_sae_commit(_auth_packet(_commit_frame(body))) is None
+
+
+def test_parse_rejects_fragments_and_protected_frames():
+    frame = build_sae_commit(_COMMIT)
+    for offset, value in [(1, 0x04), (1, 0x40), (22, 1)]:
+        damaged = bytearray(frame)
+        damaged[offset] = value
+        assert parse_sae_commit(_auth_packet(bytes(damaged))) is None
 
 
 def test_commit_without_elements_has_no_password_identifier():
@@ -64,12 +97,6 @@ def test_parse_skips_rejected_groups_before_the_password_identifier():
 def test_parse_ignores_an_element_that_runs_past_the_frame():
     frame = build_sae_commit(_COMMIT) + bytes([255, 40, 33]) + b"short"
     assert parse_sae_commit(_auth_packet(frame)).password_identifier == b""
-
-
-def test_parse_rejects_another_group():
-    frame = bytearray(build_sae_commit(_COMMIT))
-    frame[30:32] = struct.pack("<H", 20)
-    assert parse_sae_commit(_auth_packet(bytes(frame))) is None
 
 
 def test_sae_commit_group_names_another_group():

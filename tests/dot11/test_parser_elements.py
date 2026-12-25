@@ -3,7 +3,7 @@ import struct
 
 import pytest
 
-from wifit3.dot11.ie import ChannelSwitchAnnouncement, csa_ie, ecsa_ie
+from wifit3.dot11.ie import ChannelSwitchAnnouncement, SaePwe, csa_ie, ecsa_ie
 from wifit3.dot11.parser import WlanFrameParser
 from wifit3.dot11.rsn import RsnElement, WpaElement, parse_rsn_element, parse_wpa_element
 
@@ -227,14 +227,31 @@ def test_no_or_truncated_switch_elements_give_no_channel_switch(elements):
     assert parse_beacon(elements).elements.channel_switch is None
 
 
-# ---- SAE H2E only -------------------------------------------------------------------------
+# ---- SAE PWE ------------------------------------------------------------------------------
 
 @pytest.mark.parametrize("element_id", [1, 50])
-def test_the_h2e_only_selector_in_either_rates_element_sets_sae_h2e_only(element_id):
+def test_the_h2e_only_selector_in_either_rates_element_is_h2e_only(element_id):
     packet = parse_beacon(element(element_id, bytes.fromhex("3048606cfb")))   # hostapd sae_pwe=1
-    assert packet.elements.sae_h2e_only
+    assert packet.elements.sae_pwe == SaePwe.HASH_TO_ELEMENT_ONLY
 
 
-def test_rates_without_the_selector_leave_sae_h2e_only_unset():
-    packet = parse_beacon(element(50, bytes.fromhex("0c183060")))            # MT3000, both methods
-    assert not packet.elements.sae_h2e_only
+def test_rates_without_the_selector_or_an_rsnxe_are_hunt_and_peck_only():
+    packet = parse_beacon(element(50, bytes.fromhex("0c183060")))
+    assert packet.elements.sae_pwe == SaePwe.HUNT_AND_PECK_ONLY
+
+
+@pytest.mark.parametrize(("elements", "expected"), [
+    (b"", SaePwe.HUNT_AND_PECK_ONLY),
+    (b"\xf4\x01\x20", SaePwe.BOTH),
+    (b"\xf4\x01\x00", SaePwe.HUNT_AND_PECK_ONLY),
+    (b"\xf4\x02\x21\x00", SaePwe.BOTH),
+    (b"\xf4\x00", SaePwe.HUNT_AND_PECK_ONLY),
+    (b"\xf4\x01\x21", SaePwe.HUNT_AND_PECK_ONLY),
+    (b"\xf4\x02\x20", SaePwe.HUNT_AND_PECK_ONLY),
+    (b"\xf4\x01\x20\xf4\x01\x00", SaePwe.HUNT_AND_PECK_ONLY),
+    (b"\x32\x01\xfb", SaePwe.HASH_TO_ELEMENT_ONLY),
+    (b"\x32\x01\x7b", SaePwe.HUNT_AND_PECK_ONLY),
+    (b"\xf4\x00\x32\x01\xfb", SaePwe.HASH_TO_ELEMENT_ONLY),
+])
+def test_sae_pwe_from_the_rsnxe_and_the_h2e_only_selector(elements, expected):
+    assert parse_beacon(elements).elements.sae_pwe == expected

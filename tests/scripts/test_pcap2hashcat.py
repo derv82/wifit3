@@ -10,7 +10,7 @@ from wifit3.crack import sae
 from wifit3.crack.state_search import rand_and_mask, scalar_of
 from wifit3.dot11.ap import BssConfig, Encryption, build_beacon
 from wifit3.dot11.mac import mac_header
-from wifit3.dot11.sae import GROUP_P256, PweMethod, SaeCommit, build_sae_commit
+from wifit3.dot11.sae import SaeCommit, SaeCommitStatus, SaeGroup, build_sae_commit
 from wifit3.persist.pcap import write_pcap
 
 pytestmark = pytest.mark.slow
@@ -41,7 +41,7 @@ def _ap_commit(station: bytes = STATION, randombyte: bool = True) -> bytes:
     assert masked_pwe is not None
     element = sae.point_negate(masked_pwe)
     scalar = scalar_of(rand, mask) if randombyte else NOT_RANDOMBYTE_SCALAR
-    commit = SaeCommit(sender=BSSID, receiver=station, method=PweMethod.HUNT_AND_PECK, group=GROUP_P256,
+    commit = SaeCommit(sender=BSSID, receiver=station, method=SaeCommitStatus.HUNT_AND_PECK, group=SaeGroup.P256,
                        scalar=scalar, element_x=element[0], element_y=element[1])
     return mac_header(b"\xb0\x00", station, BSSID, BSSID) + build_sae_commit(commit)[24:]
 
@@ -54,7 +54,7 @@ def _ap_h2e_commit(station: bytes = STATION, ssid: bytes = b"test-ap", password:
     masked_pwe = sae.point_multiply(mask, pwe)
     assert masked_pwe is not None
     element = sae.point_negate(masked_pwe)
-    commit = SaeCommit(sender=BSSID, receiver=station, method=PweMethod.HASH_TO_ELEMENT, group=GROUP_P256,
+    commit = SaeCommit(sender=BSSID, receiver=station, method=SaeCommitStatus.HASH_TO_ELEMENT, group=SaeGroup.P256,
                        scalar=scalar_of(rand, mask), element_x=element[0], element_y=element[1])
     frame = mac_header(b"\xb0\x00", station, BSSID, BSSID) + build_sae_commit(commit)[24:]
     if identifier:

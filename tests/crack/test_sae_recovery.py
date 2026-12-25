@@ -2,7 +2,7 @@ from wifit3.crack import sae
 from wifit3.crack.sae_recovery import passphrase_matches, sae_target, store_recovered_state
 from wifit3.crack.state_search import rand_and_mask, scalar_of
 from wifit3.dot11.mac import str_to_mac
-from wifit3.dot11.sae import PweMethod
+from wifit3.dot11.sae import SaeCommitStatus
 from wifit3.persist.sae_capture import SaeCapture
 
 _STATE = 0x1e1bb039
@@ -23,7 +23,7 @@ def _commit_for(pwe: sae.Point, state: int, status: int) -> SaeCapture:
     rand, mask = rand_and_mask(state)
     element_x, element_y = sae.point_negate(sae.point_multiply(mask, pwe))
     return SaeCapture(bssid=_BSSID, ssid="example", ssid_bytes=_SSID, client_mac=_CLIENT,
-                      method=PweMethod(status), group=19, captured_at=1765900000,
+                      method=SaeCommitStatus(status), group=19, captured_at=1765900000,
                       scalar=scalar_of(rand, mask), element_x=element_x, element_y=element_y)
 
 
@@ -54,6 +54,16 @@ def test_a_hash_to_element_commit_recovers_its_pwe_and_cracks():
 
 def test_a_hunting_and_pecking_commit_recovers_its_pwe_and_cracks():
     capture = _hunting_capture()
+    assert store_recovered_state(capture, _STATE)
+    target = sae_target(capture)
+    assert target is not None
+    assert passphrase_matches(target, _PASSPHRASE)
+    assert not passphrase_matches(target, b"wrong")
+
+
+def test_a_public_key_commit_cracks_like_hash_to_element():
+    pt = sae.derive_pt(_PASSPHRASE, _SSID)
+    capture = _commit_for(sae.derive_pwe_from_pt(pt, _MAC_A, _MAC_B), _STATE, 127)
     assert store_recovered_state(capture, _STATE)
     target = sae_target(capture)
     assert target is not None

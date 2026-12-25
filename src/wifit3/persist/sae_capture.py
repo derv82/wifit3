@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
-from wifit3.dot11.sae import GROUP_P256, PweMethod
+from wifit3.dot11.sae import SaeGroup, SaeCommitStatus
 from wifit3.persist.common import bssid_to_colon
 from wifit3.persist.config import Config
 from wifit3.persist.save import SaveResult, existing_captures, fresh_path
@@ -25,7 +25,7 @@ class SaeCapture:
     ssid: Optional[str]
     ssid_bytes: Optional[bytes]
     client_mac: str
-    method: PweMethod
+    method: SaeCommitStatus
     group: int
     captured_at: int
     scalar: int
@@ -92,8 +92,8 @@ def read_sae_capture(path: Path) -> Optional[SaeCapture]:
             ssid=document.get("ssid"),
             ssid_bytes=None if stored_ssid_bytes is None else bytes.fromhex(stored_ssid_bytes),
             client_mac=document["client_mac"],
-            method=PweMethod(int(document["status"])),
-            group=int(document.get("group", GROUP_P256)),
+            method=SaeCommitStatus(int(document["status"])),
+            group=int(document.get("group", SaeGroup.P256)),
             captured_at=int(document.get("captured_at", 0)),
             scalar=int(document["scalar"], 16),
             element_x=int(document["element_x"], 16),

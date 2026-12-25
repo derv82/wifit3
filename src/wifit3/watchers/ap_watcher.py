@@ -11,7 +11,7 @@ from wifit3.crack.sae_recovery import recover_sae_capture
 from wifit3.models import AccessPoint, Handshake, HandshakeMessage
 from wifit3.persist.config import Config
 from wifit3.dot11.mac import mac_to_str
-from wifit3.dot11.sae import PweMethod
+from wifit3.dot11.sae import SaeCommitStatus
 from wifit3.persist.save import SaveResult
 from wifit3.persist.vault import HashlineSaveResult, Vault
 from wifit3.wlan.array import WlanArray
@@ -61,7 +61,7 @@ class PmkidCaptured(ApEvent):
 @dataclass(frozen=True)
 class SaeCommitCaptured(ApEvent):
     client_mac: str
-    method: PweMethod
+    method: SaeCommitStatus
     scalar_hex: str
     save_result: Optional[SaveResult] = None    # None when not saved (no SSID yet, or no PWE)
 

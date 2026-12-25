@@ -26,7 +26,7 @@ try:
     from wifit3.dot11.mac import BROADCAST_MAC, mac_to_str
     from wifit3.dot11.packet import AssocRequestPacket, AuthPacket, BeaconPacket, ProbeReqPacket, ProbeResponsePacket
     from wifit3.dot11.parser import WlanFrameParser
-    from wifit3.dot11.sae import PweMethod, SaeCommit, parse_sae_commit, sae_commit_group
+    from wifit3.dot11.sae import SaeCommit, SaeCommitStatus, SaeGroup, parse_sae_commit, sae_commit_group
     from wifit3.models.access_point import MEDIATEK_CHIPSET
     from wifit3.persist.pcap import PCAP_MAGIC, PCAP_MAGIC_NANOSECONDS, PCAPNG_SECTION_HEADER_BLOCK, pcap_frames
     from wifit3.persist.sae_capture import hc49800_line, hc51200_line
@@ -46,7 +46,7 @@ CAPTURE_MAGICS = (
 )
 
 CommitEntry = tuple[float, SaeCommit, bytes]
-TargetKey = tuple[str, PweMethod, bytes, bytes]  # (bssid, method, password_identifier, file_ssid)
+TargetKey = tuple[str, SaeCommitStatus, bytes, bytes]  # (bssid, method, password_identifier, file_ssid)
 stderr_console = Console(stderr=True, soft_wrap=True)  # soft_wrap: a printed hashcat line is never broken
 
 
@@ -240,18 +240,19 @@ def main() -> None:
                         if packet.ssid is not None and packet.ssid_bytes is not None and packet.bssid != broadcast_mac:
                             client_ssid_by_bssid[packet.bssid] = packet.ssid_bytes
                     elif isinstance(packet, AuthPacket) and packet.source == packet.bssid:
-                        if sae_commit_group(packet) is None:
+                        if (sae_commit_group(packet) is None
+                                or packet.status == SaeCommitStatus.HASH_TO_ELEMENT_PUBLIC_KEY):
                             continue
                         sae_bssids.add(packet.bssid)
                         commit = parse_sae_commit(packet)
-                        if commit is None:
+                        if commit is None or commit.group != SaeGroup.P256:
                             continue
                         group19_bssids.add(packet.bssid)
                         file_commits.append((timestamp, commit))
                 for timestamp, commit in file_commits:
                     bssid = mac_to_str(commit.sender)
                     file_ssid = ap_ssid_by_bssid.get(bssid) or client_ssid_by_bssid.get(bssid, b"")
-                    if commit.method == PweMethod.HASH_TO_ELEMENT:
+                    if commit.method == SaeCommitStatus.HASH_TO_ELEMENT:
                         target_key: TargetKey = (bssid, commit.method, commit.password_identifier, file_ssid)
                     else:
                         target_key = (bssid, commit.method, b"", b"")
@@ -302,7 +303,7 @@ def main() -> None:
                 else:
                     _, commit, file_ssid = recovered_entry
                     line: Optional[str] = None
-                    if commit.method == PweMethod.HUNT_AND_PECK:
+                    if commit.method == SaeCommitStatus.HUNT_AND_PECK:
                         line = hc49800_line(pwe[0], commit.sender, commit.receiver, file_ssid)
                         hnp_line_count += 1
                         vulnerable_bssids.add(bssid)
@@ -317,7 +318,7 @@ def main() -> None:
                         vulnerable_bssids.add(bssid)
                         h2e_vulnerable_bssids.add(bssid)
                     if line is not None:
-                        if commit.method == PweMethod.HUNT_AND_PECK:
+                        if commit.method == SaeCommitStatus.HUNT_AND_PECK:
                             hash_file = hnp_hash_file
                         else:
                             hash_file = h2e_hash_file

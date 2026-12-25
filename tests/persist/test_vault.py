@@ -18,7 +18,7 @@ from wifit3.crack.sae import derive_pwe_hunting_and_pecking
 from wifit3.crack.hc22000_format import Hc22000Line
 from wifit3.dot11.eapol import LLC_SNAP_EAPOL, NONCE_LEN, data_header, eapol_key
 from wifit3.dot11.mac import str_to_mac
-from wifit3.dot11.sae import PweMethod
+from wifit3.dot11.sae import SaeCommitStatus
 from wifit3.dot11.wpa import KCK_LEN, derive_pmk, derive_ptk, eapol_mic_hmac_md5
 from wifit3.models import AccessPoint, CaptureType, Handshake, HandshakeMessage, ToolName
 from wifit3.persist.config import Config, ConfigError
@@ -1017,7 +1017,7 @@ def _hunting_and_pecking_commit(bssid: str, ssid: str, psk: str) -> SaeCapture:
     client = "02:00:00:00:00:11"
     pwe_x, pwe_y = derive_pwe_hunting_and_pecking(psk.encode(), str_to_mac(bssid), str_to_mac(client))
     return SaeCapture(bssid=bssid, ssid=ssid, ssid_bytes=ssid.encode(), client_mac=client,
-                      method=PweMethod.HUNT_AND_PECK, group=19, captured_at=1765900000,
+                      method=SaeCommitStatus.HUNT_AND_PECK, group=19, captured_at=1765900000,
                       scalar=1, element_x=2, element_y=3, lfsr_state=10, mask=7, pwe_x=pwe_x, pwe_y=pwe_y)
 
 

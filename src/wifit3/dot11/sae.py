@@ -11,28 +11,60 @@ AUTH_SAE = 3
 AUTH_TR_SEQ_SAE_COMMIT = 1
 STATUS_ANTI_CLOGGING_TOKEN_REQUIRED = 76
 STATUS_FINITE_CYCLIC_GROUP_UNSUPPORTED = 77
-GROUP_P256 = 19
 
+_FRAME_CONTROL_FLAGS_OFFSET = 1
+_MORE_FRAGMENTS = 0x04
+_PROTECTED_FRAME = 0x40
+_SEQUENCE_CONTROL_OFFSET = 22
+_FRAGMENT_NUMBER_MASK = 0x0F
 _FIELDS_OFFSET = 30   # 24B MAC header + algorithm, sequence, status
 _GROUP_LENGTH = 2
-_P256_LENGTH = 32
 _ELEMENT_ID_EXTENSION = 255
 _EXTENSION_ID_PASSWORD_IDENTIFIER = 33
 _EXTENSION_ID_ANTI_CLOGGING_TOKEN = 93
 
 
-class PweMethod(enum.IntEnum):
-    """A Commit's status field: which PWE derivation its sender used."""
+class SaeCommitStatus(enum.IntEnum):
+    """A Commit's Status Code: how its sender derived the PWE, and whether it uses SAE-PK."""
     HUNT_AND_PECK = 0
     HASH_TO_ELEMENT = 126
+    HASH_TO_ELEMENT_PUBLIC_KEY = 127
+
+
+class SaeGroup(enum.IntEnum):
+    """An SAE elliptic-curve group, by its IANA Diffie-Hellman group number."""
+    P256 = 19
+    P384 = 20
+    P521 = 21
+    P192 = 25
+    P224 = 26
+    BRAINPOOL_P256R1 = 28
+    BRAINPOOL_P384R1 = 29
+    BRAINPOOL_P512R1 = 30
+
+    @property
+    def prime_length(self) -> int:
+        return _PRIME_LENGTHS[self]
+
+
+_PRIME_LENGTHS = {
+    SaeGroup.P256: 32,
+    SaeGroup.P384: 48,
+    SaeGroup.P521: 66,
+    SaeGroup.P192: 24,
+    SaeGroup.P224: 28,
+    SaeGroup.BRAINPOOL_P256R1: 32,
+    SaeGroup.BRAINPOOL_P384R1: 48,
+    SaeGroup.BRAINPOOL_P512R1: 64,
+}
 
 
 @dataclass(frozen=True)
 class SaeCommit:
     sender: bytes
     receiver: bytes
-    method: PweMethod
-    group: int
+    method: SaeCommitStatus
+    group: SaeGroup
     scalar: int
     element_x: int
     element_y: int
@@ -40,12 +72,17 @@ class SaeCommit:
 
 
 def sae_commit_group(pkt: AuthPacket) -> Optional[int]:
-    """The group of an SAE Commit whose status is a PWE method, else None."""
-    if len(pkt.raw) < _FIELDS_OFFSET + _GROUP_LENGTH:
+    """The group of an unprotected, unfragmented SAE Commit with a known status, else None."""
+    raw = pkt.raw
+    if len(raw) < _FIELDS_OFFSET + _GROUP_LENGTH:
+        return None
+    if raw[_FRAME_CONTROL_FLAGS_OFFSET] & (_MORE_FRAGMENTS | _PROTECTED_FRAME):
+        return None
+    if raw[_SEQUENCE_CONTROL_OFFSET] & _FRAGMENT_NUMBER_MASK:
         return None
     if pkt.algorithm != AUTH_SAE or pkt.transaction_sequence != AUTH_TR_SEQ_SAE_COMMIT:
         return None
-    if pkt.status not in (PweMethod.HUNT_AND_PECK, PweMethod.HASH_TO_ELEMENT):
+    if pkt.status not in tuple(SaeCommitStatus):
         return None
     return struct.unpack_from("<H", pkt.raw, _FIELDS_OFFSET)[0]
 
@@ -64,21 +101,23 @@ def _password_identifier(raw: bytes, start: int) -> bytes:
 
 
 def parse_sae_commit(pkt: AuthPacket) -> Optional[SaeCommit]:
-    """The group-19 Commit in an Authentication frame without an anti-clogging token, else None.
-    The AP's Commit never carries a token."""
-    raw = pkt.raw
-    if len(raw) < _FIELDS_OFFSET + _GROUP_LENGTH + 3 * _P256_LENGTH:
+    """The Commit in a known group in an Authentication frame without an anti-clogging token, else
+    None. The AP's Commit never carries a token."""
+    group_number = sae_commit_group(pkt)
+    if group_number not in tuple(SaeGroup):
         return None
-    group = sae_commit_group(pkt)
-    if group != GROUP_P256:
+    group = SaeGroup(group_number)
+    length = group.prime_length
+    raw = pkt.raw
+    if len(raw) < _FIELDS_OFFSET + _GROUP_LENGTH + 3 * length:
         return None
     start = _FIELDS_OFFSET + _GROUP_LENGTH
     scalar, element_x, element_y = (
-        int.from_bytes(raw[start + i * _P256_LENGTH:start + (i + 1) * _P256_LENGTH], "big")
+        int.from_bytes(raw[start + i * length:start + (i + 1) * length], "big")
         for i in range(3))
-    return SaeCommit(sender=raw[10:16], receiver=raw[4:10], method=PweMethod(pkt.status),
+    return SaeCommit(sender=raw[10:16], receiver=raw[4:10], method=SaeCommitStatus(pkt.status),
                      group=group, scalar=scalar, element_x=element_x, element_y=element_y,
-                     password_identifier=_password_identifier(raw, start + 3 * _P256_LENGTH))
+                     password_identifier=_password_identifier(raw, start + 3 * length))
 
 
 def build_sae_commit(commit: SaeCommit, token: bytes = b"") -> bytes:
@@ -86,11 +125,11 @@ def build_sae_commit(commit: SaeCommit, token: bytes = b"") -> bytes:
     A hunting-and-pecking token sits before the scalar, an H2E one in a trailing container."""
     frame = (mac_header(b"\xb0\x00", commit.receiver, commit.sender, commit.receiver)
              + struct.pack("<HHHH", AUTH_SAE, AUTH_TR_SEQ_SAE_COMMIT, commit.method, commit.group))
-    scalar_and_element = b"".join(value.to_bytes(_P256_LENGTH, "big") for value in
+    scalar_and_element = b"".join(value.to_bytes(commit.group.prime_length, "big") for value in
                                   (commit.scalar, commit.element_x, commit.element_y))
     if not token:
         return frame + scalar_and_element
-    if commit.method == PweMethod.HASH_TO_ELEMENT:
+    if commit.method != SaeCommitStatus.HUNT_AND_PECK:
         container = bytes([_ELEMENT_ID_EXTENSION, len(token) + 1,
                            _EXTENSION_ID_ANTI_CLOGGING_TOKEN])
         return frame + scalar_and_element + container + token

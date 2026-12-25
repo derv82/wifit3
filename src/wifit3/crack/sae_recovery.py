@@ -7,14 +7,14 @@ from typing import Optional
 from wifit3.crack import sae
 from wifit3.crack.state_search import rand_and_mask, recover_state, scalar_of
 from wifit3.dot11.mac import mac_to_str, str_to_mac
-from wifit3.dot11.sae import PweMethod
+from wifit3.dot11.sae import SaeCommitStatus, SaeGroup
 from wifit3.models import AccessPoint
 from wifit3.persist.sae_capture import SaeCapture
 
 
 @dataclass(frozen=True)
 class SaeTarget:
-    method: PweMethod
+    method: SaeCommitStatus
     ssid_bytes: bytes
     mac_a: bytes
     mac_b: bytes
@@ -36,9 +36,11 @@ def store_recovered_state(capture: SaeCapture, state: int) -> bool:
 
 
 def recover_sae_capture(ap: AccessPoint, scalar_hex: str) -> Optional[SaeCapture]:
-    """``ap``'s Commit ``scalar_hex`` with its PWE, or None when no RandomByte state yields its scalar.
-    Up to ~2 s of pure Python."""
+    """``ap``'s Commit ``scalar_hex`` with its PWE, or None when it is not P-256 or no RandomByte state
+    yields its scalar. Up to ~2 s of pure Python."""
     commit = ap.sae_commits[scalar_hex]
+    if commit.group != SaeGroup.P256:
+        return None
     capture = SaeCapture(
         bssid=ap.bssid, ssid=ap.ssid, ssid_bytes=ap.ssid_bytes,
         client_mac=mac_to_str(commit.receiver), method=commit.method,
@@ -55,7 +57,7 @@ def sae_target(capture: SaeCapture) -> Optional[SaeTarget]:
     if capture.pwe_x is None or capture.pwe_y is None or capture.ssid_bytes is None:
         return None
     mac_a, mac_b = str_to_mac(capture.bssid), str_to_mac(capture.client_mac)
-    if capture.method != PweMethod.HASH_TO_ELEMENT:
+    if capture.method == SaeCommitStatus.HUNT_AND_PECK:
         return SaeTarget(capture.method, capture.ssid_bytes, mac_a, mac_b, pwe_x=capture.pwe_x)
     pt = sae.pt_from_pwe((capture.pwe_x, capture.pwe_y), mac_a, mac_b)
     if pt is None:
@@ -64,7 +66,7 @@ def sae_target(capture: SaeCapture) -> Optional[SaeTarget]:
 
 
 def passphrase_matches(target: SaeTarget, passphrase: bytes) -> bool:
-    if target.method == PweMethod.HASH_TO_ELEMENT:
+    if target.method != SaeCommitStatus.HUNT_AND_PECK:
         return sae.derive_pt(passphrase, target.ssid_bytes) == target.pt
     if target.pwe_x is None:
         raise ValueError("hunting-and-pecking SAE target has no PWE x")

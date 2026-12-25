@@ -6,7 +6,7 @@ from typing import Optional
 from wifit3.crack.sae import derive_pwe_hunting_and_pecking
 from wifit3.crack.sae_recovery import SaeTarget
 from wifit3.dot11.mac import str_to_mac
-from wifit3.dot11.sae import PweMethod
+from wifit3.dot11.sae import SaeCommitStatus
 from wifit3.models import CaptureType
 from wifit3.persist.ap_state import PasswordStatus, SaeCommitFile, load_ap_state
 from wifit3.persist.config import Config
@@ -16,7 +16,8 @@ from wifit3.persist.sae_capture import SaeCapture, read_sae_capture, sae_capture
 from wifit3.persist.vault import Vault
 from wifit3.ui.screens.vault.item import _ApStatePanel
 from wifit3.ui.screens.vault.hashlines import exhausted_count_text, exhausted_tooltip
-from wifit3.ui.screens.vault.sae_commits import SaeCommitList, pwe_tooltip, sae_commit_prompt
+from wifit3.ui.screens.vault.sae_commits import (PUBLIC_KEY_TOOLTIP, SaeCommitList, is_crackable,
+                                                 pwe_tooltip, sae_commit_prompt)
 from textual.app import App
 from textual.widgets import Checkbox, Label
 
@@ -27,7 +28,7 @@ _CLIENT = "11:22:33:44:55:66"
 _SCALAR = 0x1122334455667788991122334455667788991122334455667788991122334455
 
 
-def _capture(method: PweMethod = PweMethod.HASH_TO_ELEMENT) -> SaeCapture:
+def _capture(method: SaeCommitStatus = SaeCommitStatus.HASH_TO_ELEMENT) -> SaeCapture:
     """A Commit saved without its PWE, as wifit3 did before the PWE was recovered at save time."""
     return SaeCapture(bssid=_BSSID, ssid="example", ssid_bytes=b"example", client_mac=_CLIENT,
                       method=method, group=19, captured_at=1765900000,
@@ -38,14 +39,14 @@ def _commit_file(status: int = 126, target: Optional[SaeTarget] = None,
                  state_search_failed: bool = False) -> SaeCommitFile:
     return SaeCommitFile(
         capture=SimpleNamespace(timestamp=1765900000, path="x_sae.json"),
-        capture_id="0" * 16, method=PweMethod(status), client_mac=_CLIENT,
+        capture_id="0" * 16, method=SaeCommitStatus(status), client_mac=_CLIENT,
         state_search_failed=state_search_failed, target=target)
 
 
 def _vault_with_hunting_and_pecking_commit(passphrase: str) -> Vault:
     """A saved H&P Commit whose stored PWE is the one ``passphrase`` derives."""
     vault = Vault()
-    result = vault.save_sae_commit(_capture(method=PweMethod.HUNT_AND_PECK))
+    result = vault.save_sae_commit(_capture(method=SaeCommitStatus.HUNT_AND_PECK))
     capture = read_sae_capture(result.path)
     capture.pwe_x, capture.pwe_y = derive_pwe_hunting_and_pecking(
         passphrase.encode(), str_to_mac(_BSSID), str_to_mac(_CLIENT))
@@ -60,7 +61,7 @@ def test_ap_state_carries_the_saved_commits():
     state = load_ap_state(_BSSID, vault.persisted(_BSSID))
     assert len(state.sae_commits) == 1
     commit = state.sae_commits[0]
-    assert commit.method == PweMethod.HASH_TO_ELEMENT and commit.client_mac == _CLIENT
+    assert commit.method == SaeCommitStatus.HASH_TO_ELEMENT and commit.client_mac == _CLIENT
     assert commit.target is None
     assert commit.capture.path == str(result.path)
     assert commit.capture.type == CaptureType.SAE
@@ -68,7 +69,7 @@ def test_ap_state_carries_the_saved_commits():
 
 def test_ap_state_reports_a_commit_whose_pwe_is_stored():
     vault = Vault()
-    result = vault.save_sae_commit(_capture(method=PweMethod.HUNT_AND_PECK))
+    result = vault.save_sae_commit(_capture(method=SaeCommitStatus.HUNT_AND_PECK))
     capture = read_sae_capture(result.path)
     capture.mask, capture.pwe_x, capture.pwe_y, capture.lfsr_state = 7, 8, 9, 10
     write_sae_capture(capture, result.path)
@@ -84,14 +85,24 @@ def test_an_unreadable_commit_file_is_skipped():
 
 
 def test_a_row_names_the_algorithm_and_the_pwe_state():
-    hash_to_element = sae_commit_prompt(_commit_file(126), show_client=True, exhausted_count="", exhausted_width=0).plain
+    hash_to_element = sae_commit_prompt(_commit_file(126), show_client=True, exhausted_count="", exhausted_width=0, algorithm_width=0).plain
     assert "H2E" in hash_to_element and "maybe crackable?" in hash_to_element
     assert "55:66" in hash_to_element
-    target = SaeTarget(PweMethod.HUNT_AND_PECK, b"example", b"", b"", pwe_x=8)
-    hunting = sae_commit_prompt(_commit_file(0, target=target), show_client=True, exhausted_count="", exhausted_width=0).plain
+    target = SaeTarget(SaeCommitStatus.HUNT_AND_PECK, b"example", b"", b"", pwe_x=8)
+    hunting = sae_commit_prompt(_commit_file(0, target=target), show_client=True, exhausted_count="", exhausted_width=0, algorithm_width=0).plain
     assert "H&P" in hunting and "crackable" in hunting and "maybe" not in hunting
-    searched = sae_commit_prompt(_commit_file(126, state_search_failed=True), show_client=True, exhausted_count="", exhausted_width=0).plain
+    searched = sae_commit_prompt(_commit_file(126, state_search_failed=True), show_client=True, exhausted_count="", exhausted_width=0, algorithm_width=0).plain
     assert "uncrackable" in searched
+
+
+def test_a_public_key_commit_is_never_crackable():
+    target = SaeTarget(SaeCommitStatus.HASH_TO_ELEMENT_PUBLIC_KEY, b"example", b"", b"", pwe_x=8)
+    commit = _commit_file(127, target=target)
+    row = sae_commit_prompt(commit, show_client=True, exhausted_count="", exhausted_width=0,
+                            algorithm_width=6).plain
+    assert "H2E+PK" in row and "uncrackable" in row
+    assert not is_crackable(commit)
+    assert pwe_tooltip(commit) == PUBLIC_KEY_TOOLTIP
 
 
 def test_a_commits_exhaustion_record_stays_out_of_the_hashline_lists():
@@ -170,7 +181,7 @@ def test_launching_files_the_job_under_the_commit_and_sends_no_hashlines():
 
     commit = _commit_file()
     sae_list = SaeCommitList(classes="uncracked")
-    sae_list.show((commit,), [sae_commit_prompt(commit, show_client=False, exhausted_count="", exhausted_width=0)], {})
+    sae_list.show((commit,), [sae_commit_prompt(commit, show_client=False, exhausted_count="", exhausted_width=0, algorithm_width=0)], {})
     panel = SimpleNamespace(
         _state=SimpleNamespace(bssid=_BSSID), _sae_list=sae_list,
         notify=lambda _: None,

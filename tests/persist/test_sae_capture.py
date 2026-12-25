@@ -1,7 +1,7 @@
 from pathlib import Path
 from typing import Optional
 
-from wifit3.dot11.sae import PweMethod
+from wifit3.dot11.sae import SaeCommitStatus
 from wifit3.persist.config import Config
 from wifit3.persist.sae_capture import (
     SAE_SUFFIX,
@@ -21,7 +21,7 @@ _ELEMENT_Y = 0xdeadbeef00000000000000000000000000000000000000000000000000000001
 
 
 def _capture(ssid: Optional[str] = "example", ssid_bytes: Optional[bytes] = b"example",
-             method: PweMethod = PweMethod.HASH_TO_ELEMENT,
+             method: SaeCommitStatus = SaeCommitStatus.HASH_TO_ELEMENT,
              captured_at: int = 1765900000, scalar: int = _SCALAR,
              lfsr_state: Optional[int] = None, mask: Optional[int] = None,
              pwe_x: Optional[int] = None, pwe_y: Optional[int] = None) -> SaeCapture:

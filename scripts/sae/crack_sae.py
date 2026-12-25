@@ -8,7 +8,7 @@ from pathlib import Path
 from wifit3.crack.passwords import read_passwords
 from wifit3.crack.sae_recovery import passphrase_matches, sae_target, store_recovered_state
 from wifit3.crack.state_search import recover_state
-from wifit3.dot11.sae import PweMethod
+from wifit3.dot11.sae import SaeCommitStatus
 from wifit3.persist.sae_capture import read_sae_capture, write_sae_capture
 
 
@@ -22,10 +22,12 @@ def main() -> None:
     capture = read_sae_capture(path)
     if capture is None:
         sys.exit(f"[-] {path.name} is not a readable SAE capture")
-    if capture.method == PweMethod.HASH_TO_ELEMENT:
+    if capture.method == SaeCommitStatus.HUNT_AND_PECK:
+        algorithm = "hunting-and-pecking"
+    elif capture.method == SaeCommitStatus.HASH_TO_ELEMENT:
         algorithm = "hash-to-element"
     else:
-        algorithm = "hunting-and-pecking"
+        algorithm = "hash-to-element with SAE-PK"
     print(f"[*] {capture.ssid} {capture.bssid} {capture.method.name} ({algorithm})")
 
     if capture.mask is None:

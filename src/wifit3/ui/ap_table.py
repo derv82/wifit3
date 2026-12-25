@@ -28,6 +28,7 @@ SSID_CELL_MAX = 32
 
 IDENTITY_CELL_MAX = 24
 """Cap for the VENDOR/ID cell, same role as SSID_CELL_MAX for the SSID cell."""
+ENCRYPTION_CELL_MAX = 17
 # 1 space of padding on each side of every cell.
 _CELL_PADDING = 1
 
@@ -118,7 +119,9 @@ def _render_clients(row: APRow, fg: str) -> Text:
 
 def _render_encryption(row: APRow, fg: str) -> Text:
     markup = row.encryption.markup(muted=fg) if row.encryption else ""
-    return Text.from_markup(markup, emoji=False, style=fg)
+    text = Text.from_markup(markup, emoji=False, style=fg)
+    text.truncate(ENCRYPTION_CELL_MAX, overflow="ellipsis")
+    return text
 
 
 def _render_wps(row: APRow, fg: str) -> Text:

@@ -5,10 +5,10 @@ from dataclasses import replace
 from typing import Optional
 
 from wifit3.crack import sae
-from wifit3.crack.sae_recovery import store_recovered_state
+from wifit3.crack.sae_recovery import recover_sae_capture, store_recovered_state
 from wifit3.crack.state_search import rand_and_mask, scalar_of
 from wifit3.dot11.mac import str_to_mac
-from wifit3.dot11.sae import PweMethod, SaeCommit
+from wifit3.dot11.sae import SaeCommitStatus, SaeCommit, SaeGroup
 from wifit3.models import AccessPoint, CaptureType, ToolName
 from wifit3.persist.capture_history import load_capture_index
 from wifit3.persist.config import Config
@@ -33,24 +33,30 @@ def _mediatek_ap(ssid: Optional[str] = "example", chipset: Optional[str] = "Medi
     ap = AccessPoint(bssid=_BSSID, ssid=ssid, channel=6, chipset=chipset)
     ap.ssid_bytes = b"example"
     ap.sae_commits[_SCALAR_HEX] = SaeCommit(
-        sender=str_to_mac(_BSSID), receiver=str_to_mac(_CLIENT), method=PweMethod.HASH_TO_ELEMENT,
+        sender=str_to_mac(_BSSID), receiver=str_to_mac(_CLIENT), method=SaeCommitStatus.HASH_TO_ELEMENT,
         group=19, scalar=_SCALAR, element_x=_ELEMENT_X, element_y=_ELEMENT_Y)
     return ap
 
 
 def _sae_capture() -> SaeCapture:
     capture = SaeCapture(bssid=_BSSID, ssid="example", ssid_bytes=b"example", client_mac=_CLIENT,
-                         method=PweMethod.HASH_TO_ELEMENT, group=19, captured_at=1765900000,
+                         method=SaeCommitStatus.HASH_TO_ELEMENT, group=19, captured_at=1765900000,
                          scalar=_SCALAR, element_x=_ELEMENT_X, element_y=_ELEMENT_Y)
     assert store_recovered_state(capture, _STATE)
     return capture
+
+
+def test_a_commit_in_another_group_is_not_recovered():
+    ap = _mediatek_ap()
+    ap.sae_commits[_SCALAR_HEX] = replace(ap.sae_commits[_SCALAR_HEX], group=SaeGroup.P384)
+    assert recover_sae_capture(ap, _SCALAR_HEX) is None
 
 
 def test_a_mediatek_commit_is_reported_once():
     detector = SaeCommitDetector()
     ap = _mediatek_ap()
     events = detector.poll(ap, frozenset())
-    assert [(e.method, e.scalar_hex, e.client_mac) for e in events] == [(PweMethod.HASH_TO_ELEMENT, _SCALAR_HEX, _CLIENT)]
+    assert [(e.method, e.scalar_hex, e.client_mac) for e in events] == [(SaeCommitStatus.HASH_TO_ELEMENT, _SCALAR_HEX, _CLIENT)]
     assert events[0].channel == 6 and events[0].ssid == "example"
     assert detector.poll(ap, frozenset()) == []
 
@@ -82,7 +88,7 @@ def test_saving_a_commit_writes_the_file_and_indexes_it():
     assert result.path.name.endswith(SAE_SUFFIX)
     capture = read_sae_capture(result.path)
     assert capture is not None
-    assert capture.scalar == _SCALAR and capture.method == PweMethod.HASH_TO_ELEMENT
+    assert capture.scalar == _SCALAR and capture.method == SaeCommitStatus.HASH_TO_ELEMENT
     assert capture.client_mac == _CLIENT and capture.ssid_bytes == b"example"
     assert (capture.pwe_x, capture.pwe_y) == _PWE
     assert [c.type for c in vault.persisted(_BSSID)] == [CaptureType.SAE]
@@ -140,6 +146,13 @@ def test_a_new_commit_is_auto_cracked(mocker):
     assert tool_name is ToolName.SAE_CPU_CRACK and capture.type is CaptureType.SAE
     assert config["default_passwords"] and config["ap_ssid_passwords"]
     assert vault.manager.submit_job.call_args.kwargs == {"hashlines": [], "auto_crack": True}
+
+
+def test_a_public_key_commit_is_not_auto_cracked(mocker):
+    vault = Vault()
+    mocker.patch.object(vault.manager, "submit_job")
+    vault.save_sae_commit(replace(_sae_capture(), method=SaeCommitStatus.HASH_TO_ELEMENT_PUBLIC_KEY))
+    vault.manager.submit_job.assert_not_called()
 
 
 def test_a_commit_is_not_auto_cracked_when_auto_crack_is_off(mocker, monkeypatch):

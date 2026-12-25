@@ -162,7 +162,7 @@ class KeyRow(VerticalGroup):
         show_commit_client = len({c.client_mac for c in self._state.sae_commits}) > 1
         for commit in self._state.sae_commits:
             if commit.capture_id in self.key.sae_commit_ids:
-                row = Static(sae_commit_prompt(commit, show_commit_client, "", 0), classes="history-row")
+                row = Static(sae_commit_prompt(commit, show_commit_client, "", 0, 0), classes="history-row")
                 rows.append((commit.capture.timestamp, row))
         return [row for _, row in sorted(rows, key=lambda row: epoch_sort_key(row[0]), reverse=True)]
 

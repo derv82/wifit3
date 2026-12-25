@@ -27,6 +27,8 @@ from wifit3.campaigns.wep import WepCampaign
 from wifit3.crack.wep import CRACK_READY_THRESHOLD
 from wifit3.models import AccessPoint, CaptureType, Handshake, HandshakeMessage, IdKey, IdSource, PersistedCapture
 from wifit3.persist.ap_state import Key
+from wifit3.dot11.ie import SaePwe
+from wifit3.dot11.sae import SaeCommitStatus
 from wifit3.ui import focus_model as fm
 from tests.wlan.mocks import build_ap, mock_array
 from wifit3.ui.screens.focus_v2 import FocusViewV2
@@ -465,6 +467,19 @@ def test_status_footer_wpa_shows_encryption_and_pmf():
     assert "Encryption:" in lines[0] and "WPA2" in lines[0]
     assert "PMF:" in lines[1] and "Required" in lines[1]
     assert "Protected Mgmt Frames" not in lines[1]      # abbreviated
+
+
+def test_status_footer_shows_advertised_and_seen_sae_for_an_sae_ap():
+    ap = _rsn_ap(encryption="WPA3", akms=("SAE",), wpa3=True, pmf_required=True, pmf_capable=True)
+    assert "[dim]PWE:[/dim] H&P" in fm.status_under_dash(ap, None, 0)[2]
+    ap.sae_pwe = SaePwe.BOTH
+    ap.observed_sae_methods.update({SaeCommitStatus.HASH_TO_ELEMENT_PUBLIC_KEY,
+                                    SaeCommitStatus.HUNT_AND_PECK})
+    assert "[dim]PWE:[/dim] H&P+H2E [dim](seen H&P/H2E+PK)[/dim]" in fm.status_under_dash(ap, None, 0)[2]
+
+
+def test_status_footer_has_no_sae_item_without_an_sae_akm():
+    assert "PWE:" not in " ".join(fm.status_under_dash(_rsn_ap(), None, 0))
 
 
 def test_status_footer_combines_pmf_and_wps():
