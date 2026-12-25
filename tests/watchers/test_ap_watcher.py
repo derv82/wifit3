@@ -1,11 +1,13 @@
 """ApWatcher and its detectors."""
 from __future__ import annotations
 
+from wifit3.dot11.ie import ChannelSwitchAnnouncement
 from wifit3.models import AccessPoint, Handshake, HandshakeMessage
 from wifit3.persist.config import Config
 from wifit3.persist.vault import Vault
 from wifit3.watchers.ap_watcher import (
-    ApDecloaked, ApWatcher, CaptureEventDetector, DecloakDetector, EapolFrameDetector,
+    ApDecloaked, ApWatcher, CaptureEventDetector, ChannelSwitchAnnounced, ChannelSwitchDetector,
+    DecloakDetector, EapolFrameDetector,
     HandshakeCaptured, HandshakeDetector, PbcWindowDetector, PbcWindowOpened, PmkidCaptured, PmkidDetector,
     UncrackableHandshakeDetector,
     WepKeyDetector, WepKeyRecovered, WpsPbcPskDetector, WpsPbcPskRecovered, WpsPinDetector,
@@ -102,7 +104,7 @@ def test_no_handshake_for_sae_or_reserved_akm():
 def test_every_frame_reported_once_and_pmkid_flag_only_on_m1():
     det = EapolFrameDetector()
     ap = AccessPoint(bssid="aa:bb:cc:dd:ee:ff", ssid="X")
-    hs = _hs_with(ap, offered=[8], pmkid=b"\x01" * 16)   # SAE: frames still reported
+    hs = _hs_with(ap, offered=[2], pmkid=b"\x01" * 16)
     _m1_m2(hs)
 
     events = det.poll(ap, _CLIENT, hs)
@@ -131,7 +133,6 @@ def test_uncrackable_handshake_badged_once_per_ap():
     for bssid, offered, badge in (
         ("aa:bb:cc:dd:ee:f5", [18], "OWE"),
         ("aa:bb:cc:dd:ee:f6", [1], "EAP/Enterprise"),
-        ("aa:bb:cc:dd:ee:f7", [8], "SAE"),
         ("aa:bb:cc:dd:ee:f8", [4], "FT"),
         ("aa:bb:cc:dd:ee:f9", [42], "Unsupported AKM"),
     ):
@@ -141,6 +142,15 @@ def test_uncrackable_handshake_badged_once_per_ap():
         assert [e.akm_label for e in det.poll(ap, _CLIENT, hs)] == [badge]
         hs.messages.append(_ef(3, 6, b"\xaa" * 32, 100.2))
         assert det.poll(ap, _CLIENT, hs) == []
+
+
+def test_sae_handshake_is_neither_reported_nor_badged():
+    """An SAE 4-way has no crack path at all: wifit3 does not save or report one."""
+    ap = AccessPoint(bssid="aa:bb:cc:dd:ee:f7", ssid="Net")
+    hs = _hs_with(ap, offered=[8])
+    _m1_m2(hs)
+    assert EapolFrameDetector().poll(ap, _CLIENT, hs) == []
+    assert UncrackableHandshakeDetector().poll(ap, _CLIENT, hs) == []
 
 
 def test_crackable_handshake_is_not_badged():
@@ -183,18 +193,11 @@ def test_decloak_reported_once_with_its_method():
     assert det.poll(ap) == []
 
     ap.ssid = "TestSSID"
+    ap.ssid_bytes = b"TestSSID"
     ap.decloak_method = "probe_resp"
     assert det.poll(ap) == [ApDecloaked(bssid=ap.bssid, ssid="TestSSID", channel=ap.channel,
                                         method="probe_resp")]
     assert det.poll(ap) == []
-
-
-def test_hidden_marker_counts_as_hidden():
-    det = DecloakDetector()
-    ap = AccessPoint(bssid="aa:bb:cc:dd:ee:ff", ssid="<hidden>")
-    assert det.poll(ap) == []
-    ap.ssid = "Foo"
-    assert len(det.poll(ap)) == 1
 
 
 def test_no_decloak_for_an_ap_never_seen_hidden():
@@ -222,6 +225,30 @@ def test_pbc_window_reported_once_per_opening():
     ap.wps_selected_registrar = True
     assert len(det.poll(ap)) == 1                # reopened
 
+
+
+def test_channel_switch_reported_once_per_announcement():
+    det = ChannelSwitchDetector()
+    ap = AccessPoint(bssid="aa:bb:cc:dd:ee:01", ssid="X", channel=1)
+    assert det.poll(ap) == []
+
+    ap.channel_switch = ChannelSwitchAnnouncement(new_channel=6, count=5)
+    assert det.poll(ap) == [ChannelSwitchAnnounced(bssid=ap.bssid, ssid="X", channel=1, new_channel=6, count=5)]
+    ap.channel_switch = ChannelSwitchAnnouncement(new_channel=6, count=4)
+    assert det.poll(ap) == []                    # counting down
+    ap.channel_switch = ChannelSwitchAnnouncement(new_channel=11, count=5)
+    assert len(det.poll(ap)) == 1                # a different channel
+    ap.channel_switch = None
+    assert det.poll(ap) == []                    # stopped announcing
+    ap.channel_switch = ChannelSwitchAnnouncement(new_channel=11, count=5)
+    assert len(det.poll(ap)) == 1                # announced again
+
+
+def test_channel_switch_to_the_current_channel_is_not_reported():
+    det = ChannelSwitchDetector()
+    ap = AccessPoint(bssid="aa:bb:cc:dd:ee:01", ssid="X", channel=7)
+    ap.channel_switch = ChannelSwitchAnnouncement(new_channel=7, count=8)
+    assert det.poll(ap) == []
 
 
 def test_watcher_reports_an_open_window_again_after_its_ap_was_evicted():
@@ -327,6 +354,7 @@ def test_watcher_reports_an_unsaved_handshake_while_the_ap_is_hidden(monkeypatch
     monkeypatch.setattr(Config, "auto_crack", None)
     array, ap = _array_with_handshake()
     ap.ssid = None
+    ap.ssid_bytes = None
 
     handshakes = _handshakes(ApWatcher(Vault()).poll(array))
     assert len(handshakes) == 1 and handshakes[0].save_result is None
@@ -363,6 +391,7 @@ def test_watcher_saves_a_hidden_aps_handshake_once_its_ssid_is_known(monkeypatch
     monkeypatch.setattr(Config, "auto_crack", None)
     array, ap = _array_with_handshake()
     ap.ssid = None
+    ap.ssid_bytes = None
     watcher = ApWatcher(Vault())
     assert [e.save_result for e in _handshakes(watcher.poll(array))] == [None]
     assert watcher.poll(array) == []

@@ -36,6 +36,7 @@ def handshake():
     m2 = HandshakeMessage(raw=b"m2 frame", msg_num=2, replay_hex="00" * 8, nonce=b"" * 32,
                           mic=b"" * 16, timestamp=1700000000.0)
     return FourWayHandshake(bssid=_BSSID, client_mac="02:00:00:00:00:02", ssid=_SSID, beacon=b"beacon",
+                            decloak_reveal_frame=None,
                             messages=(m2,), authorized=False, hashline=None)
 
 

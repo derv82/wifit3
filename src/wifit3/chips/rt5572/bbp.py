@@ -1,5 +1,5 @@
-"""BBP (baseband processor) indirect register access + RT5390/RT5392
-init.
+"""BBP (baseband processor) indirect register access + init_bbp (RT3572, RT5390/RT5392,
+RT5592).
 
 The BBP isn't memory-mapped — it's accessed through the BBP_CSR_CFG
 register at 0x101C using a busy/owner protocol:
@@ -36,7 +36,6 @@ from .constants import (
     H2M_MAILBOX_CSR,
     MCU_BOOT_SIGNAL,
     REGISTER_BUSY_COUNT,
-    REGISTER_BUSY_DELAY,
     REGISTER_USB_BUSY_COUNT,
     RT_RT3572,
     RT_RT5390,
@@ -56,45 +55,46 @@ def _wait_for_bbp(t: RT5572Transport) -> int:
     value (caller may read VALUE field from it).  Returns 0xFFFFFFFF on
     timeout — matches the kernel "we couldn't get the BBP" pattern."""
     for _ in range(REGISTER_USB_BUSY_COUNT):
-        reg = t.read32(BBP_CSR_CFG)
+        reg = t.read32_lock(BBP_CSR_CFG)
         if not (reg & BBP_CSR_CFG_BUSY):
             return reg
-        time.sleep(REGISTER_BUSY_DELAY / 1_000_000)   # udelay(us)
     logger.error("Indirect register access failed: offset=0x%.08x, value=0x%.08x", BBP_CSR_CFG, reg)
     return 0xFFFFFFFF
 
 
 def bbp_write(t: RT5572Transport, word: int, value: int) -> None:
     """Write a single BBP register.  Mirrors rt2800_bbp_write."""
-    reg = _wait_for_bbp(t)
-    if reg == 0xFFFFFFFF:
-        return                       # kernel just swallows the write
-    reg = 0
-    reg |= value & BBP_CSR_CFG_VALUE
-    reg |= (word << 8) & BBP_CSR_CFG_REGNUM
-    reg |= BBP_CSR_CFG_BUSY
-    reg |= BBP_CSR_CFG_BBP_RW_MODE
-    # READ_CONTROL stays 0 for writes.
-    t.write32(BBP_CSR_CFG, reg)
+    with t.csr_mutex:
+        reg = _wait_for_bbp(t)
+        if reg == 0xFFFFFFFF:
+            return                       # kernel just swallows the write
+        reg = 0
+        reg |= value & BBP_CSR_CFG_VALUE
+        reg |= (word << 8) & BBP_CSR_CFG_REGNUM
+        reg |= BBP_CSR_CFG_BUSY
+        reg |= BBP_CSR_CFG_BBP_RW_MODE
+        # READ_CONTROL stays 0 for writes.
+        t.write32_lock(BBP_CSR_CFG, reg)
 
 
 def bbp_read(t: RT5572Transport, word: int) -> int:
     """Read a single BBP register.  Mirrors rt2800_bbp_read.  Returns
     0xFF on timeout (kernel convention)."""
-    reg = _wait_for_bbp(t)
-    if reg == 0xFFFFFFFF:
-        return 0xFF
-    reg = 0
-    reg |= (word << 8) & BBP_CSR_CFG_REGNUM
-    reg |= BBP_CSR_CFG_BUSY
-    reg |= BBP_CSR_CFG_READ_CONTROL
-    reg |= BBP_CSR_CFG_BBP_RW_MODE
-    t.write32(BBP_CSR_CFG, reg)
+    with t.csr_mutex:
+        reg = _wait_for_bbp(t)
+        if reg == 0xFFFFFFFF:
+            return 0xFF
+        reg = 0
+        reg |= (word << 8) & BBP_CSR_CFG_REGNUM
+        reg |= BBP_CSR_CFG_BUSY
+        reg |= BBP_CSR_CFG_READ_CONTROL
+        reg |= BBP_CSR_CFG_BBP_RW_MODE
+        t.write32_lock(BBP_CSR_CFG, reg)
 
-    reg = _wait_for_bbp(t)
-    if reg == 0xFFFFFFFF:
-        return 0xFF
-    return reg & BBP_CSR_CFG_VALUE
+        reg = _wait_for_bbp(t)
+        if reg == 0xFFFFFFFF:
+            return 0xFF
+        return reg & BBP_CSR_CFG_VALUE
 
 
 # ----------------------------------------------------------------------
@@ -115,9 +115,7 @@ def init_freq_calibration(t: RT5572Transport) -> None:
 
 
 # ----------------------------------------------------------------------
-# rt2800_disable_unused_dac_adc — power-saving tweak that's also a hard
-# gate for RX on 1T1R silicon (without it, ADC1 is held in powerdown and
-# bulk-IN goes silent). The kernel reads EEPROM_NIC_CONF0 and gates each
+# rt2800_disable_unused_dac_adc. The kernel reads EEPROM_NIC_CONF0 and gates each
 # power-down on the RAW path field == 1, so txpath/rxpath here are those
 # raw fields (0 on an unburned EFUSE → neither powered down), NOT validated
 # chain counts.
@@ -172,7 +170,6 @@ def wait_bbp_rf_ready(t: RT5572Transport) -> bool:
         reg = t.read32(MAC_STATUS_CFG)
         if not (reg & MAC_STATUS_CFG_BBP_RF_BUSY):
             return True
-        time.sleep(0.000_05)
     logger.warning("MAC_STATUS_CFG.BBP_RF_BUSY never cleared")
     return False
 
@@ -190,7 +187,6 @@ def wait_bbp_ready(t: RT5572Transport) -> bool:
         v = bbp_read(t, 0)
         if v not in (0x00, 0xFF):
             return True
-        time.sleep(0.000_05)
     logger.warning("BBP[0] never returned a valid value")
     return False
 
@@ -204,10 +200,6 @@ def prepare_bbp(t: RT5572Transport) -> None:
       3. mcu_request(MCU_BOOT_SIGNAL, 0, 0, 0)
       4. msleep(1)
       5. wait_bbp_ready (re-arm H2M + poll BBP[0])
-
-    Without this prelude, subsequent init_bbp / init_rfcsr writes appear
-    to succeed (BBP_CSR_CFG protocol completes) but the BBP→RF chain
-    never activates and bulk-IN stays silent.
     """
     from .firmware import mcu_request
     if not wait_bbp_rf_ready(t):
@@ -225,20 +217,15 @@ def prepare_bbp(t: RT5572Transport) -> None:
 # rt2800_init_bbp_53xx — for RT5390 (covers RT5370/RT5372) and RT5392.
 # [SRC] rt2800lib.c:6858-6965
 #
-# Deferred for now (need EEPROM bring-up — see
-# [[feedback_defer_efuse_on_bring_up]]):
-#   * BBP106 RT5390 case (we only handle RT5392 silicon for now)
-#     [actually we do handle both — see code]
-#   * disable_unused_dac_adc  (reads EEPROM_NIC_CONF0 TXPATH/RXPATH)
-#   * Bluetooth coex GPIO_CTRL writes
-#   * rev-dependent hw antenna diversity BBP150/151/154 setup
-#   * BBP152 RX_DEFAULT_ANT (uses EEPROM-derived ant index)
+# Not ported: Bluetooth coex GPIO_CTRL writes, rev-dependent hw antenna diversity
+# BBP150/151/154, the EEPROM ant index for BBP152 (fixed to main), and the
+# EEPROM NIC_CONF0 paths for disable_unused_dac_adc (fixed to 1T1R).
 # ----------------------------------------------------------------------
 def init_bbp_53xx(t: RT5572Transport, silicon_id: int) -> None:
     """Port of rt2800_init_bbp_53xx, RT5390/RT5392 path.
 
     ~30 BBP register writes for the baseband bring-up. EEPROM-dependent
-    branches are deferred (see module docstring).
+    branches are not ported (see the section comment).
     """
     if silicon_id not in (RT_RT5390, RT_RT5392):
         raise ValueError(
@@ -305,12 +292,6 @@ def init_bbp_53xx(t: RT5572Transport, silicon_id: int) -> None:
         bbp_write(t, 134, 0xD0)
         bbp_write(t, 135, 0xF6)
 
-    # Deferred (need EEPROM):
-    #   disable_unused_dac_adc       (EEPROM NIC_CONF0)
-    #   antenna diversity setup      (EEPROM NIC_CONF1)
-    #   Bluetooth coex GPIO_CTRL     (EEPROM has_cap_bt_coexist)
-    #   BBP150/151/154 hw antenna    (rev-dependent)
-
     # BBP152 RX_DEFAULT_ANT — actually selects which antenna feeds the
     # RX path. Kernel reads EEPROM NIC_CONF1 for the `ant` value:
     #   ant = 0 → BBP152.RX_DEFAULT_ANT = 1 (bit 7)
@@ -321,9 +302,7 @@ def init_bbp_53xx(t: RT5572Transport, silicon_id: int) -> None:
     value |= 0x80
     bbp_write(t, 152, value & 0xFF)
 
-    # rt2800_disable_unused_dac_adc — without this write the chip's
-    # default ADC1 power-down state silently blackholes RX on 1T1R
-    # silicon. RT5390/RT5392 are always 1T1R so we pin both args to 1.
+    # rt2800_disable_unused_dac_adc with both paths pinned to 1.
     disable_unused_dac_adc(t, txpath=1, rxpath=1)
 
     init_freq_calibration(t)
@@ -332,9 +311,7 @@ def init_bbp_53xx(t: RT5572Transport, silicon_id: int) -> None:
 # ----------------------------------------------------------------------
 # rt2800_init_bbp_3572 — ~18 BBP writes for the RT3572 baseband.
 # Smaller than init_bbp_53xx; doesn't depend on silicon revision.
-# Kernel ends with disable_unused_dac_adc which we call with EEPROM-
-# derived path counts (AWUS051NH v2 is 2T2R so on that hw the helper
-# is effectively a no-op — the kernel-correct behaviour).
+# Kernel ends with disable_unused_dac_adc on the raw NIC_CONF0 path fields.
 #
 # [SRC] rt2800lib.c:6764-6799
 # ----------------------------------------------------------------------
@@ -452,17 +429,9 @@ def init_bbp_5592_glrt(t: RT5572Transport) -> None:
 # [SRC] rt2800lib.c:6967-7039
 #
 # Two EEPROM-dependent branches:
-#   1. BBP105.MLD — set when rx_chain_num == 2 (kernel reads from
-#      default_ant; we take rx_chain_num as a kwarg, defaulting to 2
-#      which matches the unburned-EFUSE default per [[efuse-first-for-rt2800-rx]]).
-#   2. BBP152.RX_DEFAULT_ANT — picks main vs aux antenna based on
-#      EEPROM_NIC_CONF1.ANT_DIVERSITY. We default to main (ant=0 →
-#      RX_DEFAULT_ANT=1) per kernel fallthrough when ANT_DIVERSITY != 3.
-#
-# Deferred:
-#   * REV_RT5592C+ rev gates (BBP103=0xc0, BBP254 bit 7) — logged but
-#     not applied until we see the chip rev on hw and confirm. Easy to
-#     add post-hw-test.
+#   1. BBP105.MLD — set when rx_chain_num == 2 (default_ant.rx_chain_num, NIC_CONF0 RXPATH).
+#   2. BBP152.RX_DEFAULT_ANT — main antenna unless EEPROM_NIC_CONF1.ANT_DIVERSITY == 3.
+# REV_RT5592C+ also sets BBP254 bit 7 and BBP103=0xc0.
 # ----------------------------------------------------------------------
 def init_bbp_5592(
     t: RT5572Transport,
@@ -504,7 +473,7 @@ def init_bbp_5592(
     bbp_write(t, 103, 0xC0)
     bbp_write(t, 104, 0x92)
     # Kernel comment: "FIXME BBP105 overwrite" — the earlier MLD bit gets
-    # clobbered here. Ported as-is (the chip clearly tolerates this).
+    # clobbered here. Ported as-is.
     bbp_write(t, 105, 0x3C)
     bbp_write(t, 106, 0x35)
     bbp_write(t, 128, 0x12)
@@ -526,10 +495,7 @@ def init_bbp_5592(
         value |= 0x80                # main antenna (default)
     bbp_write(t, 152, value & 0xFF)
 
-    # REV_RT5592C+ rev-gated extras. Logged for now — fold into the
-    # rev-gate once we see the chip rev on hw and confirm. The kernel
-    # writes BBP254 bit 7 + BBP103=0xc0 only for REV_RT5592C+.
-    # See REV_RT5592C constant; chip_rev=0 means "rev unknown / don't apply".
+    # rt2x00_rt_rev_gte(RT5592, REV_RT5592C): BBP254 bit 7, and BBP103=0xc0 below.
     from .constants import REV_RT5592C
     if chip_rev >= REV_RT5592C:
         value = bbp_read(t, 254)

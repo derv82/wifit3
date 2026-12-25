@@ -7,28 +7,29 @@ All register addresses and vendor request codes were derived from
 ``driver_sources/mt76-source-v6.18/`` and confirmed against
 ``driver_captures/captures_mt76x2u/capture-1.pcap`` cold-boot traffic.
 """
-from wifit3.chips.products import AMBIGUOUS_MT7612U, ASUS, AVM, Edimax, HighCloud, LiteOn, Mercury, Microsoft, Netgear, TPLink
+from wifit3.chips.products import ALFA, ASUS, AVM, Edimax, EDUP, Elecom, LiteOn, Mercury, Microsoft, Netgear, TPLink
 
 # ---------------------------------------------------------------------------
 # Known VID:PIDs claimed by mt76x2u in the kernel id_table.
 # [SRC] driver_sources/mt76-source-v6.18/mt76x2/usb.c:12
 # ---------------------------------------------------------------------------
 USB_IDS_MT76X2U = [
-    (0x0b05, 0x1833, "MT7612U", None, ASUS.USB_AC54),
-    (0x0b05, 0x17eb, "MT7612U", None, ASUS.USB_AC55),
-    (0x0b05, 0x180b, "MT7612U", None, ASUS.USB_N53_B1),
-    (0x0e8d, 0x7612, "MT7612U", None, AMBIGUOUS_MT7612U),
-    (0x057c, 0x8503, "MT7612U", None, AVM.FRITZ_WLAN_AC860),
-    (0x7392, 0xb711, "MT7612U", None, Edimax.EW_7722UAC),
-    (0x0e8d, 0x7632, "MT7662U", None, HighCloud.HC_M7662BU1),
-    (0x0471, 0x2126, "MT7612U", None, LiteOn.WN4516R),
-    (0x0471, 0x7600, "MT7612U", None, LiteOn.WN4519R),
-    (0x2c4e, 0x0103, "MT7612U", None, Mercury.UD13),
-    (0x0846, 0x9014, "MT7632U", None, Netgear.WNDA3100V3),
-    (0x0846, 0x9053, "MT7612U", None, Netgear.A6210),
-    (0x045e, 0x02e6, "MT7612U", None, Microsoft.ADAPTER_E6),
-    (0x045e, 0x02fe, "MT7612U", None, Microsoft.ADAPTER_FE),
-    (0x2357, 0x0137, "MT7612U", None, TPLink.TL_WDN6200),
+    (0x0b05, 0x1833, "MT7612U", (ASUS.USB_AC54,)),
+    (0x0b05, 0x17eb, "MT7612U", (ASUS.USB_AC55,)),
+    (0x0b05, 0x180b, "MT7612U", (ASUS.USB_N53_B1,)),
+    (0x0e8d, 0x7612, "MT7612U", (ALFA.AWUS036ACM, EDUP.EP_AC1605)),
+    (0x057c, 0x8503, "MT7612U", (AVM.FRITZ_WLAN_AC860,)),
+    (0x7392, 0xb711, "MT7612U", (Edimax.EW_7722UAC, Elecom.WDC_433SU2M)),
+    (0x0e8d, 0x7632, "MT7662U", ()),
+    (0x0471, 0x2126, "MT7612U", (LiteOn.WN4516R,)),
+    (0x0471, 0x7600, "MT7612U", (LiteOn.WN4519R,)),
+    (0x2c4e, 0x0103, "MT7612U", (Mercury.UD13,)),
+    (0x0846, 0x9014, "MT7632U", (Netgear.WNDA3100V3,)),
+    (0x0846, 0x9053, "MT7612U", (Netgear.A6210,)),
+    (0x045e, 0x02e6, "MT7612U", (Microsoft.ADAPTER_E6,)),
+    (0x045e, 0x02fe, "MT7612U", (Microsoft.ADAPTER_FE,)),
+    (0x2357, 0x0137, "MT7612U", (TPLink.TL_WDN6200,)),
+    (0x043e, 0x3107, "MT7612U", ()),   # not in the kernel id_table; LG, bound via new_id (#219)
 ]
 
 # ---------------------------------------------------------------------------
@@ -57,7 +58,7 @@ MT_VEND_TYPE_MASK   = MT_VEND_TYPE_EEPROM | MT_VEND_TYPE_CFG
 # Register addresses.
 # [SRC] driver_sources/mt76-source-v6.18/mt76x02_regs.h
 # ---------------------------------------------------------------------------
-MT_ASIC_VERSION = 0x0000  # mt76x02 ASIC version (REV_E1..E5 in low nibble)
+MT_ASIC_VERSION = 0x0000  # mt76_chip = >> 16, mt76_rev = & 0xffff [SRC] mt76.h:1229
 
 # FCE-bus registers (target of MT_VEND_WRITE_FCE during FW upload).
 # [SRC] driver_sources/mt76-source-v6.18/mt76x02_usb_mcu.c:15
@@ -206,6 +207,15 @@ MT_CH_TIME_CFG_CH_TIMER_CLR_MASK  = 0x3 << 8   # GENMASK(9, 8)
 MT_CH_TIME_CFG_CH_TIMER_CLR_SHIFT = 8
 MT_CH_IDLE                     = 0x1130
 MT_CH_BUSY                     = 0x1134
+MT_TX_AGG_CNT_BASE0            = 0x1720  # [SRC] mt76x02_regs.h:589
+MT_TX_AGG_CNT_BASE1            = 0x174c
+
+
+def MT_TX_AGG_CNT(_id: int) -> int:
+    """[SRC] mt76x02_regs.h:593"""
+    return MT_TX_AGG_CNT_BASE0 + (_id << 2) if _id < 8 else MT_TX_AGG_CNT_BASE1 + ((_id - 8) << 2)
+
+
 MT_BEACON_TIME_CFG             = 0x1114
 MT_BEACON_TIME_CFG_TIMER_EN    = 1 << 16
 MT_BEACON_TIME_CFG_SYNC_MODE_MASK  = 0x3 << 17  # GENMASK(18, 17)
@@ -309,6 +319,7 @@ MT_TX_SW_CFG1                  = 0x1334
 MT_TX_SW_CFG2                  = 0x1338
 MT_TXOP_CTRL_CFG               = 0x1340
 MT_TX_RTS_CFG                  = 0x1344
+MT_TX_RTS_CFG_RETRY_LIMIT      = 0xFF      # GENMASK(7, 0)
 MT_TX_TIMEOUT_CFG              = 0x1348
 MT_TX_RETRY_CFG                = 0x134C
 MT_TX_LINK_CFG                 = 0x1350
@@ -332,8 +343,25 @@ MT_TX_PROT_CFG8                = 0x13E8
 MT_PIFS_TX_CFG                 = 0x13EC
 
 MT_RX_FILTR_CFG                = 0x1400
-# SET drops that frame class; CLEAR admits it. [SRC] mt76x02_regs.h:524
-MT_RX_FILTR_CFG_ACK            = 1 << 10   # link-layer ACK
+# SET drops that frame class; CLEAR admits it. [SRC] mt76x02_regs.h:514-530
+MT_RX_FILTR_CFG_CRC_ERR        = 1 << 0
+MT_RX_FILTR_CFG_PHY_ERR        = 1 << 1
+MT_RX_FILTR_CFG_PROMISC        = 1 << 2
+MT_RX_FILTR_CFG_OTHER_BSS      = 1 << 3
+MT_RX_FILTR_CFG_CFACK          = 1 << 8
+MT_RX_FILTR_CFG_CFEND          = 1 << 9
+MT_RX_FILTR_CFG_ACK            = 1 << 10
+MT_RX_FILTR_CFG_CTS            = 1 << 11
+MT_RX_FILTR_CFG_PSPOLL         = 1 << 13
+MT_RX_FILTR_CFG_BA             = 1 << 14
+MT_RX_FILTR_CFG_CTRL_RSV       = 1 << 16
+
+# mac80211 filter flags. [SRC] include/net/mac80211.h:3687-3692
+FIF_FCSFAIL                    = 1 << 2
+FIF_PLCPFAIL                   = 1 << 3
+FIF_CONTROL                    = 1 << 5
+FIF_OTHER_BSS                  = 1 << 6
+FIF_PSPOLL                     = 1 << 7
 MT_AUTO_RSP_CFG                = 0x1404
 MT_LEGACY_BASIC_RATE           = 0x1408
 MT_HT_BASIC_RATE               = 0x140C
@@ -377,6 +405,8 @@ MT_BBP_TXO_R4_ADDR             = 0x2600 + 4 * 4             # 0x2610 (MT_BBP_TXO
 MT_BBP_AGC_R0                  = MT_BBP_AGC_BASE + 0 * 4    # 0x2300
 MT_BBP_TXBE_R5                 = MT_BBP_TXBE_BASE + 5 * 4   # 0x2714
 MT_BBP_CORE_R1                 = MT_BBP_CORE_BASE + 1 * 4   # 0x2004
+MT_BBP_CORE_R4                 = MT_BBP_CORE_BASE + 4 * 4   # 0x2010
+MT_BBP_IBI_R12                 = MT_BBP_IBI_BASE + 12 * 4   # 0x2130
 
 # BBP AGC regs used by mt76x2_apply_gain_adj. [SRC] mt76x2/phy.c:33-42.
 # Regs 4/5 hold high-LNA gain (chain 0/1); regs 8/9 hold AGC gain (chain 0/1).
@@ -444,9 +474,17 @@ MT_TX_ALC_CFG_1                = 0x13B4
 MT_TX_ALC_CFG_1_TEMP_COMP_MASK = 0x3F        # GENMASK(5, 0)
 MT_TX_ALC_CFG_2_TEMP_COMP_MASK = 0x3F        # GENMASK(5, 0)
 
-# RX_STAT_1 CCA error counter. [SRC] mt76x02_regs.h:566.
+# RX / TX statistics counters, read-to-clear. [SRC] mt76x02_regs.h:561-579.
+MT_RX_STAT_0                   = 0x1700
 MT_RX_STAT_1                   = 0x1704
 MT_RX_STAT_1_CCA_ERRORS_MASK   = 0xFFFF      # GENMASK(15, 0)
+MT_RX_STAT_2                   = 0x1708
+MT_TX_STA_0                    = 0x170c
+MT_TX_STA_1                    = 0x1710
+MT_TX_STA_2                    = 0x1714
+MT_TX_STAT_FIFO                = 0x1718
+MT_TX_STAT_FIFO_VALID          = 1 << 0
+MT_TX_STAT_FIFO_EXT            = 0x1798      # [SRC] mt76x02_regs.h:597
 
 # BBP CORE register 34 — TSSI status bit checked by tssi_compensate.
 MT_BBP_CORE_R34                = MT_BBP_CORE_BASE + 34 * 4   # 0x2088
@@ -468,16 +506,12 @@ MT_BBP_DFS_R32                 = MT_BBP_DFS_BASE + 32 * 4    # 0x2A80
 
 # kernel: MT_CALIBRATE_INTERVAL = HZ (= 1 second). [SRC] mt76x02.h:21.
 MT_CALIBRATE_INTERVAL_S        = 1.0
+MT_MAC_WORK_INTERVAL_S         = 0.1   # HZ / 10 [SRC] mt76x02.h:22
 
-# RSSI gain threshold sentinels used by update_channel_gain's low_gain calc.
-# Kernel reads them from constant tables (mt76x02_get_rssi_gain_thresh /
-# _low_rssi_gain_thresh — chip + band specific). For 2.4 GHz mt76x2 the
-# kernel returns -68 / -55; for 5 GHz -64 / -51. We expose them here so the
-# driver can supply them per-channel.
-MT76X2_RSSI_GAIN_THRESH_2G     = -68
-MT76X2_LOW_RSSI_GAIN_THRESH_2G = -55
-MT76X2_RSSI_GAIN_THRESH_5G     = -64
-MT76X2_LOW_RSSI_GAIN_THRESH_5G = -51
+# enum nl80211_chan_width. [SRC] include/uapi/linux/nl80211.h:5238-5242
+NL80211_CHAN_WIDTH_20          = 1
+NL80211_CHAN_WIDTH_40          = 2
+NL80211_CHAN_WIDTH_80          = 3
 
 # CFG-bus power-on raw addresses (used as MT_VEND_TYPE_CFG | <addr>).
 # [SRC] mt76x2/usb_init.c:28-104
@@ -490,30 +524,22 @@ MT_CFG_AD_DA_PWR_DN            = 0x1204  # within CFG bus address space
 MT_CFG_WLAN_FUNC_EN            = 0x0080  # equals MT_WLAN_FUN_CTRL but via CFG bus path used elsewhere
 MT_CFG_BBP_SW_RESET            = 0x0064  # bit(18) BBP reset
 
-# ---------------------------------------------------------------------------
-# USB endpoint order (kernel iterates intf descriptors and assigns by index).
-# [SRC] driver_sources/mt76-source-v6.18/usb.c:292
-# [SRC] mt76.h:632 (enum mt76u_in_ep / mt76u_out_ep)
-# [WIRE] confirmed via pyusb dump of 0e8d:7612 on dev machine.
-# Endpoint order in descriptor: bulk-IN 0x84, 0x85; bulk-OUT 0x08, 0x04, 0x05,
-# 0x06, 0x07, 0x09.
-# ---------------------------------------------------------------------------
-EP_IN_PKT_RX       = 0x84   # MT_EP_IN_PKT_RX (in_ep[0])
-EP_IN_CMD_RESP     = 0x85   # MT_EP_IN_CMD_RESP (in_ep[1])
-EP_OUT_INBAND_CMD  = 0x08   # MT_EP_OUT_INBAND_CMD (out_ep[0]) — FW upload + MCU
-EP_OUT_AC_BE       = 0x04   # MT_EP_OUT_AC_BE (out_ep[1])
-EP_OUT_AC_BK       = 0x05   # MT_EP_OUT_AC_BK (out_ep[2])
-EP_OUT_AC_VI       = 0x06   # MT_EP_OUT_AC_VI (out_ep[3])
-EP_OUT_AC_VO       = 0x07   # MT_EP_OUT_AC_VO (out_ep[4])
-EP_OUT_HCCA        = 0x09   # MT_EP_OUT_HCCA (out_ep[5])
+# enum mt76u_in_ep / mt76u_out_ep [SRC] mt76.h:632: indices into transport.in_ep / out_ep
+MT_EP_IN_PKT_RX = 0
+MT_EP_IN_CMD_RESP = 1
+MT_EP_IN_MAX = 2
 
-# ---------------------------------------------------------------------------
-# Firmware blob sizes (verified by extract_mt7662_fw.py from capture-1).
-# These are body sizes — no header was on the wire.
-# ---------------------------------------------------------------------------
-ROM_PATCH_BODY_SIZE = 26320
-ILM_SIZE            = 64448
-DLM_SIZE            = 17428
+MT_EP_OUT_INBAND_CMD = 0
+MT_EP_OUT_AC_BE = 1
+MT_EP_OUT_AC_BK = 2
+MT_EP_OUT_AC_VI = 3
+MT_EP_OUT_AC_VO = 4
+MT_EP_OUT_HCCA = 5
+MT_EP_OUT_MAX = 6
+
+# [SRC] mt76x2/mt76x2.h:19-20
+MT7662_FIRMWARE  = "mt7662.bin"
+MT7662_ROM_PATCH = "mt7662_rom_patch.bin"
 
 # Firmware upload offsets in chip SRAM.
 # [SRC] driver_sources/mt76-source-v6.18/mt76x2/usb_mcu.c:17
@@ -530,8 +556,6 @@ MT_CMD_HDR_LEN              = 4        # mt76 info header per chunk
 # For MT7612, `rom_protect = !is_mt7612(dev)` evaluates false → SKIP semaphore.
 # [SRC] mt76x2/usb_mcu.c:59  → THIS is why MT7612 sidesteps the MT7921 wall.
 
-# ASIC revisions (low 16 bits of MT_ASIC_VERSION readback).
-# [SRC] mt76x2/mt76x2.h
-MT76XX_REV_E1 = 0x22
-MT76XX_REV_E3 = 0x33
-MT76XX_REV_E4 = 0x44
+# Compared against mt76_rev = MT_ASIC_VERSION & 0xffff. [SRC] mt76x02_regs.h:11
+MT76XX_REV_E3 = 0x22
+MT76XX_REV_E4 = 0x33

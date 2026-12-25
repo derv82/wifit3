@@ -1,6 +1,6 @@
 import unicodedata
 from pathlib import Path
-from typing import Callable, Dict, Iterable, List, Optional, Tuple
+from typing import TYPE_CHECKING, Callable, Dict, Iterable, List, Optional, Tuple
 
 from rich.markup import escape
 from rich.text import Text
@@ -16,6 +16,9 @@ from wifit3.persist.ap_state import PasswordStatus
 from wifit3.persist.config import Config
 from wifit3.ui.colors import PASSWORD_MISMATCH_COLOR
 from textual.message import Message
+
+if TYPE_CHECKING:
+    from wifit3.ui.app import WifiteApp
 
 
 def _filter_forms(value: str) -> tuple[str, str]:
@@ -96,6 +99,8 @@ class VaultApsTable(DataTable):
 class VaultTable(Widget):
     """The ESSID Table for the Vault drawer."""
 
+    app: "WifiteApp"
+
     class TableReloaded(Message):
         """Emitted when the table finishes reloading its rows."""
 
@@ -148,7 +153,7 @@ class VaultTable(Widget):
         captures_by_bssid: Dict[str, List[PersistedCapture]] = {}
         for cap in self.app.vault.all_captures():
             captures_by_bssid.setdefault(cap.bssid, []).append(cap)
-        return {bssid: (self.app.vault.ssid(bssid), caps)
+        return {bssid: (self.app.vault.displayed_ssid(bssid), caps)
                 for bssid, caps in captures_by_bssid.items()}
 
     def reload_table(self) -> None:

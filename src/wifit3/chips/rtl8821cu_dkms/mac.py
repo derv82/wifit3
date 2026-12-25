@@ -10,11 +10,28 @@ Ported from [SRC] hal/halmac/halmac_88xx/halmac_8821c/halmac_init_8821c.c:
   init_trx_cfg :422 / txdma_queue_mapping :479 / priority_queue_cfg :523 / set_trx_fifo_info :648
   init_h2c :820 / init_protocol_cfg :766 / init_edca_cfg :878 / init_wmac_cfg :924
 and the USB RX-aggregation cfg [SRC] hal/halmac/halmac_88xx/halmac_usb_88xx.c:87 cfg_usb_rx_agg.
-The bulk-OUT count selects the RQPN / page-num tables; an 8821CU enumerates 3 OUT pipes.
+The bulk-OUT count selects the RQPN / page-num tables.
 """
 from __future__ import annotations
 
+import logging
+
+from .constants import (
+    HALMAC_DMA_MAPPING_EXTRA,
+    HALMAC_DMA_MAPPING_HIGH,
+    HALMAC_DMA_MAPPING_LOW,
+    HALMAC_DMA_MAPPING_NORMAL,
+    HALMAC_PQ_MAP_BE,
+    HALMAC_PQ_MAP_BK,
+    HALMAC_PQ_MAP_HI,
+    HALMAC_PQ_MAP_MG,
+    HALMAC_PQ_MAP_VI,
+    HALMAC_PQ_MAP_VO,
+)
 from .mac_reg_tbl import MAC_REG_TBL
+from .tx import TXDESC_SIZE
+
+logger = logging.getLogger(__name__)
 
 # --- registers [SRC] halmac_reg2.h -----------------------------------------
 REG_MACID = 0x0610              # port-0 MAC address (REG_MACID) [SRC] hal_com_reg.h:419
@@ -54,6 +71,7 @@ REG_CAMCMD = 0x0670
 REG_NAN_RX_TSF_FILTER = 0x0691
 REG_RXFLTMAP0 = 0x06A0          # mgmt-subtype accept map
 REG_RXFLTMAP1 = 0x06A2          # ctrl-subtype accept map
+BIT_CTRLFLT13EN = 1 << 13       # ACK subtype [SRC] halmac_bit_8821c.h:15508
 REG_RXFLTMAP2 = 0x06A4          # data-subtype accept map
 REG_EDCA_VO_PARAM = 0x0500
 REG_EDCA_VI_PARAM = 0x0504
@@ -70,6 +88,7 @@ REG_BCNDMATIM = 0x0559
 REG_RXTSF_OFFSET_CCK = 0x055E
 REG_TIMER0_SRC_SEL = 0x05B4
 REG_WMAC_FWPKT_CR = 0x0601
+_BIT_FWEN = 1 << 7                  # [SRC] halmac_bit2.h:46581
 REG_TCR = 0x0604
 REG_RCR = 0x0608
 REG_RX_PKT_LIMIT = 0x060C
@@ -92,17 +111,59 @@ _TX_FIFO_SIZE = 65536
 _RX_FIFO_SIZE = 16384
 _TX_PAGE_SHIFT = 7
 _C2H_PKT_BUF = 256
-# reserved-page counts [SRC] halmac_88xx_cfg.h RSVD_PG_*_NUM (drv clamped to 8 by
-# cfg_drv_rsvd_pg_num_88xx for 8821c).
-_RSVD_DRV, _RSVD_H2C_EXTRA, _RSVD_H2C_STATIC = 8, 24, 8
+# reserved-page counts [SRC] halmac_init_8821c.c:39-46 RSVD_PG_*_NUM
+_RSVD_H2C_EXTRA, _RSVD_H2C_STATIC = 24, 8
 _RSVD_H2CQ, _RSVD_CPU_INSTR, _RSVD_FW_TXBUF, _RSVD_CSIBUF = 8, 0, 4, 0
 _BLK_DESC_NUM = 3                  # USB descriptor blocks [SRC] init_8821c.c:617
+MAX_BEACON_LEN = 512               # [SRC] rtw_xmit.h:107
 
-# DMA mapping ids [SRC] halmac_type.h ; 3-bulkout NORMAL rqpn/pg tables [SRC] init_8821c.c
-_MAP_LOW, _MAP_NORMAL, _MAP_HIGH = 1, 2, 3
-_PQ_HI, _PQ_MG, _PQ_BK, _PQ_BE, _PQ_VI, _PQ_VO = (
-    _MAP_HIGH, _MAP_HIGH, _MAP_LOW, _MAP_LOW, _MAP_NORMAL, _MAP_NORMAL)
-_PG_HQ, _PG_NQ, _PG_LQ, _PG_EXQ, _PG_GAPQ = 16, 16, 16, 0, 1
+
+def _page_num(length: int, size: int) -> int:
+    """PageNum [SRC] hal_com.h:225."""
+    return length // size + (1 if length & (size - 1) else 0)
+
+
+def _rtw_hal_get_rsvd_page_num() -> int:
+    """rtw_hal_get_rsvd_page_num -> _rtw_hal_set_fw_rsvd_page(page_num) [SRC] hal_com.c:11880-12214
+    at init: no iface associated, no WOW, CONFIG_BT_COEXIST off: beacon, PS-Poll, Null, QoS Null."""
+    page_size = 1 << _TX_PAGE_SHIFT
+    beacon_length = MAX_BEACON_LEN - TXDESC_SIZE
+    total_page_num = _page_num(TXDESC_SIZE + beacon_length, page_size)
+    total_page_num += _page_num(TXDESC_SIZE + 16, page_size)  # PSPollLength [SRC] hal_com.c:8024
+    total_page_num += _page_num(TXDESC_SIZE + 24, page_size)  # sizeof(rtw_ieee80211_hdr_3addr)
+    total_page_num += _page_num(TXDESC_SIZE + 26, page_size)  # sizeof(rtw_ieee80211_hdr_3addr_qos)
+    return total_page_num
+
+
+def _rsvd_page_num_drv2halmac(num: int) -> int:
+    """[SRC] hal_halmac.c:2861-2882, as the page count cfg_drv_rsvd_pg_num_88xx stores."""
+    for pg_num in (8, 16, 24, 32, 64, 128):
+        if num <= pg_num:
+            return pg_num
+    if num > 256:
+        logger.warning("_rsvd_page_num_drv2halmac: Fail to allocate RSVD page(%d)!! "
+                       "The MAX RSVD page number is 256...", num)
+    return 256
+
+
+# _cfg_drv_rsvd_pg_num [SRC] hal_halmac.c:3126-3161, run by init_mac_flow before init_mac_cfg
+_RSVD_DRV = _rsvd_page_num_drv2halmac(_rtw_hal_get_rsvd_page_num())
+
+HALMAC_MAP2_HQ = HALMAC_DMA_MAPPING_HIGH       # [SRC] halmac_type.h:603-606
+HALMAC_MAP2_NQ = HALMAC_DMA_MAPPING_NORMAL
+HALMAC_MAP2_LQ = HALMAC_DMA_MAPPING_LOW
+HALMAC_MAP2_EXQ = HALMAC_DMA_MAPPING_EXTRA
+# HALMAC_TRX_MODE_NORMAL rows (vo, vi, be, bk, mg, hi) [SRC] init_8821c.c:182-186,205-209,228-232
+HALMAC_RQPN_2BULKOUT_8821C = (HALMAC_MAP2_NQ, HALMAC_MAP2_NQ, HALMAC_MAP2_NQ, HALMAC_MAP2_HQ,
+                              HALMAC_MAP2_HQ, HALMAC_MAP2_HQ)
+HALMAC_RQPN_3BULKOUT_8821C = (HALMAC_MAP2_NQ, HALMAC_MAP2_NQ, HALMAC_MAP2_LQ, HALMAC_MAP2_LQ,
+                              HALMAC_MAP2_HQ, HALMAC_MAP2_HQ)
+HALMAC_RQPN_4BULKOUT_8821C = (HALMAC_MAP2_NQ, HALMAC_MAP2_NQ, HALMAC_MAP2_LQ, HALMAC_MAP2_LQ,
+                              HALMAC_MAP2_EXQ, HALMAC_MAP2_HQ)
+# HALMAC_TRX_MODE_NORMAL rows (hq, nq, lq, exq, gap) [SRC] init_8821c.c:286-289,297-300,308-311
+HALMAC_PG_NUM_2BULKOUT_8821C = (16, 16, 0, 0, 1)
+HALMAC_PG_NUM_3BULKOUT_8821C = (16, 16, 16, 0, 1)
+HALMAC_PG_NUM_4BULKOUT_8821C = (16, 16, 16, 14, 1)
 _MAC_TRX_ENABLE = 0xFF             # CR all-TRX enable [SRC] init_8821c.c:451
 
 
@@ -113,11 +174,10 @@ def _txff_pages() -> dict:
     rsvd = (_RSVD_DRV + _RSVD_H2C_EXTRA + _RSVD_H2C_STATIC + _RSVD_H2CQ
             + _RSVD_CPU_INSTR + _RSVD_FW_TXBUF + _RSVD_CSIBUF)
     acq = tx_pg - rsvd
-    pubq = acq - _PG_HQ - _PG_LQ - _PG_NQ - _PG_EXQ - _PG_GAPQ
     boundary = tx_pg - rsvd
     fw_txbuf_addr = tx_pg - _RSVD_CSIBUF - _RSVD_FW_TXBUF
     h2cq_addr = fw_txbuf_addr - _RSVD_CPU_INSTR - _RSVD_H2CQ
-    return {"boundary": boundary, "pubq": pubq, "h2cq_addr": h2cq_addr,
+    return {"boundary": boundary, "acq": acq, "h2cq_addr": h2cq_addr,
             "fw_tx_boundary": fw_txbuf_addr - boundary}
 
 
@@ -128,29 +188,64 @@ def txff_pages() -> dict:
 
 def _init_trx_cfg(t, bulkout_num: int) -> None:
     """init_trx_cfg_8821c [SRC] init_8821c.c:422 — queue mapping + CR reset/enable + H2CQ."""
-    pq = (((_PQ_HI << 14) | (_PQ_MG << 12) | (_PQ_BK << 10) | (_PQ_BE << 8)
-           | (_PQ_VI << 6) | (_PQ_VO << 4)) & 0xFFFF)
-    if bulkout_num != 3:
-        raise NotImplementedError("RTL8821CU: only the 3-bulkout RQPN table is ported")
-    t.write16(REG_TXDMA_PQ_MAP, pq)
-    if t.read8(REG_WMAC_FWPKT_CR) & 0x80:       # en_fwff (BIT_FWEN) — off on this card
-        raise NotImplementedError("RTL8821CU: fwff-enabled path not ported")
+    # txdma_queue_mapping_8821c [SRC] init_8821c.c:478-516; rqpn_parser_88xx sets adapter->pq_map
+    if bulkout_num == 2:
+        cur_rqpn_sel = HALMAC_RQPN_2BULKOUT_8821C
+    elif bulkout_num == 3:
+        cur_rqpn_sel = HALMAC_RQPN_3BULKOUT_8821C
+    elif bulkout_num == 4:
+        cur_rqpn_sel = HALMAC_RQPN_4BULKOUT_8821C
+    else:
+        logger.error("[ERR]invalid intf")
+        raise RuntimeError(f"RTL8821CU: txdma_queue_mapping_8821c: bulkout_num {bulkout_num} not supported")
+    t.pq_map = list(cur_rqpn_sel)
+    value16 = ((t.pq_map[HALMAC_PQ_MAP_HI] << 14) | (t.pq_map[HALMAC_PQ_MAP_MG] << 12)
+               | (t.pq_map[HALMAC_PQ_MAP_BK] << 10) | (t.pq_map[HALMAC_PQ_MAP_BE] << 8)
+               | (t.pq_map[HALMAC_PQ_MAP_VI] << 6) | (t.pq_map[HALMAC_PQ_MAP_VO] << 4))
+    t.write16(REG_TXDMA_PQ_MAP, value16)
+    en_fwff = t.read8(REG_WMAC_FWPKT_CR) & _BIT_FWEN
+    if en_fwff:
+        t.write8(REG_WMAC_FWPKT_CR, t.read8(REG_WMAC_FWPKT_CR) & ~_BIT_FWEN)
+        if not _fwff_is_empty(t):
+            logger.error("fwff is not empty")
     t.write8(REG_CR, 0)
     t.write16(REG_FWFF_CTRL, t.read16(REG_FWFF_PKT_INFO))
     t.write8(REG_CR, _MAC_TRX_ENABLE)
+    if en_fwff:
+        t.write8(REG_WMAC_FWPKT_CR, t.read8(REG_WMAC_FWPKT_CR) | _BIT_FWEN)
     t.write32(REG_H2CQ_CSR, 1 << 31)
 
 
-def _priority_queue_cfg(t) -> None:
+def _fwff_is_empty(t) -> bool:
+    """fwff_is_empty_88xx [SRC] halmac_init_88xx.c:897-912; the 50 us delay is a re-read."""
+    cnt = 5000
+    while t.read16(REG_FWFF_CTRL) != t.read16(REG_FWFF_PKT_INFO):
+        if cnt == 0:
+            logger.error("polling fwff empty fail")
+            return False
+        cnt -= 1
+    return True
+
+
+def _priority_queue_cfg(t, bulkout_num: int) -> None:
     """priority_queue_cfg_8821c [SRC] init_8821c.c:523 — FIFO page numbers/boundaries, the
     USB block-desc + auto-LLT init, and the transfer mode."""
     pg = _txff_pages()
     bnd = pg["boundary"]
-    t.write16(REG_FIFOPAGE_INFO_1, _PG_HQ)
-    t.write16(REG_FIFOPAGE_INFO_1 + 4, _PG_LQ)      # INFO_2
-    t.write16(REG_FIFOPAGE_INFO_1 + 8, _PG_NQ)      # INFO_3
-    t.write16(REG_FIFOPAGE_INFO_1 + 12, _PG_EXQ)    # INFO_4
-    t.write16(REG_FIFOPAGE_INFO_1 + 16, pg["pubq"])  # INFO_5
+    if bulkout_num == 2:
+        cur_pg_num = HALMAC_PG_NUM_2BULKOUT_8821C
+    elif bulkout_num == 3:
+        cur_pg_num = HALMAC_PG_NUM_3BULKOUT_8821C
+    else:
+        cur_pg_num = HALMAC_PG_NUM_4BULKOUT_8821C
+    # pg_num_parser_88xx [SRC] halmac_init_88xx.c:812-864
+    hpq_num, npq_num, lpq_num, expq_num, gapq_num = cur_pg_num
+    pubq_num = pg["acq"] - hpq_num - lpq_num - npq_num - expq_num - gapq_num
+    t.write16(REG_FIFOPAGE_INFO_1, hpq_num)
+    t.write16(REG_FIFOPAGE_INFO_1 + 4, lpq_num)     # INFO_2
+    t.write16(REG_FIFOPAGE_INFO_1 + 8, npq_num)     # INFO_3
+    t.write16(REG_FIFOPAGE_INFO_1 + 12, expq_num)   # INFO_4
+    t.write16(REG_FIFOPAGE_INFO_1 + 16, pubq_num)   # INFO_5
     t.write32(REG_RQPN_CTRL_2, t.read32(REG_RQPN_CTRL_2) | (1 << 31))
     t.write16(REG_FIFOPAGE_CTRL_2, bnd)
     t.write8(REG_FWHW_TXQ_CTRL + 2, t.read8(REG_FWHW_TXQ_CTRL + 2) | (1 << 4))
@@ -182,9 +277,16 @@ def _init_h2c(t) -> None:
     t.write8(REG_H2C_INFO, (t.read8(REG_H2C_INFO) & 0xFC) | 0x01)
     t.write8(REG_H2C_INFO, (t.read8(REG_H2C_INFO) & 0xFB) | 0x04)
     t.write8(REG_TXDMA_OFFSET_CHK + 1, (t.read8(REG_TXDMA_OFFSET_CHK + 1) & 0x7F) | 0x80)
-    # get_h2c_buf_free_space_88xx: read the H2C queue write/read pointers (free-space sanity).
-    t.read32(REG_H2C_PKT_WRITEADDR)
-    t.read32(REG_H2C_PKT_READADDR)
+    buf_size = h2cq_size
+    # get_h2c_buf_free_space_88xx [SRC] halmac_common_88xx.c:674-690
+    hw_wptr = t.read32(REG_H2C_PKT_WRITEADDR) & 0x3FFFF
+    fw_rptr = t.read32(REG_H2C_PKT_READADDR) & 0x3FFFF
+    if hw_wptr >= fw_rptr:
+        buf_fs = buf_size - (hw_wptr - fw_rptr)
+    else:
+        buf_fs = fw_rptr - hw_wptr
+    if buf_size != buf_fs:
+        raise RuntimeError("RTL8821CU: get h2c free space error!")
 
 
 def _init_protocol_cfg(t) -> None:
@@ -236,10 +338,10 @@ def _init_wmac_cfg(t) -> None:
     t.write8(REG_WMAC_OPTION_FUNCTION + 4, 0x98)                      # NORMAL trx mode
 
 
-def init_mac_cfg(t, bulkout_num: int = 3) -> None:
+def init_mac_cfg(t, bulkout_num: int) -> None:
     """halmac_init_mac_cfg(NORMAL) for 8821c [SRC] init_8821c.c:382 init_mac_cfg_8821c."""
     _init_trx_cfg(t, bulkout_num)
-    _priority_queue_cfg(t)
+    _priority_queue_cfg(t, bulkout_num)
     _init_h2c(t)
     _init_protocol_cfg(t)
     _init_edca_cfg(t)
@@ -262,7 +364,7 @@ def _cfg_usb_rx_agg(t) -> None:
 def init_mac_flow(t, info) -> None:
     """init_mac_flow [SRC] hal_halmac.c:3452 — MAC cfg, the RCR-cache sync read, RTS-full-BW
     enable (CONFIG_RTS_FULL_BW on in this build), and the USB RX-aggregation switch."""
-    init_mac_cfg(t)
+    init_mac_cfg(t, len(t.RtOutPipe))       # halmac_set_bulkout_num(d->RtNumOutPipes) hal_halmac.c:3495
     t.read32(REG_RCR)                                        # HW_VAR_RCR cache sync
     t.write8(REG_INIRTS_RATE_SEL, t.read8(REG_INIRTS_RATE_SEL) | (1 << 5))  # rts_full_bw(TRUE)
     _cfg_usb_rx_agg(t)
@@ -342,8 +444,10 @@ def set_opmode_station(t, mac6: bytes) -> None:
     MAC, disable TSF update (BCN_CTRL[DIS_TSF_UDT], already set so no write), net-type STATION,
     stop beacon TX, then BCN_CTRL = EN_BCN_FUNCTION | DIS_TSF_UDT."""
     set_mac_addr(t, mac6)
-    if not (t.read8(REG_BCN_CTRL) & _BIT_DIS_TSF_UDT):
-        t.write8(REG_BCN_CTRL, t.read8(REG_BCN_CTRL) | _BIT_DIS_TSF_UDT)
+    # rtw_iface_disable_tsf_update -> rtw_hal_set_tsf_update(0) [SRC] hal_com.c:3340-3367
+    val8 = t.read8(REG_BCN_CTRL)
+    if not (val8 & _BIT_DIS_TSF_UDT):
+        t.write8(REG_BCN_CTRL, val8 | _BIT_DIS_TSF_UDT)
     _set_msr(t, _HW_STATE_STATION)
     _stop_tx_beacon(t)
     t.write8(REG_BCN_CTRL, _BIT_EN_BCN_FUNCTION | _BIT_DIS_TSF_UDT)
@@ -364,7 +468,7 @@ def _config_rx_info_sniffer(t) -> None:
 def set_opmode_monitor(t) -> None:
     """hw_var_set_opmode(MONITOR) [SRC] rtl8821c_ops.c:1035 -> Set_MSR(NOLINK) + hw_var_set_monitor:
     promiscuous RCR (AAP|APP_PHYSTS|APP_FCS), sniffer drv-info, RX_DRVINFO_SZ|0x80, and all-open
-    RXFLTMAP — the airmon monitor RX-enable."""
+    RXFLTMAP except ACKs (wifit3: off until _enable_rx_acks) — the airmon monitor RX-enable."""
     _set_msr(t, _HW_STATE_NOLINK)
     t.read32(REG_RCR)                                       # mon->rcr backup
     t.write32(REG_RCR, _MONITOR_RCR)
@@ -372,8 +476,9 @@ def set_opmode_monitor(t) -> None:
     t.write8(REG_RX_DRVINFO_SZ, t.read8(REG_RX_DRVINFO_SZ) | 0x80)
     for r in (REG_RXFLTMAP0, REG_RXFLTMAP1, REG_RXFLTMAP2):    # back up all three first,
         t.read16(r)
-    for r in (REG_RXFLTMAP0, REG_RXFLTMAP1, REG_RXFLTMAP2):    # then open all (accept everything)
-        t.write16(r, 0xFFFF)
+    t.write16(REG_RXFLTMAP0, 0xFFFF)                            # then open all
+    t.write16(REG_RXFLTMAP1, 0xFFFF & ~BIT_CTRLFLT13EN)
+    t.write16(REG_RXFLTMAP2, 0xFFFF)
 
 
 # RXDMA burst [SRC] halmac_usb_88xx.c:20 enum + halmac_bit2.h

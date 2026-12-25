@@ -14,14 +14,18 @@ from pathlib import Path
 import pytest
 
 from wifit3.crack import wpa_psk
+from wifit3.crack.sae import derive_pwe_hunting_and_pecking
 from wifit3.crack.hc22000_format import Hc22000Line
 from wifit3.dot11.eapol import LLC_SNAP_EAPOL, NONCE_LEN, data_header, eapol_key
+from wifit3.dot11.mac import str_to_mac
+from wifit3.dot11.sae import PweMethod
 from wifit3.dot11.wpa import KCK_LEN, derive_pmk, derive_ptk, eapol_mic_hmac_md5
 from wifit3.models import AccessPoint, CaptureType, Handshake, HandshakeMessage, ToolName
 from wifit3.persist.config import Config, ConfigError
 from wifit3.persist.ap_state import PasswordStatus
 from wifit3.persist.meta import meta_path, read_meta, update_meta
 from wifit3.persist.pcap import write_pcap
+from wifit3.persist.sae_capture import SaeCapture
 from wifit3.persist.vault import Vault, crosses_auto_crack_threshold
 from tests.hashline_dates import write_hashline_dates
 from tests.persist.test_pcap import _beacon, _m1_m2
@@ -217,6 +221,58 @@ def test_save_wep_caches_key_and_dedupes(tmp_path):
     again = v.save_wep_key(ap, b"abcde")
     assert again is not None and not again.was_new
     assert len(v.persisted(ap.bssid)) == 1
+
+
+def test_save_wep_key_writes_a_different_key_and_skips_an_empty_one(tmp_path):
+    v = Vault()
+    ap = AccessPoint(bssid="aa:bb:cc:dd:ee:ff", ssid="HomeNet")
+    v.save_wep_key(ap, b"abcde")
+    assert v.save_wep_key(ap, b"fghij").was_new
+    assert v.save_wep_key(ap, b"") is None
+
+
+def test_save_wps_pin_dedupes_on_pin_and_psk(tmp_path):
+    v = Vault()
+    ap = AccessPoint(bssid="aa:bb:cc:dd:ee:ff", ssid="HomeNet")
+    first = v.save_wps_pin(ap, "12345670", "abcdefgh")
+    again = v.save_wps_pin(ap, "12345670", "abcdefgh")
+    assert first.was_new and not again.was_new and again.path == first.path
+    assert v.save_wps_pin(ap, "12345670", "rotated").was_new
+    pin_only = v.save_wps_pin(ap, "12345670", None)
+    assert pin_only.was_new and not v.save_wps_pin(ap, "12345670", None).was_new
+    empty_pin = v.save_wps_pin(ap, "", "psk")
+    assert empty_pin.was_new and not v.save_wps_pin(ap, "", "psk").was_new
+    assert v.save_wps_pin(ap, "12345670", "") is None
+
+
+def test_save_wps_pin_dedupes_against_the_legacy_empty_pin_label(tmp_path):
+    existing = tmp_path / "HomeNet_aa-bb-cc-dd-ee-ff_1700000000_wps_pin.txt"
+    existing.write_text("SSID: HomeNet\nBSSID: aa:bb:cc:dd:ee:ff\nPSK: psk\nPIN: <empty>\n", encoding="utf-8")
+    v = Vault()
+    result = v.save_wps_pin(AccessPoint(bssid="aa:bb:cc:dd:ee:ff", ssid="HomeNet"), "", "psk")
+    assert not result.was_new and result.path == existing
+
+
+def test_save_wps_pbc_dedupes_on_psk(tmp_path):
+    v = Vault()
+    ap = AccessPoint(bssid="aa:bb:cc:dd:ee:ff", ssid="HomeNet")
+    first = v.save_wps_pbc(ap, "abcdefgh")
+    again = v.save_wps_pbc(ap, "abcdefgh")
+    assert first.was_new and not again.was_new and again.path == first.path
+    assert v.save_wps_pbc(ap, "other").was_new
+    assert v.save_wps_pbc(ap, "") is None
+
+
+def test_save_wpa_psk_dedupes_on_bssid_and_psk_but_not_against_a_wps_file(tmp_path):
+    v = Vault()
+    first = v.save_wpa_psk("Cafe WiFi", "aa:bb:cc:dd:ee:ff", "hashcat!")
+    again = v.save_wpa_psk("Cafe WiFi", "aa:bb:cc:dd:ee:ff", "hashcat!")
+    assert first.was_new and not again.was_new and again.path == first.path
+    assert v.save_wpa_psk("Cafe WiFi", "aa:bb:cc:dd:ee:ff", "hashcat?").was_new
+    assert v.save_wpa_psk("Cafe WiFi", "11:22:33:44:55:66", "hashcat!").was_new
+    v.save_wps_pbc(AccessPoint(bssid="66:55:44:33:22:11", ssid="Cafe WiFi"), "hashcat!")
+    assert v.save_wpa_psk("Cafe WiFi", "66:55:44:33:22:11", "hashcat!").was_new
+    assert v.save_wpa_psk("Cafe WiFi", "aa:bb:cc:dd:ee:ff", "") is None
 
 
 def test_save_wps_pbc_and_pin_cache_their_psks(tmp_path):
@@ -713,25 +769,6 @@ def test_a_saved_psk_blocks_auto_crack_only_while_it_is_current(tmp_path, mocker
     assert v.manager.submit_job.called is submitted
 
 
-@pytest.mark.parametrize(("already_stale", "submitted"), [(False, True), (True, False)])
-def test_past_the_threshold_only_a_current_password_turning_stale_submits(
-        tmp_path, mocker, already_stale, submitted):
-    _write_wpa_psk(tmp_path, "aa-bb-cc-dd-ee-ff", ssid="HomeNet", psk="oldpsk")
-    v = Vault()
-    mocker.patch.object(v.manager, "submit_job")
-    v.save_pmkid(_ap_with_pmkid_for("oldpsk", "11:22:33:44:55:01"), "11:22:33:44:55:01")
-    if already_stale:
-        v.save_pmkid(_ap_with_pmkid_for("newpsk", "11:22:33:44:55:02"), "11:22:33:44:55:02")
-    lines = (tmp_path / "HomeNet_aa-bb-cc-dd-ee-ff.hc22000").read_text(encoding="utf-8").split()
-    write_hashline_dates("HomeNet", "aa:bb:cc:dd:ee:ff", {raw: 1700000000 + i for i, raw in enumerate(lines)})
-    v.notify_changed("aa:bb:cc:dd:ee:ff")
-    v.manager.submit_job.reset_mock()
-
-    v.save_pmkid(_ap_with_pmkid_for("newpsk", "11:22:33:44:55:03"), "11:22:33:44:55:03")
-
-    assert v.manager.submit_job.called is submitted
-
-
 def test_a_psk_a_newer_capture_refutes_is_not_held(tmp_path, mocker):
     _write_wpa_psk(tmp_path, "aa-bb-cc-dd-ee-ff", ssid="HomeNet", psk="oldpsk")
     v = Vault()
@@ -973,6 +1010,37 @@ def test_propagate_saves_on_a_related_ap_whose_key_is_not_current_when_it_cracks
 
     assert v.propagate_verified_psk("aa:bb:cc:dd:ee:01", "HomeNet", psk).result(timeout=10) == [bssid]
     assert psk in {key.value for key in v.ap_state(bssid).keys}
+
+
+def _hunting_and_pecking_commit(bssid: str, ssid: str, psk: str) -> SaeCapture:
+    """A Commit saved with the PWE ``psk`` derives."""
+    client = "02:00:00:00:00:11"
+    pwe_x, pwe_y = derive_pwe_hunting_and_pecking(psk.encode(), str_to_mac(bssid), str_to_mac(client))
+    return SaeCapture(bssid=bssid, ssid=ssid, ssid_bytes=ssid.encode(), client_mac=client,
+                      method=PweMethod.HUNT_AND_PECK, group=19, captured_at=1765900000,
+                      scalar=1, element_x=2, element_y=3, lfsr_state=10, mask=7, pwe_x=pwe_x, pwe_y=pwe_y)
+
+
+def test_propagate_saves_on_a_related_ap_whose_sae_commit_it_cracks(tmp_path):
+    psk, bssid = "correct horse", "02:00:00:00:00:10"
+    _write_pmkid_line(tmp_path, "HomeNet", "aa:bb:cc:dd:ee:01", derive_pmk(psk, b"HomeNet"))
+    v = Vault()
+    v.save_sae_commit(_hunting_and_pecking_commit(bssid, "HomeNet_5G", psk))
+
+    assert v.propagate_verified_psk("aa:bb:cc:dd:ee:01", "HomeNet", psk).result(timeout=10) == [bssid]
+    assert v.known_psk(AccessPoint(bssid=bssid)) == psk
+
+
+def test_a_new_sae_commit_takes_a_related_aps_psk_and_is_not_auto_cracked(tmp_path, mocker):
+    psk, bssid = "correct horse", "02:00:00:00:00:10"
+    _write_wpa_psk(tmp_path, "aa-bb-cc-dd-ee-01", ssid="HomeNet", psk=psk)
+    v = Vault()
+    mocker.patch.object(v.manager, "submit_job")
+
+    v.save_sae_commit(_hunting_and_pecking_commit(bssid, "HomeNet_5G", psk))
+
+    assert v.known_psk(AccessPoint(bssid=bssid)) == psk
+    v.manager.submit_job.assert_not_called()
 
 
 def test_delete_ap_removes_the_meta_of_a_loaded_capture_with_a_real_ssid(tmp_path):

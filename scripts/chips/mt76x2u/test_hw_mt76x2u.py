@@ -62,11 +62,11 @@ def open_device():
     backend = libusb_package.get_libusb1_backend()
     matched: DeviceID | None = None
     dev = None
-    for vid, pid, chipset, vendor, product in USB_IDS_MT76X2U:
+    for vid, pid, chipset, products in USB_IDS_MT76X2U:
         found = usb.core.find(idVendor=vid, idProduct=pid, backend=backend)
         if found is not None:
             dev = found
-            matched = DeviceID(vid, pid, chipset, vendor, product)
+            matched = DeviceID(vid, pid, chipset, products)
             break
     if dev is None:
         fail(
@@ -170,7 +170,7 @@ async def phase_rx(driver: MT76x2UDriver, duration_s: float) -> None:
             seen_aps[bssid] = {
                 "ssid": frame.ssid,
                 "rssi": frame.rssi,
-                "channel": frame.channel,
+                "channel": frame.elements.channel,
             }
 
     driver.register_rx_callback(on_parsed)
@@ -329,7 +329,7 @@ async def phase_deauth(driver: MT76x2UDriver, target: str,
     bcast = b"\xff" * 6
     from wifit3.chips.mt76x2u.tx import build_deauth, assemble_tx_frame
     frame = build_deauth(bcast, bssid_bytes, reason=7, from_ap=True)
-    blob = assemble_tx_frame(frame, ack=False)
+    blob = assemble_tx_frame(frame, False, 0x0000, driver.asic_rev, driver.chainmask)   # CCK 1 Mbps
     print(f"  Deauth on-wire: TXINFO+TXWI+frame+pad = {len(blob)} bytes")
     print(f"  Frame bytes:    {frame.hex()}")
 
@@ -364,13 +364,13 @@ async def main_async(args: argparse.Namespace) -> None:
             step("PHASE: probe — claim + MT_ASIC_VERSION (no FW upload)")
             try:
                 driver._claim_interface()
-                driver.transport.assert_expected_endpoints()
+                driver.transport.set_endpoints()
                 driver.asic_version = driver.transport.read32(0x0000)
-                driver.asic_rev = driver.asic_version & 0xFF
+                driver.asic_rev = driver.asic_version & 0xFFFF
             except Exception as e:
                 fail(f"probe failed: {e}")
             print(f"  ASIC_VERSION raw = 0x{driver.asic_version:08x}")
-            print(f"  ASIC rev (low byte) = 0x{driver.asic_rev:02x}")
+            print(f"  ASIC rev = 0x{driver.asic_rev:04x}")
             if driver.asic_rev >= MT76XX_REV_E3:
                 ok("Chip is rev E3+ — DLM offset will use the +0x800 adjustment.")
             else:

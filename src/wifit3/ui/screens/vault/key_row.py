@@ -18,6 +18,7 @@ from wifit3.ui.colors import KEY_CHIP_STYLE
 from wifit3.ui.encryption_format import wep_key_ascii
 from wifit3.ui.screens.vault.hashlines import hashline_groups, hashline_prompt
 from wifit3.ui.screens.vault.rows import row_content, verdict_tooltip
+from wifit3.ui.screens.vault.sae_commits import sae_commit_prompt
 
 
 _EXPAND_LABEL, _COLLAPSE_LABEL = "▶", "▼"
@@ -140,7 +141,7 @@ class KeyRow(VerticalGroup):
             self.set_class(status is self.status, _status_class(status))
         self.key, self._state = key, state
         self._show_client, self._show_ssid = show_client, show_ssid
-        self._has_history = bool(key.live_verifications or key.hashline_ids)
+        self._has_history = bool(key.live_verifications or key.hashline_ids or key.sae_commit_ids)
         self.toggle_button.display = self._has_history
         self._no_toggle_label.display = not self._has_history
         self._summary_label.update(Content.from_markup(self._summary_markup()))
@@ -158,6 +159,11 @@ class KeyRow(VerticalGroup):
             row = Static(hashline_prompt(group, self._show_client, self._show_ssid, "", 0), classes="history-row")
             row.tooltip = verdict_tooltip(group[0].line.authorized)
             rows.append((group[0].first_captured, row))
+        show_commit_client = len({c.client_mac for c in self._state.sae_commits}) > 1
+        for commit in self._state.sae_commits:
+            if commit.capture_id in self.key.sae_commit_ids:
+                row = Static(sae_commit_prompt(commit, show_commit_client, "", 0), classes="history-row")
+                rows.append((commit.capture.timestamp, row))
         return [row for _, row in sorted(rows, key=lambda row: epoch_sort_key(row[0]), reverse=True)]
 
     def compose(self) -> ComposeResult:
@@ -189,6 +195,9 @@ class KeyRow(VerticalGroup):
         total = len(self._state.hashlines)
         if self.key.type == CaptureType.WPA_PSK and total:
             details.insert(0, f"{len(self.key.hashline_ids)}/{total} hashlines")
+        checkable = sum(1 for c in self._state.sae_commits if c.target is not None)
+        if self.key.type == CaptureType.WPA_PSK and checkable:
+            details.insert(-1, f"{len(self.key.sae_commit_ids)}/{checkable} SAE commits")
         return ", ".join(details)
 
     def _show_expansion(self, expanded: bool) -> None:

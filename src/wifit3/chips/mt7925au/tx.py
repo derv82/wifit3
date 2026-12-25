@@ -34,6 +34,8 @@ _FCTL_FROMDS = 0x0200
 _FCTL_ORDER = 0x8000
 _HT_CTL_LEN = 4
 _QOS_CTL_LEN = 2
+_RFC1042_HEADER = b"\xaa\xaa\x03\x00\x00\x00"   # rfc1042_header (net/wireless/util.c:2681)
+_ETH_P_PAE = b"\x88\x8e"           # ETH_P_PAE, big-endian as skb->protocol
 
 
 def _is_mgmt(fc: int) -> bool:
@@ -111,7 +113,16 @@ def build_txwi(mpdu: bytes, *, wcid_idx: int, basic_rates_idx: int,
     val = ((MT_HDR_FORMAT_802_11 << 14) & MT_TXD1_HDR_FORMAT) \
         | ((hdr_info << 16) & MT_TXD1_HDR_INFO) \
         | ((tid << 21) & MT_TXD1_TID)
-    if (not _is_data(fc)) or multicast:              # mgmt/ctl/mcast -> fixed rate
+    # mac80211 tx.c:2359-2365: skb->protocol of an injected rfc1042 data frame
+    protocol = None
+    hdrlen = ieee80211_hdrlen(fc)
+    if _is_data(fc) and len(mpdu) >= hdrlen + len(_RFC1042_HEADER) + 2:
+        payload = mpdu[hdrlen:]
+        if payload[:6] == _RFC1042_HEADER:
+            protocol = payload[6:8]
+    # tx.c:556-560: control_port_protocol is ETH_P_PAE (iface.c:1864)
+    use_minrate = protocol == _ETH_P_PAE
+    if (not _is_data(fc)) or multicast or use_minrate:    # mt7925/mac.c:683-685
         val |= MT_TXD1_FIXED_RATE
     txwi[1] |= val
 

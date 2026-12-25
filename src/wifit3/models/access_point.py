@@ -7,8 +7,11 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Dict, List, Optional, Set
 
+from wifit3.dot11.ie import ChannelSwitchAnnouncement
 from wifit3.dot11.pmf import PmfPosture
-from wifit3.dot11.rsn import AKM_OWE, ENTERPRISE_AKM_SUITES
+from wifit3.dot11.rsn import AKM_OWE, ENTERPRISE_AKM_SUITES, SAE_AKM_SUITES
+from wifit3.dot11.sae import SaeCommit
+from wifit3.text import displayable_ssid
 
 from .handshake import Handshake
 from .identity import ApIdentity, IdKey, IdSource
@@ -27,6 +30,7 @@ class CaptureType(StrEnum):
     from the watchers.ap_watcher.ApEvent classes, which are live AP events."""
     HS = "HS"
     PMKID = "PMKID"
+    SAE = "SAE"                   # an AP's group-19 SAE Commit, crackable once its PWE is recovered
     WEP = "WEP"
     WPS_PIN = "WPS_PIN"
     WPS_PBC = "WPS_PBC"
@@ -34,11 +38,13 @@ class CaptureType(StrEnum):
 
 
 WPS_CAPTURE_TYPES = frozenset({CaptureType.WPS_PIN, CaptureType.WPS_PBC})
+HASHLINE_CAPTURE_TYPES = frozenset({CaptureType.HS, CaptureType.PMKID})   # crackable as .hc22000
 PSK_CAPTURE_TYPES = frozenset({CaptureType.WPA_PSK, *WPS_CAPTURE_TYPES})    # value is a WPA PSK
 # A WEP key cracked from the AP's IVs, or WPS credentials the AP sent.
 AP_RECOVERED_CAPTURE_TYPES = frozenset({CaptureType.WEP, *WPS_CAPTURE_TYPES})
 # A stored key's type as it reads in a sentence: ``WPS PIN 12345670``.
 CREDENTIAL_NAMES = {CaptureType.WPA_PSK: "PSK", CaptureType.WPS_PIN: "WPS PIN", CaptureType.WEP: "WEP key"}
+MEDIATEK_CHIPSET = "MediaTek"
 
 
 @dataclass
@@ -51,14 +57,22 @@ class PersistedCapture:
     value: Optional[str] = None     # WEP key (hex) / WPS PSK; None for HS/PMKID
     ssid: Optional[str] = None      # parsed from the filename, for display (VAULT)
     pin: Optional[str] = None       # WPS PIN (WPS_PIN captures only)
+    ssid_bytes: Optional[bytes] = None  # .hc22000: the first hashline's ESSID when its SSID names the
+                                        # file; _sae.json: the SSID the commit was captured under
 
 
 @dataclass
 class AccessPoint:
     bssid: str
     ssid: Optional[str] = None
+    # The SSID element as sent: hashlines and transmitted frames use these, not ssid. None while hidden.
+    ssid_bytes: Optional[bytes] = None
+    # What the UI shows: displayable_ssid(ssid_bytes). Log lines and filenames use ssid.
+    ssid_displayable: Optional[str] = None
+    # The NUL count of a hidden beacon's SSID element; None when unknown (no NULs, or not hidden).
+    hidden_ssid_len: Optional[int] = None
     channel: int = 1
-    encryption: Optional[str] = "Unknown"
+    encryption: str = "Unknown"
     # Structured security fields from the RSN IE; `encryption` (above) is the airodump-style string.
     akms: List[str] = field(default_factory=list)
     # AKM suite numbers (00-0F-AC:N) from the RSN IE; vendor-OUI AKMs appear only in `akms`.
@@ -74,6 +88,7 @@ class AccessPoint:
     pmf_capable: bool = False
     pmf_required: bool = False
     beacon_protection: bool = False
+    channel_switch: Optional[ChannelSwitchAnnouncement] = None   # from the latest beacon / probe response
     # Passively observed EAP method Type numbers (EAPOL-Type-0), aggregated across clients.
     observed_eap_methods: Set[int] = field(default_factory=set)
 
@@ -90,8 +105,9 @@ class AccessPoint:
     # DevPwId 0x0004, a Push-Button walk window). Drives wps_pbc_active.
     wps_selected_registrar: bool = False
 
-    # Most recent raw beacon bytes.
+    # Most recent raw beacon bytes, and the monotonic clock when it arrived.
     last_beacon_frame: Optional[bytes] = None
+    last_beacon_time: float = 0
 
     # Raw RSN IE bytes (tag 48, incl. the 2-byte tag header) as advertised in the AP's beacons.
     rsn_ie: Optional[bytes] = None
@@ -99,6 +115,7 @@ class AccessPoint:
     # How this AP's SSID was learned, if it was ever hidden.
     # None = we never saw it hidden, or it's still hidden.
     decloak_method: Optional[str] = None
+    decloak_reveal_frame: Optional[bytes] = None  # Frame that names a hidden AP
 
     # BSSIDs we believe are virtual interfaces of the same physical radio (Main + Guest +
     # IoT on one router). Bidirectional.
@@ -106,6 +123,9 @@ class AccessPoint:
 
     # Per-client handshake captures, keyed by client MAC (clients can capture simultaneously).
     handshakes: Dict[str, Handshake] = field(default_factory=dict)
+
+    # The AP's own group-19 SAE Commits, keyed by scalar hex so retransmits collapse into one.
+    sae_commits: Dict[str, SaeCommit] = field(default_factory=dict)
 
     # WEP IV counters, populated for WEP APs on the first encrypted Data frame (None otherwise).
     wep: Optional[WepStats] = None
@@ -126,6 +146,10 @@ class AccessPoint:
     signal_history: Dict[str, deque[int]] = field(default_factory=dict, repr=False)
 
     def __post_init__(self) -> None:
+        if self.ssid_bytes is None and self.ssid:
+            self.ssid_bytes = self.ssid.encode("utf-8")
+        if self.ssid_displayable is None and self.ssid_bytes is not None:
+            self.ssid_displayable = displayable_ssid(self.ssid_bytes)
         if self.bssid and not self.identity.get_source_value(IdKey.MANUFACTURER, IdSource.OUI):
             from wifit3.id.common import vendor_for_mac
             vendor = vendor_for_mac(self.bssid)
@@ -149,8 +173,8 @@ class AccessPoint:
 
     @property
     def is_hidden(self) -> bool:
-        """No usable SSID: never seen, or still the "<hidden>" placeholder."""
-        return not (self.ssid and self.ssid != "<hidden>")
+        """No usable SSID: never seen, or only hidden (empty or NUL-filled) SSID elements."""
+        return self.ssid_bytes is None
 
     @property
     def pmf_posture(self) -> PmfPosture:
@@ -170,3 +194,8 @@ def no_passphrase(ap: AccessPoint) -> bool:
     """True when every advertised AKM is 802.1X/EAP, FILS or OWE."""
     return (bool(ap.akm_suites) and not ap.vendor_akm_offered
             and set(ap.akm_suites) <= _NO_PASSPHRASE_AKM_SUITES)
+
+
+def is_mediatek_sae(ap: AccessPoint) -> bool:
+    """True when AP is WPA3/SAE and has a MediaTek chipset."""
+    return ap.chipset == MEDIATEK_CHIPSET and bool(SAE_AKM_SUITES.intersection(ap.akm_suites))

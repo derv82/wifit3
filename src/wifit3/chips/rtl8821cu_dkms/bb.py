@@ -9,6 +9,8 @@ which are pure delays (no register I/O).
 """
 from __future__ import annotations
 
+import time
+
 from . import phy_cond
 from .bb_agc_diff_btg_tbl import AGC_TAB_DIFF_BTG
 from .bb_agc_tbl import AGC_TAB
@@ -30,8 +32,6 @@ _RF_ON = _BIT_RF_EN | _BIT_RF_RSTB | _BIT_RF_SDMRSTB
 
 R_0x808 = 0x0808                   # OFDM/CCK block enable [SRC] phydm_hal_api8821c.c
 _MASKDWORD = 0xFFFFFFFF
-
-_DELAY_LO, _DELAY_HI = 0xF9, 0xFE  # 0xF9-0xFE rows are delays, not registers
 
 
 def set_bb_reg(t, addr: int, mask: int, val: int) -> None:
@@ -71,11 +71,18 @@ def phy_parameter_init(t, post: bool) -> None:
 
 
 def _apply_phy(t, addr: int, val: int) -> None:
-    """odm_config_bb_phy_8821c [SRC] phydm_regconfig8821c.c:171 — 0xF9-0xFE are delay opcodes
-    (no I/O during replay); every other row is a full-dword BB write."""
-    if _DELAY_LO <= addr <= _DELAY_HI:
-        return
-    set_bb_reg(t, addr, _MASKDWORD, val)
+    """odm_config_bb_phy_8821c [SRC] phydm_regconfig8821c.c:210-228 (non-offload path) — 0xF9-0xFE
+    are delay opcodes; every other row is a full-dword BB write."""
+    if addr == 0xFE:
+        time.sleep(0.050)              # ODM_sleep_ms(50)
+    elif addr == 0xFD:
+        time.sleep(0.005)              # ODM_delay_ms(5)
+    elif addr == 0xFC:
+        time.sleep(0.001)              # ODM_delay_ms(1)
+    elif addr in (0xFB, 0xFA, 0xF9):
+        pass                           # ODM_delay_us(50 / 5 / 1)
+    else:
+        set_bb_reg(t, addr, _MASKDWORD, val)
 
 
 def phy_bb_config(t, cfg: phy_cond.PhyCondConfig) -> None:

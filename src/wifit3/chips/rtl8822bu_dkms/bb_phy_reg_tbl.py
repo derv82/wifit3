@@ -2,7 +2,7 @@
 
 [SRC] hal/phydm/rtl8822b/halhwimg8822b_bb.c array_mp_8822b_phy_reg (phy_reg.TXT). Applied by
 odm_config_bb_phy_8822b as a flat (addr, value) list of 32-bit writes (MASKDWORD); no cut/rfe
-conditionals, no 0xFA-0xFE delay rows on this card.
+conditionals, no 0xF9-0xFE delay rows.
 """
 from __future__ import annotations
 

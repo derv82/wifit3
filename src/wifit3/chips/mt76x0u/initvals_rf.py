@@ -1,18 +1,4 @@
-"""MT76x0U RF init-value tables — ported 1:1 from kernel `initvals_phy.h`.
-
-[SRC] driver_sources/mt76-source-v6.18/mt76x0/initvals_phy.h
-
-Six tables consumed by `mt76x0_phy_rf_init`:
-  - RF_CENTRAL_TAB         — bank 0 init (via rf_patch_reg_array)
-  - RF_2G_CHANNEL_0_TAB    — bank 5 init (via rf_patch_reg_array)
-  - RF_5G_CHANNEL_0_TAB    — bank 6 init (via RF_RANDOM_WRITE MCU)
-  - RF_VGA_CHANNEL_0_TAB   — bank 7 init (via RF_RANDOM_WRITE MCU)
-  - RF_BW_SWITCH_TAB       — filtered direct rf_wr per RF_BW_20 or (G|BW20)
-  - RF_BAND_SWITCH_TAB     — filtered direct rf_wr per RF_G_BAND match
-
-`rf_patch_reg_array` is per-entry write with three runtime overrides for
-MT_RF(0,3), MT_RF(0,21), MT_RF(5,2) — see `apply_rf_patch_override` in phy.py.
-"""
+"""MT76x0U RF tables: mt76x0/initvals_phy.h:11-318."""
 from __future__ import annotations
 
 from .constants import (
@@ -29,8 +15,7 @@ from .constants import (
 )
 
 
-# [SRC] initvals_phy.h:11-63 — 44 entries. Per-entry value may be overridden
-# at runtime by `apply_rf_patch_override` for MT_RF(0,3) / (0,21).
+# [SRC] initvals_phy.h:11-63 — 44 entries; phy._apply_rf_patch_override overrides some values.
 RF_CENTRAL_TAB: list[tuple[int, int]] = [
     (MT_RF(0,  1), 0x01),
     (MT_RF(0,  2), 0x11),

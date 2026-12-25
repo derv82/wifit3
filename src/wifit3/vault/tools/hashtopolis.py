@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Any, Dict, Optional, Sequence
 
 from wifit3.crack.hc22000_format import Hc22000Line
-from wifit3.models import PersistedCapture, ToolCapability, ToolResult, ToolStatus
+from wifit3.models import HASHLINE_CAPTURE_TYPES, PersistedCapture, ToolCapability, ToolResult, ToolStatus
 from wifit3.models.jobs import JobAction, JobState, ToolName
 from wifit3.persist.config import Config
 from wifit3.vault.tools.base import VaultTool, require_hashlines
@@ -43,6 +43,7 @@ class HashtopolisTool(VaultTool):
     description = "Crack on a Hashtopolis server (WPA/WPA2/PMKID)"
     # ADOPTABLE: the task runs on the server, so a relaunched wifit3 goes back to polling it.
     capabilities = ToolCapability.ADOPTABLE
+    capture_types = HASHLINE_CAPTURE_TYPES
 
     def __init__(self) -> None:
         self._runs: Dict[str, _ServerRun] = {}

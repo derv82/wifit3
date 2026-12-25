@@ -11,6 +11,7 @@ monitor-mode-RX nicety that can be skipped.
 
 Order matches kernel `mt76x2u_phy_set_channel`:
 
+  0. `mt76x2_read_rx_gain`                     — cal.rx rssi_offset / mcu_gain / lna_gain
   1. `mt76x2_phy_set_txpower_regs(band)`       — PA mode regs (phy.py)
   2. `mt76x2_configure_tx_delay(band, bw)`     — TX timing (phy.py)
   3. `mt76x2_phy_set_txpower()`                — per-rate TX power tables
@@ -19,7 +20,7 @@ Order matches kernel `mt76x2u_phy_set_channel`:
   5. `mt76x02_phy_set_bw(20MHz)`               — BBP CORE/AGC R0 BW
   6. `MT_EXT_CCA_CFG` priorities               — rmw
   7. `mt76x2_mcu_set_channel`                  — MCU channel switch
-  8. `mt76x2_mcu_init_gain`                    — MCU init gain
+  8. `mt76x2_mcu_init_gain(cal.rx.mcu_gain)`   — MCU init gain, return ignored
   9. LDPC RX enable (E3+)                      — BBP RXO 13 bit 10
  10. `MCU_CAL_R` (one-time, bt_rcal_valid)
  11. `MCU_CAL_RXDCOC(channel)`                 — every switch
@@ -43,13 +44,14 @@ Order matches kernel `mt76x2u_phy_set_channel`:
 Permanently skipped (kernel paths wifit3 has no analog for):
 
   - VHT / 40 MHz / 80 MHz bandwidth-dependent paths — we tune 20 MHz only;
-    code keeps the `bw_40plus` parameter for kernel-fidelity but always
-    passes False.
+    code keeps the `width` parameter for kernel-fidelity but always
+    passes NL80211_CHAN_WIDTH_20.
 """
 from __future__ import annotations
 
-import asyncio
 import logging
+
+from wifit3.dot11.chan import is_dfs_channel
 
 from .constants import (
     MT_BBP_AGC_R11,
@@ -72,6 +74,8 @@ from .constants import (
     MT76XX_REV_E3,
 )
 from .eeprom import EE_VERSION   # noqa: F401  (kept for future use)
+from .eeprom import read_rx_gain
+from .mac import mac_resume, mac_stop
 from .mcu import (
     MCU_CAL_LC,
     MCU_CAL_R,
@@ -132,6 +136,7 @@ async def set_channel_20mhz(transport: MT76x2UTransport, mcu: McuChannel,
                             channel: int, asic_rev: int, chainmask: int,
                             *,
                             cal: Mt76x2CalState,
+                            eeprom: bytes,
                             rate_power: dict,
                             power_info: dict,
                             init_cal_done: bool = False,
@@ -140,7 +145,6 @@ async def set_channel_20mhz(transport: MT76x2UTransport, mcu: McuChannel,
                             high_gain: tuple[int, int] = (0, 0),
                             tssi_enabled_flag: bool = False,
                             txpower_conf: int = 60,
-                            set_txpower_enabled: bool = True,
                             scan: bool = False) -> bool:
     """Tune to a 20MHz-bw channel. Caller is responsible for stopping +
     restarting MAC if calling from a running state — for the cold-bring-up
@@ -155,6 +159,7 @@ async def set_channel_20mhz(transport: MT76x2UTransport, mcu: McuChannel,
     Passed to ``apply_gain_adj`` at the end so the BBP AGC registers are
     tuned for this specific card's calibration data.
     """
+    cal.channel_cal_done = False
     band_5g = _is_5ghz(channel)
     bw = 0          # 20MHz
     bw_index = 0
@@ -163,17 +168,15 @@ async def set_channel_20mhz(transport: MT76x2UTransport, mcu: McuChannel,
     # EXT_CCA_CFG rmw + phy_set_band primary_upper) is always 0 at 20 MHz, so
     # it is not represented here.
 
+    cal.rx_rssi_offset, cal.rx_mcu_gain, cal.rx_lna_gain = read_rx_gain(eeprom, channel)
+
     # Pre-MCU writes. The PA / TX-delay programming MUST land before the
     # MCU channel-switch command so the chip's TX engine has the right RF
     # config when it starts emitting on the new channel.
     phy_set_txpower_regs(transport, band_2g=not band_5g, ext_pa=ext_pa)
     phy_configure_tx_delay(transport, ext_pa=ext_pa, bw=bw)
-    if set_txpower_enabled:
-        phy_set_txpower(transport, rate_power=rate_power, power_info=power_info,
-                        txpower_conf=txpower_conf)
-    else:
-        logger.info("MT7612U: phy_set_txpower SKIPPED (gate=off, falling back "
-                    "to static initvals 0x3a3a3a3a in MT_TX_PWR_CFG_0..9)")
+    phy_set_txpower(transport, rate_power=rate_power, power_info=power_info,
+                    txpower_conf=txpower_conf)
     phy_set_band(transport, band_5g=band_5g, primary_upper=False)
     phy_set_bw_20mhz(transport, ctrl=ext_chan)
 
@@ -193,12 +196,7 @@ async def set_channel_20mhz(transport: MT76x2UTransport, mcu: McuChannel,
     if not await mcu_set_channel(mcu, channel, bw, bw_index, scan, chainmask):
         logger.error("mcu_set_channel(%d) failed", channel)
         return False
-    # Brief settle (kernel: usleep_range(5000, 10000) between switch and init_gain).
-    await asyncio.sleep(0.008)
-
-    if not await mcu_init_gain(mcu, channel, gain=0, force=True):
-        logger.error("mcu_init_gain(%d) failed", channel)
-        return False
+    await mcu_init_gain(mcu, channel, gain=cal.rx_mcu_gain, force=True)
 
     if asic_rev >= MT76XX_REV_E3:
         transport.rmw32(MT_BBP_RXO_R13, 1 << 10, 1 << 10)  # LDPC RX enable
@@ -225,77 +223,59 @@ async def set_channel_20mhz(transport: MT76x2UTransport, mcu: McuChannel,
     transport.rmw32(MT_BBP_TXO_R4_ADDR, 1 << 25, 1 << 25)
     transport.rmw32(MT_BBP_RXO_R13, 1 << 8, 1 << 8)
 
+    if scan:
+        return True
+
+    await mt76x2u_phy_channel_calibrate(transport, mcu, channel, cal=cal, high_gain=high_gain,
+                                        mac_stopped=True)
+    cal.agc_gain_init = init_agc_gain(transport)   # mt76x02_init_agc_gain
+    cal.agc_gain_cur = cal.agc_gain_init
+    cal.low_gain = -1
+
+    if tssi_enabled_flag:
+        transport.rmw32(MT_TX_ALC_CFG_1, MT_TX_ALC_CFG_1_TEMP_COMP_MASK,
+                        0x38 & MT_TX_ALC_CFG_1_TEMP_COMP_MASK)
+        transport.rmw32(MT_TX_ALC_CFG_2, MT_TX_ALC_CFG_2_TEMP_COMP_MASK,
+                        0x38 & MT_TX_ALC_CFG_2_TEMP_COMP_MASK)
+        if not is_dfs_channel(channel):   # mt76x2_channel_silent
+            flag = 0
+            if band_5g:
+                flag |= 1 << 0
+            if ext_pa:
+                flag |= 1 << 8
+            if not await mcu_calibrate(mcu, MCU_CAL_TSSI, flag):
+                logger.warning("MCU_CAL_TSSI failed (continuing)")
+            cal.tssi_cal_done = True
     return True
 
 
-async def phy_channel_calibrate(
-    transport: MT76x2UTransport, mcu: McuChannel, channel: int, *,
-    cal: Mt76x2CalState, high_gain: tuple[int, int],
-    ext_pa: bool, tssi_enabled_flag: bool,
-) -> None:
-    """Heavy per-channel RF calibration — kernel `mt76x2u_phy_channel_calibrate`
-    ([SRC] mt76x2/usb_phy.c:10-40) plus the inline `init_agc_gain` + TSSI seed
-    that follow it in `mt76x2u_phy_set_channel`.
-
-    The kernel runs this inline on a settle (and `if (scan) return 0` skips it
-    on every hop, [SRC] usb_phy.c:170). It can block there — it's a workqueue.
-    We can't block the UI loop, so the periodic cal task ([SRC] cal_work /
-    `mt76x2u_phy_calibrate`, usb_phy.c:42) runs it in the background once we've
-    settled, self-gated on `cal.channel_cal_done`.
-
-    Skipping TX_LOFT/TXIQ/TX_SHAPING degrades TX modulation accuracy; skipping
-    apply_gain_adj leaves the BBP AGC at MCU defaults (poor near-field RX);
-    skipping edcca_init leaves MT_TX_PIN_CFG undriven (catastrophic TX atten).
-    """
+async def mt76x2u_phy_channel_calibrate(transport: MT76x2UTransport, mcu: McuChannel,
+                                        channel: int, *, cal: Mt76x2CalState,
+                                        high_gain: tuple[int, int], mac_stopped: bool) -> None:
+    """[SRC] mt76x2/usb_phy.c:11"""
     band_5g = _is_5ghz(channel)
-    band_arg = 1 if band_5g else 0
+    if cal.channel_cal_done:
+        return
+    # mt76x2_channel_silent: radar channel not DFS_AVAILABLE; wifit3 never runs a CAC.
+    if is_dfs_channel(channel):
+        return
+    if not mac_stopped:
+        await mac_stop(transport)
     if band_5g:
         if not await mcu_calibrate(mcu, MCU_CAL_LC, 0):
             logger.warning("MCU_CAL_LC(5GHz) failed (continuing)")
-    if not await mcu_calibrate(mcu, MCU_CAL_TX_LOFT, band_arg):
+    if not await mcu_calibrate(mcu, MCU_CAL_TX_LOFT, band_5g):
         logger.warning("MCU_CAL_TX_LOFT failed (continuing)")
-    if not await mcu_calibrate(mcu, MCU_CAL_TXIQ, band_arg):
+    if not await mcu_calibrate(mcu, MCU_CAL_TXIQ, band_5g):
         logger.warning("MCU_CAL_TXIQ failed (continuing)")
-    if not await mcu_calibrate(mcu, MCU_CAL_RXIQC_FI, band_arg):
+    if not await mcu_calibrate(mcu, MCU_CAL_RXIQC_FI, band_5g):
         logger.warning("MCU_CAL_RXIQC_FI failed (continuing)")
     if not await mcu_calibrate(mcu, MCU_CAL_TEMP_SENSOR, 0):
         logger.warning("MCU_CAL_TEMP_SENSOR failed (continuing)")
     if not await mcu_calibrate(mcu, MCU_CAL_TX_SHAPING, 0):
         logger.warning("MCU_CAL_TX_SHAPING failed (continuing)")
-
+    if not mac_stopped:
+        mac_resume(transport)
     apply_gain_adj(transport, high_gain)
     edcca_init(transport)
     cal.channel_cal_done = True
-
-    # `mt76x02_init_agc_gain` — [SRC] mt76x02_phy.c:193. Seeds the per-chain
-    # AGC base gain from the BBP regs the cals just programmed. The periodic
-    # update_channel_gain loop diffs against this baseline.
-    cal.agc_gain_init = init_agc_gain(transport)
-    cal.agc_gain_cur = cal.agc_gain_init
-    cal.low_gain = -1   # force a full gain re-tune on first update tick
-
-    # TSSI compensation init block — [SRC] mt76x2/usb_phy.c:176-196. Only
-    # fires if the EEPROM advertises TSSI; programs the temp-comp seed in
-    # TX_ALC_CFG_1/2 and triggers MCU_CAL_TSSI so the chip's MCU has a
-    # baseline thermal reading for the periodic tssi_compensate loop.
-    if tssi_enabled_flag:
-        transport.rmw32(
-            MT_TX_ALC_CFG_1,
-            MT_TX_ALC_CFG_1_TEMP_COMP_MASK,
-            0x38 & MT_TX_ALC_CFG_1_TEMP_COMP_MASK,
-        )
-        transport.rmw32(
-            MT_TX_ALC_CFG_2,
-            MT_TX_ALC_CFG_2_TEMP_COMP_MASK,
-            0x38 & MT_TX_ALC_CFG_2_TEMP_COMP_MASK,
-        )
-        # MCU_CAL_TSSI flag encoding [SRC] usb_phy.c:186-192.
-        flag = 0
-        if band_5g:
-            flag |= 1 << 0
-        if ext_pa:
-            flag |= 1 << 8
-        if not await mcu_calibrate(mcu, MCU_CAL_TSSI, flag):
-            logger.warning("MCU_CAL_TSSI failed (continuing)")
-        else:
-            cal.tssi_cal_done = True

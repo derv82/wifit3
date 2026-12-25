@@ -2,11 +2,11 @@
 
 The chip-info probe reads the EFUSE *up front*, before MAC power-on:
 ``rtl8822b_read_efuse`` -> ``EFUSE_ShadowMapUpdate`` -> the HALMAC driver-side dump
-(no FW yet, so the AUTO path falls to ``dump_efuse_drv_88xx``). The physical read is
-the only part that touches the wire; the PG-header parse and field decode are pure
-computation on the bytes read back.
+(``rtw_halmac_read_logical_efuse_map`` passes HALMAC_EFUSE_R_DRV, hal_halmac.c:4410, so
+``proc_dump_efuse_88xx`` runs ``dump_efuse_drv_88xx``). The PG-header parse and field decode
+are pure computation on the bytes read back.
 
-Wire sequence (de-mirrored):
+Register sequence:
   R 0x0A            REG_SYS_EEPROM_CTRL — autoload / eeprom-sel flags
   R 0x35            switch_efuse_bank(WIFI): REG_LDO_EFUSE_CTRL+1; bank already 0 -> no write
   R 0x37; W 0x37    cfg_ldo25(0): clear BIT(7) of REG_LDO_EFUSE_CTRL+3 (read needs no 2.5V LDO)
@@ -23,11 +23,16 @@ Ported from:
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+import logging
+import os
+from dataclasses import dataclass, field
 
-from typing import Optional
+from wifit3.errors import BringUpError
 
 from .constants import (
+    Ant_x2,
+    Array_MP_8822B_MUSB,
+    BIT_AUTOLOAD_SUS,
     BIT_EERPOMSEL,
     BIT_EF_FLAG,
     BIT_MASK_EF_ADDR,
@@ -53,34 +58,57 @@ from .constants import (
     EEPROM_USB_MODE,
     EEPROM_VID,
     EEPROM_SIZE_8822B,
+    ETH_ALEN,
     EEPROM_THERMAL_METER,
     EEPROM_VERSION,
     EEPROM_XTAL,
     EFUSE_PA_BIAS,
     EFUSE_SIZE_8822B,
     HALMAC_EFUSE_BANK_WIFI,
+    KFREE_BAND_NUM,
+    KFREE_FLAG_ON,
+    KFREE_FLAG_ON_2G,
+    KFREE_FLAG_ON_5G,
+    KFREE_FLAG_THERMAL_K_ON,
     ODM_BOARD_BT,
     ODM_BOARD_EXT_LNA,
     ODM_BOARD_EXT_LNA_5G,
     ODM_BOARD_EXT_PA,
     ODM_BOARD_EXT_PA_5G,
+    PPG_2G_TXAB_22B,
+    PPG_5GH1_TXA_22B,
+    PPG_5GH1_TXB_22B,
+    PPG_5GL1_TXA_22B,
+    PPG_5GL1_TXB_22B,
+    PPG_5GL2_TXA_22B,
+    PPG_5GL2_TXB_22B,
+    PPG_5GM1_TXA_22B,
+    PPG_5GM1_TXB_22B,
+    PPG_5GM2_TXA_22B,
+    PPG_5GM2_TXB_22B,
+    PPG_THERMAL_OFFSET_22B,
     PRTCT_EFUSE_SIZE_8822B,
     REG_EFUSE_CTRL,
     REG_LDO_EFUSE_CTRL,
     REG_SYS_EEPROM_CTRL,
+    RF_PATH_MAX,
+    RSVD_CS_EFUSE_SIZE,
+    RSVD_EFUSE_SIZE,
     RTL_EEPROM_ID,
 )
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
 class Efuse8822b:
-    phy_map: bytes          # the 1024-byte physical EFUSE (raw read order)
-    log_map: bytes          # the 768-byte logical map (PG-header decoded)
+    phy_map: bytes          # the 1024-byte physical EFUSE (raw read order), halmac adapter->efuse_map
+    log_map: bytes          # the 768-byte logical map (PG-header decoded, USB efuse mask applied)
     autoload_fail: bool     # final vendor bautoload_fail_flag after Hal_EfuseParseIDCode
     eeprom_or_efuse: bool   # BIT_EERPOMSEL — true => external EEPROM, false => on-chip eFuse
     eeprom_id_valid: bool   # Hal_EfuseParseIDCode: logical 0x00..0x01 == RTL_EEPROM_ID
-    # Decoded scalar fields (BB/RF/calibration inputs). The PG tx-power block is decoded
-    # at the tx-power milestone, where each value can be checked against the writes it drives.
+    # Decoded scalar fields (BB/RF/calibration inputs). The PG tx-power block is decoded by
+    # txpower.hal_load_txpwr_info.
     crystal_cap: int        # [SRC] rtl8822b_ops.c:322 Hal_EfuseParseXtal
     rfe_type: int           # [SRC] rtl8822b_ops.c:515 Hal_ReadRFEType (RF front-end variant)
     thermal_meter: int      # [SRC] rtl8822b_ops.c:335 Hal_EfuseParseThermalMeter
@@ -95,7 +123,7 @@ class Efuse8822b:
     eeprom_pid: int         # [SRC] rtl8822b_ops.c:589 hal_read_usb_pid_vid
     bt_coexist_raw: bool    # [SRC] rtl8822b_ops.c:275 Hal_EfuseParseBTCoexistInfo
     bt_coexist: bool        # USB hal_spec disables runtime BT-coex before PHYDM board policy
-    bt_ant_num: int         # 0 -> Ant_x1, 1 -> Ant_x2
+    bt_ant_num: int         # EEPROMBluetoothAntNum: Ant_x2 = 0, Ant_x1 = 1 (hal_pg.h:963-966)
     bt_ant_path: int        # 0 -> RF_PATH_A, 1 -> RF_PATH_B
     external_pa_2g: bool
     external_lna_2g: bool
@@ -106,7 +134,7 @@ class Efuse8822b:
     type_glna: int
     type_alna: int
     board_type: int         # ODM board type bitmap passed to PHYDM
-    mac_address: Optional[str]
+    mac_address: bytes      # EEPROMMACAddr, hal_config_macaddr (rtl8822b_ops.c:655); zeroed on _FAIL
     pa_bias: tuple          # efuse[0x3D7], efuse[0x3D8] (PA bias) [SRC] rtl8822b_ops.c:553
 
 
@@ -115,7 +143,7 @@ def _switch_efuse_bank_wifi(t) -> None:
 
     Reads REG_LDO_EFUSE_CTRL+1; the bank lives in bits[1:0]. WIFI is bank 0, and the
     chip powers up on bank 0, so the read matches and the function returns without the
-    bank write (which is why the wire shows only one R 0x35 here, no W)."""
+    bank write."""
     reg = t.read8(REG_LDO_EFUSE_CTRL + 1)
     if (reg & 0x3) == HALMAC_EFUSE_BANK_WIFI:
         return
@@ -146,8 +174,12 @@ def _read_hw_efuse(t, offset: int, size: int) -> bytes:
         value32 &= ~(BIT_MASK_EF_DATA | BITS_EF_ADDR)
         value32 |= (addr & BIT_MASK_EF_ADDR) << BIT_SHIFT_EF_ADDR
         t.write32(REG_EFUSE_CTRL, value32 & ~BIT_EF_FLAG)
+        cnt = 1000000
         while True:
             tmp32 = t.read32(REG_EFUSE_CTRL)
+            cnt -= 1
+            if cnt == 0:
+                raise RuntimeError("RTL8822BU: efuse read failed (HALMAC_RET_EFUSE_R_FAIL)")
             if tmp32 & BIT_EF_FLAG:
                 break
         out[addr - offset] = tmp32 & BIT_MASK_EF_DATA
@@ -163,15 +195,12 @@ def _eeprom_parser(phy_map: bytes) -> bytes:
     (blk_idx<<3)+(word<<1). A 0xFF header ends the walk. The walk is bounded by
     efuse_size - prtct_efuse_size to mirror the source's overrun guards."""
     log = bytearray(b"\xff" * EEPROM_SIZE_8822B)
-    limit = EFUSE_SIZE_8822B - PRTCT_EFUSE_SIZE_8822B
-    idx = 0
+    efuse_idx = 0
     while True:
-        hdr = phy_map[idx]
-        if hdr == 0xFF:
-            break
+        hdr = phy_map[efuse_idx]
         if (hdr & 0x1F) == 0x0F:
-            idx += 1
-            hdr2 = phy_map[idx]
+            efuse_idx += 1
+            hdr2 = phy_map[efuse_idx]
             if hdr2 == 0xFF:
                 break
             blk_idx = ((hdr2 & 0xF0) >> 1) | ((hdr >> 5) & 0x07)
@@ -179,20 +208,62 @@ def _eeprom_parser(phy_map: bytes) -> bytes:
         else:
             blk_idx = (hdr & 0xF0) >> 4
             word_en = hdr & 0x0F
-        idx += 1
-        if idx >= limit - 1:
-            raise ValueError("RTL8822BU: efuse PG parse overran the protected boundary")
+        if hdr == 0xFF:
+            break
+        efuse_idx += 1
+        if efuse_idx >= EFUSE_SIZE_8822B - PRTCT_EFUSE_SIZE_8822B - 1:
+            raise ValueError("RTL8822BU: efuse PG parse failed (HALMAC_RET_EEPROM_PARSING_FAIL)")
         for i in range(4):
-            if (word_en >> i) & 0x1:        # word_en bit set => that word is NOT written
-                continue
-            eeprom_idx = (blk_idx << 3) + (i << 1)
-            if eeprom_idx + 1 > EEPROM_SIZE_8822B:
-                raise ValueError("RTL8822BU: efuse PG block index out of logical range")
-            log[eeprom_idx] = phy_map[idx]
-            idx += 1
-            log[eeprom_idx + 1] = phy_map[idx]
-            idx += 1
+            valid = (~(word_en >> i)) & 0x1
+            if valid == 1:
+                eeprom_idx = (blk_idx << 3) + (i << 1)
+                if eeprom_idx + 1 > EEPROM_SIZE_8822B:
+                    raise ValueError("RTL8822BU: efuse PG parse failed (HALMAC_RET_EEPROM_PARSING_FAIL)")
+                log[eeprom_idx] = phy_map[efuse_idx]
+                eeprom_idx += 1
+                efuse_idx += 1
+                if efuse_idx > EFUSE_SIZE_8822B - PRTCT_EFUSE_SIZE_8822B - 1:
+                    raise ValueError("RTL8822BU: efuse PG parse failed (HALMAC_RET_EEPROM_PARSING_FAIL)")
+                log[eeprom_idx] = phy_map[efuse_idx]
+                efuse_idx += 1
+                if efuse_idx > EFUSE_SIZE_8822B - PRTCT_EFUSE_SIZE_8822B:
+                    raise ValueError("RTL8822BU: efuse PG parse failed (HALMAC_RET_EEPROM_PARSING_FAIL)")
     return bytes(log)
+
+
+def EFUSE_IsAddressMasked_MP_8822B_MUSB(Offset: int) -> bool:
+    """HalEfuseMask8822B_USB.c:87-99, the 8822B USB arm of efuse_IsMasked (rtw_efuse.c:210-212)."""
+    r = Offset // 16
+    c = (Offset % 16) // 2
+    if c < 4:
+        result = Array_MP_8822B_MUSB[r] & (0x10 << c)
+    else:
+        result = Array_MP_8822B_MUSB[r] & (0x01 << (c - 4))
+    return not result > 0
+
+
+def _rtw_mask_map_read(data: bytes) -> bytes:
+    """rtw_mask_map_read rtw_efuse.c:667-686 over the whole logical map (rtw_efuse.c:3270), with
+    rtw_OffEfuseMask = rtw_FileMaskEfuse = 0 (os_intfs.c:747, :751)."""
+    out = bytearray(data)
+    for i in range(len(out)):
+        if EFUSE_IsAddressMasked_MP_8822B_MUSB(i):
+            out[i] = 0xFF
+    return bytes(out)
+
+
+def _dump_efuse_map(t, efuse_map: bytes) -> bytes:
+    """[SRC] halmac_efuse_88xx.c:132 dump_efuse_map_88xx with the map cached (efuse_map_valid): the WIFI
+    bank switch, then the copy handed to callers, 0xFF over the reserved protected bytes (:186-200)."""
+    _switch_efuse_bank_wifi(t)
+    efuse_size = EFUSE_SIZE_8822B
+    prtct_efuse_size = PRTCT_EFUSE_SIZE_8822B
+    out = bytearray(b"\xff" * efuse_size)
+    out[0:efuse_size - prtct_efuse_size] = efuse_map[0:efuse_size - prtct_efuse_size]
+    start = efuse_size - prtct_efuse_size + RSVD_CS_EFUSE_SIZE
+    size = prtct_efuse_size - RSVD_EFUSE_SIZE - RSVD_CS_EFUSE_SIZE
+    out[start:start + size] = efuse_map[start:start + size]
+    return bytes(out)
 
 
 def _scalar(log_map: bytes, off: int, default: int, valid: bool) -> int:
@@ -206,11 +277,44 @@ def _u16le(log_map: bytes, off: int) -> int:
     return log_map[off] | (log_map[off + 1] << 8)
 
 
-def _mac_address(log_map: bytes, valid: bool) -> Optional[str]:
-    mac = log_map[EEPROM_MAC_ADDR:EEPROM_MAC_ADDR + 6]
-    if not valid or all(b == 0xFF for b in mac) or all(b == 0 for b in mac):
-        return None
-    return ":".join(f"{b:02x}" for b in mac)
+def rtw_check_invalid_mac_address(mac_addr: bytes, check_local_bit: bool) -> bool:
+    """rtw_ieee80211.c:1714-1744: True if the address is invalid."""
+    null_mac_addr = bytes([0, 0, 0, 0, 0, 0])
+    multi_mac_addr = bytes([0xff, 0xff, 0xff, 0xff, 0xff, 0xff])
+    if mac_addr == null_mac_addr:
+        return True
+    if mac_addr == multi_mac_addr:
+        return True
+    if mac_addr[0] & (1 << 0):
+        return True
+    if check_local_bit:
+        if mac_addr[0] & (1 << 1):
+            return True
+    return False
+
+
+def hal_config_macaddr(log_map: bytes, autoload_fail: bool) -> bytes:
+    """hal_com.c:14753-14808, 8822B USB without CONFIG_EFUSE_CONFIG_FILE: EEPROMMACAddr, zeroed on _FAIL."""
+    ft_mac_addr = bytes([0x00, 0xff, 0xff, 0xff, 0xff, 0xff])
+    if not autoload_fail:
+        hw_addr = bytearray(log_map[EEPROM_MAC_ADDR:EEPROM_MAC_ADDR + ETH_ALEN])
+        if hw_addr == ft_mac_addr:
+            hw_addr[0] = 0xff
+        if not rtw_check_invalid_mac_address(bytes(hw_addr), True):
+            return bytes(hw_addr)
+    return bytes(ETH_ALEN)
+
+
+def rtw_macaddr_cfg(hw_mac_addr: bytes) -> bytes:
+    """rtw_ieee80211.c:1752-1800 with rtw_initmac NULL (os_intfs.c:519), DEFAULT_RANDOM_MACADDR 1."""
+    mac = bytearray(hw_mac_addr)
+    if rtw_check_invalid_mac_address(bytes(mac), True):
+        logger.error("invalid mac addr:%s, assign random MAC", mac.hex(":"))
+        mac[2:6] = os.urandom(4)            # *((u32 *)(&mac[2])) = rtw_random32()
+        mac[0] = 0x00
+        mac[1] = 0xe0
+        mac[2] = 0x4c
+    return bytes(mac)
 
 
 def _board_option(log_map: bytes, valid: bool) -> int:
@@ -224,7 +328,7 @@ def _bt_info(log_map: bytes, valid: bool, board_option: int) -> tuple[bool, bool
     setting = log_map[EEPROM_RF_BT_SETTING]
     if valid and setting != 0xFF:
         return raw, bt_coexist, setting & 0x1, 1 if (setting & 0x40) else 0
-    return raw, bt_coexist, 1, 0
+    return raw, bt_coexist, Ant_x2, 0
 
 
 def _amplifier(log_map: bytes, valid: bool) -> tuple[bool, bool, bool, bool, int, int, int, int]:
@@ -266,25 +370,68 @@ def _odm_board_type(external_pa_2g: bool, external_lna_2g: bool, external_pa_5g:
     return board_type
 
 
-def read_phydm_trim(t) -> None:
-    """rtw_phydm_read_efuse [SRC] hal_dm.c -> phydm_get_thermal_trim_offset_8822b +
-    phydm_get_power_trim_offset_8822b [SRC] halrf_kfree.c — read the thermal + 2G/5G power-trim
-    PG bytes (PPG_THERMAL, PPG_2G_TXAB, PPG_5GL1_TXA). On this card those PG bytes are blank (0xFF),
-    so each is one odm_efuse_one_byte_read served from the cached physical map — only the WIFI
-    bank-switch (R 0x35) reaches the wire, three times. Runs at the tail of read_chip_info, after
-    hal_read_mac_hidden_rpt's power-off."""
-    for _ in range(3):
-        _switch_efuse_bank_wifi(t)
+@dataclass
+class OdmPowerTrimData:
+    """struct odm_power_trim_data [SRC] halrf_kfree.h:255-265, the fields the 8822B reads."""
+    flag: int = 0
+    bb_gain: list = field(default_factory=lambda: [[0] * RF_PATH_MAX for _ in range(KFREE_BAND_NUM)])
+    thermal: int = 0
+
+
+def phydm_get_thermal_trim_offset_8822b(t, phy_map: bytes) -> None:
+    """halrf_kfree.c:255-280."""
+    power_trim_info = t.power_trim_data
+    pg_therm = efuse_one_byte_read(t, phy_map, PPG_THERMAL_OFFSET_22B)
+    if pg_therm != 0xFF:
+        pg_therm = pg_therm & 0x1F
+        if (pg_therm & 1) == 0:
+            power_trim_info.thermal = -1 * (pg_therm >> 1)
+        else:
+            power_trim_info.thermal = pg_therm >> 1
+        power_trim_info.flag |= KFREE_FLAG_THERMAL_K_ON
+
+
+def phydm_get_power_trim_offset_8822b(t, phy_map: bytes) -> None:
+    """halrf_kfree.c:282-347. bb_gain keeps the u8 PG byte; the C's s8 store converts back to u8 at
+    phydm_set_kfree_to_rf (halrf_kfree.c:3661)."""
+    power_trim_info = t.power_trim_data
+    pg_power = efuse_one_byte_read(t, phy_map, PPG_2G_TXAB_22B)
+    if pg_power != 0xFF:
+        pg_power = efuse_one_byte_read(t, phy_map, PPG_2G_TXAB_22B)          # Path A
+        power_trim_info.bb_gain[0][0] = pg_power & 0xF
+        pg_power = efuse_one_byte_read(t, phy_map, PPG_2G_TXAB_22B)          # Path B
+        power_trim_info.bb_gain[0][1] = (pg_power & 0xF0) >> 4
+        power_trim_info.flag |= KFREE_FLAG_ON_2G
+        power_trim_info.flag |= KFREE_FLAG_ON
+
+    pg_power = efuse_one_byte_read(t, phy_map, PPG_5GL1_TXA_22B)
+    if pg_power != 0xFF:
+        # Path A
+        power_trim_info.bb_gain[1][0] = efuse_one_byte_read(t, phy_map, PPG_5GL1_TXA_22B)
+        power_trim_info.bb_gain[2][0] = efuse_one_byte_read(t, phy_map, PPG_5GL2_TXA_22B)
+        power_trim_info.bb_gain[3][0] = efuse_one_byte_read(t, phy_map, PPG_5GM1_TXA_22B)
+        power_trim_info.bb_gain[4][0] = efuse_one_byte_read(t, phy_map, PPG_5GM2_TXA_22B)
+        power_trim_info.bb_gain[5][0] = efuse_one_byte_read(t, phy_map, PPG_5GH1_TXA_22B)
+        # Path B
+        power_trim_info.bb_gain[1][1] = efuse_one_byte_read(t, phy_map, PPG_5GL1_TXB_22B)
+        power_trim_info.bb_gain[2][1] = efuse_one_byte_read(t, phy_map, PPG_5GL2_TXB_22B)
+        power_trim_info.bb_gain[3][1] = efuse_one_byte_read(t, phy_map, PPG_5GM1_TXB_22B)
+        power_trim_info.bb_gain[4][1] = efuse_one_byte_read(t, phy_map, PPG_5GM2_TXB_22B)
+        power_trim_info.bb_gain[5][1] = efuse_one_byte_read(t, phy_map, PPG_5GH1_TXB_22B)
+        power_trim_info.flag |= KFREE_FLAG_ON_5G
+        power_trim_info.flag |= KFREE_FLAG_ON
+
+
+def rtw_phydm_read_efuse(t, phy_map: bytes) -> None:
+    """hal_dm.c:1832-1841, called at the tail of rtl8822b_read_efuse (rtl8822b_ops.c:692)."""
+    phydm_get_thermal_trim_offset_8822b(t, phy_map)
+    phydm_get_power_trim_offset_8822b(t, phy_map)
 
 
 def efuse_one_byte_read(t, phy_map: bytes, addr: int) -> int:
-    """[SRC] odm_efuse_one_byte_read — a single PG byte served from the cached physical map.
-
-    The byte itself comes from `phy_map` (already dumped at read_efuse), so the only wire op is the
-    WIFI bank-switch (one R 0x35; bank is already 0 ⇒ no write). PHYDM's PG readers (kfree / pa-bias)
-    call this per byte, so each shows up as one 0x35 read [SRC] halmac read_physical_efuse_map."""
-    _switch_efuse_bank_wifi(t)
-    return phy_map[addr]
+    """[SRC] odm_efuse_one_byte_read -> efuse_OneByteRead (rtw_efuse.c:2049) -> rtw_halmac_read_physical_efuse
+    -> dump_efuse_map_88xx: one R 0x35 bank switch, the byte from the cached map."""
+    return _dump_efuse_map(t, phy_map)[addr]
 
 
 def read_efuse(t) -> Efuse8822b:
@@ -293,29 +440,37 @@ def read_efuse(t) -> Efuse8822b:
     [SRC] rtl8822b_ops.c:616."""
     val8 = t.read8(REG_SYS_EEPROM_CTRL)              # R 0x0A
     eeprom_or_efuse = bool(val8 & BIT_EERPOMSEL)
+    bautoload_fail_flag = not (val8 & BIT_AUTOLOAD_SUS)
 
-    _switch_efuse_bank_wifi(t)
-    phy_map = _read_hw_efuse(t, 0, EFUSE_SIZE_8822B)
-    log_map = _eeprom_parser(phy_map)
+    # EFUSE_ShadowMapUpdate (rtw_efuse.c:3226-3270): the map stays 0xFF unless autoload succeeded
+    # and rtw_halmac_read_logical_efuse_map succeeds (rtw_efuse.c:3243-3246, halmac_efuse_88xx.c:563-588).
+    phy_map = b""
+    log_map = b"\xff" * EEPROM_SIZE_8822B
+    if not bautoload_fail_flag:
+        try:
+            _switch_efuse_bank_wifi(t)
+            phy_map = _read_hw_efuse(t, 0, EFUSE_SIZE_8822B)
+            log_map = _eeprom_parser(phy_map)
+        except (RuntimeError, ValueError):
+            pass
+    log_map = _rtw_mask_map_read(log_map)
     eeprom_id_valid = _u16le(log_map, 0) == RTL_EEPROM_ID
     autoload_fail = not eeprom_id_valid
-
-    # Hal_EfuseParsePABias reads physical efuse 0x3D7/0x3D8 via rtw_efuse_access. The physical
-    # map is already cached (valid) from the dump, so HALMAC's read_physical_efuse_map serves it
-    # from cache — the only wire op is the WIFI bank-switch read, no 0x30 loop.
-    # [SRC] rtl8822b_ops.c:553 Hal_EfuseParsePABias, halmac_efuse_88xx.c:132 dump_efuse_map_88xx.
-    _switch_efuse_bank_wifi(t)
-    pa_bias = (phy_map[EFUSE_PA_BIAS], phy_map[EFUSE_PA_BIAS + 1])
 
     valid = eeprom_id_valid
     board_option = _board_option(log_map, valid)
     bt_coexist_raw, bt_coexist, bt_ant_num, bt_ant_path = _bt_info(log_map, valid, board_option)
     amp = _amplifier(log_map, valid)
     external_pa_2g, external_lna_2g, external_pa_5g, external_lna_5g, type_gpa, type_apa, type_glna, type_alna = amp
-    # rfe_type: registry default is "use efuse" (CONFIG_RTW_RFE_TYPE sentinel), so the efuse
-    # byte wins; a blank byte falls back to 0. [SRC] rtl8822b_ops.c:515 Hal_ReadRFEType.
+    # Hal_ReadRFEType rtl8822b_ops.c:515-543 (rtw_RFE_type = CONFIG_RTW_RFE_TYPE): an invalid map or a
+    # 0xFF EEPROM_RFE_OPTION fails rtl8822b_read_efuse (:666-667) and the probe (usb_intf.c:1163-1164).
     rfe = log_map[EEPROM_RFE_OPTION]
-    rfe_type = rfe if (valid and rfe != 0xFF) else 0
+    if not (valid and rfe != 0xFF):
+        raise BringUpError("efuse", "Empty EFUSE with unknown REF type!!")
+    rfe_type = rfe
+    # Hal_EfuseParsePABias rtl8822b_ops.c:553: rtw_efuse_access -> rtw_halmac_read_physical_efuse.
+    efuse_map = _dump_efuse_map(t, phy_map)
+    pa_bias = (efuse_map[EFUSE_PA_BIAS], efuse_map[EFUSE_PA_BIAS + 1])
     return Efuse8822b(
         phy_map=phy_map, log_map=log_map,
         autoload_fail=autoload_fail, eeprom_or_efuse=eeprom_or_efuse,
@@ -346,6 +501,6 @@ def read_efuse(t) -> Efuse8822b:
         type_alna=type_alna,
         board_type=_odm_board_type(external_pa_2g, external_lna_2g, external_pa_5g, external_lna_5g,
                                    bt_coexist),
-        mac_address=_mac_address(log_map, valid),
+        mac_address=hal_config_macaddr(log_map, autoload_fail),
         pa_bias=pa_bias,
     )

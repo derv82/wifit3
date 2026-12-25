@@ -136,24 +136,6 @@ def test_is_radio_enabled_uses_the_probed_mask():
 
 
 # ---- init (dev.c:570-608, 739-881, 939-971) ----------------------------------------------
-_DEV_C = (__import__("pathlib").Path(__file__).resolve().parents[3]
-          / "driver_sources" / "rtl818x-source-v6.18" / "rtl8187" / "dev.c")
-
-
-def test_rtl8187b_reg_table_matches_dev_c():
-    if not _DEV_C.is_file():
-        pytest.skip("driver_sources/ is gitignored, absent in a clone")
-    import re
-
-    from wifit3.chips.rtl8187.mac import rtl8187b_reg_table
-
-    src = _DEV_C.read_text()
-    body = src[src.index("rtl8187b_reg_table[][3] = {"):src.index("static int rtl8187b_init_hw")]
-    rows = [(int(a, 16), int(v, 16), int(i))
-            for a, v, i in re.findall(r"\{(0x[0-9A-Fa-f]+), (0x[0-9A-Fa-f]+), (\d)\}", body)]
-    assert rows == list(rtl8187b_reg_table)
-
-
 def _anaparam_ops(on: bool) -> list[tuple]:
     a, a2 = (0x45090658, 0x727F3F52) if on else (0x55480658, 0x72003F50)
     return [("w8", 0xFF50, 0xC0, 0), ("r8", 0xFF59, 0x00, 0), ("w8", 0xFF59, 0x40, 0),

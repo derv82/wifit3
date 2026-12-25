@@ -100,16 +100,74 @@ def test_usb_write_port_drops_a_frame_on_a_pipe_error(mocker):
     dev = mocker.Mock()
     dev.write.side_effect = usb.core.USBError("pipe", errno=errno.EPIPE)
     transport = Rtl8822buTransport(dev)
-    transport.usb_write_port(b"\x00" * 24)
+    transport.RtOutPipe = [5]
+    transport.usb_write_port(0, b"\x00" * 24)
     assert transport.surprise_removed is False
+
+
+def test_usb_write_port_marks_the_device_removed_on_an_overflow_completion(mocker, caplog):
+    dev = mocker.Mock()
+    dev.write.side_effect = usb.core.USBError("overflow", errno=errno.EOVERFLOW)
+    transport = Rtl8822buTransport(dev)
+    transport.RtOutPipe = [5]
+    with caplog.at_level("INFO"):
+        transport.usb_write_port(0, b"\x00" * 24)
+    assert transport.surprise_removed is True
+    assert caplog.messages == [f"###=> urb_write_port_complete status({-errno.EOVERFLOW})",
+                               "bSurpriseRemoved=TRUE"]
+
+
+def test_usb_write_port_stops_tx_and_rx_on_an_eshutdown_completion(mocker):
+    dev = mocker.Mock()
+    dev.write.side_effect = usb.core.USBError("shutdown", errno=errno.ESHUTDOWN)
+    transport = Rtl8822buTransport(dev)
+    transport.RtOutPipe = [5]
+    transport.usb_write_port(0, b"\x00" * 24)
+    assert transport.drv_stopped is True
+    assert transport.surprise_removed is False
+    dev.write.reset_mock()
+    with pytest.raises(usb.core.USBError):
+        transport.usb_write_port(0, b"\x00" * 24)
+    with pytest.raises(usb.core.USBError):
+        transport.bulk_in()
+    dev.write.assert_not_called()
+    dev.read.assert_not_called()
+
+
+def test_usb_write_port_drops_a_frame_on_a_timeout(mocker, caplog):
+    dev = mocker.Mock()
+    dev.write.side_effect = usb.core.USBTimeoutError("timeout", errno=errno.ETIMEDOUT)
+    transport = Rtl8822buTransport(dev)
+    transport.RtOutPipe = [5]
+    with caplog.at_level("INFO"):
+        transport.usb_write_port(0, b"\x00" * 24)
+    assert (transport.surprise_removed, transport.drv_stopped) == (False, False)
+    assert caplog.messages == [f"usb_write_port, status={-errno.ETIMEDOUT}"]
+
+
+def test_usbctrl_vendorreq_marks_the_device_removed_on_eshutdown(mocker):
+    dev = mocker.Mock()
+    dev.ctrl_transfer.side_effect = [usb.core.USBError("shutdown", errno=errno.ESHUTDOWN), 1]
+    transport = Rtl8822buTransport(dev)
+    transport.write8(0x522, 0xFF)
+    assert transport.surprise_removed is True
+
+
+def test_usbctrl_vendorreq_sends_nothing_over_254_bytes(mocker, caplog):
+    dev = mocker.Mock()
+    with caplog.at_level("INFO"):
+        Rtl8822buTransport(dev).writeN(0x1100, bytes(255))
+    dev.ctrl_transfer.assert_not_called()
+    assert caplog.messages == ["[usbctrl_vendorreq] Buffer len error ,vendor request failed"]
 
 
 def test_usb_write_port_raises_and_marks_the_device_removed_on_enodev(mocker):
     dev = mocker.Mock()
     dev.write.side_effect = usb.core.USBError("no device", errno=errno.ENODEV)
     transport = Rtl8822buTransport(dev)
+    transport.RtOutPipe = [5]
     with pytest.raises(usb.core.USBError):
-        transport.usb_write_port(b"\x00" * 24)
+        transport.usb_write_port(0, b"\x00" * 24)
     assert transport.surprise_removed is True
 
 
@@ -118,7 +176,7 @@ def test_usb_write_port_skips_usb_once_the_device_is_marked_removed(mocker):
     transport = Rtl8822buTransport(dev)
     transport.surprise_removed = True
     with pytest.raises(usb.core.USBError) as excinfo:
-        transport.usb_write_port(b"\x00" * 24)
+        transport.usb_write_port(0, b"\x00" * 24)
     assert is_device_gone(excinfo.value)
     dev.write.assert_not_called()
 
@@ -128,7 +186,7 @@ def test_bulk_out_skips_usb_once_the_device_is_marked_removed(mocker):
     transport = Rtl8822buTransport(dev)
     transport.surprise_removed = True
     with pytest.raises(usb.core.USBError) as excinfo:
-        transport.bulk_out(b"\x00" * 24)
+        transport.bulk_out(0, b"\x00" * 24)
     assert is_device_gone(excinfo.value)
     dev.write.assert_not_called()
 
@@ -172,17 +230,28 @@ def test_a_good_rx_transfer_resets_the_continual_io_error_count(mocker):
     dev = mocker.Mock()
     dev.read.return_value = array("B", bytes(24))
     t = Rtl8822buTransport(dev)
-    t._in_ep = 0x81
+    t.RtInPipe = [1]
     t.continual_io_error = 4
     t.bulk_in()
     assert t.continual_io_error == 0
+
+
+def test_a_short_rx_transfer_is_dropped_without_resetting_the_continual_io_error_count(mocker):
+    dev = mocker.Mock()
+    dev.read.return_value = array("B", bytes(23))
+    t = Rtl8822buTransport(dev)
+    t.RtInPipe = [1]
+    t.continual_io_error = 4
+    assert t.bulk_in() is None
+    assert t.continual_io_error == 4
 
 
 def test_a_tx_enodev_logs_usb_write_port_status_before_raising(mocker, caplog):
     dev = mocker.Mock()
     dev.write.side_effect = usb.core.USBError("No such device", errno=errno.ENODEV)
     t = Rtl8822buTransport(dev)
+    t.RtOutPipe = [5]
     with caplog.at_level("INFO"):
         with pytest.raises(usb.core.USBError):
-            t.usb_write_port(bytes(64))
+            t.usb_write_port(0, bytes(64))
     assert "usb_write_port, status=-19" in caplog.text

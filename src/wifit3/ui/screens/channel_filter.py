@@ -153,7 +153,7 @@ class ChannelFilterDialog(ModalScreen[Optional[List[int]]]):
         sl = self._selection_list()
         sl.deselect_all()
         for ch in self._supported:
-            if ch > 14:
+            if ch > 14 and not is_dfs_channel(ch):
                 sl.select(ch)
 
     def action_select_dfs(self) -> None:

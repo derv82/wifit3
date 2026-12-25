@@ -20,6 +20,7 @@ from textual.containers import Horizontal, Vertical
 from textual.message import Message
 from textual.widgets import Button, Label
 
+from wifit3.campaigns import treelog
 from ...signal_bar import render_signal_bar
 from .art import BreathingArt, art_size
 
@@ -163,12 +164,10 @@ class RouterEndpoint(Vertical):
 
     @staticmethod
     def _essid_markup(essid: str) -> str:
-        """The ESSID as a black-on-cyan chip so it pops as the AP's identity (it
-        kept blending in as plain bold white). A cloaked AP stays a dim italic
-        marker: no chip on a name we don't have."""
+        """Badge for the AP's name (``on cyan``). Hidden SSIDs are ``[dim italic]``."""
         if essid == "‹hidden›":
             return "[dim italic]‹hidden›[/dim italic]"
-        return f"[black bold on cyan] {escape(essid)} [/black bold on cyan]"
+        return treelog.on_cyan(escape(essid))
 
     def _power_line(self) -> Text:
         """Rainbow signal bar (left, filling the negative space) + dBm (right).

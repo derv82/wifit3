@@ -39,7 +39,7 @@ import usb.util
 from _hwstop import interruptible_sleep
 
 from wifit3.chips.rtl8821au_dkms import SUPPORTED_IDS, constants as C
-from wifit3.chips.rtl8821au_dkms import bb, chan, efuse, firmware, mac, rf, txpower
+from wifit3.chips.rtl8821au_dkms import bb, chan, dig, efuse, firmware, mac, rf, txpower
 from wifit3.chips.rtl8821au_dkms.driver import Rtl8821auDkmsDriver
 from wifit3.chips.rtl8821au_dkms.transport import RTL8821AUDkmsTransport
 
@@ -105,7 +105,7 @@ class BeaconTally:
         r = parsed.rssi
         if r and (bssid not in self.rssi or r > self.rssi[bssid]):
             self.rssi[bssid] = r
-        ch = parsed.channel   # the AP's own advertised channel
+        ch = parsed.elements.channel   # the AP's own advertised channel
         if ch:
             self.channel[bssid] = ch
 
@@ -230,13 +230,18 @@ def main() -> int:
             print("[*] reading EFUSE / chip parameters...")
             params = efuse.read_chip_params(t)
             print(f"  crystal_cap=0x{params.crystal_cap:02x} mac={params.mac_address or '<blank>'} "
-                  f"bb_swing=0x{params.bb_swing_2g:03x}/0x{params.bb_swing_5g:03x} "
+                  f"bb_swing 2g={params.bb_swing_2g[0]:#05x}/{params.bb_swing_2g[1]:#05x} "
+                  f"5g={params.bb_swing_5g[0]:#05x}/{params.bb_swing_5g[1]:#05x} "
                   f"ext_lna_2g={int(params.ext_lna_2g)} bt_coexist={int(params.bt_coexist)} "
                   f"board_type=0x{params.board_type:02x}")
 
         fw = firmware.load_firmware_blob()
         print(f"[*] FW blob {len(fw)} bytes; running bring_up()...")
-        ready = firmware.bring_up(t, fw)
+        if params is not None:
+            version_id = params.version_id
+        else:
+            version_id = efuse.read_chip_version(t)
+        ready = firmware.bring_up(t, fw, version_id)
         mcu = t.read32(C.REG_MCUFWDL)
         bits = [n for n, b in (("MCUFWDL_RDY", C.MCUFWDL_RDY), ("FWDL_ChkSum_rpt", C.FWDL_ChkSum_rpt),
                                ("WINTINI_RDY", C.WINTINI_RDY), ("RAM_DL_SEL", C.RAM_DL_SEL))
@@ -274,24 +279,29 @@ def main() -> int:
         if args.phase == "chan":
             channel = args.channel
             print(f"[*] running channel tune (M4/M7: ch{channel} + 20 MHz BW + TX power)...")
+            is_mp_chip = params.version_id.ChipType == C.NORMAL_CHIP
+            drv_ant_band_switch = not (params.bt_coexist and params.bt_ant_num == C.Ant_x1)
+            ra_tab = dig.ra_table()
+            rf_table = dig._hal_rf_(eeprom_thermal=params.thermal_meter)
+            cali_info = dig.dm_rf_calibration_struct()
             if channel <= 14:
-                chan.set_chnl_bw(t, ch=channel, bb_swing_2g=params.bb_swing_2g,
-                                 ext_lna_2g=params.ext_lna_2g)
-                txpower.set_tx_power(t, channel, params.tx_power)
+                chan.set_chnl_bw(t, channel, params.bb_swing_2g, params.ext_lna_2g, is_mp_chip, drv_ant_band_switch,
+                                 ra_tab, rf_table, cali_info)
+                txpower.set_tx_power(t, channel, params.tx_power, is_mp_chip, cali_info)
                 group, cck_group = txpower._ch_group_2g(channel)
-                cck = txpower._pg_idx(params.tx_power, "cck", group, cck_group)
-                ofdm = txpower._pg_idx(params.tx_power, "ofdm", group, cck_group)
-                bw20 = txpower._pg_idx(params.tx_power, "bw20", group, cck_group)
+                cck = txpower._pg_idx(params.tx_power, "cck", group, cck_group, is_mp_chip, cali_info)
+                ofdm = txpower._pg_idx(params.tx_power, "ofdm", group, cck_group, is_mp_chip, cali_info)
+                bw20 = txpower._pg_idx(params.tx_power, "bw20", group, cck_group, is_mp_chip, cali_info)
                 checks = ((0x0C20, cck), (0x0C24, ofdm), (0x0C2C, bw20))
             else:
-                chan.set_chnl_bw(t, ch=1, bb_swing_2g=params.bb_swing_2g,
-                                 ext_lna_2g=params.ext_lna_2g)
-                chan.set_channel_bw(t, channel, params.bb_swing_2g, params.bb_swing_5g,
-                                    params.ext_lna_2g)
-                txpower.set_tx_power_5g(t, channel, params.tx_power_5g)
+                chan.set_chnl_bw(t, 1, params.bb_swing_2g, params.ext_lna_2g, is_mp_chip, drv_ant_band_switch, ra_tab,
+                                 rf_table, cali_info)
+                chan.set_channel_bw(t, channel, True, True, params.bb_swing_2g, params.bb_swing_5g,
+                                    params.ext_lna_2g, is_mp_chip, drv_ant_band_switch, ra_tab, rf_table, cali_info)
+                txpower.set_tx_power_5g(t, channel, params.tx_power_5g, is_mp_chip, cali_info)
                 group = txpower._ch_group_5g(channel)
-                ofdm = txpower._pg_idx(params.tx_power_5g, "ofdm", group, 0)
-                bw20 = txpower._pg_idx(params.tx_power_5g, "bw20", group, 0)
+                ofdm = txpower._pg_idx(params.tx_power_5g, "ofdm", group, 0, is_mp_chip, cali_info)
+                bw20 = txpower._pg_idx(params.tx_power_5g, "bw20", group, 0, is_mp_chip, cali_info)
                 checks = ((0x0C24, ofdm), (0x0C2C, bw20))
             rf18 = rf._rf_serial_read(t, rf.RF_PATH_A, rf.RF_CHNLBW)
             print(f"  RF[0x18] = 0x{rf18:05x}  (channel/BW reg — ch{channel} @ 20 MHz)")

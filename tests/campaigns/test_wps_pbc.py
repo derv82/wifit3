@@ -41,9 +41,6 @@ class _FakeIface:
     async def disable_rx_acks(self):
         self.calls.append(("disable_rx_acks",))
 
-    def active_monitor_warning(self):
-        return None
-
     async def send_no_wait(self, frame):
         self.sent.append(frame)
         return True
@@ -66,9 +63,16 @@ class _FakeArray:
     def unregister_own_mac(self, mac):
         self.unregistered.append(mac)
 
-    def lease(self, channel=None, fake_mac=None, bssid=None, ack_tally=False, iface=None):
-        return Lease(self, iface or self._iface, channel=channel, fake_mac=fake_mac,
-                     bssid=bssid, ack_tally=ack_tally)
+    def mark_leased(self, iface) -> None:
+        pass
+
+    def unmark_leased(self, iface) -> None:
+        pass
+
+    def lease(self, channel=None, iface=None, fake_mac=None, active_monitor=True, register_mac=True,
+              bssid=None, enable_rx_acks=False):
+        return Lease(self, iface or self._iface, channel=channel, fake_mac=fake_mac, active_monitor=active_monitor,
+                     register_mac=register_mac, bssid=bssid, enable_rx_acks=enable_rx_acks)
 
 
 class _FakeAssoc:
@@ -127,7 +131,7 @@ async def test_pbc_capture_arms_and_restores_via_lease(monkeypatch):
     aborted = AttemptOutcome(PinResult.ABORTED, "<PBC>", detail="x")
     _patch_collaborators(monkeypatch, aborted)
 
-    camp = WpsPbcCampaign(array, _pbc_target(), our_mac=bytes.fromhex("02aabbccddee"))
+    camp = WpsPbcCampaign(array, _pbc_target())
     outcome = await camp.capture()
 
     assert outcome is aborted
@@ -148,7 +152,7 @@ async def test_pbc_capture_success_skips_leaving_deauth(monkeypatch):
     ok = AttemptOutcome(PinResult.SUCCESS, "<PBC>", psk="secret")
     _patch_collaborators(monkeypatch, ok)
 
-    camp = WpsPbcCampaign(array, _pbc_target(), our_mac=bytes.fromhex("02aabbccddee"))
+    camp = WpsPbcCampaign(array, _pbc_target())
     outcome = await camp.capture()
 
     assert outcome is ok

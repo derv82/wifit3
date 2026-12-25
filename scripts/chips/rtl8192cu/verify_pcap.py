@@ -18,7 +18,6 @@ Run: uv run python scripts/chips/rtl8192cu/verify_pcap.py [capture-2]
 """
 from __future__ import annotations
 
-import subprocess
 import sys
 import threading
 import time
@@ -31,6 +30,7 @@ sys.path.insert(0, str(REPO / "src"))
 sys.path.insert(0, str(REPO / "scripts" / "porting"))
 
 import rtw88_pcap_replay as rp
+import usb_capture
 from wifit3.chips.rtl8192cu import SUPPORTED_IDS
 from wifit3.chips.rtl8192cu import constants as C
 from wifit3.chips.rtl8192cu.base import rtl_watchdog_wq_callback
@@ -180,14 +180,14 @@ class ScheduledIo:
 
 def _endpoints(pcap: Path, dev: int) -> tuple[list[UsbEndpointDescriptor], bool]:
     """The card's endpoint descriptors from its recorded configuration descriptor."""
-    out = subprocess.run(
-        ["tshark", "-r", str(pcap), "-Y", f"usb.device_address=={dev} && usb.bEndpointAddress",
-         "-T", "fields", "-e", "usb.bEndpointAddress", "-e", "usb.bmAttributes", "-e", "usb.wMaxPacketSize"],
-        capture_output=True, text=True, check=True).stdout
-    line = next(row for row in out.splitlines() if row.strip())
-    addrs, attrs, sizes = (col.split(",") for col in line.split("\t")[:3])
-    endpoints = [UsbEndpointDescriptor(int(a, 0), int(b, 0)) for a, b in zip(addrs, attrs)]
-    is_high_speed = any(int(s, 0) == C.USB_HIGH_SPEED_BULK_SIZE for s in sizes)
+    usb_ops = usb_capture.pair_submits_with_completions(usb_capture.read_usbmon_records(pcap))
+    endpoints = []
+    is_high_speed = False
+    for interface in usb_capture.parse_configuration_descriptor(usb_ops, dev):
+        for endpoint in interface.endpoints:
+            endpoints.append(UsbEndpointDescriptor(endpoint.bEndpointAddress, endpoint.bmAttributes))
+            if endpoint.wMaxPacketSize == C.USB_HIGH_SPEED_BULK_SIZE:
+                is_high_speed = True
     return endpoints, is_high_speed
 
 

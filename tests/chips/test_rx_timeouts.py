@@ -53,8 +53,9 @@ def test_read_rx_burst_returns_received_data(read_rx_burst):
     dev = MagicMock()
     dev.read.return_value = bytearray(b"received frame")
 
-    assert read_rx_burst(dev, 0x81, max_size=4096, timeout_ms=25) == b"received frame"
-    dev.read.assert_called_once_with(0x81, 4096, 25)
+    assert read_rx_burst(dev, 0x81, timeout_ms=25) == b"received frame"
+    dev.read.assert_called_once()
+    assert dev.read.call_args.args[0] == 0x81 and dev.read.call_args.args[2] == 25
 
 
 async def test_reader_survives_macos_timeouts_then_detects_unplug(read_rx_burst):

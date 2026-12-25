@@ -11,6 +11,7 @@ from textual.containers import HorizontalScroll
 from textual.message import Message
 from textual.widgets import Button, Checkbox, Input, Label, Select
 
+from wifit3.dot11.chan import is_dfs_channel
 from wifit3.models import AccessPoint
 from wifit3.persist.config import Config
 from wifit3.ui.encryption_format import EncryptionType
@@ -163,13 +164,22 @@ class FilterBar(HorizontalScroll):
         button.refresh(layout=True)   # label reactive alone does not repaint the compact button
 
     def _channels_text(self, active: Optional[List[int]]) -> str:
-        chans = set(active if active is not None else self._supported)
+        if active is None:
+            active = [c for c in self._supported if Config.enable_dfs_channels or not is_dfs_channel(c)]
+        groups = (
+            ("2.4G", [c for c in self._supported if c <= 14]),
+            ("5G", [c for c in self._supported if c > 14 and not is_dfs_channel(c)]),
+            ("DFS", [c for c in self._supported if is_dfs_channel(c)]),
+        )
         parts = []
-        for short, band in (("2.4G", [c for c in self._supported if c <= 14]),
-                            ("5G", [c for c in self._supported if c > 14])):
-            picked = [c for c in band if c in chans]
-            if picked:
-                parts.append(short if set(picked) == set(band) else band_ranges(picked)[0][1])
+        for name, group in groups:
+            picked = [c for c in group if c in active]
+            if not picked:
+                continue
+            if picked == group:
+                parts.append(name)
+            else:
+                parts.append(band_ranges(picked)[0][1])
         return " + ".join(parts) or "none"
 
     def action_leave(self) -> None:

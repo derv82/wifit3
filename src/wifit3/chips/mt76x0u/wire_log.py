@@ -4,13 +4,8 @@ Activated by setting the env var `WIFIT3_WIRE_LOG_FILE=/path/to/log.txt`
 *before* the driver is instantiated. When unset, every method is a no-op
 with zero file I/O — overhead is one attribute check per USB call.
 
-Output format matches `scripts/chips/mt76x0u/mt76x0u_wire_dump.py --no-prefix`
-line-for-line, so `diff -u kernel.wire.txt ours.wire.txt` works directly.
-
-Why a separate logger from the existing Python `logging` framework?
-Because we want a clean, deterministic, line-per-transaction stream that
-diffs against the kernel pcap dump — not interleaved with debug/info
-messages, timestamps, retry warnings, etc.
+One line per USB transaction, in `wire_format.py`'s format: a clean, deterministic
+stream, not interleaved with debug/info messages, timestamps, retry warnings, etc.
 """
 from __future__ import annotations
 

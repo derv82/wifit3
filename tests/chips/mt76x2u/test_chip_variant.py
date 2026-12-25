@@ -41,7 +41,7 @@ class FakeTransport:
     def single_wr_fce(self, addr: int, val: int) -> None:
         self.writes.append((addr, val))
 
-    def vendor_dev_mode(self, wvalue: int) -> None:
+    def mt76u_vendor_request(self, req, req_type, val, offset, buf):
         pass
 
 
@@ -59,14 +59,14 @@ def test_tp_link_2357_0137_is_claimed_as_mt7612u():
 async def test_mac_reset_clears_coex_for_mt7612_default():
     """Reference 0x7612 (default): COEXCFG0 COEX_EN is cleared."""
     t = FakeTransport()
-    assert await mac.mac_reset(t) is True
+    assert await mac.mac_reset(t, bytes(512)) is True
     assert _COEX_RMW in t.rmws
 
 
 async def test_mac_reset_skips_coex_for_combo():
     """WiFi+BT combo (is_mt7612=False): COEXCFG0 is left enabled."""
     t = FakeTransport()
-    assert await mac.mac_reset(t, is_mt7612=False) is True
+    assert await mac.mac_reset(t, bytes(512), is_mt7612=False) is True
     assert _COEX_RMW not in t.rmws
 
 
@@ -87,7 +87,7 @@ def _stub_upload(monkeypatch) -> list[int]:
 
     monkeypatch.setattr(firmware, "_poll_reg32_msec", _fake_poll)
     monkeypatch.setattr(firmware, "_send_fw_chunks", _fake_send)
-    monkeypatch.setattr(firmware, "_load_asset", lambda name, size: b"\x00" * size)
+    monkeypatch.setattr(firmware, "_load_asset", lambda name: bytes(31))
     return polled
 
 
@@ -139,7 +139,7 @@ async def test_rom_patch_combo_semaphore_acquire_failure_aborts(monkeypatch):
 
     monkeypatch.setattr(firmware, "_poll_reg32_msec", _fake_poll_fail)
     monkeypatch.setattr(firmware, "_send_fw_chunks", _fake_send)
-    monkeypatch.setattr(firmware, "_load_asset", lambda name, size: b"\x00" * size)
+    monkeypatch.setattr(firmware, "_load_asset", lambda name: bytes(31))
     t = FakeTransport()
     assert await firmware.load_rom_patch(
         t, asic_rev=C.MT76XX_REV_E3, is_mt7612=False

@@ -93,7 +93,7 @@ class TestContract:
         assert len(SUPPORTED_IDS) == 17
 
     def test_the_dongle_under_test_is_claimed(self) -> None:
-        assert DeviceID(0x148F, 0x7601, "MT7601U") in SUPPORTED_IDS
+        assert (0x148F, 0x7601) in [(entry.vid, entry.pid) for entry in SUPPORTED_IDS]
 
     def test_all_2ghz_channels_including_14(self) -> None:
         assert MT7601UDriver.SUPPORTED_CHANNELS == list(range(1, 15))
@@ -133,19 +133,6 @@ class TestConstruction:
     def test_reading_the_eeprom_does_not_replace_the_shared_record(self,
                                                                    driver: MT7601UDriver) -> None:
         assert driver.eeprom_dev.ee is driver.ee
-
-    def test_product_name_falls_back_to_the_supported_ids_label(self) -> None:
-        """The MT7601U ids carry only a chipset name, so product_name stays None and
-        the UI uses the SUPPORTED_IDS label -- the contract's documented fallback."""
-        drv = MT7601UDriver.from_usb_device(
-            None, DeviceID(0x148F, 0x7601, "MT7601U"))   # type: ignore[arg-type]
-        assert drv.product_name is None
-
-    def test_product_name_is_taken_from_a_vendor_named_entry(self) -> None:
-        drv = MT7601UDriver.from_usb_device(
-            None, DeviceID(0x148F, 0x7601, "MT7601U", vendor="ALFA",
-                           product_name="ALFA MT7601U"))  # type: ignore[arg-type]
-        assert drv.product_name == "ALFA MT7601U"
 
 
 FRAME = b"\x08\x00" + b"\xaa" * 20
@@ -600,7 +587,15 @@ class TestTeardown:
             calls.append("reader_stop")
 
         driver._reader = SimpleNamespace(stop=stop)
+        driver._initialized = True
         return calls
+
+    def test_close_without_a_finished_bring_up_touches_no_register(self, driver) -> None:
+        """init.c:424 returns unless MT7601U_STATE_INITIALIZED is set."""
+        calls = self._recorded(driver)
+        driver._initialized = False
+        asyncio.run(driver.close())
+        assert calls == ["reader_stop", "tx_close", "release", "dispose"]
 
     def test_close_stops_the_mac_then_powers_the_chip_down(self, driver) -> None:
         calls = self._recorded(driver)
@@ -671,6 +666,7 @@ class TestFailedBringUpPowersDown:
         driver._init_hardware = fine
         assert asyncio.run(driver._bringup()) is True
         assert calls == []
+        assert driver._initialized
 
 
 class TestDelayedWorks:

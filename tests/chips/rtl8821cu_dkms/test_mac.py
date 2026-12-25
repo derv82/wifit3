@@ -48,3 +48,12 @@ def test_hal_init_misc_rfe2_writes_pad_ctrl1():
     rec = Rec()
     mac.hal_init_misc(rec, SimpleNamespace(rfe_type=2))       # "1212 module"
     assert ("W8", _PAD_CTRL1_P3, 0x36) in rec.ops
+
+
+def test_set_opmode_monitor_opens_rxfltmap_except_acks():
+    t = Rec()
+    mac.set_opmode_monitor(t)
+    w16 = {op[1]: op[2] for op in t.ops if op[0] == "W16"}
+    assert w16[mac.REG_RXFLTMAP0] == 0xFFFF
+    assert w16[mac.REG_RXFLTMAP1] == 0xFFFF & ~mac.BIT_CTRLFLT13EN
+    assert w16[mac.REG_RXFLTMAP2] == 0xFFFF

@@ -56,39 +56,46 @@ def _running(key, **extra):
 
 
 class _FakeWep(WepCampaign):
-    def __init__(self, *, chop=False, cracker_samples=0, replay_state=None, recovered_key=None, target=None):
+    def __init__(self, *, chop=False, cracker_samples=0, replay_state=None, recovered_key=None, target=None,
+                 stopped=False):
+        self.stopped = stopped
         self.chop = types.SimpleNamespace(is_active=chop)
         self.cracker = types.SimpleNamespace(sample_count=cracker_samples)
         self.replay = types.SimpleNamespace(state=replay_state)
         self.recovered_key = recovered_key
-        self.target = target or _wep_ap()
+        self.ap = target or _wep_ap()
 
 class _FakeWps(WpsCampaign):
     def __init__(self, *, found_pin=None, target=None):
+        self.stopped = False
         self.state = types.SimpleNamespace(found_pin=found_pin)
-        self.target = target or _wpa_ap()
+        self.ap = target or _wpa_ap()
 
 class _FakeDeauth(DeauthCampaign):
     def __init__(self, *, target=None):
-        self.target = target or _wpa_ap()
+        self.ap = target or _wpa_ap()
+        self.stopped = False
 
 class _FakeEvilTwin(EvilTwinCampaign):
     def __init__(self, *, captured=False, twin_channel=1, fakeap=None, target=None):
+        self.stopped = False
         self.captured = captured
         self.twin_channel = twin_channel
         self.fakeap = fakeap
-        self.target = target or _rsn_ap()
+        self.ap = target or _rsn_ap()
 
 class _FakePmkid(PmkidHarvestAttack):
     def __init__(self, *, target=None):
-        self.target = target or _wpa_ap()
+        self.ap = target or _wpa_ap()
+        self.stopped = False
         self.source_mac = b"\x00\x11\x22\x33\x44\x55"
         self.fail_reason = None
         self.pmkid = None
 
 class _FakePbc(WpsPbcCampaign):
     def __init__(self, *, target=None):
-        self.target = target or _wpa_ap()
+        self.ap = target or _wpa_ap()
+        self.stopped = False
 
 
 def _headline(ap):
@@ -106,7 +113,7 @@ def _wep_ap(*, wep_key=None, unique_ivs=0):
         encryption="WEP", wep_key=wep_key,
         wep=types.SimpleNamespace(unique_ivs=unique_ivs),
         handshakes={}, wpa3=False, transition_mode=False, bssid="aa:bb:cc:dd:ee:ff",
-        akm_suites=[],
+        akm_suites=[], chipset=None,
     )
 
 
@@ -114,7 +121,7 @@ def _wpa_ap(*, wps_pbc_psk=None):
     return types.SimpleNamespace(
         encryption="WPA2", wep_key=None, wep=None, handshakes={},
         wpa3=False, transition_mode=False, bssid="aa:bb:cc:dd:ee:ff",
-        wps_pbc_psk=wps_pbc_psk, wps_pin_psk=None, akm_suites=[],
+        wps_pbc_psk=wps_pbc_psk, wps_pin_psk=None, akm_suites=[], chipset=None,
     )
 
 
@@ -351,7 +358,7 @@ def test_headline_unsupported_akm_with_saved_psk_shows_psk_without_listening():
 def test_a_psk_the_ap_gave_up_is_a_green_tick():
     _write_saved_psk("wps_pbc", "from-the-ap")
     assert fm.status_headlines(build_ap(akms=["PSK"], akm_suites=[2]), None, Vault())[0] == (
-        "[black bold on green] ✓ PSK: from-the-ap [/black bold on green]")
+        "[black bold on #00ff00] ✓ PSK: from-the-ap [/black bold on #00ff00]")
 
 
 def test_a_psk_nothing_confirms_reads_not_verified():
@@ -370,7 +377,7 @@ def test_a_psk_a_newer_capture_refutes_reads_stale_in_orange():
 
     headline = fm.status_headlines(build_ap(akms=["PSK"], akm_suites=[2]), None, Vault())[0]
 
-    assert headline == (f"[black bold on {PASSWORD_MISMATCH_COLOR}] PSK: old-pass [/] "
+    assert headline == ("[black bold on #ffaf00] PSK: old-pass [/black bold on #ffaf00] "
                         f"[bold {PASSWORD_MISMATCH_COLOR}]STALE PASSWORD[/]")
 
 
@@ -578,6 +585,7 @@ def _wep_btn_ap() -> AccessPoint:
 def _wep_hidden_ap() -> AccessPoint:
     ap = _wep_btn_ap()
     ap.ssid = None
+    ap.ssid_bytes = None
     return ap
 
 
@@ -640,6 +648,14 @@ async def test_derive_buttons_wep_labels_and_variants(buttons_screen):
     run = _buttons(buttons_screen, _wep_btn_ap())
     assert str(run["btn-gen-ivs"].label) == "Stop Replay" and run["btn-gen-ivs"].variant == "error"
     assert str(run["btn-chop"].label) == "Stop Chop" and run["btn-chop"].variant == "warning"
+
+
+@pytest.mark.asyncio(loop_scope="module")
+async def test_buttons_wep_stopping_disables_replay_and_chop(buttons_screen):
+    Campaign.active = _FakeWep(chop=True, stopped=True)
+    b = _buttons(buttons_screen, _wep_btn_ap())
+    assert _bs(b["btn-gen-ivs"]) == (True, True, "Stopping…", "error")
+    assert b["btn-chop"].disabled is True
 
 
 @pytest.mark.asyncio(loop_scope="module")
@@ -893,7 +909,7 @@ def test_headline_eviltwin_active_and_captured():
     assert "auth:2" in active[1] and "assoc:1" in active[1]
     assert "3 direct" in active[2] and "5 wildcard" in active[2]
     camp.captured = True
-    assert "Captured" in _headline(_rsn_ap())[0]
+    assert "Handshake captured" in _headline(_rsn_ap())[0]
 
 
 @pytest.mark.asyncio(loop_scope="module")

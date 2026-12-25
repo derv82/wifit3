@@ -160,16 +160,16 @@ def test_undated_authorized_evidence_is_older_than_any_dated():
 def test_a_key_matched_only_by_an_undated_authorized_hashline_is_confirmed_but_undated():
     key = _key(undated := _hashline(_EAPOL_LINE))
     assert password_status([undated], [key]) == (PasswordStatus.CURRENT, key)
-    assert is_confirmed(key, [undated]) and confirmed_at(key, [undated]) is None
+    assert is_confirmed(key, [undated], ()) and confirmed_at(key, [undated], ()) is None
 
 
 def test_an_m1m2_match_does_not_confirm():
     key = _key(challenge := _hashline(_CHALLENGE_LINE, 10))
-    assert not is_confirmed(key, [challenge]) and confirmed_at(key, [challenge]) is None
+    assert not is_confirmed(key, [challenge], ()) and confirmed_at(key, [challenge], ()) is None
 
 
 def _key_statuses(hashlines: list[DatedHashline], keys: list[Key]) -> dict[tuple[CaptureType, str], PasswordStatus]:
-    return key_statuses(keys, hashlines, *password_status(hashlines, keys))
+    return key_statuses(keys, hashlines, (), *password_status(hashlines, keys))
 
 
 def test_a_key_newer_evidence_refutes_is_stale_beside_the_current_one():
@@ -183,7 +183,7 @@ def test_with_only_undated_evidence_the_status_key_alone_is_current():
     first, second = _hashline(_EAPOL_LINE), _hashline(_OTHER_LINE)
     one, other = _key(first), _key(second, value="other-password")
     status, status_key = password_status([first, second], [one, other])
-    statuses = key_statuses([one, other], [first, second], status, status_key)
+    statuses = key_statuses([one, other], [first, second], (), status, status_key)
     assert statuses[status_key.id] is PasswordStatus.CURRENT
     assert sorted(s.name for s in statuses.values()) == ["CURRENT", "STALE"]
 
@@ -239,15 +239,15 @@ def test_load_matches_saved_psks_against_every_ssid_file(tmp_path):
 
 def test_jobs_are_filed_under_the_newest_ssids_file_even_when_its_ssid_is_not_utf8(tmp_path):
     non_utf8_line = _OTHER_LINE.replace("54502d4c494e4b5f484153484341545f54455354", b"Caf\xe9".hex())
-    newest = _write_aggregate("Caf_", non_utf8_line)
+    newest = _write_aggregate("Caf", non_utf8_line)
     older = _write_aggregate("Old", _OLD_SSID_LINE)
     os.utime(newest, (1_600_000_000, 1_600_000_000))       # the older file on disk
     os.utime(older, (1_700_000_000, 1_700_000_000))
-    write_hashline_dates("Caf_", _BSSID, {non_utf8_line: 1_700_000_000})
+    write_hashline_dates("Caf", _BSSID, {non_utf8_line: 1_700_000_000})
     write_hashline_dates("Old", _BSSID, {_OLD_SSID_LINE: 1_600_000_000})
 
     state = _state()
-    assert state.ssids[0].ssid == "Caf�"
+    assert state.ssids[0].ssid == "Caf"
     assert state.hashline_capture.path == str(newest)
 
 

@@ -3,7 +3,9 @@ ride unmodified behind the TX descriptor, a sequence number is stamped, and the 
 addr1's group bit."""
 from __future__ import annotations
 
+import asyncio
 import struct
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional
@@ -22,7 +24,7 @@ from wifit3.models.device_id import DeviceID
 from wifit3.chips import (
     mt7601u, mt76x0u, mt76x2u, mt7921au, mt7925au, rt2500usb, rt3572, rt5572, rtl8187,
     rtl8188ftv_dkms, rtl8812au_dkms, rtl8814au_dkms, rtl8821au_dkms, rtl8821cu_dkms, rtl8822bu_dkms, rtl8822cu,
-    rtl8192cu, rtl8192eu, rtl8192fu, rtl8922au,
+    rtl8192cu, rtl8192eu, rtl8192fu, rtl8852au, rtl8922au,
 )
 from wifit3.chips.ar9271_v2 import constants as ar9271_constants
 from wifit3.chips.ar9271_v2.driver import AR9271V2Driver
@@ -31,18 +33,22 @@ from wifit3.chips.mt7601u.constants import MT_TXWI_ACK_CTL_REQ as MT7601U_ACK_CT
 from wifit3.chips.mt7601u.driver import MT7601UDriver
 from wifit3.chips.mt76x0u.constants import MT_TXWI_ACK_CTL_REQ as MT76X0U_ACK_CTL_REQ
 from wifit3.chips.mt76x0u.driver import MT76x0UDriver
+from wifit3.chips.mt76x2u.constants import MT76XX_REV_E4 as MT76X2U_REV_E4
 from wifit3.chips.mt76x2u.driver import MT76x2UDriver
 from wifit3.chips.mt76x2u.tx import _TXWI_ACK_CTL_REQ as MT76X2U_ACK_CTL_REQ
 from wifit3.chips.mt7921au.constants import MT_TXD3_NO_ACK as MT7921AU_TXD3_NO_ACK
 from wifit3.chips.mt7921au.driver import MT7921AUDriver
 from wifit3.chips.mt7925au.constants import MT_TXD3_NO_ACK as MT7925AU_TXD3_NO_ACK
 from wifit3.chips.mt7925au.driver import MT7925AUDriver
-from wifit3.chips.rt2500usb.constants import TXD_W0_NEW_SEQ as RT2500USB_TXD_W0_NEW_SEQ
+from wifit3.chips.rt2500usb.constants import TXD_W0_ACK as RT2500USB_TXD_W0_ACK
 from wifit3.chips.rt2500usb.driver import RT2500USBDriver
-from wifit3.chips.rt3572.constants import RT_RT5390 as RT3572_RT5390
+from wifit3.chips.rt3572.constants import RT_RT3572
 from wifit3.chips.rt3572.constants import TXWI_W1_ACK as RT3572_TXWI_W1_ACK
 from wifit3.chips.rt3572.driver import RT3572Driver
 from wifit3.chips.rt3572.mac import ChipId as RT3572ChipId
+from wifit3.chips.rt2870.constants import TXWI_W1_ACK as RT2870_TXWI_W1_ACK
+from wifit3.chips.rt2870.driver import RT2870Driver
+from wifit3.chips.rt2870.transport import RT2870Transport
 from wifit3.chips.rt3070.constants import TXWI_W1_ACK as RT3070_TXWI_W1_ACK
 from wifit3.chips.rt3070.driver import RT3070Driver
 from wifit3.chips.rt3070.transport import RT3070Transport
@@ -81,9 +87,13 @@ from wifit3.chips.rtl8188ftv_dkms.driver import Rtl8188ftvDkmsDriver
 from wifit3.chips.rtl8812au_dkms.driver import Rtl8812auDkmsDriver
 from wifit3.chips.rtl8814au_dkms.driver import Rtl8814auDkmsDriver
 from wifit3.chips.rtl8821au_dkms.driver import Rtl8821auDkmsDriver
+from wifit3.chips.rtl8821cu_dkms import mac as rtl8821cu_dkms_mac
 from wifit3.chips.rtl8821cu_dkms.driver import Rtl8821cuDkmsDriver
+from wifit3.chips.rtl8822bu_dkms.constants import HALMAC_RQPN_3BULKOUT_8822B
 from wifit3.chips.rtl8822bu_dkms.driver import Rtl8822buDkmsDriver
 from wifit3.chips.rtl8822cu.driver import RTL8822CUDriver
+from wifit3.chips.rtl8852au.driver import RTL8852AUDriver
+from wifit3.chips.rtl8852au.state import rtw89_vif_link
 from wifit3.chips.rtl8922au.driver import RTL8922AUDriver
 
 AP_MAC = bytes.fromhex("020000000001")
@@ -152,11 +162,17 @@ def build_mt7601u(dev: RecordingUsbDevice) -> Driver:
 
 
 def build_mt76x0u(dev: RecordingUsbDevice) -> Driver:
-    return MT76x0UDriver.from_usb_device(dev, first_id(mt76x0u.SUPPORTED_IDS))
+    driver = MT76x0UDriver.from_usb_device(dev, first_id(mt76x0u.SUPPORTED_IDS))
+    driver.transport.out_ep = [0x08, 0x04, 0x05, 0x06, 0x07, 0x09]
+    driver.current_channel = 1
+    return driver
 
 
 def build_mt76x2u(dev: RecordingUsbDevice) -> Driver:
-    return MT76x2UDriver.from_usb_device(dev, first_id(mt76x2u.SUPPORTED_IDS))
+    driver = MT76x2UDriver.from_usb_device(dev, first_id(mt76x2u.SUPPORTED_IDS))
+    driver.asic_rev = MT76X2U_REV_E4
+    driver.transport.out_ep = [0x08, 0x04, 0x05, 0x06, 0x07, 0x09]
+    return driver
 
 
 def build_mt7921au(dev: RecordingUsbDevice) -> Driver:
@@ -169,14 +185,22 @@ def build_mt7925au(dev: RecordingUsbDevice) -> Driver:
 
 def build_rt2500usb(dev: RecordingUsbDevice) -> Driver:
     driver = RT2500USBDriver.from_usb_device(dev, first_id(rt2500usb.SUPPORTED_IDS))
-    driver._bulk_out_ep = 0x01
+    driver._tx_usb_endpoint = 0x01
+    driver._tx_usb_maxpacket = 64
+    driver.current_channel = 1
     return driver
 
 
 def build_rt3572(dev: RecordingUsbDevice) -> Driver:
     driver = RT3572Driver.from_usb_device(dev, first_id(rt3572.SUPPORTED_IDS))
-    driver.chip_id = RT3572ChipId(raw=RT3572_RT5390 << 16, silicon_id=RT3572_RT5390,
-                                     revision=0, name="RT5390", is_supported=True)
+    driver.chip_id = RT3572ChipId(raw=RT_RT3572 << 16, silicon_id=RT_RT3572,
+                                     revision=0, name="RT3572", is_supported=True)
+    return driver
+
+
+def build_rt2870(dev: RecordingUsbDevice) -> Driver:
+    driver = RT2870Driver(RT2870Transport(dev))
+    driver._bulk_out_ep = 0x01
     return driver
 
 
@@ -201,7 +225,7 @@ def build_rt5372(dev: RecordingUsbDevice) -> Driver:
 def build_rt5572(dev: RecordingUsbDevice) -> Driver:
     driver = RT5572Driver.from_usb_device(dev, first_id(rt5572.SUPPORTED_IDS))
     driver.chip_id = RT5572ChipId(raw=RT5572_RT5592 << 16, silicon_id=RT5572_RT5592,
-                                  revision=0, name="RT5592", is_supported=True)
+                                  revision=0, name="RT5592")
     return driver
 
 
@@ -269,16 +293,31 @@ def build_rtl8821au_dkms(dev: RecordingUsbDevice) -> Driver:
 
 
 def build_rtl8821cu_dkms(dev: RecordingUsbDevice) -> Driver:
-    return Rtl8821cuDkmsDriver.from_usb_device(dev, first_id(rtl8821cu_dkms.SUPPORTED_IDS))
+    driver = Rtl8821cuDkmsDriver.from_usb_device(dev, first_id(rtl8821cu_dkms.SUPPORTED_IDS))
+    driver.transport.RtOutPipe = [0x05, 0x06, 0x08]
+    driver.transport.pq_map = list(rtl8821cu_dkms_mac.HALMAC_RQPN_3BULKOUT_8821C)
+    driver.transport.UsbBulkOutSize = 512
+    return driver
 
 
 def build_rtl8822bu_dkms(dev: RecordingUsbDevice) -> Driver:
-    return Rtl8822buDkmsDriver.from_usb_device(dev, first_id(rtl8822bu_dkms.SUPPORTED_IDS))
+    driver = Rtl8822buDkmsDriver.from_usb_device(dev, first_id(rtl8822bu_dkms.SUPPORTED_IDS))
+    driver.transport.RtOutPipe = [0x05, 0x06, 0x08]
+    driver.transport.pq_map = list(HALMAC_RQPN_3BULKOUT_8822B)
+    return driver
 
 
 def build_rtl8822cu(dev: RecordingUsbDevice) -> Driver:
     driver = RTL8822CUDriver.from_usb_device(dev, first_id(rtl8822cu.SUPPORTED_IDS))
     driver._bulk_out_eps = [0x05, 0x06, 0x08]
+    return driver
+
+
+def build_rtl8852au(dev: RecordingUsbDevice) -> Driver:
+    driver = RTL8852AUDriver.from_usb_device(dev, first_id(rtl8852au.SUPPORTED_IDS))
+    driver.rtwdev.out_pipe = [0x05, 0x06, 0x07, 0x09, 0x0A, 0x0B, 0x0C]
+    driver.rtwdev.out_maxpacket = dict.fromkeys(driver.rtwdev.out_pipe, 512)
+    driver.rtwdev.pure_monitor_mode_vif = rtw89_vif_link(0, 0)
     return driver
 
 
@@ -305,11 +344,12 @@ DRIVER_CASES: dict[str, DriverCase] = {
                            no_ack_bit=DescriptorBit(16, MT7921AU_TXD3_NO_ACK)),
     "mt7925au": DriverCase(build_mt7925au, 68, 68, hw_seq_bit=None,
                            no_ack_bit=DescriptorBit(16, MT7925AU_TXD3_NO_ACK)),
-    # rt2500usb never requests an ACK, on purpose (docs/ACKS.md).
-    "rt2500usb": DriverCase(build_rt2500usb, 20, 20,
-                            hw_seq_bit=DescriptorBit(0, RT2500USB_TXD_W0_NEW_SEQ)),
+    "rt2500usb": DriverCase(build_rt2500usb, 20, 20, hw_seq_bit=None,
+                            ack_request_bit=DescriptorBit(0, RT2500USB_TXD_W0_ACK)),
     "rt3572": DriverCase(build_rt3572, 20, 20, hw_seq_bit=None,
                             ack_request_bit=DescriptorBit(8, RT3572_TXWI_W1_ACK)),
+    "rt2870": DriverCase(build_rt2870, 20, 20, hw_seq_bit=None,
+                         ack_request_bit=DescriptorBit(8, RT2870_TXWI_W1_ACK)),
     "rt3070": DriverCase(build_rt3070, 20, 20, hw_seq_bit=None,
                          ack_request_bit=DescriptorBit(8, RT3070_TXWI_W1_ACK)),
     "rt5370": DriverCase(build_rt5370, 20, 20, hw_seq_bit=None,
@@ -335,6 +375,8 @@ DRIVER_CASES: dict[str, DriverCase] = {
     "rtl8821cu_dkms": DriverCase(build_rtl8821cu_dkms, 48, 48, REALTEK_W8_EN_HWSEQ, REALTEK_BMC),
     "rtl8822bu_dkms": DriverCase(build_rtl8822bu_dkms, 48, 48, REALTEK_W8_EN_HWSEQ, REALTEK_BMC),
     "rtl8822cu": DriverCase(build_rtl8822cu, 48, 48, hw_seq_bit=None, no_ack_bit=REALTEK_BMC),
+    # BODY0 HW_SSN_MODE, on management and null frames. No ACK bit: the hardware goes by addr1.
+    "rtl8852au": DriverCase(build_rtl8852au, 48, 48, hw_seq_bit=DescriptorBit(0, 1)),
     "rtl8922au": DriverCase(build_rtl8922au, 64, 64, hw_seq_bit=None,
                             no_ack_bit=DescriptorBit(24, 1 << 12)),    # BODY6 NO_ACK
 }
@@ -405,3 +447,21 @@ async def test_inject_frame_wire_bytes(package_name: str, frame_name: str) -> No
         assert case.ack_request_bit.is_set(first_payload) != is_group_addr1, (
             f"ACK-request bit {'set' if is_group_addr1 else 'clear'} for "
             f"{'group' if is_group_addr1 else 'unicast'} addr1")
+
+
+@pytest.mark.parametrize("package_name", ["rt2870", "rt3070", "rt3572", "rt5372", "rtl8852au"])
+async def test_concurrent_inject_frame_writes_in_call_order(package_name: str) -> None:
+    case = DRIVER_CASES[package_name]
+    dev = RecordingUsbDevice()
+    driver = case.build(dev)
+    record_write = dev.write.side_effect
+
+    def slow_deauth_write(endpoint: int, data: bytes, timeout: Optional[int] = None) -> int:
+        if data[case.payload_offset] == FRAMES["unicast_deauth"][0]:
+            time.sleep(0.2)
+        return record_write(endpoint, data, timeout)
+
+    dev.write.side_effect = slow_deauth_write
+    await asyncio.gather(driver.inject_frame(FRAMES["unicast_deauth"]), driver.inject_frame(NULL_DATA_TO_AP))
+    frame_control_bytes = [w[case.payload_offset] for w in dev.bulk_writes if w]
+    assert frame_control_bytes == [FRAMES["unicast_deauth"][0], NULL_DATA_TO_AP[0]]

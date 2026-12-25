@@ -9,7 +9,7 @@ The kernel locates the RXD at ``skb->data + (actual_length - desc_size)``
 and trims the skb to ``RXD_W0_DATABYTE_COUNT``. So:
   * RXD       = buf[-16:]            (4 x __le32)
   * frame     = buf[0 : DATABYTE_COUNT]
-  * RSSI dBm  = RXD_W1_RSSI - rssi_offset   (offset 120 unless EEPROM-set)
+  * RSSI dBm  = RXD_W1_RSSI - rssi_offset   (DEFAULT_RSSI_OFFSET 120, rt2500usb.c:1791)
   * RXD_W0 carries CRC/PHYSICAL error + OFDM/MY_BSS flags
 
 Verified against driver_captures/captures_rt2500usb/capture-2 frame 1453: a
@@ -18,7 +18,9 @@ alignment-pad byte before the descriptor.
 """
 from __future__ import annotations
 
+import errno
 import logging
+import os
 import struct
 from dataclasses import dataclass
 from typing import Optional
@@ -26,7 +28,10 @@ from typing import Optional
 import usb.core
 
 from .constants import (
+    DATA_FRAME_SIZE,
     DEFAULT_RSSI_OFFSET,
+    FCS_LEN,
+    RATE_MODE_CCK,
     RXD_DESC_SIZE,
     RXD_W0_CRC_ERROR,
     RXD_W0_DATABYTE_COUNT,
@@ -35,41 +40,39 @@ from .constants import (
     RXD_W0_PHYSICAL_ERROR,
     RXD_W1_RSSI,
     RXD_W1_SIGNAL,
+    RXDONE_SIGNAL_BITRATE,
+    RXDONE_SIGNAL_PLCP,
+    USB_ENDPOINT_MAXP_MASK,
+    rt2x00_rate,
+    rt2x00_supported_rates,
 )
 
 logger = logging.getLogger(__name__)
 
 
-@dataclass(frozen=True)
-class Endpoints:
-    bulk_in: list[int]
-    bulk_out: list[int]
-
-    @property
-    def primary_bulk_in(self) -> int:
-        if not self.bulk_in:
-            raise RuntimeError("no bulk-IN endpoint found")
-        return self.bulk_in[0]
-
-
-def probe_endpoints(dev: usb.core.Device, *, interface: int = 0) -> Endpoints:
-    """Discover bulk endpoints. RT2570 exposes bulk EP 0x81 IN (RX) and
-    EP 0x01 OUT (TX)."""
-    cfg = dev.get_active_configuration()
-    intf = cfg[(interface, 0)]
-    bulk_in: list[int] = []
-    bulk_out: list[int] = []
-    for ep in intf:
-        addr = ep.bEndpointAddress
-        if (ep.bmAttributes & 0x03) != 0x02:   # bulk only
+def rt2x00usb_find_endpoints(dev: usb.core.Device) -> tuple[int, int, int]:
+    """rx->usb_endpoint, tx[0]'s usb_endpoint and usb_maxpacket, endpoints as addresses
+    (rt2x00usb.c:579-636)."""
+    rx_usb_endpoint = 0
+    tx_usb_endpoint = 0
+    tx_usb_maxpacket = 0
+    for ep_desc in dev.get_active_configuration()[(0, 0)]:
+        if ep_desc.bmAttributes & 0x03 != 0x02:
             continue
-        (bulk_in if addr & 0x80 else bulk_out).append(addr)
-    logger.debug(
-        "endpoints: bulk_in=%s bulk_out=%s",
-        [f"0x{e:02x}" for e in bulk_in],
-        [f"0x{e:02x}" for e in bulk_out],
-    )
-    return Endpoints(bulk_in=bulk_in, bulk_out=bulk_out)
+        if ep_desc.bEndpointAddress & 0x80:
+            rx_usb_endpoint = ep_desc.bEndpointAddress
+        elif not tx_usb_endpoint:
+            # Later bulk-OUTs go to tx[1], bcn, atim; mac80211 queues every frame on tx[0]:
+            # hw->queues 2 < IEEE80211_NUM_ACS (rt2x00dev.c:1135, iface.c:917-918).
+            tx_usb_endpoint = ep_desc.bEndpointAddress
+            tx_usb_maxpacket = ep_desc.wMaxPacketSize & USB_ENDPOINT_MAXP_MASK
+            if not tx_usb_maxpacket:
+                tx_usb_maxpacket = 1
+
+    if not rx_usb_endpoint or not tx_usb_endpoint:
+        logger.error("Bulk-in/Bulk-out endpoints not found")
+        raise IOError(errno.EPIPE, os.strerror(errno.EPIPE))
+    return rx_usb_endpoint, tx_usb_endpoint, tx_usb_maxpacket
 
 
 @dataclass(frozen=True)
@@ -82,34 +85,54 @@ class RxFrame:
     has_fcs_error: bool
 
 
-def parse_rx_urb(buf: bytes, *, rssi_offset: int = DEFAULT_RSSI_OFFSET) -> Optional[RxFrame]:
-    """Decode one bulk-IN URB → RxFrame, or None if malformed.
+def rt2x00lib_rxdone_read_signal(signal: int, type: int, bitrates: tuple[rt2x00_rate, ...]) -> int:
+    """rt2x00dev.c:691-735 for rate_mode RATE_MODE_CCK: rt2500usb_fill_rxdone never sets rate_mode
+    (memset 0, rt2x00dev.c:769) nor RXDONE_SIGNAL_MCS."""
+    for i, rate in enumerate(bitrates):
+        if ((type == RXDONE_SIGNAL_PLCP and rate.plcp == signal)
+                or (type == RXDONE_SIGNAL_BITRATE and rate.bitrate == signal)):
+            return i
 
-    Returns None when the URB is too short to hold a descriptor, or the
-    descriptor's frame length doesn't fit in the URB.
-    """
-    if len(buf) < RXD_DESC_SIZE:
+    logger.warning("Frame received with unrecognized signal, mode=0x%.4x, signal=0x%.4x, type=%d",
+                   RATE_MODE_CCK, signal, type)
+    return 0
+
+
+def parse_rx_urb(buf: bytes, *, rssi_offset: int = DEFAULT_RSSI_OFFSET,
+                 bitrates: tuple[rt2x00_rate, ...] = rt2x00_supported_rates) -> Optional[RxFrame]:
+    """rt2500usb_fill_rxdone with rt2x00lib_rxdone's size check (rt2x00dev.c:776-781) and signal lookup
+    (811) on the curr_band's bitrates, and mac80211's FCS_LEN drop (rx.c:893-899); None where those drop."""
+    if len(buf) < RXD_DESC_SIZE:                # ENTRY_DATA_IO_FAILED (rt2x00usb.c:385-386)
         return None
 
     rxd = buf[-RXD_DESC_SIZE:]
     word0, word1 = struct.unpack_from("<II", rxd, 0)
 
+    rssi_raw = word1 & RXD_W1_RSSI
+    signal = (word1 & RXD_W1_SIGNAL) >> 8
+    if word0 & RXD_W0_OFDM:
+        type = RXDONE_SIGNAL_PLCP
+    else:
+        type = RXDONE_SIGNAL_BITRATE
+
     size = (word0 & RXD_W0_DATABYTE_COUNT) >> 16
-    if size < 2 or size > len(buf) - RXD_DESC_SIZE:
+    if size == 0 or size > DATA_FRAME_SIZE:
+        logger.error("Wrong frame size %d max %d", size, DATA_FRAME_SIZE)
+        return None
+    if size > len(buf) - RXD_DESC_SIZE:
         # Frame must fit before the trailing descriptor (allowing for the
         # optional 1-byte alignment pad).
         return None
 
-    rssi_raw = word1 & RXD_W1_RSSI
-    signal = (word1 & RXD_W1_SIGNAL) >> 8
+    # rx_status->rate_idx has no consumer; the lookup's effect is its warn
+    rt2x00lib_rxdone_read_signal(signal, type, bitrates)
 
-    # rt2500usb hardware reports DATABYTE_COUNT inclusive of the on-air
-    # 4-byte 802.11 FCS — strip it so consumers see only the MPDU body.
-    # Confirmed via FCSDIAG CRC tally on hardware (100% has_fcs ratio); the
-    # has_fcs_error flag above is set separately by the chip and survives
-    # this strip.
+    if size <= FCS_LEN:                         # RX_INCLUDES_FCS (rt2500usb.c:1680)
+        return None
+
+    # DATABYTE_COUNT includes the FCS (RX_INCLUDES_FCS); the MPDU is delivered without it.
     return RxFrame(
-        mpdu=bytes(buf[:max(size - 4, 0)]),
+        mpdu=bytes(buf[:size - FCS_LEN]),
         rssi_dbm=rssi_raw - rssi_offset,
         signal=signal,
         ofdm=bool(word0 & RXD_W0_OFDM),
@@ -122,16 +145,12 @@ def read_rx_burst(
     dev: usb.core.Device,
     ep: int,
     *,
-    max_size: int = 2432 + RXD_DESC_SIZE + 64,
     timeout_ms: int = 100,
 ) -> Optional[bytes]:
-    """One bulk-IN read. Returns None on timeout, bytes on success.
-
-    ``max_size`` covers a full DATA_FRAME_SIZE (2432) frame + the 16-byte
-    RXD + slack for alignment / a trailing short packet.
-    """
+    """One bulk-IN read of the RX skb's frame_size, data_size + desc_size (rt2x00queue.c:37,
+    rt2500usb.c:1856-1857); None on timeout."""
     try:
-        data = dev.read(ep, max_size, timeout_ms)
+        data = dev.read(ep, DATA_FRAME_SIZE + RXD_DESC_SIZE, timeout_ms)
         return bytes(data)
     except usb.core.USBError as e:
         err = getattr(e, "errno", None)

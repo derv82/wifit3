@@ -133,16 +133,6 @@ def test_bulk_in_raises_enodev_without_reading_once_the_device_is_removed(mocker
     dev.read.assert_not_called()
 
 
-def test_a_good_rx_transfer_resets_the_continual_io_error_count(mocker):
-    dev = mocker.Mock()
-    dev.read.return_value = array("B", bytes(24))
-    t = RTL8821AUDkmsTransport(dev)
-    t._in_ep = 0x81
-    t.continual_io_error = 4
-    t.bulk_in()
-    assert t.continual_io_error == 0
-
-
 def test_a_tx_enodev_logs_usb_write_port_status_before_raising(mocker, caplog):
     dev = mocker.Mock()
     dev.write.side_effect = usb.core.USBError("No such device", errno=errno.ENODEV)
@@ -216,3 +206,56 @@ def test_wlan_interface_is_interface_0_without_a_vendor_interface(mocker):
         FakeInterface(1, 0x00, [FakeEndpoint(0x81, BULK)]),
     ])
     assert RTL8821AUDkmsTransport(dev).wlan_interface().bInterfaceNumber == 0
+
+
+def test_out_ep_count(mocker):
+    # usb_intf.c:617-620 counts bulk-OUT on the WLAN interface only; usb_halinit.c:26-61 maps the count.
+    dev = mocker.Mock()
+    dev.get_active_configuration.return_value = FakeConfiguration([
+        FakeInterface(0, 0xE0, [FakeEndpoint(0x02, BULK), FakeEndpoint(0x03, BULK)]),
+        FakeInterface(1, 0xFF, [FakeEndpoint(0x84, BULK), FakeEndpoint(0x05, BULK), FakeEndpoint(0x87, INTERRUPT),
+                                FakeEndpoint(0x06, INTERRUPT), FakeEndpoint(0x08, BULK)]),
+    ])
+    transport = RTL8821AUDkmsTransport(dev)
+    assert transport.out_ep_config() == (0x05, 2)
+    assert transport.out_ep_config() == (0x05, 2)
+    assert dev.get_active_configuration.call_count == 1
+
+
+@pytest.mark.parametrize(("NumOutPipe", "expected"), [
+    (4, (0x0F, 4)), (3, (0x07, 3)), (2, (0x05, 2)), (1, (0x01, 1)), (0, (0, 0)), (5, (0, 0)),
+])
+def test_config_chip_out_ep(NumOutPipe, expected):
+    transport = RTL8821AUDkmsTransport(None)
+    transport._ConfigChipOutEP_8812(NumOutPipe)
+    assert (transport.OutEpQueueSel, transport.OutEpNumber) == expected
+
+
+def test_mgmt_queue_pipe(mocker):
+    # usb_halinit.c:88-96: with 4 bulk-OUT, MGT_QUEUE_INX maps to RtOutPipe[3] in descriptor order.
+    dev = mocker.Mock()
+    dev.get_active_configuration.return_value = FakeConfiguration([
+        FakeInterface(0, 0xFF, [FakeEndpoint(0x84, BULK), FakeEndpoint(0x01, BULK), FakeEndpoint(0x02, BULK),
+                                FakeEndpoint(0x87, INTERRUPT), FakeEndpoint(0x03, BULK), FakeEndpoint(0x04, BULK)]),
+    ])
+    transport = RTL8821AUDkmsTransport(dev)
+    transport.out_ep_config()
+    transport.bulk_out(b"\x00" * 24)
+    assert dev.write.call_args.args[0] == 0x04
+
+
+@pytest.mark.parametrize(("NumInPipe", "RtOutPipe", "expected"), [
+    (2, [5, 6, 8, 9], [6, 6, 8, 8, 5, 9, 5, 9]),
+    (2, [5, 6, 8], [5, 6, 8, 8, 5, 5, 5, 5]),
+    (2, [5, 6, 8, 9, 10], [5, 6, 8, 8, 5, 5, 5, 5]),
+    (2, [5, 6], [5, 5, 6, 6, 5, 5, 5, 5]),
+    (1, [5], [5] * 8),
+    (2, [5], [0] * 8),
+    (2, [], [0] * 8),
+])
+def test_queue_pipe_mapping(NumInPipe, RtOutPipe, expected):
+    # usb_halinit.c:101-130 and Hal_MappingOutPipe hal_com.c:1026-1060, wifi_spec=0.
+    transport = RTL8821AUDkmsTransport(None)
+    transport.RtOutPipe = RtOutPipe
+    transport.HalUsbSetQueuePipeMapping8812AUsb(NumInPipe, len(RtOutPipe))
+    assert transport.Queue2Pipe == expected

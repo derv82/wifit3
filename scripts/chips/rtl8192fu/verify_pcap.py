@@ -9,7 +9,6 @@ stop, tx). Every captured bulk-IN buffer is then decoded through the driver's RX
 """
 from __future__ import annotations
 
-import subprocess
 import sys
 import time
 from pathlib import Path
@@ -20,6 +19,7 @@ sys.path.insert(0, str(REPO / "src"))
 sys.path.insert(0, str(REPO / "scripts" / "porting"))
 
 import rtw88_pcap_replay as rp
+import usb_capture
 from wifit3.chips.rtl8192fu import constants as C
 from wifit3.chips.rtl8192fu.core import (
     MONITOR_FILTER_FLAGS,
@@ -68,22 +68,15 @@ class ReplayTransport(rp.ReplayTransport):
 
 
 def _bulk_out_endpoints(pcap: Path, device: int) -> dict[int, int]:
-    out = subprocess.run(
-        ["tshark", "-r", str(pcap), "-Y",
-         f"usb.device_address=={device} && usb.transfer_type==0x03 && usb.endpoint_address.direction==0",
-         "-T", "fields", "-e", "frame.number", "-e", "usb.endpoint_address"],
-        capture_output=True, text=True, check=True).stdout
-    return {int(frame): int(endpoint, 16) for frame, endpoint in (line.split("	") for line in out.splitlines())}
+    return {op["frame"]: op["endpoint"] for op in rp.extract_bulk_out_ops(pcap, device)}
 
 
-def _endpoints(pcap: Path, device: int) -> list[SimpleNamespace]:
-    out = subprocess.run(
-        ["tshark", "-r", str(pcap), "-Y", f"usb.device_address=={device} && usb.bDescriptorType==5",
-         "-T", "fields", "-e", "usb.bEndpointAddress", "-e", "usb.bmAttributes"],
-        capture_output=True, text=True, check=True).stdout.splitlines()[0]
-    addresses, attributes = (column.split(",") for column in out.split("\t"))
-    return [SimpleNamespace(bEndpointAddress=int(a, 16), bmAttributes=int(b, 16))
-            for a, b in zip(addresses, attributes, strict=True)]
+def _endpoints(pcap: Path, device: int) -> list[usb_capture.EndpointDescriptor]:
+    usb_ops = usb_capture.pair_submits_with_completions(usb_capture.read_usbmon_records(pcap))
+    endpoints = []
+    for interface in usb_capture.parse_configuration_descriptor(usb_ops, device):
+        endpoints.extend(interface.endpoints)
+    return endpoints
 
 
 def _channel_of_next_tune(ops: list[dict], i: int) -> int | None:

@@ -15,17 +15,24 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Callable, Dict, Iterable, List, Optional
 
 from wifit3.crack.hc22000_format import Hc22000Line
-from wifit3.crack.wpa_psk import psk_matches, psk_verdict
+from wifit3.crack.sae_recovery import passphrase_matches, sae_target, store_recovered_state
+from wifit3.crack.state_search import recover_state
+from wifit3.crack.wpa_psk import RAW_PMK_RE, psk_matches, psk_verdict
 from wifit3.id.ssid import strip_suffix
-from wifit3.models import WPS_CAPTURE_TYPES, CaptureType, PersistedCapture
+from wifit3.models import WPS_CAPTURE_TYPES, CaptureType, PersistedCapture, ToolName
 from wifit3.persist import ap_state, save
-from wifit3.persist.ap_state import ApState, Key, PasswordStatus, read_hashlines
+from wifit3.persist.ap_state import (ApState, Key, PasswordStatus, SaeCommitFile,
+                                     read_hashlines)
 from wifit3.persist.capture_history import load_capture_index, summarize
 from wifit3.persist.common import LEGACY_CAPTURE_RE, bssid_to_dashed, safe_ssid, wps_run_state_name
 from wifit3.persist.config import Config
 from wifit3.persist.meta import clear_meta_paths_cache, meta_path, read_meta, update_meta, update_meta_file
 from wifit3.persist.pcap import FourWayHandshake, HandshakePcaps, read_handshakes
+from wifit3.persist.exhaustion import STATE_SEARCH_IDENTITY, STATE_SEARCH_NAME, record_exhausted
+from wifit3.persist.sae_capture import (SaeCapture, read_sae_capture, sae_capture_id, save_sae_capture,
+                                       write_sae_capture)
 from wifit3.persist.save import SaveResult
+from wifit3.text import displayable_ssid
 from wifit3.vault.manager import JobManager
 from wifit3.wlan.sink import WlanSink
 
@@ -82,6 +89,12 @@ def crosses_auto_crack_threshold(before: List[Hc22000Line], after: List[Hc22000L
             and any(line.authorized for line in after))
 
 
+def crosses_sae_auto_crack_threshold(sae_commits: Iterable[SaeCommitFile]) -> bool:
+    """True on the AP's first Commit only: a later one runs the same wordlists for the same
+    passphrase, and the user can still start that by hand."""
+    return len(list(sae_commits)) == 1
+
+
 class Vault:
     """Caches the on-disk capture index (from Config.captures_dir) and is the
     backend interface for querying/deleting capture files.
@@ -91,6 +104,7 @@ class Vault:
     _KIND_LABELS = {
         CaptureType.HS: "Handshake",
         CaptureType.PMKID: "PMKID",
+        CaptureType.SAE: "SAE Commit",
         CaptureType.WEP: "WEP Key",
         CaptureType.WPS_PIN: "WPS PIN",
         CaptureType.WPS_PBC: "WPS PBC",
@@ -218,9 +232,30 @@ class Vault:
     def ssid(self, bssid: str) -> Optional[str]:
         """The AP's SSID from its newest capture. A PSK is saved under the SSID it cracked, whenever
         it cracked, so PSK files come last; a .pcap only knows the filename-safe form."""
+        capture = self._ssid_capture(bssid)
+        if capture is None:
+            return None
+        return capture.ssid
+
+    def displayed_ssid(self, bssid: str) -> Optional[str]:
+        """``ssid`` as the UI shows it: from its hashline's SSID bytes when it has them."""
+        capture = self._ssid_capture(bssid)
+        if capture is None:
+            return None
+        if capture.ssid_bytes is None:
+            return capture.ssid
+        return displayable_ssid(capture.ssid_bytes)
+
+    def _ssid_capture(self, bssid: str) -> Optional[PersistedCapture]:
         captures = sorted(self.persisted(bssid), key=lambda c: c.type == CaptureType.WPA_PSK)
-        return next((c.ssid for c in captures if c.ssid and not c.path.endswith(".pcap")),
-                    next((c.ssid for c in captures if c.ssid), None))
+        pcap_capture: Optional[PersistedCapture] = None
+        for capture in captures:
+            if capture.ssid:
+                if not capture.path.endswith(".pcap"):
+                    return capture
+                if pcap_capture is None:
+                    pcap_capture = capture
+        return pcap_capture
 
     def all_captures(self) -> List[PersistedCapture]:
         """Every saved capture across all APs, unordered (callers sort as needed)."""
@@ -295,9 +330,15 @@ class Vault:
     def _propagate_verified_psk(self, source_bssid: str, source_ssid: Optional[str], psk: str) -> List[str]:
         matched: List[str] = []
         for bssid, ssid in self._related_aps(source_bssid, source_ssid):
-            if psk in {key.value for key in self.ap_state(bssid).keys}:
+            state = self.ap_state(bssid)
+            if psk in {key.value for key in state.keys}:
                 continue
-            if any(psk_matches(psk, line) for _, line in read_hashlines(bssid, self.persisted(bssid)).values()):
+            matches_hashline = any(psk_matches(psk, line)
+                                   for _, line in read_hashlines(bssid, self.persisted(bssid)).values())
+            matches_commit = (not RAW_PMK_RE.fullmatch(psk)
+                              and any(c.target is not None and passphrase_matches(c.target, psk.encode())
+                                      for c in state.sae_commits))
+            if matches_hashline or matches_commit:
                 self.save_wpa_psk(ssid, bssid, psk)
                 matched.append(bssid)
         return matched
@@ -342,7 +383,10 @@ class Vault:
             indexed = {c.path for c in self.persisted(ap.bssid)}
             for path in written:
                 if str(path) not in indexed:
-                    epoch = int(LEGACY_CAPTURE_RE.match(path.name).group("epoch"))
+                    match = LEGACY_CAPTURE_RE.match(path.name)
+                    if match is None:
+                        raise ValueError(f"{path.name} is not a wifit3 capture file name")
+                    epoch = int(match.group("epoch"))
                     self._index.setdefault(ap.bssid, []).insert(0, PersistedCapture(
                         type=CaptureType.HS, timestamp=epoch, path=str(path), bssid=ap.bssid,
                         ssid=safe_ssid(ap.ssid)))
@@ -353,6 +397,50 @@ class Vault:
     def save_pmkid(self, ap: "AccessPoint", client_mac: str) -> Optional[HashlineSaveResult]:
         return self._save_hashlines(ap, CaptureType.PMKID, lambda: save.save_pmkid(ap, client_mac))
 
+    def save_sae_commit(self, capture: SaeCapture) -> SaveResult:
+        """Write ``capture`` and its PWE to captures/."""
+        if not capture.ssid or capture.ssid_bytes is None:
+            raise ValueError("Cannot save an SAE Commit when the SSID is hidden")
+        result = save_sae_capture(capture)
+        update_meta(capture.ssid, capture.bssid, capture.ssid_bytes)
+        if result.was_new:
+            match = LEGACY_CAPTURE_RE.match(result.path.name)
+            if match is None:
+                raise ValueError(f"{result.path.name} is not a wifit3 capture file name")
+            epoch = int(match.group("epoch"))
+            persisted = PersistedCapture(
+                type=CaptureType.SAE, timestamp=epoch, path=str(result.path), bssid=capture.bssid,
+                ssid=capture.ssid, ssid_bytes=capture.ssid_bytes)
+            self._insert_capture(persisted)
+            own_psks = {key.value for key in self.ap_state(capture.bssid).keys}
+            related_psks = {key.value for other, _ in self._related_aps(capture.bssid, capture.ssid)
+                            for key in self.ap_state(other).keys
+                            if key.type == CaptureType.WPA_PSK and not RAW_PMK_RE.fullmatch(key.value)}
+            target = sae_target(capture)
+            for psk in related_psks - own_psks:
+                if target is not None and passphrase_matches(target, psk.encode()):
+                    self.save_wpa_psk(capture.ssid, capture.bssid, psk)
+                    break
+            self._auto_crack_sae(persisted)
+        return result
+
+    def _auto_crack_sae(self, capture: PersistedCapture) -> None:
+        """SAE Crack a new Commit when auto-crack is on, whichever tool it names: no other tool
+        reads a Commit."""
+        if not Config.auto_crack:
+            return
+        tool = self.manager.tools.get(ToolName.SAE_CPU_CRACK)
+        config = tool.auto_crack_config() if tool is not None else None
+        if tool is None or config is None:
+            return
+        state = self.ap_state(capture.bssid)
+        if state.status is PasswordStatus.CURRENT:
+            return      # don't auto-crack known networks
+        if not crosses_sae_auto_crack_threshold(state.sae_commits):
+            return
+        self.manager.submit_job(tool.name, capture, self.add_probed_ssids(config),
+                                hashlines=[], auto_crack=True)
+
     def _save_hashlines(self, ap: "AccessPoint", kind: CaptureType,
                         write: Callable[[], Optional[SaveResult]]) -> Optional[HashlineSaveResult]:
         """Run ``write``; date its new hashlines in the .meta and check them against the saved PSKs.
@@ -361,11 +449,11 @@ class Vault:
         result = write()
         if not result:
             return None
-        update_meta(ap.ssid, ap.bssid)
+        update_meta(ap.ssid, ap.bssid, ap.ssid_bytes)
         if not result.was_new:
             return HashlineSaveResult(result.path, was_new=False)
         capture = PersistedCapture(type=kind, timestamp=int(time.time()), path=str(result.path),
-                                   bssid=ap.bssid, ssid=ap.ssid)
+                                   bssid=ap.bssid, ssid=ap.ssid, ssid_bytes=ap.ssid_bytes)
         after = read_hashlines(ap.bssid, [*self.persisted(ap.bssid), capture])
         before = {h.id: h.line for h in state.hashlines}
         new_lines = {hid: raw_and_line for hid, raw_and_line in after.items() if hid not in before}
@@ -414,44 +502,59 @@ class Vault:
 
     def save_wep_key(self, ap: "AccessPoint", key: bytes, manual: bool = False) -> Optional[SaveResult]:
         """``manual``: typed in, not recovered from the AP, so unverified until a live check."""
-        result = save.save_wep_key(ap, key)
-        if result:
-            update_meta(ap.ssid, ap.bssid)
-        if result and result.was_new:
+        if not key:
+            return None
+        saved = self._saved_key(ap.bssid, CaptureType.WEP, key.hex())
+        if saved is not None:
+            result = SaveResult(Path(saved.path), was_new=False)
+        else:
+            result = SaveResult(save.write_wep_key(ap, key), was_new=True)
+        update_meta(ap.ssid, ap.bssid, ap.ssid_bytes)
+        if result.was_new:
             if manual:
                 ap_state.record_manual_capture(ap.ssid, ap.bssid, result.path)
             self._insert_capture(PersistedCapture(
                 type=CaptureType.WEP, timestamp=int(time.time()), path=str(result.path),
                 bssid=ap.bssid, value=key.hex(), ssid=ap.ssid))
-        elif result and not manual:
+        elif not manual:
             self._record_key_recovered_again(ap.bssid, (CaptureType.WEP, key.hex()))
         return result
 
     def save_wps_pin(self, ap: "AccessPoint", pin: str, psk: Optional[str],
                      manual: bool = False) -> Optional[SaveResult]:
         """``manual``: typed in, not recovered from the AP, so unverified until a live check."""
-        result = save.save_wps_pin(ap, pin, psk)
-        if result:
-            update_meta(ap.ssid, ap.bssid)
-        if result and result.was_new:
+        if psk == "":
+            return None
+        saved = self._saved_key(ap.bssid, CaptureType.WPS_PIN, psk, pin)
+        if saved is not None:
+            result = SaveResult(Path(saved.path), was_new=False)
+        else:
+            result = SaveResult(save.write_wps_pin(ap, pin, psk), was_new=True)
+        update_meta(ap.ssid, ap.bssid, ap.ssid_bytes)
+        if result.was_new:
             if manual:
                 ap_state.record_manual_capture(ap.ssid, ap.bssid, result.path)
             self._insert_capture(PersistedCapture(
                 type=CaptureType.WPS_PIN, timestamp=int(time.time()), path=str(result.path),
                 bssid=ap.bssid, value=psk, pin=pin, ssid=ap.ssid))
-        elif result and psk and not manual:
+        elif psk and not manual:
             self._record_key_recovered_again(ap.bssid, (CaptureType.WPA_PSK, psk))
         return result
 
     def save_wps_pbc(self, ap: "AccessPoint", psk: str) -> Optional[SaveResult]:
-        result = save.save_wps_pbc(ap, psk)
-        if result:
-            update_meta(ap.ssid, ap.bssid)
-        if result and result.was_new:
+        if not psk:
+            return None
+        saved = self._saved_key(ap.bssid, CaptureType.WPS_PBC, psk)
+        if saved is not None:
+            result = SaveResult(Path(saved.path), was_new=False)
+        else:
+            result = SaveResult(save.write_wps_pbc(ap, psk), was_new=True)
+        update_meta(ap.ssid, ap.bssid, ap.ssid_bytes)
+        if result.was_new:
             self._insert_capture(PersistedCapture(
                 type=CaptureType.WPS_PBC, timestamp=int(time.time()), path=str(result.path),
                 bssid=ap.bssid, value=psk, ssid=ap.ssid))
-        elif result:
+        else:
             self._record_key_recovered_again(ap.bssid, (CaptureType.WPA_PSK, psk))
         return result
 
@@ -461,12 +564,18 @@ class Vault:
         if key is not None:
             self.record_live_verification(key, True)
 
-    def save_wpa_psk(self, ssid: Optional[str], bssid: str, psk: str, manual: bool = False) -> Optional[SaveResult]:
+    def save_wpa_psk(self, ssid: Optional[str], bssid: str, psk: str, manual: bool = False,
+                     ssid_bytes: Optional[bytes] = None) -> Optional[SaveResult]:
         """``manual``: typed in, not cracked or recovered from the AP."""
-        result = save.save_wpa_psk(ssid, bssid, psk)
-        if result:
-            update_meta(ssid, bssid)
-        if result and result.was_new:
+        if not psk:
+            return None
+        saved = self._saved_key(bssid, CaptureType.WPA_PSK, psk)
+        if saved is not None:
+            result = SaveResult(Path(saved.path), was_new=False)
+        else:
+            result = SaveResult(save.write_wpa_psk(ssid, bssid, psk), was_new=True)
+        update_meta(ssid, bssid, ssid_bytes)
+        if result.was_new:
             if manual:
                 ap_state.record_manual_capture(ssid, bssid, result.path)
             self._insert_capture(PersistedCapture(
@@ -474,7 +583,33 @@ class Vault:
                 bssid=bssid, value=psk, ssid=ssid))
         return result
 
+    def _saved_key(self, bssid: str, capture_type: CaptureType, value: Optional[str],
+                   pin: Optional[str] = None) -> Optional[PersistedCapture]:
+        """The AP's indexed capture of this type holding ``value`` (and ``pin``)."""
+        for capture in self.persisted(bssid):
+            if capture.type == capture_type and capture.value == value and capture.pin == pin:
+                return capture
+        return None
+
     # ----- filesystem ops (the screen goes through these, never touches disk) -----
+
+    def recover_sae_pwe(self, capture: PersistedCapture) -> bool:
+        """Recover and store the PWE of an old SAE capture saved without one, or record that its AP is
+        not vulnerable; True when the PWE was recovered."""
+        path = Path(capture.path)
+        sae_capture = read_sae_capture(path)
+        if sae_capture is None:
+            raise ValueError(f"Not a readable SAE capture: {path.name}")
+        state = recover_state(sae_capture.scalar)
+        if state is not None and store_recovered_state(sae_capture, state):
+            write_sae_capture(sae_capture, path)
+            recovered = True
+        else:
+            record_exhausted(sae_capture.ssid, sae_capture.bssid, STATE_SEARCH_IDENTITY, STATE_SEARCH_NAME,
+                             [sae_capture_id(sae_capture)])
+            recovered = False
+        self.notify_changed(capture.bssid)
+        return recovered
 
     def delete_ap(self, bssid: str) -> None:
         """Delete every file of the AP in captures/ (each SSID's captures and .meta, the WPS

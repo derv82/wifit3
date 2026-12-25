@@ -4,6 +4,11 @@ from __future__ import annotations
 
 from typing import List, Optional
 
+from rich.markup import escape
+
+from wifit3.campaigns import treelog
+from wifit3.models.jobs import JobState, ToolStatus
+from wifit3.persist.ap_state import PasswordStatus
 from wifit3.ui.colors import PASSWORD_MISMATCH_COLOR
 from wifit3.watchers.ap_watcher import EapolFrameSeen
 
@@ -62,10 +67,35 @@ def saved_psk_markup(matches_saved_psk: Optional[bool]) -> str:
     return f" [{PASSWORD_MISMATCH_COLOR}]✗ saved PSK doesn't match[/]"
 
 
-def saved_psk_chip(matches_saved_psk: Optional[bool]) -> Optional[str]:
+def saved_psk_badge(matches_saved_psk: Optional[bool]) -> Optional[str]:
     if matches_saved_psk is None:
         return None
     if matches_saved_psk:
-        return "[black bold on cyan] Saved PSK Still Works [/black bold on cyan] [dim](see vault)[/dim]"
-    return (f"[black bold on {PASSWORD_MISMATCH_COLOR}] No Saved PSKs Work [/] "
-            f"[dim](password changed)[/dim]")
+        return treelog.on_cyan("Saved PSK Still Works") + " [dim](see vault)[/dim]"
+    return treelog.on_orange("No Saved PSKs Work") + " [dim](password changed)[/dim]"
+
+
+def auto_crack_started_markup(tool_label: str, ssid: str) -> str:
+    return f"[bold]Auto-crack[/] started [italic]{escape(tool_label)}[/] for [bold cyan]{escape(ssid)}[/]"
+
+
+def job_finished_markup(job: JobState, tool_label: str, psk_status: Optional[PasswordStatus],
+                        ssid: Optional[str]) -> str:
+    """A SUCCESS, FAILURE or ERROR job's log line; ``ssid`` is None in a log that shows one AP."""
+    recovered_ap = for_ap = ""
+    if ssid is not None:
+        ap = f"[bold cyan]{escape(ssid)}[/]"
+        recovered_ap, for_ap = f" {ap}", f" for {ap}"
+    tool = f"[bold]{escape(tool_label)}[/]"
+    if job.status == ToolStatus.SUCCESS:
+        key = escape(job.key or "")
+        if psk_status is None or psk_status is PasswordStatus.CURRENT:
+            badge = treelog.on_green(f"✓ PSK: {key}")
+        else:
+            badge = treelog.on_yellow(f"✓ PSK: {key} ({psk_status.name.lower().replace('_', ' ')})")
+        if job.auto_crack:
+            tool = f"[bold]Auto-crack[/] [italic]{escape(tool_label)}[/]"
+        return f"{tool} recovered{recovered_ap} {badge}"
+    if job.status == ToolStatus.FAILURE:
+        return f"{tool} exhausted {escape(job.progress_msg)}{for_ap} {treelog.on_orange('Key not in wordlist')}"
+    return f"{tool} error{for_ap}: [bold red]{escape(job.progress_msg)}[/]"

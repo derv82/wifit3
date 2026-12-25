@@ -22,12 +22,16 @@ uv sync --group dev               # preferred; or: pip install -e ".[dev]"
 uv run wifit3                     # or: uv run python -m wifit3
 
 # Tests
-uv run pytest                          # all tests
+uv run pytest                          # all tests except tests/chips/
+uv run pytest tests/chips/             # driver tests
 uv run pytest tests/chips/ar9271_v2/   # single module
 uv run pytest tests/wlan/test_parser.py::test_wlan_frame_parser_extracts_ssid
 
 # Lint (lint only: NEVER format)
 uv run ruff check src/
+
+# Type check (the directories in pyproject.toml's [tool.ty.src] include)
+uv run ty check
 
 # Textual live dev (hot-reload)
 uv run textual run --dev wifit3.ui.app:WifiteApp

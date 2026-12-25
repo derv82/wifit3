@@ -39,12 +39,6 @@ WEP_CRACK_IV_THRESHOLD = 10_000
 # (wifit3-wep-arp.log) before trusting these. Driver framing varies.
 ARP_REQUEST_LENGTHS = {68, 70, 86, 88}
 
-# Fragmentation seeds (iv, leading-ciphertext) from ANY WEP data frame. The
-# LLC/SNAP known-plaintext makes the seed protocol-independent, so frag does
-# NOT need a replayable ARP (that's the whole point of frag vs replay). Deduped
-# by IV; a small ring is plenty (we only need one good seed).
-SEED_SAMPLE_MAXLEN = 64
-
 # We store EVERY ARP-sized broadcast WEP frame: BOTH directions. The replay
 # engine re-addresses each into a ToDS frame sourced from our associated MAC
 # (the 802.11 header is cleartext; only the IV+body is encrypted), so a FromDS
@@ -133,10 +127,6 @@ class WepCaptureStore:
         self._crack_ivs: Dict[str, Set[bytes]] = {}
         # Sample acquisition rate (samples/s), for the crack ETA.
         self._sample_rates: Dict[str, RateTracker] = {}
-        # Per-BSSID ring of (iv, leading-cipher) from ANY WEP data frame, for
-        # the fragmentation seed. Deduped by IV.
-        self._seed_samples: Dict[str, Deque[tuple]] = {}
-        self._seed_ivs: Dict[str, Set[bytes]] = {}
 
     def remove(self, bssid: str) -> None:
         for registry in (
@@ -149,8 +139,6 @@ class WepCaptureStore:
             self._crack_samples,
             self._crack_ivs,
             self._sample_rates,
-            self._seed_samples,
-            self._seed_ivs,
         ):
             registry.pop(bssid, None)
 
@@ -168,10 +156,6 @@ class WepCaptureStore:
             return None
         stats = self.record(bssid, iv)
         cipher = pkt.cipher
-        # ANY data frame is a fragmentation seed (LLC/SNAP known-plaintext),
-        # not just broadcast ARPs.
-        if cipher and len(cipher) >= 8:
-            self.record_seed_sample(bssid, iv, cipher)
         raw = pkt.raw
         if raw and pkt.dest == self._BROADCAST:
             # record_broadcast_frame returns True iff it was ARP-sized: reuse
@@ -325,27 +309,3 @@ class WepCaptureStore:
         if r <= 0:
             return None
         return remaining / r
-
-    # ---- Fragmentation seed samples -----------------------------------------
-
-    def record_seed_sample(self, bssid: str, iv: bytes, cipher: bytes) -> bool:
-        """Store one (IV, leading-cipher) sample from ANY WEP data frame for the
-        fragmentation seed, deduped by IV. Returns True if it was a new IV."""
-        seen = self._seed_ivs.setdefault(bssid, set())
-        if iv in seen:
-            return False
-        seen.add(iv)
-        ring = self._seed_samples.setdefault(
-            bssid, deque(maxlen=SEED_SAMPLE_MAXLEN)
-        )
-        # Evicting the oldest sample also frees its IV from the dedup set so the
-        # ring can't pin memory via _seed_ivs growing unbounded.
-        if len(ring) == ring.maxlen:
-            old_iv, _ = ring[0]
-            seen.discard(old_iv)
-        ring.append((bytes(iv), bytes(cipher)))
-        return True
-
-    def seed_samples(self, bssid: str) -> List[tuple]:
-        """Snapshot of (iv, cipher) fragmentation-seed samples for ``bssid``."""
-        return list(self._seed_samples.get(bssid, ()))

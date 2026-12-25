@@ -8,7 +8,7 @@ tidy tree instead::
     4-Way Handshake · Client: aa:bb:cc:dd:ee:ff
      ├─► M1 ×20 (AP→Client) ANonce✓ PMKID✓
      ├─► M2     (AP←Client) SNonce✓ MIC✓ EAPOL✓
-     └─► ✓ Valid 4-Way Handshake (M1+M2)
+     └─► ✓ Handshake captured (M1+M2)
 
 Flush policy (chosen with the user):
 
@@ -68,6 +68,16 @@ class _Burst:
             agg.merge(ev)
 
 
+def _missing_message(burst: _Burst) -> str:
+    """A crackable pair needs an ANonce donor (M1/M3) and a MIC keystone (M2/M4)."""
+    nums = set(burst.msgs)
+    if not nums & {2, 4}:
+        return "Missing M2"
+    if not nums & {1, 3}:
+        return "Missing M1"
+    return "No usable pair"
+
+
 def _msg_label(msg_num: int, count: int) -> str:
     base = f"M{msg_num}" if msg_num else "EAPOL?"
     return f"{base} ×{count}" if count > 1 else base
@@ -75,13 +85,14 @@ def _msg_label(msg_num: int, count: int) -> str:
 
 def _render_tree(client_mac: str, burst: _Burst, hs_ev: HandshakeCaptured | None, instance: int,
                  save_hint: str | None = None, uncrackable: str | None = None,
-                 psk_chip: str | None = None) -> list[str]:
+                 psk_badge: str | None = None) -> list[str]:
     """A burst (+ optional completion event + save note) as treelog markup lines.
 
     ``save_hint`` (the screen's short 'saved: captures/…' string) closes the tree
     as its terminal leaf, so the save note lives *inside* the handshake tree
     rather than as a stray left-aligned line below it."""
-    header = f"[bold]4-Way Handshake[/bold] [dim]·[/dim] Client: [bold]{client_mac}[/bold]"
+    name = "4-Way Handshake" if hs_ev is not None or uncrackable else "Partial 4-Way Handshake"
+    header = f"[bold]{name}[/bold] [dim]·[/dim] Client: [bold]{client_mac}[/bold]"
     nums = sorted(burst.msgs, key=lambda m: (m == 0, m))   # M1..M4, unclassified last
     label_w = max((len(_msg_label(m, burst.msgs[m].count)) for m in nums), default=0)
     bodies = []
@@ -93,36 +104,29 @@ def _render_tree(client_mac: str, burst: _Burst, hs_ev: HandshakeCaptured | None
 
     lines = [header]
     if hs_ev is not None:
-        verdict = (f"[black bold on green] ✓ Valid 4-Way Handshake "
-                   f"({hs_ev.messages_label}) [/black bold on green]")
+        verdict = treelog.on_green(f"✓ Handshake captured ({hs_ev.messages_label})")
         if instance > 1:
             verdict += f" [dim](capture ×{instance})[/dim]"
         lines += [treelog.branch(b) for b in bodies]       # every Mx a branch …
         if save_hint:                                      # … verdict branches too,
             lines.append(treelog.branch(verdict))          #     the save note closes
-            if psk_chip:
-                lines.append(treelog.branch(psk_chip))
+            if psk_badge:
+                lines.append(treelog.branch(psk_badge))
             lines.append(treelog.leaf(save_hint))
         else:
             lines.append(treelog.leaf(verdict))            # … else verdict closes it
-    elif uncrackable:                                      # real handshake, AKM can't crack
-        leaf = (f"[black bold on yellow] ✗ {uncrackable} 4-Way Handshake "
-                f"[/black bold on yellow] [dim](not crackable)[/dim]")
+    else:                                                  # the AKM, or the capture, is the problem
+        reason = uncrackable or _missing_message(burst)
         lines += [treelog.branch(b) for b in bodies]
-        lines.append(treelog.leaf(leaf))
-    else:                                                  # partial: no verdict
-        for i, body in enumerate(bodies):
-            connector = treelog.leaf if i == len(bodies) - 1 else treelog.branch
-            lines.append(connector(body))
+        lines.append(treelog.leaf(treelog.on_orange(f"Not crackable: {reason}")))
     return lines
 
 
 def _render_reannounce(client_mac: str, hs_ev: HandshakeCaptured, instance: int) -> list[str]:
     """A compact one-liner for a repeat capture on an already-announced client
     (its per-frame detail was suppressed, so there's no tree to redraw)."""
-    return [f"[black bold on green] ✓ Valid 4-Way Handshake ({hs_ev.messages_label}) "
-            f"[/black bold on green] [dim](capture ×{instance})[/dim] "
-            f"[bold]{client_mac}[/bold]"]
+    return [treelog.on_green(f"✓ Handshake captured ({hs_ev.messages_label})")
+            + f" [dim](capture ×{instance})[/dim] [bold]{client_mac}[/bold]"]
 
 
 class EapolAggregator:
@@ -150,7 +154,7 @@ class EapolAggregator:
         self._bursts.setdefault(ev.client_mac, _Burst()).add(ev, now)
 
     def on_handshake(self, ev: HandshakeCaptured, save_hint: str | None = None, 
-                     psk_chip: str | None = None) -> list[str]:
+                     psk_badge: str | None = None) -> list[str]:
         """A crackable pair completed (one HANDSHAKE per instance). First time for
         a client → flush its buffered tree with the verdict (and the screen's
         ``save_hint`` as the closing leaf); afterwards → a compact ``×N``
@@ -160,7 +164,7 @@ class EapolAggregator:
         if ev.client_mac not in self._captured:
             self._captured.add(ev.client_mac)
             burst = self._bursts.pop(ev.client_mac, _Burst())
-            return _render_tree(ev.client_mac, burst, ev, n, save_hint, psk_chip=psk_chip)
+            return _render_tree(ev.client_mac, burst, ev, n, save_hint, psk_badge=psk_badge)
         return _render_reannounce(ev.client_mac, ev, n)
 
     def tick(self, now: float, label_for=None) -> list[list[str]]:

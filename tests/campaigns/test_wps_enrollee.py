@@ -270,3 +270,15 @@ async def test_pbc_stop_after_answering_nacks_the_next_request():
                           should_stop=lambda: next(polls, True))
     assert out.result is PinResult.ABORTED
     assert reg.nack.eap_id == reg.next_id
+
+
+@pytest.mark.parametrize("msg_type", [M.WPS_M6, M.WPS_M8])
+async def test_an_m6_or_m8_before_m2_is_a_protocol_error(msg_type):
+    a, b = asyncio.Queue(), asyncio.Queue()
+    ap = FakeRegistrar(_QueueTransport(b, a), "correct horse 9", "HomeNet")
+    b.put_nowait(ap._req(1, M.WSC_MSG, M.tlv_u8(M.ATTR_VERSION, 0x10) + M.tlv_u8(M.ATTR_MSG_TYPE, msg_type)))
+    b.put_nowait(ap._eap_failure(2))      # answers our NACK, so the teardown doesn't wait it out
+    enr = WpsEnrollee(_QueueTransport(a, b), BSSID, STA, channel=6, wsc_2_0=False,
+                      msg_timeout=0.2, eapol_start_timeout=0.2)
+    out = await asyncio.wait_for(enr.run(), timeout=2.0)
+    assert out.result is PinResult.PROTO_ERROR

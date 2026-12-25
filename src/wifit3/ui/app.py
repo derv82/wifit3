@@ -4,6 +4,8 @@ import os
 import signal
 import sys
 import threading
+import time
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, List, Optional, Set
 
@@ -49,6 +51,8 @@ HeaderTitle.ALLOW_SELECT = False
 HeaderIcon.ALLOW_SELECT = False
 HeaderClock.ALLOW_SELECT = False
 
+VAULT_TABLE_RELOAD_DELAY_S = 0.2
+
 
 class WifiteApp(App):
     """wifit3 TUI Main App."""
@@ -57,11 +61,14 @@ class WifiteApp(App):
 
     ENABLE_COMMAND_PALETTE = False
     BINDINGS = [
+        Binding("v", "toggle_vault", "Vault"),
         Binding("ctrl+p", "preferences", "Prefs"),
-        Binding("v", "toggle_vault", "Vault")
+        Binding("q", "quit", "Quit"),
     ]
 
     CSS = """
+    Footer FooterKey:last-child { dock: right; }
+
     /* Force single-line header to avoid Textual's "click to expand" behavior */
     Header {
         height: 1 !important;
@@ -142,12 +149,21 @@ class WifiteApp(App):
     PathPickerModal #picker-roots Button { min-width: 0; margin-right: 1; }
     """
 
-    class JobCracked(Message):
-        """A cracking job recovered a key; posted to every screen on the stack."""
+    class AutoCrackStarted(Message):
+        """Auto-crack submitted a job; posted to every screen on the stack."""
 
-        def __init__(self, job: JobState) -> None:
+        def __init__(self, job: JobState, tool_label: str) -> None:
             super().__init__()
             self.job = job
+            self.tool_label = tool_label
+
+    class JobFinished(Message):
+        """A job ended in SUCCESS, FAILURE or ERROR (not STOPPED); posted to every screen on the stack."""
+
+        def __init__(self, job: JobState, tool_label: str) -> None:
+            super().__init__()
+            self.job = job
+            self.tool_label = tool_label
 
     class ApEventDetected(Message):
         """An ApWatcher event; posted to every screen on the stack."""
@@ -185,6 +201,7 @@ class WifiteApp(App):
                 self._config_error = str(e)
         self._vault_notices_lock = threading.Lock()
         self._vault_refresh_pending = False     # a table refresh is scheduled for the notices so far
+        self._vault_last_notice = 0.0
         self.vault.subscribe(self._vault_changed)
         self.vault.set_probed_ssids_source(self._probed_ssids)
 
@@ -310,7 +327,10 @@ class WifiteApp(App):
             pbc_ignore_reasons = []
             if isinstance(event, PbcWindowOpened) and ap is not None:
                 pbc_ignore_reasons = self.pbc_ignore_reasons(ap)
-            self.toasts.ap_event(event, guessid, pbc_ignore_reasons)
+            toast_event = event
+            if ap is not None:
+                toast_event = replace(event, ssid=ap.ssid_displayable)
+            self.toasts.ap_event(toast_event, guessid, pbc_ignore_reasons)
             for screen in self.screen_stack:
                 screen.post_message(self.ApEventDetected(event))
 
@@ -332,48 +352,56 @@ class WifiteApp(App):
         return Config.decloaked_ssid(ap.bssid) or self.array.guessid(ap)
 
     def _notify_completions(self) -> None:
-        """Toast each job the first time it finishes this session (auto-crack jobs only on SUCCESS)
-        and tell every screen about each success; jobs already terminal when the app started are
-        recorded silently."""
+        """Tell every screen about each new auto-crack job, and toast each job the first time it
+        finishes this session; jobs already terminal when the app started are recorded silently."""
         terminal = (
             ToolStatus.SUCCESS, ToolStatus.FAILURE, ToolStatus.ERROR, ToolStatus.STOPPED,
         )
         for job in self.active_jobs:
             prev = self._job_status.get(job.job_id)
+            tool = self.vault.manager.tools.get(job.tool_name)
+            tool_label = tool.label if tool is not None else job.tool_name
+            if prev is None and job.auto_crack and job.status not in terminal:
+                for screen in self.screen_stack:
+                    screen.post_message(self.AutoCrackStarted(job, tool_label))
             if job.status in terminal and prev is not None and prev not in terminal:
-                succeeded = job.status == ToolStatus.SUCCESS
-                if succeeded or not job.auto_crack:
-                    self._toast_job(job)
-                if succeeded:
+                self._toast_job(job)
+                if job.status != ToolStatus.STOPPED:
                     for screen in self.screen_stack:
-                        screen.post_message(self.JobCracked(job))
+                        screen.post_message(self.JobFinished(job, tool_label))
             self._job_status[job.job_id] = job.status
         live = {job.job_id for job in self.active_jobs}
         self._job_status = {k: v for k, v in self._job_status.items() if k in live}
 
     def _vault_changed(self, bssid: Optional[str]) -> None:
-        """Any thread: one table refresh per tick, however many notices the Vault sends. None once the
-        app has stopped (a PSK propagation can finish after quit)."""
+        """Any thread: the table reloads once notices stop for VAULT_TABLE_RELOAD_DELAY_S. Nothing while the
+        app isn't running (a save before it starts, or a PSK propagation finishing after quit)."""
+        if not self.is_running:
+            return
         with self._vault_notices_lock:
+            self._vault_last_notice = time.monotonic()
             if self._vault_refresh_pending:
                 return
             self._vault_refresh_pending = True
         if threading.current_thread() is threading.main_thread():    # the app runs on the main thread
-            self.call_later(self._refresh_vault_table)
-        elif self.is_running:
-            self.call_from_thread(self.call_later, self._refresh_vault_table)
+            self.set_timer(VAULT_TABLE_RELOAD_DELAY_S, self._refresh_vault_table)
+        else:
+            self.call_from_thread(self.set_timer, VAULT_TABLE_RELOAD_DELAY_S, self._refresh_vault_table)
 
     def _refresh_vault_table(self) -> None:
-        """Reload the vault table if its drawer is open, even below the modal that changed it."""
+        """Reload the vault table if its drawer is open, under a modal too; wait again if a notice came in meanwhile."""
         with self._vault_notices_lock:
+            quiet_for = time.monotonic() - self._vault_last_notice
+            if quiet_for < VAULT_TABLE_RELOAD_DELAY_S:
+                self.set_timer(VAULT_TABLE_RELOAD_DELAY_S - quiet_for, self._refresh_vault_table)
+                return
             self._vault_refresh_pending = False
-        for screen in reversed(self.screen_stack):
+        for screen in self.screen_stack:
             if isinstance(screen, VaultDrawer):
                 try:
                     screen.vault_changed()
                 except Exception:
                     logger.debug("Vault table refresh skipped", exc_info=True)
-                return
 
     def _toast_job(self, job: JobState) -> None:
         if job.status == ToolStatus.SUCCESS:
@@ -427,29 +455,36 @@ class WifiteApp(App):
         if any(isinstance(s, SplashView) for s in self.screen_stack):
             self.splash_view.render_devices(current)
             return
+        if isinstance(self.screen, NewDeviceDialog):
+            if self.screen.device in departed:
+                self.screen.dismiss(False)
+            return
         # Ignore already-attached devices
         fresh = [d for d in arrived if not (self.array and self.array.contains(d))]
         if fresh:
             if isinstance(self.screen, RecoverableErrorModal):
                 self.screen.dismiss()
-            self.device_watch.pause()     # pause synchronously so the next tick can't stack a prompt
             self._prompt_hotplug(fresh)
 
     @work(exclusive=True)
     async def _prompt_hotplug(self, arrived) -> None:
         """Mid-session: ask per new card, and bring up the ones the user confirms (only that card,
         and on Windows never a disruptive mid-session install)."""
-        try:
-            for dev in arrived:
-                if await self.push_screen_wait(NewDeviceDialog(dev.description)):
-                    res = await self.device_manager.bringup(
-                        dev, bail_at_permissions=(sys.platform == "win32"))
-                    if res.status is Status.FAILED:
-                        self.notify(res.message, severity="error")
-                    elif res.status is Status.READY:
-                        self.notify(f"{dev.description} added", severity="information")
-        finally:
-            self.device_watch.resume()
+        for dev in arrived:
+            if not await self.push_screen_wait(NewDeviceDialog(dev)):
+                continue
+            self.device_watch.pause()     # bring-up re-enumerates on USB 2; don't prompt for it
+            try:
+                res = await self.device_manager.bringup(
+                    dev, bail_at_permissions=(sys.platform == "win32"))
+            finally:
+                self.device_watch.resume()
+            if res.status is Status.FAILED:
+                self.notify(res.message, severity="error")
+            elif res.status is Status.READY:
+                self.notify(f"{dev.description} plugged in", title="New Device", severity="information")
+        if self.array is None or not self.array.members:
+            self.push_screen(RecoverableErrorModal(WifiteDeviceLostError("the wireless adapter")))
 
     def _on_usb_fatal(self, err: WifiteFatalError) -> None:
         """The bus scan hit an unrecoverable backend error: stop watching + show the Quit-only modal."""
@@ -457,7 +492,7 @@ class WifiteApp(App):
             self._device_timer.stop()
         self.push_screen(FatalErrorModal(err))
 
-    def notify_device_lost(self, exc: Exception, remaining: int) -> None:
+    def notify_device_lost(self, exc: Optional[Exception], remaining: int) -> None:
         """A pooled card vanished mid-run (the array re-emits this with the surviving card count).
 
         Arrives on the event-loop thread via the RX reader's ``call_soon_threadsafe`` hop, which
@@ -466,7 +501,7 @@ class WifiteApp(App):
         app's message queue via ``call_later``; that callback runs in-context."""
         self.call_later(self._show_device_lost, exc, remaining)
 
-    def _show_device_lost(self, exc: Exception, remaining: int) -> None:
+    def _show_device_lost(self, exc: Optional[Exception], remaining: int) -> None:
         # Survivors remain: keep running, just toast how many are left.
         if remaining > 0:
             self.notify(f"A wireless card was lost. {remaining} still active.",

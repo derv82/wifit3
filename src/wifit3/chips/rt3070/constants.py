@@ -1,8 +1,7 @@
 """Register addresses, bitfields and magic constants for the Ralink RT3070.
 
-Every symbol here is transcribed verbatim from the mainline kernel headers in
-``driver_sources/rt2x00-source-v6.18/`` — never typed from memory [[feedback_constants_from_source]].
-``[SRC]`` cites the header + line so a future reader can re-verify.
+Transcribed from the Linux v6.19.14 rt2x00 sources (``driver_sources/rt2x00-source-v6.19.14/``);
+``[SRC]`` cites the header + line.
 
 Field masks follow the kernel ``FIELD32`` convention: the mask marks the bit
 span and the value is shifted to the mask's lowest set bit. ``set_field`` /
@@ -50,18 +49,16 @@ RT2860 = 0x2860
 RT2872 = 0x2872
 RT3070 = 0x3070
 RT3071 = 0x3071
-RT3090 = 0x3090
+# rt2800_probe_rt's switch (rt2800lib.c:12002-12024) narrowed to the chipsets this port carries.
+RT_SUPPORTED = (RT3070, RT3071)
 
 # chipset revisions [SRC rt2800.h:81-83]
-REV_RT3070E = 0x0200
 REV_RT3070F = 0x0201
 REV_RT3071E = 0x0211
 
-# RF companion-chip ids [SRC rt2800.h:49-73]. On RT30xx silicon the RF id is the 4-bit
-# NIC_CONF0.RF_TYPE field, so only 0x1-0xF are reachable for the cards this driver claims;
-# RF3070 (0x3070) is an EEPROM_CHIP_ID-encoded id on OTHER silicon. LANDMINE: this card's
-# word0 (EEPROM_CHIP_ID) reads 0x3070, so RT3070 silicon MUST resolve its RF from RF_TYPE
-# (0x05=RF3020), never EEPROM_CHIP_ID [SRC rt2800lib.c:11187-11201].
+# RF companion-chip ids [SRC rt2800.h:49-73]. RT3070/RT3071 take the RF from the 4-bit
+# NIC_CONF0.RF_TYPE field, never EEPROM_CHIP_ID [SRC rt2800lib.c:11187-11201], so ids
+# above 0xF are unreachable.
 RF2820 = 0x0001                          # blank-EEPROM NIC_CONF0 default [SRC rt2800lib.c:11053]
 RF2850 = 0x0002
 RF2720 = 0x0003
@@ -77,6 +74,16 @@ RF3322 = 0x000C
 RF3053 = 0x000D
 RF5592 = 0x000F
 RF3070 = 0x3070
+RF3290 = 0x3290
+RF3853 = 0x3853
+RF5350 = 0x5350
+RF5360 = 0x5360
+RF5362 = 0x5362
+RF5370 = 0x5370
+RF5372 = 0x5372
+RF5390 = 0x5390
+RF5392 = 0x5392
+RF7620 = 0x7620
 
 # LED mode (blank-EEPROM FREQ default) [SRC rt2x00reg.h:41]
 LED_MODE_TXRX_ACTIVITY = 1
@@ -96,11 +103,13 @@ MAC_SYS_CTRL_RESET_BBP = 0x00000002
 MAC_SYS_CTRL_ENABLE_TX = 0x00000004
 MAC_SYS_CTRL_ENABLE_RX = 0x00000008
 
+# --- STA MAC registers [SRC rt2800.h:742, 759] -----------------------------
+MAC_ADDR_DW0 = 0x1008
+MAC_ADDR_DW1_UNICAST_TO_ME_MASK = 0x00FF0000
+
 # --- PBF system control [SRC rt2800.h:568-570] -----------------------------
 PBF_SYS_CTRL = 0x0400
 PBF_SYS_CTRL_READY = 0x00000080
-PBF_SYS_CTRL_PRE_INIT = 0x00002000        # bit 13: set on a cold plug, cleared by
-#                                           usb_init_registers — the warm/cold tell.
 
 # --- WPDMA global config [SRC rt2800.h:346-352] ----------------------------
 WPDMA_GLO_CFG = 0x0208
@@ -138,6 +147,10 @@ GPIO_CTRL_DIR3 = 0x00000800              # [SRC rt2800.h:454] 0 = output (ant-di
 
 # --- firmware / MCU mailbox [SRC rt2800usb.h:25, rt2800.h:2112-2143,575] ----
 FIRMWARE_IMAGE_BASE = 0x3000
+FW_OK = 0           # enum firmware_errors, rt2x00reg.h:134-139
+FW_BAD_CRC = 1
+FW_BAD_LENGTH = 2
+FW_BAD_VERSION = 3
 AUTOWAKEUP_CFG = 0x1208
 HOST_CMD_CSR = 0x0404
 HOST_CMD_CSR_HOST_COMMAND = 0x000000FF
@@ -193,7 +206,7 @@ RFCSR27_R3 = 0x30
 RFCSR27_R4 = 0x40
 RFCSR31_RX_H20M = 0x20                   # FIELD8 [SRC rt2800.h:2501]
 
-# RT3071/RT3090 sibling-branch fields (ported #TODO untestable on this RT3070)
+# init_rfcsr_30xx / normal_mode_setup_3xxx RT3071 arm fields
 LDO_CFG0 = 0x05D4                        # [SRC rt2800.h:684-689]
 LDO_CFG0_BGSEL = 0x03000000
 LDO_CFG0_LDO_CORE_VLEVEL = 0x1C000000
@@ -208,8 +221,6 @@ RFCSR1_TX1_PD = 0x20
 RFCSR15_TX_LO2_EN = 0x08                 # FIELD8 [SRC rt2800.h:2411]
 RFCSR20_RX_LO1_EN = 0x08                 # FIELD8 [SRC rt2800.h:2437]
 RFCSR21_RX_LO2_EN = 0x08                 # FIELD8 [SRC rt2800.h:2442]
-BBP138_RX_ADC1 = 0x02                    # FIELD8 [SRC rt2800.h:2288]
-BBP138_TX_DAC1 = 0x20                    # FIELD8 [SRC rt2800.h:2290]
 
 # --- EEPROM word map [SRC rt2800lib.c:308-347 rt2800_eeprom_map] -----------
 EEPROM_CHIP_ID = 0x0000
@@ -243,6 +254,8 @@ EEPROM_NIC_CONF1_DAC_TEST = 0x8000          # [SRC rt2800.h:2720]
 EEPROM_FREQ_OFFSET = 0x00FF
 EEPROM_FREQ_LED_MODE = 0x7F00
 EEPROM_FREQ_LED_POLARITY = 0x1000
+LED_TYPE_RADIO = 0    # enum led_type, rt2x00leds.h:16-21
+LED_TYPE_ASSOC = 1
 EEPROM_TXMIXER_GAIN_BG = 0x0024             # overlaps RSSI_BG2 [SRC rt2800lib.c:324]
 EEPROM_TXMIXER_GAIN_BG_VAL = 0x0007         # FIELD16 [SRC rt2800.h:2785]
 
@@ -425,7 +438,6 @@ AUTO_RSP_CFG_ACK_CTS_PSM_BIT = 0x00000080
 LEGACY_BASIC_RATE = 0x1408               # [SRC rt2800.h:1797-1802]
 HT_BASIC_RATE = 0x140C
 
-TX_STA_FIFO = 0x1718                     # [SRC rt2800.h:1931] TX status FIFO (aireplay polls)
 RX_STA_CNT0 = 0x1700                     # [SRC rt2800.h:1868-1903] cleared-on-read
 RX_STA_CNT1 = 0x1704
 RX_STA_CNT2 = 0x1708
@@ -459,7 +471,7 @@ def mac_wcid_attr_entry(idx: int) -> int:
 
 # Hardware beacon bases [SRC rt2800.h:2197-2209 HW_BEACON_BASE].
 _HW_BEACON_BASE = (0x7800, 0x7A00, 0x7C00, 0x7E00, 0x7200, 0x7400, 0x5DC0, 0x5BC0)
-TXWI_DESC_SIZE_4WORDS = 16               # [SRC rt2800.h:3052] beacon TXWI clear length
+TXWI_DESC_SIZE_4WORDS = 16               # [SRC rt2800.h:3052]
 
 
 def hw_beacon_base(index: int) -> int:
@@ -472,14 +484,13 @@ def hw_beacon_base(index: int) -> int:
 #  rt2x00link.c, rt2x00mac.c; rt2800.h field masks]
 # =====================================================================
 
-# RX-filter flags — the subset of mac80211 FIF_* the driver honors [SRC
-# rt2x00mac.c:366-372]. The bit values are ours; only membership in the
-# filter_flags set matters (config_filter maps each to a DROP_* field).
-FIF_ALLMULTI = 0x01
-FIF_FCSFAIL = 0x02
-FIF_PLCPFAIL = 0x04
-FIF_CONTROL = 0x08
-FIF_PSPOLL = 0x10
+# enum ieee80211_filter_flags, the rt2x00mac_configure_filter subset (mac80211.h:3688-3694, rt2x00mac.c:366-372)
+FIF_ALLMULTI = 1 << 1
+FIF_FCSFAIL = 1 << 2
+FIF_PLCPFAIL = 1 << 3
+FIF_CONTROL = 1 << 5
+FIF_OTHER_BSS = 1 << 6
+FIF_PSPOLL = 1 << 7
 
 # Channel-survey counters (cleared-on-read) [SRC rt2800.h:1012-1022]
 CH_IDLE_STA = 0x1130
@@ -515,7 +526,6 @@ TX_PIN_CFG_PA_PE_A2_EN = 0x01000000
 TX_PIN_CFG_PA_PE_G2_EN = 0x02000000
 TX_PIN_CFG_LNA_PE_A2_EN = 0x10000000
 TX_PIN_CFG_LNA_PE_G2_EN = 0x20000000
-TX_PIN_CFG_PA_PE_DISABLE = 0xFCFFFFF0   # VCO-cal PA mask [SRC rt2800.h:1242]
 
 # Power-save autowake [SRC rt2800.h:1044-1047]
 AUTOWAKEUP_CFG_AUTO_LEAD_TIME = 0x000000FF
@@ -551,14 +561,8 @@ MAX_G_TXPOWER = 31
 MIN_A_TXPOWER = -7
 MAX_A_TXPOWER = 15
 
-# RX FCS-error counter field (link stats) [SRC rt2800.h:1869]
-RX_STA_CNT0_CRC_ERR = 0x0000FFFF
-
 # EEPROM words / fields for the txpower + gain decode [SRC rt2800lib.c:308-347 map,
 # rt2800.h:2807-2877]. Word numbers are the mapped offsets (non-ext map / RT3070).
-EEPROM_EIRP_MAX_TX_POWER = 0x0027
-EEPROM_EIRP_MAX_TX_POWER_2GHZ = 0x00FF
-EIRP_MAX_TX_POWER_LIMIT = 0x50
 EEPROM_TXPOWER_DELTA = 0x0028
 EEPROM_TXPOWER_DELTA_VALUE_2G = 0x003F
 EEPROM_TXPOWER_DELTA_TYPE_2G = 0x0040
@@ -596,19 +600,47 @@ RXINFO_DESC_SIZE = 4                     # [SRC rt2800usb.h:31] 1 * __le32
 TXINFO_DESC_SIZE = 4                     # [SRC rt2800usb.h:30]
 RXD_DESC_SIZE = 4                        # RXD trailer is one __le32 [SRC rt2800usb.c:520-525]
 RXWI_DESC_SIZE_4WORDS = 16              # [SRC rt2800.h:3055] RF30xx/53xx (RT5592 is 6 words)
-TXWI_DESC_SIZE_4WORDS = 16              # [SRC rt2800.h:3052] (already used for beacon clears)
 
 # RXINFO / RXWI / RXD fields [SRC rt2800usb.h:61-97, rt2800.h:3139-3159]
 RXINFO_W0_USB_DMA_RX_PKT_LEN = 0x0000FFFF
+RXWI_W0_UDF = 0x0000E000
 RXWI_W0_MPDU_TOTAL_BYTE_COUNT = 0x0FFF0000
 RXWI_W1_MCS = 0x007F0000
+RXWI_W1_BW = 0x00800000
+RXWI_W1_SHORT_GI = 0x01000000
 RXWI_W1_PHYMODE = 0xC0000000
 RXWI_W2_RSSI0 = 0x000000FF
 RXWI_W2_RSSI1 = 0x0000FF00
 RXWI_W2_RSSI2 = 0x00FF0000
 RXD_W0_MY_BSS = 0x00000080
 RXD_W0_CRC_ERROR = 0x00000100
+RXD_W0_CIPHER_ERROR = 0x00000600
 RXD_W0_L2PAD = 0x00004000
+RXD_W0_DECRYPTED = 0x00010000
+
+# enum rx_crypto (rt2x00reg.h:19-24)
+RX_CRYPTO_SUCCESS = 0
+RX_CRYPTO_FAIL_MIC = 2
+# enum rate_modulation (rt2x00reg.h:124-129)
+RATE_MODE_CCK = 0
+RATE_MODE_HT_MIX = 2
+RATE_MODE_HT_GREENFIELD = 3
+# enum rxdone_entry_desc_flags (rt2x00queue.h:133-141)
+RXDONE_SIGNAL_MCS = 1 << 2
+RXDONE_MY_BSS = 1 << 3
+RXDONE_L2PAD = 1 << 6
+# enum mac80211_rx_flags (mac80211.h:1534-1540), mac80211_rx_encoding_flags (1586), mac80211_rx_encoding
+# (1595-1597); enum rate_info_bw (cfg80211.h:1932-1936)
+RX_FLAG_MMIC_ERROR = 1 << 0
+RX_FLAG_DECRYPTED = 1 << 1
+RX_FLAG_MMIC_STRIPPED = 1 << 3
+RX_FLAG_IV_STRIPPED = 1 << 4
+RX_FLAG_FAILED_FCS_CRC = 1 << 5
+RX_ENC_FLAG_SHORT_GI = 1 << 2
+RX_ENC_LEGACY = 0
+RX_ENC_HT = 1
+RATE_INFO_BW_20 = 0
+RATE_INFO_BW_40 = 3
 
 # TXINFO / TXWI fields [SRC rt2800usb.h:46-51, rt2800.h:3087-3117]
 TXINFO_W0_USB_DMA_TX_PKT_LEN = 0x0000FFFF
@@ -617,6 +649,7 @@ TXINFO_W0_QSEL = 0x06000000
 TXINFO_W0_SW_USE_LAST_ROUND = 0x08000000
 TXINFO_W0_USB_DMA_NEXT_VALID = 0x40000000
 TXINFO_W0_USB_DMA_TX_BURST = 0x80000000
+TXWI_W0_FRAG = 0x00000001
 TXWI_W0_TX_OP = 0x00000300
 TXWI_W0_MCS = 0x007F0000
 TXWI_W0_PHYMODE = 0xC0000000
@@ -626,9 +659,7 @@ TXWI_W1_WIRELESS_CLI_ID = 0x0000FF00
 TXWI_W1_MPDU_TOTAL_BYTE_COUNT = 0x0FFF0000
 TXWI_W1_PACKETID_QUEUE = 0x30000000
 TXWI_W1_PACKETID_ENTRY = 0xC0000000
-TXWI_TX_OP_HT_NONE = 3                   # HT_TXOP_NONE: skip RTS/CTS for mgmt inject
-RATE_MODE_CCK = 0                        # [SRC rt2800.h] TXWI/RXWI PHYMODE = CCK
-QSEL_EDCA = 2                            # rt2800usb_write_tx_desc hardcodes QSEL=2 [SRC :422]
+TXOP_BACKOFF = 3                         # enum txop (rt2x00reg.h:90-95)
 
 # RSSI conversion (rt2800_agc_to_rssi) — EEPROM offset fields + base [SRC rt2800lib.c:856-898,
 # rt2800.h:2773-2780]. base_val is -12 on everything but RT6352.
@@ -637,11 +668,34 @@ EEPROM_RSSI_BG_OFFSET0 = 0x00FF
 EEPROM_RSSI_BG_OFFSET1 = 0xFF00
 EEPROM_RSSI_BG2_OFFSET2 = 0x00FF
 
-# TX queue id (QID_MGMT) for the management-frame inject path [SRC rt2x00queue.h].
-QID_MGMT = 5
+# enum data_queue_qid, the TX queues (rt2x00queue.h:47-50)
+QID_AC_VO = 0
+QID_AC_VI = 1
+QID_AC_BE = 2
+QID_AC_BK = 3
 
-# RF3020 2.4 GHz channel table {rf1, rf2, rf3} [SRC rt2800lib.c:11435 rf_vals_3x].
-# This card is 2.4 GHz only (RF3020); chs 1-14. rf2 is 2 for every 2.4 GHz channel.
+# include/linux/ieee80211.h:44-63, 85-86, 100, 237-246
+IEEE80211_FCTL_FTYPE = 0x000c
+IEEE80211_FCTL_STYPE = 0x00f0
+IEEE80211_FCTL_TODS = 0x0100
+IEEE80211_FCTL_FROMDS = 0x0200
+IEEE80211_FCTL_MOREFRAGS = 0x0400
+IEEE80211_FCTL_ORDER = 0x8000
+IEEE80211_SCTL_FRAG = 0x000F
+IEEE80211_FTYPE_MGMT = 0x0000
+IEEE80211_FTYPE_CTL = 0x0004
+IEEE80211_FTYPE_DATA = 0x0008
+IEEE80211_FTYPE_EXT = 0x000c
+IEEE80211_STYPE_RTS = 0x00B0
+IEEE80211_STYPE_CTS = 0x00C0
+IEEE80211_STYPE_QOS_DATA = 0x0080
+IEEE80211_QOS_CTL_LEN = 2
+IEEE80211_QOS_CTL_TAG1D_MASK = 0x0007
+IEEE80211_QOS_CTL_ACK_POLICY_NOACK = 0x0020
+IEEE80211_HT_CTL_LEN = 4                 # ieee80211-ht.h in v6.19, not in driver_sources (v6.18.12 ieee80211.h:307)
+
+# rf_vals_3x {rf1, rf2, rf3} [SRC rt2800lib.c:11435], the 2.4 GHz channels 1-14.
+# rf2 is 2 for every 2.4 GHz channel.
 RF_VALS_3X_2G = {
     1: (241, 2, 2), 2: (241, 2, 7), 3: (242, 2, 2), 4: (242, 2, 7),
     5: (243, 2, 2), 6: (243, 2, 7), 7: (244, 2, 2), 8: (244, 2, 7),
@@ -656,17 +710,13 @@ from dataclasses import dataclass  # noqa: E402  (kept with the ChipInfo it serv
 @dataclass(frozen=True)
 class ChipInfo:
     """Chip id + revision from MAC_CSR0, with the kernel's rt/rev predicates
-    (``rt2x00_rt`` / ``rt2x00_rt_rev_lt`` / ``rt2x00_rt_rev_gte``). The AWUS036NH
-    is rt=RT3070, rev=REV_RT3070F (0x0201)."""
+    (``rt2x00_rt`` / ``rt2x00_rt_rev_lt`` / ``rt2x00_rt_rev_gte``, rt2x00.h:1123-1154)."""
 
     rt: int
     rev: int
 
     def is_rt(self, rt: int) -> bool:
         return self.rt == rt
-
-    def rt_rev(self, rt: int, rev: int) -> bool:
-        return self.rt == rt and self.rev == rev
 
     def rt_rev_lt(self, rt: int, rev: int) -> bool:
         return self.rt == rt and self.rev < rev

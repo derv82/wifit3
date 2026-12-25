@@ -8,13 +8,13 @@ _BEACON_BODY_LEN = 36   # 24B MAC header + 12B fixed (timestamp, interval, capab
 
 
 def build_csa_beacon(beacon: bytes, new_channel: int, *, from_channel: int, count: int = 0) -> bytes:
-    """The AP's beacon announcing a switch to ``new_channel``, seq-control zeroed for HW-restamp.
+    """The AP's beacon announcing a switch to ``new_channel``, sequence control left 0 (driver restamps).
     Always carries an ECSA (tag 60, band-aware via operating class); adds legacy CSA (tag 37) only for
     a same-band switch, since a bare channel number is ambiguous across bands. Injectable MPDU."""
     if len(beacon) < _BEACON_BODY_LEN:
         raise ValueError(f"beacon too short to rewrite: {len(beacon)} bytes")
     header = bytearray(beacon[:_BEACON_BODY_LEN])
-    header[22:24] = b"\x00\x00"           # seq/frag control: HW-stamped per frame, like the deauth builder
+    header[22:24] = b"\x00\x00"           # the driver stamps the sequence number, like the deauth builder
     tags = beacon[_BEACON_BODY_LEN:]
     kept = bytearray()
     for tag_id, _body, raw in iter_information_elements(tags):

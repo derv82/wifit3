@@ -22,7 +22,6 @@ from __future__ import annotations
 
 import bisect
 import re
-import subprocess
 import sys
 import time
 from pathlib import Path
@@ -38,23 +37,6 @@ REG_CCK_CHECK = 0x0454
 _IW_LINE = re.compile(r"^\[(\d+\.\d+)\] Executing:.*set channel (\d+)")
 _TXAGC_LO, _TXAGC_HI = 0x0C20, 0x0E54   # direct TXAGC span, both paths (A 0xC20.., B 0xE20..)
 CAP_DIR = REPO / "driver_captures" / "captures_8812au"
-
-
-def _frame_epochs(pcap: Path):
-    out = subprocess.run(
-        ["tshark", "-r", str(pcap), "-T", "fields",
-         "-e", "frame.number", "-e", "frame.time_epoch"],
-        capture_output=True, text=True, check=True).stdout
-    nums, eps = [], []
-    for line in out.splitlines():
-        p = line.split()
-        if len(p) == 2:
-            try:
-                nums.append(int(p[0]))
-                eps.append(float(p[1]))
-            except ValueError:
-                pass
-    return nums, eps
 
 
 def _parse_iw_channels(iw_log: Path):
@@ -85,7 +67,7 @@ def verify(cap_name: str) -> int:
     all_ops = rp.extract_ops(pcap, dev)
     # EFUSE params from the bring-up prefix: per-band bb_swing + rfe_type + per-rate TX power.
     p = efuse.read_chip_params(rp.ReplayTransport(all_ops))
-    nums, eps = _frame_epochs(pcap)
+    nums, eps = rp.frame_epochs(pcap)
     cmds = _parse_iw_channels(iw_log)
     print(f"{cap_name}: card=dev{dev}, {len(cmds)} channel-set commands; rfe_type={p.rfe_type} "
           f"bb_swing 2g={[hex(x) for x in p.bb_swing_2g]} 5g={[hex(x) for x in p.bb_swing_5g]}")

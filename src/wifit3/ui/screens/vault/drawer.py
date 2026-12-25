@@ -1,5 +1,6 @@
 import asyncio
-from typing import Optional
+from pathlib import Path
+from typing import TYPE_CHECKING, Optional
 
 from rich.markup import escape
 from textual.app import ComposeResult
@@ -15,10 +16,17 @@ from .item import AddKeyPressed, ShowApPressed, VaultItemView
 from .key_row import DeleteKeyPressed, key_description
 from wifit3.models import AccessPoint, CaptureType, PersistedCapture
 from wifit3.persist.ap_state import ApState, is_confirmed
+from wifit3.persist.capture_import import CaptureImport
+from wifit3.persist.config import Config
+from wifit3.ui.path_picker import PathPickerModal
 from wifit3.ui.screens.vault.job_pane import JobTrackerPane
 from wifit3.ui.screens.vault.modals.add_credential import AddCredentialModal, ManualCredential
 from wifit3.ui.screens.vault.modals.confirm import ConfirmModal
+from wifit3.ui.screens.vault.modals.import_results import ImportResultsModal, import_summary
 from wifit3.ui.modals.nickname import NicknameModal
+
+if TYPE_CHECKING:
+    from wifit3.ui.app import WifiteApp
 
 
 def _ap_contents_text(captures: list[PersistedCapture], state: ApState) -> str:
@@ -32,6 +40,8 @@ def _ap_contents_text(captures: list[PersistedCapture], state: ApState) -> str:
 class VaultDrawer(ModalScreen):
     """The Vault drawer overlay."""
 
+    app: "WifiteApp"
+
     _SELECTION_DELAY = 0.1
 
     HORIZONTAL_BREAKPOINTS = [(0, TINY), (60, NARROW), (90, COMPACT), (105, WIDE)]
@@ -44,8 +54,9 @@ class VaultDrawer(ModalScreen):
         Binding("/", "focus_filter", "Filter", show=False),
         Binding("n", "set_nickname", "Nickname", show=True),
         Binding("a", "add_credential", "Add Key", show=True),
-        Binding("o", "show_directory", "Open Dir", show=True),
+        Binding("i", "import_captures", "Import", show=True),
         Binding("z", "export_zip", "Export .zip", show=True),
+        Binding("o", "show_directory", "Open Dir", show=True),
         Binding("d", "delete_ap", "Delete AP", show=True),
         Binding("q", "app.quit", "Quit", show=True),
     ]
@@ -180,7 +191,7 @@ class VaultDrawer(ModalScreen):
         widget = self.query_one("#vault-item", VaultItemView)
         if bssid and self.app.vault.persisted(bssid):
             ssids = self.app.vault.ap_state(bssid).ssids
-            ssid = ssids[0].ssid if ssids else self.app.vault.ssid(bssid)
+            ssid = ssids[0].displayed_ssid if ssids else self.app.vault.displayed_ssid(bssid)
             widget.load(bssid, self.query_one("#vault-table", VaultTable).display_name(bssid, ssid))
         else:
             widget.load("", None)
@@ -306,21 +317,22 @@ class VaultDrawer(ModalScreen):
 
     def action_add_credential(self) -> None:
         ssid, bssid = self._selected_network()
-        self.app.push_screen(AddCredentialModal(ssid or "", bssid), self._credential_added)
+        ssid_bytes = self.app.vault.ap_state(bssid).ssid_bytes if bssid else None
+        self.app.push_screen(AddCredentialModal(ssid or "", bssid, ssid_bytes), self._credential_added)
 
     def _credential_added(self, credential: Optional[ManualCredential]) -> None:
         if credential is None:
             return
         vault = self.app.vault
-        ap = AccessPoint(bssid=credential.bssid, ssid=credential.ssid)
+        ap = AccessPoint(bssid=credential.bssid, ssid=credential.ssid, ssid_bytes=credential.ssid_bytes)
         verified = False
         try:
             if credential.kind == CaptureType.WPA_PSK:
-                result = vault.save_wpa_psk(ap.ssid, ap.bssid, credential.value, manual=True)
+                result = vault.save_wpa_psk(ap.ssid, ap.bssid, credential.value, manual=True, ssid_bytes=ap.ssid_bytes)
                 if result is not None:
                     state = vault.ap_state(ap.bssid)
                     key = next(k for k in state.keys if k.id == (CaptureType.WPA_PSK, credential.value))
-                    verified = is_confirmed(key, state.hashlines)
+                    verified = is_confirmed(key, state.hashlines, state.sae_commits)
                     if result.was_new:
                         self._psk_to_propagate_after_reload = (ap.bssid, ap.ssid, credential.value)
                     else:
@@ -353,6 +365,40 @@ class VaultDrawer(ModalScreen):
             return
         if matched:
             self.notify(f"PSK also verified and saved for {len(matched)} related APs")
+
+    def action_import_captures(self) -> None:
+        picker = PathPickerModal(Path.home(), title="Import captures", multiple=True, checkable_directories=True)
+        self.app.push_screen(picker, self._import_paths_chosen)
+
+    def _import_paths_chosen(self, paths: Optional[list[Path]]) -> None:
+        if not paths:
+            return
+        captures_dir = Path(Config.captures_dir).resolve()
+        for path in paths:
+            if path.resolve().is_relative_to(captures_dir):
+                self.notify(f"wifit3 cannot import its own captures directory into {Config.captures_dir}",
+                            severity="warning")
+                return
+        self._import_captures(paths)
+
+    @work(thread=True)
+    def _import_captures(self, paths: list[Path]) -> None:
+        result = CaptureImport()
+        try:
+            result.add_paths(paths)
+        except OSError as exc:
+            self.app.call_from_thread(self.notify, f"Import failed: {exc}", severity="error")
+        self.app.vault.refresh()
+        try:
+            result.save_psks(self.app.vault)
+        except OSError as exc:
+            self.app.call_from_thread(self.notify, f"Could not save a PSK: {exc}", severity="error")
+        if result.nicknames:
+            self.app.call_from_thread(self.app.persist_config)
+        if result.problems:
+            self.app.call_from_thread(self.app.push_screen, ImportResultsModal(result))
+        else:
+            self.app.call_from_thread(self.notify, import_summary(result))
 
     def action_export_zip(self) -> None:
         try:

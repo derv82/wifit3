@@ -1,15 +1,6 @@
-"""Single source of truth for the mt76x0u wire-dump line format.
+"""The mt76x0u wire-dump line format, written by `wire_log.py` (live in-driver logger).
 
-Used by both:
-  - `scripts/chips/mt76x0u/mt76x0u_wire_dump.py` (extracts from a pcap)
-  - `src/wifit3/chips/mt76x0u/wire_log.py`  (live in-driver logger)
-
-Each `fmt_*` function returns exactly one line of text. Two outputs from
-either source for an equivalent USB transaction must produce byte-identical
-strings; this is what makes `diff -u kernel.wire.txt ours.wire.txt` work.
-
-Don't add a leading `[f=N t=Xs]` prefix here — that's a wire_dump.py
-display concern. The format here is the "stable identifier" for a
+Each `fmt_*` function returns exactly one line of text: the "stable identifier" for a
 transaction; prefixes are added on top when needed for inspection.
 """
 from __future__ import annotations

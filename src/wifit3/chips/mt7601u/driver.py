@@ -99,9 +99,7 @@ class MT7601UDriver(Driver):
 
     @classmethod
     def from_usb_device(cls, dev: usb.core.Device, id_entry: DeviceID) -> "MT7601UDriver":
-        drv = cls(dev)
-        drv.product_name = id_entry.product_name
-        return drv
+        return cls(dev)
 
     def __init__(self, dev: usb.core.Device) -> None:
         super().__init__()
@@ -116,6 +114,7 @@ class MT7601UDriver(Driver):
         self.chip_init = MT7601UInit(self.transport, self.mcu, self.phy)
         self.parser = WlanFrameParser()
         self.is_warm: bool = False
+        self._initialized: bool = False   # MT7601U_STATE_INITIALIZED
         self.mac_address: Optional[str] = None
         self._channel: int = self.SUPPORTED_CHANNELS[0]
         self._tx_seqno: int = 0
@@ -199,7 +198,8 @@ class MT7601UDriver(Driver):
         with WLAN_EN set and DMA armed.
         """
         try:
-            return await self._init_hardware(progress_cb)
+            self._initialized = await self._init_hardware(progress_cb)     # usb.c:314
+            return self._initialized
         except BaseException:
             if self._reader is not None:                        # init.c:414 dma_cleanup
                 await self._reader.stop()
@@ -360,26 +360,30 @@ class MT7601UDriver(Driver):
         """main.c:31 mt7601u_stop then init.c:422 mt7601u_cleanup, in the kernel's order.
 
         The MAC stops before the reader does: init.c:285-296 drains the RX queue, which only
-        empties while the host is still consuming bulk-IN.
+        empties while the host is still consuming bulk-IN. A card whose bring-up never finished
+        gets no register access, as init.c:424.
         """
+        initialized, self._initialized = self._initialized, False
         for name in ("_cal_task", "_stats_task"):    # main.c:37-38
             task = getattr(self, name)
             if task is not None:
                 task.cancel()
                 setattr(self, name, None)
-        try:
-            self.chip_init.mac_stop_hw()             # init.c:305 mt7601u_mac_stop
-        except Exception as exc:                     # teardown must not mask the real error
-            logger.warning("MT7601U: MAC stop failed: %s", exc)
+        if initialized:
+            try:
+                self.chip_init.mac_stop_hw()         # init.c:305 mt7601u_mac_stop
+            except Exception as exc:                 # teardown must not mask the real error
+                logger.warning("MT7601U: MAC stop failed: %s", exc)
         if self._reader is not None:                 # dma.c:541 mt7601u_dma_cleanup
             await self._reader.stop()
             self._reader = None
         if self._tx_queues is not None:
             self._tx_queues.close()
-        try:
-            self.chip_init.chip_onoff(False)         # init.c:312 mt7601u_stop_hardware
-        except Exception as exc:
-            logger.warning("MT7601U: WLAN shutdown failed: %s", exc)
+        if initialized:
+            try:
+                self.chip_init.chip_onoff(False)     # init.c:312 mt7601u_stop_hardware
+            except Exception as exc:
+                logger.warning("MT7601U: WLAN shutdown failed: %s", exc)
         self.transport.release()
         self.transport.dispose()
 

@@ -1,5 +1,5 @@
 """Ctrl+P preferences modal."""
-from typing import Callable
+from typing import TYPE_CHECKING, Callable
 
 from rich.padding import Padding
 from rich.style import Style
@@ -14,11 +14,14 @@ from textual.screen import ModalScreen
 from textual.theme import Theme
 from textual.widgets import Button, Checkbox, Input, Label, Select
 
-from wifit3.models import ToolName
+from wifit3.models import ToolName, HASHLINE_CAPTURE_TYPES
 from wifit3.persist.config import Config
 from wifit3.ui.path_picker import PathInput
 from wifit3.ui.vault.tools_ui import UI_TOOLS
 from wifit3.vault.tools.base import VaultTool
+
+if TYPE_CHECKING:
+    from wifit3.ui.app import WifiteApp
 
 
 class ThemeSetting(VerticalGroup):
@@ -91,6 +94,8 @@ class CapturesDirSetting(VerticalGroup):
 
 
 class AutoCrackSetting(VerticalGroup):
+    app: "WifiteApp"
+
     DEFAULT_CSS = """
     AutoCrackSetting { border: round $primary }
     AutoCrackSetting Horizontal { height: auto }
@@ -100,7 +105,8 @@ class AutoCrackSetting(VerticalGroup):
     def compose(self) -> ComposeResult:
         self.border_title = "Auto-crack new captures with"
         self._chosen = Config.auto_crack or ""
-        tools = sorted(self.app.vault.manager.tools.values(), key=lambda t: t.label)
+        tools = sorted([tool for tool in self.app.vault.manager.tools.values()
+                        if tool.capture_types & HASHLINE_CAPTURE_TYPES], key=lambda t: t.label)
         options = [("Off", "")] + [(tool.label, tool.name) for tool in tools]
         with Horizontal():
             yield Select(options, id="auto_crack", value=self._chosen, allow_blank=False)
@@ -163,6 +169,8 @@ class SaveFooter(Horizontal):
 
 
 class PreferencesModal(ModalScreen):
+    app: "WifiteApp"
+
     BINDINGS = [Binding("escape", "cancel", "Cancel")]
 
     DEFAULT_CSS = """

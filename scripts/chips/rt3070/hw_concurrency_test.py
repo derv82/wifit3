@@ -1,4 +1,4 @@
-"""HARDWARE validation of the _hw_lock fix: hammer the card with the exact race that
+"""HARDWARE validation of the _wiphy_mtx serialization: hammer the card with the exact race that
 wedged it (two concurrent channel tunes — the post-cancellation two-thread state) and
 confirm RX survives + WPDMA stays armed.
 
@@ -22,6 +22,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent.parent.parent / "src"))
 import libusb_package
 import usb.core
 
+from wifit3.chips.rt3070 import SUPPORTED_IDS
 from wifit3.chips.rt3070 import constants as C
 from wifit3.chips.rt3070.driver import RT3070Driver
 from wifit3.chips.rt3070.transport import RT3070Transport
@@ -40,7 +41,7 @@ async def main() -> int:
     except usb.core.USBError:
         pass
 
-    driver = RT3070Driver.from_usb_device(dev, RT3070Driver.SUPPORTED_IDS[0])
+    driver = RT3070Driver.from_usb_device(dev, SUPPORTED_IDS[0])
     rx = {"n": 0}
     driver.register_rx_callback(lambda p: rx.__setitem__("n", rx["n"] + 1))
     if not await driver.connect(lambda p, m: None):
@@ -77,7 +78,7 @@ async def main() -> int:
           f"WPDMA_GLO_CFG (reader stopped) = 0x{glo:08x}")
     if after_frames > 20:
         print("[PASS] RX flowing after 40 rounds of the concurrent-tune race — the card did "
-              "NOT wedge. The _hw_lock fix holds on hardware.")
+              "NOT wedge. The _wiphy_mtx serialization holds on hardware.")
         return 0
     print("[FAIL] RX dead post-stress — the card wedged despite the fix.")
     return 1

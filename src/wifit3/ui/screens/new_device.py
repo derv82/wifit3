@@ -9,6 +9,8 @@ from textual.containers import Horizontal, Vertical
 from textual.screen import ModalScreen
 from textual.widgets import Button, Label, Static
 
+from wifit3.models import DeviceID
+
 
 class NewDeviceDialog(ModalScreen[bool]):
     """Prompt shown when the app's device listener spots a new openable card. Dismisses True (bring it
@@ -30,14 +32,14 @@ class NewDeviceDialog(ModalScreen[bool]):
     NewDeviceDialog #button-row Button { margin: 0 1; }
     """
 
-    def __init__(self, description: str) -> None:
+    def __init__(self, device: DeviceID) -> None:
         super().__init__()
-        self._description = description
+        self.device = device
 
     def compose(self) -> ComposeResult:
         with Vertical(id="dialog"):
             yield Label("A new wireless device was detected", id="title")
-            yield Static(self._description, id="desc")
+            yield Static(self.device.description, id="desc")
             yield Static("Do you want to bring up this device?", id="prompt")
             with Horizontal(id="button-row"):
                 yield Button("Yes", variant="success", id="btn-yes")

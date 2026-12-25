@@ -14,19 +14,27 @@ from __future__ import annotations
 
 import errno
 import logging
+from typing import Optional
 
 import usb.core
 import usb.util
 
 from wifit3.errors import is_device_gone
 
-from .rx import RXDESC_SIZE
+from .rx import MAX_RECVBUF_SZ
 from .constants import (
+    HW_QUEUE_ENTRY,
     MAX_VENDOR_REQ_CMD_SIZE,
+    MGT_QUEUE_INX,
     REALTEK_USB_VENQT_CMD_IDX,
     REALTEK_USB_VENQT_CMD_REQ,
     REALTEK_USB_VENQT_READ,
     REALTEK_USB_VENQT_WRITE,
+    TX_SELE_EQ,
+    TX_SELE_HQ,
+    TX_SELE_LQ,
+    TX_SELE_NQ,
+    USB_ENDPOINT_NUMBER_MASK,
     USB_INTERFACE_CLASS_VENDOR,
 )
 
@@ -36,10 +44,6 @@ CTRL_TIMEOUT_MS = 500  # [SRC] include/usb_ops_linux.h:22
 MAX_USBCTRL_VENDORREQ_TIMES = 10  # [SRC] include/usb_ops_linux.h:29-31, autoconf.h:228-229
 MAX_CONTINUAL_IO_ERR = 4          # [SRC] include/rtw_io.h:265-266
 FW_START_ADDRESS = 0x1000         # [SRC] include/usb_ops_linux.h:19
-# RX bulk-IN read: the buffer must hold a whole USB-aggregated transfer; read
-# generously, with a short timeout so the reader thread stays responsive to stop()
-# and returns None between bursts of traffic on a quiet channel.
-RX_BUF_SIZE = 0x8000        # 32 KB >= the RX-DMA aggregation ceiling
 RX_TIMEOUT_MS = 200
 _BULK_TIMEOUT_MS = 1000
 
@@ -48,8 +52,13 @@ class RTL8821AUDkmsTransport:
     def __init__(self, dev: usb.core.Device):
         self.dev = dev
         self._in_ep = None  # bulk-IN (RX) endpoint address, probed lazily
+        self.OutEpQueueSel: Optional[int] = None  # set by _ConfigChipOutEP_8812 on first out_ep_config()
+        self.OutEpNumber: Optional[int] = None
+        self.RtOutPipe: list[int] = []
+        self.Queue2Pipe: list[int] = [0] * HW_QUEUE_ENTRY
         self.continual_io_error = 0
         self.surprise_removed = False
+        self.drv_stopped = False
 
     def usbctrl_vendorreq(self, reqtype: int, addr: int, pdata: bytearray) -> int:
         """[SRC] os_dep/linux/usb_ops_linux.c:26-215: up to 10 tries (one from 0x1000 up), each failure
@@ -125,13 +134,14 @@ class RTL8821AUDkmsTransport:
     def write32(self, addr: int, val: int) -> bool:
         return self.writeN(addr, (val & 0xFFFFFFFF).to_bytes(4, "little"))
 
-    # --- bulk OUT (firmware uses control writes; bulk-OUT is TX, ep 0x09) ---
+    # --- bulk OUT (firmware uses control writes; bulk-OUT is TX) ---
     def bulk_out(self, data: bytes) -> None:
-        """usb_write_port: a failed write drops the frame. [SRC] os_dep/linux/usb_ops_linux.c:567-700."""
-        if self.surprise_removed:  # RTW_CANNOT_TX, :581-589
-            raise usb.core.USBError("surprise removed", errno=errno.ENODEV)
+        """usb_write_port on the MGT queue's pipe (QSLT_MGNT, rtw_xmit.c:4811-4813); a failed write drops the frame.
+        [SRC] os_dep/linux/usb_ops_linux.c:567-700, ffaddr2pipehdl :303-306."""
+        if self.surprise_removed or self.drv_stopped:  # RTW_CANNOT_TX, :581-589
+            raise usb.core.USBError("surprise removed or driver stopped", errno=errno.ENODEV)
         try:
-            self.dev.write(0x09, data, _BULK_TIMEOUT_MS)
+            self.dev.write(self.Queue2Pipe[MGT_QUEUE_INX], data, _BULK_TIMEOUT_MS)
         except usb.core.USBError as e:
             logger.info("usb_write_port, status=%d", -(e.errno or errno.EIO))  # :673
             if is_device_gone(e):
@@ -158,30 +168,73 @@ class RTL8821AUDkmsTransport:
                 return self._in_ep
         raise RuntimeError("RTL8821AU: no bulk-IN endpoint on the WLAN interface")
 
-    def bulk_in(self, size: int = RX_BUF_SIZE, timeout: int = RX_TIMEOUT_MS):
-        """One blocking bulk-IN read. Returns the raw buffer, or None on a benign
-        timeout (no traffic this interval). Raises usb.core.USBError on a real fault.
+    def _ConfigChipOutEP_8812(self, NumOutPipe: int) -> None:
+        """usb_halinit.c:26-61."""
+        self.OutEpQueueSel = 0
+        self.OutEpNumber = 0
+        if NumOutPipe == 4:
+            self.OutEpQueueSel = TX_SELE_HQ | TX_SELE_LQ | TX_SELE_NQ | TX_SELE_EQ
+            self.OutEpNumber = 4
+        elif NumOutPipe == 3:
+            self.OutEpQueueSel = TX_SELE_HQ | TX_SELE_LQ | TX_SELE_NQ
+            self.OutEpNumber = 3
+        elif NumOutPipe == 2:
+            self.OutEpQueueSel = TX_SELE_HQ | TX_SELE_NQ
+            self.OutEpNumber = 2
+        elif NumOutPipe == 1:
+            self.OutEpQueueSel = TX_SELE_HQ
+            self.OutEpNumber = 1
+        logger.info("_ConfigChipOutEP_8812 OutEpQueueSel(0x%02x), OutEpNumber(%d)",
+                    self.OutEpQueueSel, self.OutEpNumber)
 
-        A read timeout is benign and common (every quiet channel yields one). pyusb
-        raises USBTimeoutError for it; catch that type rather than sniffing the message,
-        because the Windows/WinUSB backend reports errno 10060 "Operation timed out"
-        (no "timeout" substring), so a message check silently misses it and the reader
-        counts benign timeouts as fatal.
-        """
-        if self.surprise_removed:  # RTW_CANNOT_RX. usb_ops_linux.c:1012
-            raise usb.core.USBError("surprise removed", errno=errno.ENODEV)
+    def HalUsbSetQueuePipeMapping8812AUsb(self, NumInPipe: int, NumOutPipe: int) -> None:
+        """usb_halinit.c:101-130, Hal_MappingOutPipe hal_com.c:1026-1060; wifi_spec=0 (os_intfs.c:351): typical maps."""
+        self._ConfigChipOutEP_8812(NumOutPipe)
+        if self.OutEpNumber == 1 and NumInPipe != 1:
+            return
+        RtOutPipe = self.RtOutPipe
+        if NumOutPipe == 4:  # _FourOutPipeMapping88212AU, usb_halinit.c:88-96
+            self.Queue2Pipe = [RtOutPipe[1], RtOutPipe[1], RtOutPipe[2], RtOutPipe[2],
+                               RtOutPipe[0], RtOutPipe[3], RtOutPipe[0], RtOutPipe[3]]
+        elif NumOutPipe == 2:  # _TwoOutPipeMapping, hal_com.c:925-933
+            self.Queue2Pipe = [RtOutPipe[0], RtOutPipe[0], RtOutPipe[1], RtOutPipe[1],
+                               RtOutPipe[0], RtOutPipe[0], RtOutPipe[0], RtOutPipe[0]]
+        elif NumOutPipe in (3, 5, 6):  # _ThreeOutPipeMapping, hal_com.c:969-977
+            self.Queue2Pipe = [RtOutPipe[0], RtOutPipe[1], RtOutPipe[2], RtOutPipe[2],
+                               RtOutPipe[0], RtOutPipe[0], RtOutPipe[0], RtOutPipe[0]]
+        elif NumOutPipe == 1:  # _OneOutPipeMapping, hal_com.c:883-891
+            self.Queue2Pipe = [RtOutPipe[0]] * HW_QUEUE_ENTRY
+
+    def out_ep_config(self) -> tuple[int, int]:
+        """(OutEpQueueSel, OutEpNumber) from the WLAN interface's endpoints, cached. usb_intf.c:590-625."""
+        if self.OutEpQueueSel is None or self.OutEpNumber is None:
+            RtNumInPipes = 0
+            self.RtOutPipe = []
+            for ep in self.wlan_interface():
+                direction = usb.util.endpoint_direction(ep.bEndpointAddress)
+                ep_type = usb.util.endpoint_type(ep.bmAttributes)
+                if direction == usb.util.ENDPOINT_IN and ep_type in (usb.util.ENDPOINT_TYPE_BULK,
+                                                                      usb.util.ENDPOINT_TYPE_INTR):
+                    RtNumInPipes += 1
+                elif direction == usb.util.ENDPOINT_OUT and ep_type == usb.util.ENDPOINT_TYPE_BULK:
+                    self.RtOutPipe.append(ep.bEndpointAddress & USB_ENDPOINT_NUMBER_MASK)
+            self.HalUsbSetQueuePipeMapping8812AUsb(RtNumInPipes, len(self.RtOutPipe))
+        return self.OutEpQueueSel, self.OutEpNumber
+
+    def bulk_in(self, size: int = MAX_RECVBUF_SZ, timeout: int = RX_TIMEOUT_MS) -> Optional[bytes]:
+        """One blocking bulk-IN read on RtInPipe[0]; None on a read timeout. usb_ops_linux.c:995-1061."""
+        if self.surprise_removed or self.drv_stopped:  # RTW_CANNOT_RX, :1012
+            raise usb.core.USBError("surprise removed or driver stopped", errno=errno.ENODEV)
         try:
-            data = bytes(self.dev.read(self._bulk_in_ep(), size, timeout))
+            return bytes(self.dev.read(self._bulk_in_ep(), size, timeout))
         except usb.core.USBTimeoutError:
             return None
         except usb.core.USBError as e:
-            if (getattr(e, "errno", None) in (110, 10060)
+            # WinUSB reports a timeout as errno 10060 with no "timeout" in the message
+            if (e.errno in (110, 10060)
                     or "timed out" in str(e).lower() or "timeout" in str(e).lower()):
                 return None
             raise
-        if len(data) >= RXDESC_SIZE:  # usb_read_port_complete. usb_ops_linux.c:939-945
-            self.continual_io_error = 0
-        return data
 
     def close(self) -> None:
         usb.util.dispose_resources(self.dev)

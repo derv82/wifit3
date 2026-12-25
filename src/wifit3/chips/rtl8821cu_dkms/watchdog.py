@@ -17,12 +17,14 @@ the hold band, computes no change and writes nothing — matching the wire.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
+from . import txpower
 from .bb import set_bb_reg
-from .dm import (_b2d, _get_bb_dbg_port_val, _nhm_th_background, _release_bb_dbg_port,
-                 _set_bb_dbg_port, get_bb_reg)
-from .rf import read_rf
+from .dm import (MAX_PATH_NUM_8821C, R_0x440, R_0xa0c, _b2d, _get_bb_dbg_port_val, _nhm_th_background,
+                 _release_bb_dbg_port, _set_bb_dbg_port, get_bb_reg, tx_scaling_table_jaguar)
+from .efuse import EfuseInfo
+from .rf import read_rf, write_rf, write_rf_masked
 
 # --- sreset status checks [SRC] rtl8821c_ops.c -----------------------------
 _REG_TXDMA_STATUS = 0x0210      # xmit_status_check :583 (==0 -> no reset)
@@ -35,8 +37,6 @@ _REG_RXDMA_AGG_PG_TH = 0x0280   # [3]=dma_usb_agg ; word = size | timeout<<8
 _BIT_EN_PRE_CALC = 1 << 29      # BIT_EN_PRE_CALC (size_limit_en) [SRC] halmac_bit_8821c.h:6346
 _BIT_RXDMA_AGG_EN = 1 << 2      # USB-mode agg enable on 0x10c
 _BIT_DMA_USB_AGG = 1 << 7       # USB-mode bit on 0x283
-# low-traffic (monitor) agg params: size 0, timeout 1 [SRC] rtl8821cu_ops.c:49-52
-_RXAGG_SIZE, _RXAGG_TIMEOUT = 0x00, 0x01
 
 _REG_RCR = 0x0608               # hw_var_rcr_get read interleaved into the tick (not watchdog state)
 
@@ -76,44 +76,20 @@ _CCKPD_LV2_PARAMS = {0: (0, 0, 0x3), 1: (2, 1, 0x7), 2: (4, 3, 0xD), 3: (6, 4, 0
 _REG_EDCCA = 0x08A4             # byte0 = L2H, byte1 = H2L
 _TH_L2H_DIFF_IGI, _EDCCA_TH_L2H_LB, _EDCCA_HL_DIFF_NORMAL = 8, 48, 8
 
-_REG_RRSR = 0x0440              # rtw_phydm_set_rrsr re-set (interleaved); rrsr_val_init 0x15d
-_RRSR_VAL_INIT = 0x15D
-
 # --- halrf thermal (tx-power tracking) [SRC] halrf_powertracking_ce.c:818 ----
 # A 2-phase trigger toggled by tm_trigger each callback: ARM (read meter, set RF 0x42[17:16]=3)
 # then, the next tick, CALLBACK (read the now-settled meter, run odm_pwrtrk_method). [SRC] :836/873.
 _REG_RF_T_METER = 0x42          # RF reg 0x42 (= BB 0x2908); ARM sets [17:16]=3, CALLBACK reads [15:10]
 _RF_T_METER_TRIG = 0x3
 _THERMAL_FIELD = 0xFC00         # meter value = RF 0x42[15:10]  [SRC] halphyrf_ce.c:462
-_REG_OFDM_TX_AGC = 0x0C94       # set_pwr8821c: [6:1] = absolute_ofdm_swing_idx & 0x3f  [SRC] halrf_8821c.c:221
-_REG_OFDM_BB_SWING = 0x0C1C     # [31:21] = tx_scaling_table_jaguar[bb_swing_idx_ofdm]  [SRC] :222
-_AVG_THERMAL_NUM = 4            # AVG_THERMAL_NUM_8821C [SRC] halrf_8821c.h:19
-_TXPWR_TRACK_TABLE_MAX = 29     # TXPWR_TRACK_TABLE_SIZE-1 clamp [SRC] halrf_powertracking_ce.h:40
-# delta-swing index tables, path-A [SRC] halhwimg8821c_rf.c (rfe-invariant). 2.4 GHz is one table;
-# 5 GHz has three sub-bands (band-1 36-64 / band-2 100-144 / band-3 149-177) [SRC] :2784/2793.
-_DELTA_SWING_2GA_N = (0, 0, 0, 1, 1, 1, 2, 2, 2, 3, 3, 3, 3, 3, 4,
-                      4, 4, 4, 5, 5, 5, 5, 6, 6, 6, 7, 7, 8, 8, 9)
-_DELTA_SWING_2GA_P = (0, 1, 1, 1, 1, 2, 2, 2, 3, 3, 3, 3, 4, 4, 5,
-                      5, 5, 5, 6, 6, 6, 7, 7, 7, 8, 8, 9, 9, 9, 9)
-_DELTA_SWING_5GA_N = (
-    (0, 1, 1, 2, 3, 3, 3, 4, 4, 5, 5, 6, 6, 6, 7, 8, 8, 8, 9, 9, 9, 10, 10, 11, 11, 12, 12, 12, 12, 12),
-    (0, 1, 1, 1, 2, 3, 3, 4, 4, 5, 5, 5, 6, 6, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 12, 12, 12, 12, 12),
-    (0, 1, 2, 2, 3, 4, 4, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 9, 10, 10, 11, 11, 12, 12, 12, 12, 12, 12),
-)
-_DELTA_SWING_5GA_P = (
-    (0, 1, 1, 2, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 11, 11, 12, 12, 12, 12, 12, 12, 12),
-    (0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 5, 6, 7, 7, 8, 8, 9, 10, 10, 11, 11, 12, 12, 12, 12, 12, 12, 12, 12),
-    (0, 1, 1, 1, 2, 3, 3, 3, 4, 4, 4, 5, 6, 6, 7, 7, 8, 8, 9, 10, 10, 11, 11, 12, 12, 12, 12, 12, 12, 12),
-)
-
-
-def _delta_swing_tables(channel: int | None) -> tuple[tuple[int, ...], tuple[int, ...]]:
-    """get_delta_swing_table_8821c [SRC] halrf_8821c.c:239 — the (down, up) delta-swing tables for
-    the tune's band: the 2.4 GHz pair, or the 5 GHz sub-band pair (36-64 / 100-144 / 149-177)."""
-    if channel is None or channel <= 14:
-        return _DELTA_SWING_2GA_N, _DELTA_SWING_2GA_P
-    sub = 0 if channel <= 64 else 1 if channel <= 144 else 2
-    return _DELTA_SWING_5GA_N[sub], _DELTA_SWING_5GA_P[sub]
+_REG_OFDM_TX_AGC = 0x0C94       # R_0xc94 [6:1] = absolute_ofdm_swing_idx & 0x3f  [SRC] halrf_8821c.c:221
+_REG_OFDM_BB_SWING = 0x0C1C     # REG_A_TX_SCALE_JAGUAR [31:21]  [SRC] halrf_8821c.c:222
+AVG_THERMAL_NUM_8821C = 4       # c.average_thermal_num [SRC] halrf_8821c.h:19
+IQK_THRESHOLD = 8               # c.threshold_iqk [SRC] halrf.h:405, halrf_8821c.c:384
+TXPWR_TRACK_TABLE_SIZE = 30     # [SRC] halrf_powertracking_ce.h:40
+IEEE80211_CCK_RATE_1MB = 0x02   # [SRC] ieee80211.h:793
+IEEE80211_OFDM_RATE_6MB = 0x0C  # [SRC] ieee80211.h:798
+_CCK_RATES = (0x02, 0x04, 0x0B, 0x16)   # IS_CCK_RATE: MGN_1M/2M/5_5M/11M [SRC] ieee80211.h:849-854,939
 
 # --- dyn-bw indication (bw-fixed) [SRC] phydm_api.c:800 ----------------------
 _REG_BW_FIXED = 0x0840          # [3:0]=pri-ch (20 MHz->0) ; BIT4 = bw-fixed enable
@@ -153,38 +129,52 @@ def _fahm_set_th(t, igi: int) -> None:
 
 
 @dataclass
+class rtw_traffic_statistics:
+    """dvobj traffic_stat, TX side: monitor RX never reaches count_rx_stats (rtw_recv.c:4255-4261), so
+    rx_bytes and cur_rx_tp stay 0. One iface: tx_bytes is xmitpriv.tx_bytes (rtw_mi.c:983)."""
+    tx_bytes: int = 0
+    cur_tx_bytes: int = 0
+    last_tx_bytes: int = 0
+    cur_tx_tp: int = 0
+
+
+def collect_traffic_statistics(traffic_stat: rtw_traffic_statistics) -> None:
+    """[SRC] rtw_mlme.c:4041-4066, TX side."""
+    traffic_stat.cur_tx_bytes = traffic_stat.tx_bytes - traffic_stat.last_tx_bytes
+    traffic_stat.last_tx_bytes = traffic_stat.tx_bytes
+    traffic_stat.cur_tx_tp = traffic_stat.cur_tx_bytes * 8 // 2 // 1024 // 1024
+
+
+@dataclass
 class WatchdogState:
-    """phydm dynamic-mechanism state carried across ticks, seeded from the init `odm_dm_init`
-    (so the first tick starts from the right values). The replay supplies the chip read-backs;
-    these are the pure-software carried fields the chip does not re-encode in a read."""
-    cur_ig_value: int = 0x20            # DIG IGI, seeded from _dig_init's 0xC50 read
+    """phydm dynamic-mechanism state carried across ticks, seeded from the `odm_dm_init` reads
+    (``dm.DmState``) so the first tick starts from the values the C's init left."""
+    cur_ig_value: int                   # dig_t->cur_ig_value
+    cck_n_rx: int                       # cckpd_t->cck_n_rx
+    aaa_default: int                    # cckpd_t->aaa_default
+    nhm_igi: int                        # ccx->nhm_igi
+    fahm_igi: int                       # ccx->fahm_igi
+    rrsr_val_init: int                  # ra_tab->rrsr_val_init
+    info: EfuseInfo | None = None       # the hal data phy_get_tx_power_index reads (PG base)
+    p_rate_index: int = 0               # rf->p_rate_index (HALRF_CMNINFO_RATE_INDEX)
+    rrsr_val_curr: int = 0              # ra_tab->rrsr_val_curr
     cck_pd_lv: int = _CCK_PD_LV1        # _cck_pd_init commits LV_1
-    cck_n_rx: int = 1                   # _set_cckpd_lv_type2 saved n_rx (1R card -> always 1)
     cck_fa_ma: int = _CCK_FA_MA_RESET   # CCK-FA moving average (reset)
-    aaa_default: int = 0x0F             # _cck_pd_init: 0xAAA[4:0]
     first_tick: bool = True             # crc32-cnt2-rate writes fire only while *_rate_idx==0
     tm_trigger: bool = False            # halrf: init 0 -> first tick arms the thermal meter
-    # env-monitor carried state (seeded from phydm_env_monitor_init); IGI 0x20 so the th curves
-    # already match -> th writes suppressed. period/include fire on the first tick then suppress.
-    nhm_igi: int = 0x20
-    fahm_igi: int = 0x20
+    # env-monitor carried state: period/include fire on the first tick then suppress.
     nhm_period: int = 0                 # init leaves NHM/FAHM period 0; CLM period 0xffff
     fahm_period: int = 0
     clm_period: int = _CLM_PERIOD_MAX
     nhm_include_set: bool = False       # include fields at *_INIT sentinel until the first set
     fahm_include_set: bool = False
-    # halrf thermal power-tracking (CALLBACK phase). eeprom_thermal/thermal_offset are seeded from
-    # EFUSE by the gate; the rest are the cali_info carried state (thermal_value init = eeprom).
+    # halrf thermal: eeprom_thermal/thermal_offset are seeded from EFUSE; the cali_info state is
+    # t.rf_calibrate_info.
     eeprom_thermal: int = 0x12          # rf->eeprom_thermal (EFUSE 0xBA); delta base
     thermal_offset: int = 0             # kfree thermal trim (EFUSE 0x1EF), added to the raw meter
-    thermal_value: int = -1             # last averaged meter; __post_init__ seeds it = eeprom_thermal
-    thermal_avg: list[int] = field(default_factory=lambda: [0] * _AVG_THERMAL_NUM)  # averaging ring
-    thermal_avg_idx: int = 0
-    ofdm_swing_idx: int = 0             # delta_power_index[A] = last applied OFDM swing index
-
-    def __post_init__(self) -> None:
-        if self.thermal_value < 0:      # cali_info->thermal_value seeds to eeprom_thermal [SRC] ce.c:712
-            self.thermal_value = self.eeprom_thermal
+    aac_checked: bool = False           # rf->aac_checked, cleared by halrf_init (halrf.c:2296)
+    # iqk_info->rfk_forbidden: not linked, so _rtw_phydm_rfk_condition_check allows RF-K (hal_dm.c:1689-1698).
+    rfk_forbidden: bool = False
 
 
 # ======================================================================
@@ -199,16 +189,21 @@ def _sreset_check(t) -> None:
 
 
 def _usb_rx_agg(t) -> None:
-    """cfg_usb_rx_agg_88xx (USB mode, low-traffic) [SRC] halmac_usb_88xx.c:88 — re-apply the RX-DMA
-    aggregation: pre-calc enable on 0x280, USB-mode bits on 0x10c/0x283, then the size/timeout word
-    (size 0, timeout 1 in monitor)."""
+    """sethwreg HW_VAR_RXDMA_AGG_PG_TH [SRC] rtl8821cu_ops.c:47-59 -> cfg_usb_rx_agg_88xx
+    halmac_usb_88xx.c:88 (USB mode): pre-calc enable on 0x280, USB-mode bits on 0x10c/0x283, size/timeout."""
+    if t.traffic_stat.cur_tx_tp < 1:            # cur_rx_tp is 0 (rtw_traffic_statistics)
+        rxagg_usb_timeout = 0x01
+        rxagg_usb_size = 0
+    else:
+        rxagg_usb_timeout = 0x20
+        rxagg_usb_size = 0x05
     dma_usb_agg = t.read8(_REG_RXDMA_AGG_PG_TH + 3)
     agg_enable = t.read8(_REG_TXDMA_PQ_MAP)
     value32 = t.read32(_REG_RXDMA_AGG_PG_TH)
     t.write32(_REG_RXDMA_AGG_PG_TH, value32 | _BIT_EN_PRE_CALC)
     t.write8(_REG_TXDMA_PQ_MAP, agg_enable | _BIT_RXDMA_AGG_EN)
     t.write8(_REG_RXDMA_AGG_PG_TH + 3, dma_usb_agg & ~_BIT_DMA_USB_AGG)
-    t.write16(_REG_RXDMA_AGG_PG_TH, _RXAGG_SIZE | (_RXAGG_TIMEOUT << 8))
+    t.write16(_REG_RXDMA_AGG_PG_TH, rxagg_usb_size | (rxagg_usb_timeout << 8))
 
 
 def _fa_cnt_statistics(t, st: WatchdogState) -> tuple[int, int]:
@@ -257,6 +252,8 @@ def _dig(t, st: WatchdogState, cnt_all: int) -> None:
         igi -= 2
     new_igi = max(_DIG_MIN, min(igi, _DIG_MAX_OF_MIN))
     if new_igi != st.cur_ig_value:
+        if t.cck_new_agc:                       # odm_write_dig [SRC] phydm_dig.c:548-550
+            set_bb_reg(t, R_0xa0c, 0x3F00, new_igi >> 1)
         set_bb_reg(t, _REG_IGI_A, 0x7F, new_igi)
         st.cur_ig_value = new_igi
 
@@ -317,11 +314,18 @@ def _adaptivity(t, st: WatchdogState) -> None:
     set_bb_reg(t, _REG_EDCCA, 0x0000FF00, th_h2l)
 
 
-def _rrsr_reset(t) -> None:
-    """rtw_phydm_set_rrsr [SRC] hal_dm.c:1812 (interleaved into the tick, not a watchdog member):
-    re-apply the RRSR init value 0x15d (masked RMW -> unchanged)."""
-    cur = t.read32(_REG_RRSR)
-    t.write32(_REG_RRSR, (cur & ~0xFFFFF) | _RRSR_VAL_INIT)
+def _masked_rrsr_set_register(t, st: WatchdogState, rrsr_val: int) -> None:
+    """phydm_masked_rrsr_set_register [SRC] phydm_rainfo.c:1922-1932."""
+    if st.rrsr_val_curr == rrsr_val:
+        return
+    st.rrsr_val_curr = rrsr_val
+    set_bb_reg(t, R_0x440, 0xFFFFF, rrsr_val)
+
+
+def _rrsr_mask(t, st: WatchdogState) -> None:
+    """phydm_rrsr_mask, !is_linked [SRC] phydm_rainfo.c:1934-1951 (phydm_ra_info_watchdog). dynamic_rrsr_en
+    is rtw_en_dyn_rrsr=1 (os_intfs.c:1017, hal_intf.c:575)."""
+    _masked_rrsr_set_register(t, st, st.rrsr_val_init)
 
 
 def _halrf_thermal(t, st: WatchdogState) -> None:
@@ -335,43 +339,180 @@ def _halrf_thermal(t, st: WatchdogState) -> None:
         t.write32(0x0C90, (_REG_RF_T_METER << 20) | (data & 0xFFFFF))
         st.tm_trigger = True
     else:
-        _halrf_thermal_callback(t, st)
+        odm_txpowertracking_callback_thermal_meter(t, st)
         st.tm_trigger = False
 
 
-def _halrf_thermal_callback(t, st: WatchdogState) -> None:
-    """odm_txpowertracking_callback_thermal_meter [SRC] halphyrf_ce.c:409 (8821C MIX_MODE, path A).
-    Read the settled meter, average it (4-deep ring), and only when the averaged value moved since
-    last callback re-derive the OFDM swing index from the 2.4G delta-swing table and apply it:
-    0xc94[6:1] = absolute_ofdm_swing_idx & 0x3f, 0xc1c[31:21] = the BB-swing scaling. In the
-    monitor / small-delta regime the swing index stays within [-tx_pwr_idx, 63-tx_pwr_idx] so it
-    passes `get_mix_mode` unchanged and the BB-swing index stays at default_ofdm_index (0xc1c
-    write is identity). The averaging / table math is software; only the two writes hit the wire."""
-    if t.thermal_reset_pending:                         # a band switch reset the tracking baseline
-        st.thermal_value = st.eeprom_thermal            # odm_clear_txpowertracking_state [SRC] :166
-        st.ofdm_swing_idx = 0
-        t.thermal_reset_pending = False
-    raw = (read_rf(t, _REG_RF_T_METER) & _THERMAL_FIELD) >> 10
-    thermal = max(0, min(raw + st.thermal_offset, 63))
-    st.thermal_avg[st.thermal_avg_idx] = thermal        # the avg ring is NOT reset on band switch
-    st.thermal_avg_idx = (st.thermal_avg_idx + 1) % _AVG_THERMAL_NUM
-    nz = [v for v in st.thermal_avg if v]
-    avg = sum(nz) // len(nz) if nz else thermal
-    if avg == st.thermal_value:                         # outer delta 0 -> no power-track this tick
+def get_delta_swing_table_8821c(t) -> tuple[tuple[int, ...], tuple[int, ...]]:
+    """[SRC] halrf_8821c.c:239-291, path A: (temperature_up_a, temperature_down_a) for *dm->channel."""
+    cali_info = t.rf_calibrate_info
+    channel = t.current_channel
+    temperature_up_a = cali_info.delta_swing_table_idx_2ga_p
+    temperature_down_a = cali_info.delta_swing_table_idx_2ga_n
+    if 36 <= channel <= 64:
+        temperature_up_a = cali_info.delta_swing_table_idx_5ga_p[0]
+        temperature_down_a = cali_info.delta_swing_table_idx_5ga_n[0]
+    elif 100 <= channel <= 144:
+        temperature_up_a = cali_info.delta_swing_table_idx_5ga_p[1]
+        temperature_down_a = cali_info.delta_swing_table_idx_5ga_n[1]
+    elif 149 <= channel <= 177:
+        temperature_up_a = cali_info.delta_swing_table_idx_5ga_p[2]
+        temperature_down_a = cali_info.delta_swing_table_idx_5ga_n[2]
+    return temperature_up_a, temperature_down_a
+
+
+def odm_get_tracking_table(t, st: WatchdogState, thermal_value: int, delta: int) -> None:
+    """[SRC] halphyrf_ce.c:171-369, path A."""
+    cali_info = t.rf_calibrate_info
+    pwrtrk_tab_up_a, pwrtrk_tab_down_a = get_delta_swing_table_8821c(t)
+    if thermal_value > st.eeprom_thermal:
+        for p in range(MAX_PATH_NUM_8821C):
+            cali_info.delta_power_index_last[p] = cali_info.delta_power_index[p]
+            cali_info.delta_power_index[p] = pwrtrk_tab_up_a[delta]
+            cali_info.absolute_ofdm_swing_idx[p] = pwrtrk_tab_up_a[delta]
+    else:
+        for p in range(MAX_PATH_NUM_8821C):
+            cali_info.delta_power_index_last[p] = cali_info.delta_power_index[p]
+            cali_info.delta_power_index[p] = -1 * pwrtrk_tab_down_a[delta]
+            cali_info.absolute_ofdm_swing_idx[p] = -1 * pwrtrk_tab_down_a[delta]
+
+
+def get_mix_mode_tx_agc_bbs_wing_offset_8821c(t, rf_path: int, tx_power_index_offest_upper_bound: int,
+                                              tx_power_index_offest_lower_bound: int) -> None:
+    """[SRC] halrf_8821c.c:59-121."""
+    cali_info = t.rf_calibrate_info
+    bb_swing_upper_bound = cali_info.default_ofdm_index + 10
+    bb_swing_lower_bound = 0
+    tx_agc_index = 0
+    tx_bb_swing_index = cali_info.default_ofdm_index
+    if tx_power_index_offest_upper_bound > 0xF:
+        tx_power_index_offest_upper_bound = 0xF
+    if tx_power_index_offest_lower_bound < -15:
+        tx_power_index_offest_lower_bound = -15
+    absolute = cali_info.absolute_ofdm_swing_idx[rf_path]
+    if 0 <= absolute <= tx_power_index_offest_upper_bound:
+        tx_agc_index = absolute
+        tx_bb_swing_index = cali_info.default_ofdm_index
+    elif absolute >= 0 and absolute > tx_power_index_offest_upper_bound:
+        tx_agc_index = tx_power_index_offest_upper_bound
+        cali_info.remnant_ofdm_swing_idx[rf_path] = absolute - tx_power_index_offest_upper_bound
+        tx_bb_swing_index = cali_info.default_ofdm_index + cali_info.remnant_ofdm_swing_idx[rf_path]
+        if tx_bb_swing_index > bb_swing_upper_bound:
+            tx_bb_swing_index = bb_swing_upper_bound
+    elif absolute < 0 and absolute >= tx_power_index_offest_lower_bound:
+        tx_agc_index = absolute
+        tx_bb_swing_index = cali_info.default_ofdm_index
+    elif absolute < 0 and absolute < tx_power_index_offest_lower_bound:
+        tx_agc_index = tx_power_index_offest_lower_bound
+        cali_info.remnant_ofdm_swing_idx[rf_path] = absolute - tx_power_index_offest_lower_bound
+        if cali_info.default_ofdm_index > cali_info.remnant_ofdm_swing_idx[rf_path] * -1:
+            tx_bb_swing_index = cali_info.default_ofdm_index + cali_info.remnant_ofdm_swing_idx[rf_path]
+        else:
+            tx_bb_swing_index = bb_swing_lower_bound
+    cali_info.absolute_ofdm_swing_idx[rf_path] = tx_agc_index
+    cali_info.bb_swing_idx_ofdm[rf_path] = tx_bb_swing_index
+
+
+def odm_tx_pwr_track_set_pwr8821c(t, st: WatchdogState, rf_path: int) -> None:
+    """[SRC] halrf_8821c.c:123-237, MIX_MODE, not mp_mode, no forced rate, no linked client:
+    tx_rate is rf->p_rate_index, its section from mgn_rate_to_rs."""
+    cali_info = t.rf_calibrate_info
+    tx_rate = st.p_rate_index
+    rs = "cck" if tx_rate in _CCK_RATES else "ofdm"
+    tx_power_index = txpower.phy_get_tx_power_index(st.info, rf_path, rs, t.current_channel)
+    if tx_power_index >= 63:
+        tx_power_index = 63
+    tx_power_index_offest_upper_bound = 63 - tx_power_index
+    tx_power_index_offest_lower_bound = 0 - tx_power_index
+    get_mix_mode_tx_agc_bbs_wing_offset_8821c(t, rf_path, tx_power_index_offest_upper_bound,
+                                              tx_power_index_offest_lower_bound)
+    set_bb_reg(t, _REG_OFDM_TX_AGC, 0x7E, cali_info.absolute_ofdm_swing_idx[rf_path] & 0x3F)
+    set_bb_reg(t, _REG_OFDM_BB_SWING, 0xFFE00000,
+               tx_scaling_table_jaguar[cali_info.bb_swing_idx_ofdm[rf_path]])
+
+
+def aac_check_8821c(t, st: WatchdogState) -> None:
+    """[SRC] halrf_8821c.c:293-307."""
+    if not st.aac_checked:
+        temp = (read_rf(t, 0xC9) & 0xF8) >> 3
+        if temp < 4 or temp > 7:
+            write_rf_masked(t, 0xCA, 1 << 19, 0x0)
+            write_rf_masked(t, 0xB2, 0x7C000, 0x6)
+        st.aac_checked = True
+
+
+def _phy_lc_calibrate_8821c(t, st: WatchdogState) -> None:
+    """[SRC] halrf_8821c.c:332-340, the #if 1 arm."""
+    aac_check_8821c(t, st)
+    write_rf(t, 0xCC, 0x2018)
+    write_rf(t, 0xC4, 0x8F602)
+    write_rf(t, 0xCC, 0x201C)
+
+
+def halrf_lck_trigger(t, st: WatchdogState) -> None:
+    """[SRC] halrf.c:2018-2187: *mp_mode 0, no MP hooks (CONFIG_MP_INCLUDED=n), HAL_RF_LCK set
+    (halrf.c:1275-1281)."""
+    if st.rfk_forbidden:
         return
-    delta = min(abs(avg - st.eeprom_thermal), _TXPWR_TRACK_TABLE_MAX)
-    tbl_n, tbl_p = _delta_swing_tables(t.current_channel)
-    if avg > st.eeprom_thermal:                         # temp above PG base: positive swing
-        new_idx = tbl_p[delta]
-    else:                                               # at/below base: negative swing
-        new_idx = -tbl_n[delta]
-    st.thermal_value = avg
-    if new_idx == st.ofdm_swing_idx:                    # power_index_offset 0 -> no apply
+    if t.bScanInProcess:
         return
-    st.ofdm_swing_idx = new_idx
-    set_bb_reg(t, _REG_OFDM_TX_AGC, 0x7E, new_idx & 0x3F)
-    cur = t.read32(_REG_OFDM_BB_SWING)                  # bb_swing stays at default -> identity write
-    t.write32(_REG_OFDM_BB_SWING, cur)
+    cali_info = t.rf_calibrate_info
+    if not cali_info.is_lck_in_progress:
+        cali_info.is_lck_in_progress = True
+        _phy_lc_calibrate_8821c(t, st)                  # phy_lc_calibrate_8821c, halrf.c:2140-2143
+        cali_info.is_lck_in_progress = False
+
+
+def odm_txpowertracking_callback_thermal_meter(t, st: WatchdogState) -> None:
+    """[SRC] halphyrf_ce.c:409-853, 8821C path A, txpowertrack_control set, not linked (no IQK)."""
+    cali_info = t.rf_calibrate_info
+    thermal_value = (read_rf(t, _REG_RF_T_METER) & _THERMAL_FIELD) >> 10
+    thermal_value_temp = thermal_value + st.thermal_offset
+    if thermal_value_temp > 63:
+        thermal_value = 63
+    elif thermal_value_temp < 0:
+        thermal_value = 0
+    else:
+        thermal_value = thermal_value_temp
+    if st.eeprom_thermal == 0xFF:
+        return
+    cali_info.thermal_value_avg[cali_info.thermal_value_avg_index] = thermal_value
+    cali_info.thermal_value_avg_index += 1
+    if cali_info.thermal_value_avg_index == AVG_THERMAL_NUM_8821C:
+        cali_info.thermal_value_avg_index = 0
+    thermal_value_avg = 0
+    thermal_value_avg_count = 0
+    for i in range(AVG_THERMAL_NUM_8821C):
+        if cali_info.thermal_value_avg[i]:
+            thermal_value_avg += cali_info.thermal_value_avg[i]
+            thermal_value_avg_count += 1
+    if thermal_value_avg_count:
+        thermal_value = thermal_value_avg // thermal_value_avg_count
+    delta = abs(thermal_value - cali_info.thermal_value)
+    delta_lck = abs(thermal_value - cali_info.thermal_value_lck)
+    if not t.bScanInProcess and not st.rfk_forbidden:
+        if delta_lck >= IQK_THRESHOLD:
+            cali_info.thermal_value_lck = thermal_value
+            # c.phy_lc_calibrate; the ODM_RTL8821 (8821A) exclusion does not cover the 8821C.
+            halrf_lck_trigger(t, st)
+    if delta > 0:
+        delta = abs(thermal_value - st.eeprom_thermal)
+        if delta >= TXPWR_TRACK_TABLE_SIZE:
+            delta = TXPWR_TRACK_TABLE_SIZE - 1
+        odm_get_tracking_table(t, st, thermal_value, delta)
+        for p in range(MAX_PATH_NUM_8821C):
+            if cali_info.delta_power_index[p] == cali_info.delta_power_index_last[p]:
+                cali_info.power_index_offset[p] = 0
+            else:
+                cali_info.power_index_offset[p] = (cali_info.delta_power_index[p]
+                                                   - cali_info.delta_power_index_last[p])
+    else:
+        for p in range(MAX_PATH_NUM_8821C):
+            cali_info.power_index_offset[p] = 0
+    if any(cali_info.power_index_offset):
+        for p in range(MAX_PATH_NUM_8821C):     # odm_pwrtrk_method, MIX_MODE [SRC] halphyrf_ce.c:371-404
+            odm_tx_pwr_track_set_pwr8821c(t, st, p)
+    cali_info.thermal_value = thermal_value
 
 
 def _dyn_bw_indication(t) -> None:
@@ -441,18 +582,37 @@ def _env_mntr(t, st: WatchdogState) -> None:
     _ccx_trigger(t, 1 << 2)                             # FAHM trigger
 
 
+def _rtw_phydm_pwr_tracking_rate_check(t) -> int:
+    """[SRC] hal_dm.c:1722-1763: every iface's pmlmeext->tx_rate is IEEE80211_CCK_RATE_1MB in
+    monitor (rtw_mlme_ext.c:1362-1365; rtw_channel 1, WIRELESS_MODE_MAX), so 6M on 5G."""
+    tx_rate = 0xFF
+    if_tx_rate = IEEE80211_CCK_RATE_1MB
+    if if_tx_rate < tx_rate:
+        if t.current_channel > 14:                      # 5G limit ofdm rate
+            if if_tx_rate not in _CCK_RATES:
+                tx_rate = if_tx_rate
+        else:
+            tx_rate = if_tx_rate
+    if tx_rate == 0xFF:
+        tx_rate = IEEE80211_OFDM_RATE_6MB
+    return tx_rate
+
+
 def tick(t, st: WatchdogState) -> None:
     """One dynamic-check watchdog tick, in wire order. ``phydm_noisy_detection`` / ``phydm_dig``
-    (no change) / ``phydm_ra_info_watchdog`` / ``phydm_cfo_tracking`` are software-silent here."""
+    (no change) / ``phydm_cfo_tracking`` are software-silent here."""
+    # rtw_dynamic_check_timer_handlder collects the statistics before queueing the work (rtw_mlme.c:4109).
+    collect_traffic_statistics(t.traffic_stat)
     _sreset_check(t)
     _usb_rx_agg(t)
     t.read32(_REG_RCR)                                   # hw_var_rcr_get (interleaved)
+    # rtw_phydm_watchdog, not linked [SRC] hal_dm.c:1910-1913.
+    st.p_rate_index = _rtw_phydm_pwr_tracking_rate_check(t)
     cnt_all, cnt_cck_fail = _fa_cnt_statistics(t, st)
     _dig(t, st, cnt_all)
     _cck_pd_th(t, st, cnt_cck_fail)
     _adaptivity(t, st)
-    if st.first_tick:
-        _rrsr_reset(t)              # interleaved one-shot RRSR update; absent on later ticks
+    _rrsr_mask(t, st)
     _halrf_thermal(t, st)
     _dyn_bw_indication(t)
     _env_mntr(t, st)

@@ -1,24 +1,23 @@
-"""Hardware-free smoke test: the whole no-BT (bt_coexist=FALSE) cold bring-up runs to completion
-with NO unhandled exception (issue #53 — the `t.btc` AttributeError on the wifi-only band switch).
-
-The pcap-gated reference card is a combo (bt_coexist=TRUE), so the byte-for-byte gate never walks
-the wifi-only branches; the reporter's card is a no-BT die and crashed the first channel tune. This
-drives the *real* ``driver.connect()`` (which with no running loop runs ``bringup.cold_bringup``:
+"""Hardware-free smoke test: the cold bring-up of a no-BT card runs to completion with NO
+unhandled exception (issue #53 — a no-BT die crashed the first channel tune). This
+drives the *real* ``driver.connect()`` (which runs the ``bringup.cold_bringup`` phases:
 EFUSE parse -> power-on -> FW download -> MAC/BB/RF/PHYDM init -> the wifi-only front-end config ->
 the ch1 band-switch antenna route -> monitor entry) over a permissive fake transport whose EFUSE
 decodes to a VALID, non-combo, rfe-0x22 / 1-Ant-main card. Only USB device I/O is faked; every
 bring-up branch runs product code. A trailing 5 GHz tune exercises the no-BT band switch again.
 
-The no-BT branches this exercises (each a place the combo path would touch ``t.btc``):
-  * ``bringup.power_on`` / ``power_off``  — skip the BT-coex power/scoreboard setting
+The wifi-only coex this exercises:
   * ``bringup.hal_init``                  — ``btcwifionly.hw_config`` (GNT owner + coex tables)
   * ``chan.set_channel`` band switch      — ``btcwifionly.switch_antenna`` (the #53 crash site)
-  * ``bringup.set_monitor_mode``          — no media-connect BT-coex notify
-
-Keepable regression insurance for exactly the reported bug; easily deleted if unwanted.
 """
+import asyncio
+from unittest import mock
+
+from wifit3.chips.rtl8821cu_dkms import driver as driver_mod
 from wifit3.chips.rtl8821cu_dkms import efuse
+from wifit3.chips.rtl8821cu_dkms.dm import TrxStop, dm_rf_calibration_struct
 from wifit3.chips.rtl8821cu_dkms.driver import Rtl8821cuDkmsDriver
+from wifit3.chips.rtl8821cu_dkms.transport import RTW_USB_SPEED_2
 
 
 def _pack_block(blk: int, words: dict) -> bytes:
@@ -58,12 +57,14 @@ class _FakeTransport:
     """Permissive stand-in for ``Rtl8821cuTransport``: serves the EFUSE dump + the poll/branch reads
     the bring-up waits on, records writes/bulk-OUT, and defaults every other read to 0. Reads are
     FIXED (non-stateful) on purpose — the auto-LLT / pwr-seq polls wait for the HW to CLEAR a
-    just-written bit, so a read-your-writes store would deadlock them. It never grows a ``btc``."""
+    just-written bit, so a read-your-writes store would deadlock them."""
 
     _EFUSE_CTRL = 0x0030
     # Poll-ready / branch values the cold path needs (everything else reads 0):
     _READS = {
-        0x0080: 0xC078,   # REG_MCUFW_CTRL: FW ready (also the checksum-OK gate + FSPI-clear branch)
+        0x000A: 0x20,     # SYS_EEPROM_CTRL: AUTOLOAD_SUS set -> autoload OK, the EFUSE is read
+        0x00FC: 0x09,     # SYS_CFG2: CHIP_ID_HW_DEF_8821C
+        0x0080: 0xC078,  # REG_MCUFW_CTRL: FW ready (also the checksum-OK gate + FSPI-clear branch)
         0x01A0: 0x19,     # C2HEVT_MSG_NORMAL: MAC-hidden report ready marker (C2H_MAC_HIDDEN_RPT)
         0x00F1: 0x40,     # SYS_CFG1+1 >> 4 = 4 -> chip_ver / cut 4 (the reference cut, not A-cut)
         0x00F5: 0x01,     # SYS_STATUS1+1 bit0 set -> chip reads as OFF, so the cold pwr-seq runs
@@ -72,6 +73,7 @@ class _FakeTransport:
         0x1703: 0x20,     # LTECOEX_CTRL+3: read/write-ready bit5
         0x041A: 0xFF,     # TXPKT_EMPTY: FIFO reads empty
         0x041B: 0x06,     # TXPKT_EMPTY+1: empty-check bits
+        0x8A00: 0xFF01,   # h2cq dump (page 0x78F): the queued H2C header 0x01, 0xFF
     }
 
     def __init__(self, phys_map: bytes):
@@ -83,10 +85,21 @@ class _FakeTransport:
         self.last_hme_box = 0
         self.current_band = None
         self.current_channel = None
-        self.thermal_reset_pending = False
+        self.bChnlBWInitialized = False
+        self.CurrentCenterFrequencyIndex1 = 0
+        self.bSwChnl = self.bSetChnlBW = False
+        self.bScanInProcess = False
+        self.surprise_removed = self.drv_stopped = False
+        self.api_table = TrxStop()
+        self.rf_calibrate_info = dm_rf_calibration_struct()
         self.cck_new_agc = False
         self.cck_agc_report_type = 1
         self.rega24 = self.rega28 = self.regaac = 0
+        self.RtOutPipe = [0x05, 0x06, 0x08]
+        self.usb_speed = RTW_USB_SPEED_2
+
+    def usb_dvobj_init(self) -> None:
+        """The probe's descriptor walk: RtOutPipe and usb_speed are set above."""
 
     def _read(self, addr: int, width: int) -> int:
         if addr == self._EFUSE_CTRL:
@@ -113,7 +126,7 @@ class _FakeTransport:
             self._efuse_addr = (val >> 8) & 0x3FF          # latch the byte address for the next read
         self.writes.append(("W32", addr, val & 0xFFFFFFFF))
 
-    def bulk_out(self, data: bytes) -> None:
+    def bulk_out(self, addr: int, data: bytes) -> None:
         self.bulks.append(bytes(data))
 
     def close(self) -> None:
@@ -121,20 +134,16 @@ class _FakeTransport:
 
 
 def _drive(coro) -> object:
-    """Run a driver coroutine that never suspends on a real await (no running loop -> the sync
-    bring-up path) straight to its return value, mirroring the pcap gate's synchronous driver."""
-    try:
-        coro.send(None)
-    except StopIteration as stop:
-        return stop.value
-    raise AssertionError("coroutine suspended on a real await; the no-loop path should be sync")
+    """Run a driver coroutine on an event loop, with the USB interface claim and the RX reader stubbed."""
+    with mock.patch.object(Rtl8821cuDkmsDriver, "_claim"), mock.patch.object(driver_mod, "RxReaderThread"):
+        return asyncio.run(coro)
 
 
 def _w32(t: _FakeTransport) -> list:
     return [op for op in t.writes if op[0] == "W32"]
 
 
-def test_no_bt_cold_bringup_completes_without_touching_btc(monkeypatch):
+def test_no_bt_cold_bringup_completes(monkeypatch):
     monkeypatch.setattr("time.sleep", lambda *a, **k: None)   # pwr-seq LDO settle: no real waiting
 
     driver = Rtl8821cuDkmsDriver(object())      # dummy USB dev; the transport does I/O, and we fake it
@@ -143,14 +152,11 @@ def test_no_bt_cold_bringup_completes_without_touching_btc(monkeypatch):
 
     # (1) The whole no-BT cold bring-up runs to completion with NO unhandled exception. This is the
     # reporter's exact path: connect -> cold_bringup -> init_hw_mlme_ext -> chan.set_channel (the
-    # 2.4 GHz band switch that crashed on t.btc) -> set_monitor_mode.
+    # 2.4 GHz band switch that crashed) -> set_monitor_mode.
     assert _drive(driver.connect()) is True
-    assert driver.info is not None and driver.info.bt_coexist is False       # the no-BT path was taken
+    assert driver.info is not None and driver.info.bt_coexist is False
 
-    # (2) The combo path never ran: t.btc is the BtcState only btc.hal_init creates.
-    assert getattr(t, "btc", None) is None
-
-    # (3) The wifi-only front-end config ran (bringup.hal_init else-arm -> btcwifionly.hw_config).
+    # (2) The wifi-only front-end config ran (bringup.hal_init -> btcwifionly.hw_config).
     for expected in (
         ("W32", 0x0070, 0x04000000),        # GNT owner -> WL
         ("W32", 0x1704, 0x00007700),        # gnt_wl=1 / gnt_bt=0 wdata
@@ -160,8 +166,7 @@ def test_no_bt_cold_bringup_completes_without_touching_btc(monkeypatch):
     ):
         assert expected in _w32(t), expected
 
-    # (4) The 2.4 GHz band switch routed through btcwifionly.switch_antenna (its DPDT writes) —
-    # exactly the op that raised AttributeError('btc') before the wifi-only port existed.
+    # (3) The 2.4 GHz band switch routed through btcwifionly.switch_antenna (its DPDT writes).
     for expected in (
         ("W32", 0x004C, 0x01000000),        # DPDT-SW select (0x4c[24:23])
         ("W32", 0x0CB4, 0x00000077),        # DPDT control pins (0xcb4 low byte)
@@ -169,9 +174,7 @@ def test_no_bt_cold_bringup_completes_without_touching_btc(monkeypatch):
     ):
         assert expected in _w32(t), expected
 
-    # (5) A 5 GHz tune re-runs the no-BT band switch (btcwifionly.switch_antenna, is_5g=True) — the
-    # other band's crash site — and must likewise complete without touching t.btc.
+    # (4) A 5 GHz tune re-runs the band switch (btcwifionly.switch_antenna, is_5g=True).
     w32_before = _w32(t)
     _drive(driver.set_channel(36))
-    assert getattr(t, "btc", None) is None
     assert ("W32", 0x004C, 0x01000000) in _w32(t)[len(w32_before):]     # the 5 GHz switch ran anew

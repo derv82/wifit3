@@ -18,19 +18,19 @@ from wifit3.campaigns.pmkid import PmkidFail
 
 _M1_DIR = "AP→Client"
 _REQ_DIR = "Client→AP"
-_EXTRACTED = "[black bold on green] ✓ PMKID Extracted [/black bold on green]"
+_HARVESTED = treelog.on_green("✓ PMKID Harvested")
 
 # reason -> (styled headline markup, dim parenthetical why).
 _FAIL_LEAF = {
-    PmkidFail.NO_KDE:       ("[black bold on orange1] No PMKID in M1 [/black bold on orange1]",
+    PmkidFail.NO_KDE:       (treelog.on_orange("No PMKID in M1"),
                              "AP does not send PMKID in M1"),
-    PmkidFail.NO_RESPONSE:  ("[bold bright_red]M1 not received[/bold bright_red]", "AP did not respond"),
-    PmkidFail.PMF_REQUIRED: ("[bold orange1]PMF Required[/bold orange1]",
+    PmkidFail.NO_RESPONSE:  (treelog.on_red("M1 never received"), "AP did not respond"),
+    PmkidFail.PMF_REQUIRED: (treelog.on_orange("PMF Required"),
                              "AP only associates protected clients"),
-    PmkidFail.PMF_INVALID:  ("[bold orange1]PMF Invalid[/bold orange1]",
-                             "protection cannot be determined from contradictory bits"),
-    PmkidFail.NO_PSK_AKM:   ("[bold orange1]No PSK AKM[/bold orange1]",
-                             "nothing to harvest, e.g. SAE-only"),
+    PmkidFail.PMF_INVALID:  (treelog.on_orange("PMF Invalid"),
+                             "contradicting required/capable flags"),
+    PmkidFail.NO_PSK_AKM:   (treelog.on_orange("No PSK"),
+                             "e.g. SAE-only"),
 }
 
 # Reasons reached only AFTER we transmit Auth+Assoc, so their tree echoes those
@@ -61,14 +61,14 @@ def _fail_leaf(reason: Optional[PmkidFail]) -> str:
     return treelog.leaf(f"{head}{tail}")
 
 
-def verdict_success(save_hint: Optional[str], psk_chip: Optional[str] = None) -> list[str]:
-    """The terminal success line(s) only: the ``✓ PMKID Extracted`` chip closed by
-    the ``saved/exists: …`` leaf (or the chip alone as the closing leaf when
+def verdict_success(save_hint: Optional[str], psk_badge: Optional[str] = None) -> list[str]:
+    """The terminal success line(s) only: the ``✓ PMKID Harvested`` badge closed by
+    the ``saved/exists: …`` leaf (or the badge alone as the closing leaf when
     ``save_hint`` is None). Emitted on its own once progress streams live."""
     if save_hint:
-        psk_branch = [treelog.branch(psk_chip)] if psk_chip else []
-        return [treelog.branch(_EXTRACTED), *psk_branch, treelog.leaf(save_hint)]
-    return [treelog.leaf(_EXTRACTED)]
+        psk_branch = [treelog.branch(psk_badge)] if psk_badge else []
+        return [treelog.branch(_HARVESTED), *psk_branch, treelog.leaf(save_hint)]
+    return [treelog.leaf(_HARVESTED)]
 
 
 def verdict_failure(reason: Optional[PmkidFail]) -> list[str]:

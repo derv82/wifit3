@@ -1,11 +1,10 @@
 """RTL8822BU TX-beamforming / MU-MIMO HW init (the post-`odm_dm_init` step in `rtl8822b_init`).
 
-`rtl8822b_phy_bf_init` `[SRC] rtl8822b_phy.c:1974` seeds the MU-MIMO / sounding control registers to
-their defaults: MU TX control (retry limit, MU disabled until sounding), the WMAC MU-BF option/control,
-the NDPA rate/BW source, the fixed-6M CSI rate, and the grouping bitmap. The driver never sounds in
-monitor mode (no association), so this is one-time default seeding only — but it is part of the cold
-wire sequence the gate reproduces, so it lives here as a port of that sequence. Only the live data (the actual
-MU sounding/precoding) would arrive once TX/association is wired; that is out of scope for passive RX.
+`rtl8822b_phy_bf_init` `[SRC] rtl8822b_phy.c:1974` (under CONFIG_BEAMFORMING, rtl8822b_halinit.c:305-307)
+seeds the MU-MIMO / sounding control registers to their defaults: MU TX control (retry limit, MU
+disabled until sounding), the WMAC MU-BF option/control, the NDPA rate/BW source, the fixed-6M CSI
+rate, and the grouping bitmap. The driver never sounds in monitor mode (no association), so this is
+one-time default seeding only.
 """
 from __future__ import annotations
 

@@ -79,7 +79,7 @@ real-world APs in a US environment.
   out of git). Current references: `ref2g` (2.4 GHz, ch1) and `ref5g` (5 GHz, ch149; can drift: reject
   the run if it's off-channel). Read straight from the baseline rollup.
 - **Breadth / channel tune / RSSI** — from `baseline_diff` (APs per band; channels that heard their
-  own beacons / silent / cross-channel; median RSSI delta vs Linux on shared APs).
+  own beacons; median RSSI delta vs Linux on shared APs).
 - **Sustained IVs/s** — `total_IVs / ARP-replay-window` (replay start → crack). The card's TX
   throughput ceiling under load; the number that predicts time-to-crack.
 - **Deauth sent/ACKed** — *(deferred; tracked in `docs/planning/FEATURES.md`)* unicast-deauth ACK count in

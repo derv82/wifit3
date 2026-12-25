@@ -26,6 +26,8 @@ dist/
 captures/
 driver_sources/
 driver_captures*/
+src/wifit3/scripts/captures_*/
+src/wifit3/scripts/captures_*.zip
 kali/
 scripts/baseline/*.json
 scripts/baseline/history/
@@ -50,3 +52,10 @@ scripts/wps/lab_results.jsonl
 !.claude/commands/
 # ...but the /sweep skill is private to this machine (references local APs/config) — keep it local.
 .claude/skills/sweep/
+
+# AP lists from scripts/station/assoc.py --scan (real BSSIDs)
+*.csv
+
+# pcap2hashcat output (real BSSIDs); rename .hc51200 when hashcat assigns the H2E mode number
+*.hc49800
+*.hc51200

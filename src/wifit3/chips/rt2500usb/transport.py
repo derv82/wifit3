@@ -23,13 +23,13 @@ wValue=wIndex=0 streams the whole EEPROM from byte 0 (verified —
 capture-2 frame 149/150: wLength=110 (=EEPROM_SIZE), 110 data bytes).
 
 BBP / RF registers are not addressable directly; they are reached
-through the PHY_CSR busy-poll registers. Those indirect helpers land in
-M2 (init) where they can be pcap-diffed against the cold-boot sequence.
+through the PHY_CSR busy-poll registers (bbp.py, chan.py).
 """
 from __future__ import annotations
 
 import errno
 import logging
+import threading
 import time
 
 import usb.core
@@ -37,11 +37,12 @@ import usb.core
 from wifit3.errors import is_device_gone
 
 from .constants import (
+    CSR_CACHE_SIZE,
     EEPROM_SIZE,
     EEPROM_TIMEOUT,
-    REGISTER_BUSY_DELAY,
     REGISTER_TIMEOUT,
     REGISTER_USB_BUSY_COUNT,
+    RF_SIZE,
     USB_EEPROM_READ,
     USB_MULTI_READ,
     USB_MULTI_WRITE,
@@ -65,23 +66,27 @@ def set_field16(reg: int, mask: int, value: int) -> int:
 
 
 class RT2500USBTransport:
-    """Vendor control-transfer transport. Bulk endpoints (EP1 OUT / EP1
-    IN) are claimed by the rx/tx modules, not here."""
+    """Vendor control-transfer transport. Bulk endpoints are found by
+    rx.rt2x00usb_find_endpoints; bulk I/O is in rx.py / tx.py."""
 
     def __init__(self, dev: usb.core.Device):
         self.dev = dev
         self.device_present = True   # DEVICE_STATE_PRESENT
-        self.device_started = False  # DEVICE_STATE_STARTED, set once bring-up is done
+        self.device_enabled_radio = False  # DEVICE_STATE_ENABLED_RADIO
+        self.device_started = False  # DEVICE_STATE_STARTED
+        self.rx_queue_started = False  # rt2x00dev->rx QUEUE_STARTED
         self.num_proto_errs = 0
+        self.csr_cache = bytearray(CSR_CACHE_SIZE)   # csr.cache, kzalloc'd (rt2x00usb.c:775)
+        self.csr_mutex = threading.Lock()            # rt2x00dev.c:1396
+        self.rf = [0] * (RF_SIZE // 4)               # rt2x00dev->rf, kzalloc'd (rt2x00usb.c:783)
 
     def rt2x00usb_check_usb_error(self, error: usb.core.USBError) -> bool:
-        """[SRC] rt2x00usb.c:23-40. libusb has no kernel -ENOENT (its NOT_FOUND is a transient
-        Windows stale handle) and reports -EPROTO as EIO."""
-        if is_device_gone(error):
+        """[SRC] rt2x00usb.c:23-40. libusb reports -EPROTO as EIO."""
+        if is_device_gone(error) or error.errno == errno.ENOENT:
             return True
         if not self.device_started:
             return False
-        if getattr(error, "errno", None) in (errno.EIO, errno.ETIMEDOUT):
+        if error.errno in (errno.EIO, errno.ETIMEDOUT):
             self.num_proto_errs += 1
         else:
             self.num_proto_errs = 0
@@ -114,15 +119,48 @@ class RT2500USBTransport:
     # ---- 2-byte (16-bit) CSR access -------------------------------------
     # wValue=0, wIndex=addr. See module docstring for the wValue/wIndex
     # convention (address in wIndex, not wValue).
+    # read16/write16 are rt2500usb_register_read/write: rt2x00usb_vendor_request_buff takes
+    # csr_mutex around the transfer (rt2x00usb.c:123-139).
     def read16(self, addr: int) -> int:
+        with self.csr_mutex:
+            return self.register_read_lock(addr)
+
+    def write16(self, addr: int, val: int) -> None:
+        with self.csr_mutex:
+            self.register_write_lock(addr, val)
+
+    # Caller holds csr_mutex (rt2500usb.c:57-64, 75-82). Both go through csr.cache
+    # (rt2x00usb.c:100-108): an IN copies 2 bytes out of it, so a short completion keeps
+    # the cache's stale tail.
+    def register_read_lock(self, addr: int) -> int:
         data = self._vendor_request(USB_VENDOR_REQUEST_IN, USB_MULTI_READ, 0, addr, 2)
         if data is None:
             return 0          # rt2500usb.c:47-55 returns its uninitialised reg; 0 here
-        return int.from_bytes(bytes(data), "little")
+        received = bytes(data)
+        self.csr_cache[:len(received)] = received
+        return int.from_bytes(self.csr_cache[:2], "little")
 
-    def write16(self, addr: int, val: int) -> None:
-        payload = bytes((val & 0xFF, (val >> 8) & 0xFF))
-        self._vendor_request(USB_VENDOR_REQUEST_OUT, USB_MULTI_WRITE, 0, addr, payload)
+    def register_write_lock(self, addr: int, val: int) -> None:
+        self.csr_cache[:2] = bytes((val & 0xFF, (val >> 8) & 0xFF))
+        self._vendor_request(USB_VENDOR_REQUEST_OUT, USB_MULTI_WRITE, 0, addr, bytes(self.csr_cache[:2]))
+
+    def register_multiwrite(self, offset: int, value: bytes) -> None:
+        """rt2500usb_register_multiwrite: rt2x00usb_vendor_request_buff (rt2x00usb.c:114-142)
+        sends ``value`` in CSR_CACHE_SIZE chunks under csr_mutex, stopping at the first failure."""
+        with self.csr_mutex:
+            tb = 0
+            off = offset
+            length = len(value)
+            while length:
+                bsize = min(CSR_CACHE_SIZE, length)
+                self.csr_cache[:bsize] = value[tb:tb + bsize]
+                status = self._vendor_request(USB_VENDOR_REQUEST_OUT, USB_MULTI_WRITE, 0, off,
+                                              bytes(self.csr_cache[:bsize]))
+                if status is None:
+                    break
+                tb += bsize
+                length -= bsize
+                off += bsize
 
     # ---- single-command writes (rt2x00usb_vendor_request_sw) ------------
     # No data phase: ``offset`` → wIndex, ``value`` → wValue. Used for
@@ -139,13 +177,13 @@ class RT2500USBTransport:
 
         Returns ``(available, reg)``. On timeout returns ``(False, 0xFFFF)``
         — matching the kernel which sets ``*reg = ~0`` so an indirect read
-        degrades to 0xff. Mirrors rt2500usb.c:96-115.
+        degrades to 0xff. Mirrors rt2500usb.c:96-115. Caller holds csr_mutex.
         """
         for _ in range(REGISTER_USB_BUSY_COUNT):
-            reg = self.read16(addr)
+            reg = self.register_read_lock(addr)
             if not (reg & busy_mask):
                 return True, reg
-            time.sleep(REGISTER_BUSY_DELAY / 1_000_000)   # udelay(us)
+            # udelay(REGISTER_BUSY_DELAY): sub-ms, re-read with no sleep
         logger.error("Indirect register access failed: offset=0x%.08x, value=0x%.08x", addr, reg)
         return False, 0xFFFF
 
@@ -162,8 +200,9 @@ class RT2500USBTransport:
 
         Kernel ``rt2x00usb_eeprom_read`` issues a single IN transfer with
         wValue=wIndex=0; the chip streams the whole EEPROM from byte 0.
-        There is no per-word addressing.
+        There is no per-word addressing. A failed or short read leaves the
+        kzalloc'd eeprom zero past the received bytes (rt2x00usb.c:779).
         """
         data = self._vendor_request(USB_VENDOR_REQUEST_IN, USB_EEPROM_READ,
                                     0, 0, length, EEPROM_TIMEOUT)
-        return bytes(length) if data is None else bytes(data)
+        return bytes(length) if data is None else bytes(data).ljust(length, b"\x00")

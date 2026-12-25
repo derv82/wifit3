@@ -48,7 +48,9 @@ the first inject fails and a retry succeeds.
 
 ## Warm reattach, and the cold-only-init no-op trap
 
-When `connect()` hits a chip already running from a prior session: detect warm cheaply (read
+MediaTek cold-boots on every load. Realtek and Ralink reattach warm where possible; follow how the
+existing drivers of that vendor do it. When `connect()` hits a chip already running from a prior
+session: detect warm cheaply (read
 registers that survive between processes, e.g. rtw88: `REG_MCUFW_CTRL` FW_READY + `REG_CR`
 MACTXEN|MACRXEN) and skip the whole bring-up. Reattach lightly (claim the interface,
 `clear_halt` the bulk pipes, start RX polling), then smoke-test with a ~1.5 s bulk-IN read; if it's

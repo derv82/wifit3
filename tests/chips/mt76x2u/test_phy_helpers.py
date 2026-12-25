@@ -8,8 +8,10 @@ Coverage targets:
   - `adjust_vga_gain` false-CCA driven step logic
   - `update_channel_gain` state machine — gain_change branch + adjust-only branch
 """
+import pytest
+
 from wifit3.chips.mt76x2u import constants as C
-from wifit3.chips.mt76x2u import phy
+from wifit3.chips.mt76x2u import eeprom, phy
 
 
 def _empty_rate_power() -> dict:
@@ -119,7 +121,7 @@ def test_phy_set_txpower_low_writes_alc_cfg_0_and_nine_pwr_cfgs():
     phy.phy_set_txpower_low(t, rp, txp_0=0x1A, txp_1=0x05)
 
     addrs = [addr for addr, _ in t.writes]
-    assert C.MT_TX_ALC_CFG_0 in addrs
+    assert C.MT_TX_ALC_CFG_0 in [addr for addr, _, _ in t.rmws]
     for pwr_reg in (
         C.MT_TX_PWR_CFG_0, C.MT_TX_PWR_CFG_1, C.MT_TX_PWR_CFG_2,
         C.MT_TX_PWR_CFG_3, C.MT_TX_PWR_CFG_4, C.MT_TX_PWR_CFG_7,
@@ -133,11 +135,37 @@ def test_phy_set_txpower_low_alc_cfg_0_carries_txp_fields():
     t = FakeTransport()
     rp = _empty_rate_power()
     phy.phy_set_txpower_low(t, rp, txp_0=0x05, txp_1=0x1A)
-    alc_writes = [v for a, v in t.writes if a == C.MT_TX_ALC_CFG_0]
-    assert alc_writes, "ALC_CFG_0 must be written"
-    val = alc_writes[-1]
+    val = t.reads[C.MT_TX_ALC_CFG_0]
     assert val & C.MT_TX_ALC_CFG_0_CH_INIT_0_MASK == 0x05
     assert (val & C.MT_TX_ALC_CFG_0_CH_INIT_1_MASK) >> 8 == 0x1A
+
+
+def test_phy_set_txpower_low_alc_cfg_0_is_two_rmw():
+    """mt76x02_phy.c:97-98: one mt76_rmw_field per CH_INIT field."""
+    t = FakeTransport()
+    phy.phy_set_txpower_low(t, _empty_rate_power(), txp_0=0x05, txp_1=0x1A)
+    assert t.rmws == [
+        (C.MT_TX_ALC_CFG_0, C.MT_TX_ALC_CFG_0_CH_INIT_0_MASK, 0x05),
+        (C.MT_TX_ALC_CFG_0, C.MT_TX_ALC_CFG_0_CH_INIT_1_MASK, 0x1A << 8),
+    ]
+
+
+@pytest.mark.parametrize("tssi_enabled", [False, True])
+def test_phy_set_txpower_chain_target_power_is_s8(tssi_enabled):
+    """mt76x2/eeprom.h:30 chain target_power s8: 0xF0 is -16 in phy.c:160, u8 240 via eeprom.c:451."""
+    ee = bytearray(512)
+    ee[0x058] = 0xF0   # MT_EE_TX_POWER_0_START_2G + 2
+    ee[0x05E] = 0x14   # MT_EE_TX_POWER_1_START_2G + 2
+    ee[0x0F7] = 0x20   # MT_EE_RF_2G_TSSI_OFF_TXPOWER >> 8
+    rate_power = eeprom.read_rate_power(bytes(ee), band_2g=True)
+    power_info = eeprom.read_power_info(bytes(ee), 1, band_2g=True, tssi_enabled=tssi_enabled)
+    t = FakeTransport()
+    phy.phy_set_txpower(t, rate_power, power_info, txpower_conf=60)
+
+    writes = dict(t.writes)
+    assert t.reads[C.MT_TX_ALC_CFG_0] & C.MT_TX_ALC_CFG_0_CH_INIT_0_MASK == 0x00
+    assert (t.reads[C.MT_TX_ALC_CFG_0] & C.MT_TX_ALC_CFG_0_CH_INIT_1_MASK) >> 8 == 0x24
+    assert writes[C.MT_TX_PWR_CFG_0] == 0x30303030
 
 
 # ---------------------------------------------------------------------------
@@ -196,52 +224,90 @@ def test_adjust_vga_gain_lowest_when_at_limit():
 # update_channel_gain — state machine
 # ---------------------------------------------------------------------------
 
-def test_update_channel_gain_first_call_takes_gain_change_branch():
-    """cal.low_gain = -1 (uninit) → gain_change branch → BBP RXO 14 + 18
-    get written + agc_gain_init feeds the gain_set path."""
+def test_rssi_gain_thresh_is_width_only():
+    """mt76x02_phy.h:12-35: -68 / -82 at 20 MHz, -65 / -79 at 40, -62 / -76 at 80."""
+    assert phy.mt76x02_get_rssi_gain_thresh(C.NL80211_CHAN_WIDTH_20) == -68
+    assert phy.mt76x02_get_low_rssi_gain_thresh(C.NL80211_CHAN_WIDTH_20) == -82
+    assert phy.mt76x02_get_rssi_gain_thresh(C.NL80211_CHAN_WIDTH_40) == -65
+    assert phy.mt76x02_get_low_rssi_gain_thresh(C.NL80211_CHAN_WIDTH_40) == -79
+    assert phy.mt76x02_get_rssi_gain_thresh(C.NL80211_CHAN_WIDTH_80) == -62
+    assert phy.mt76x02_get_low_rssi_gain_thresh(C.NL80211_CHAN_WIDTH_80) == -76
+
+
+def test_update_channel_gain_first_call_20mhz_2g():
+    """avg_rssi -75 (no station WCID), 20 MHz: low_gain = (-75 > -68) + (-75 > -82) = 1. phy.c:283-348"""
     cal = phy.Mt76x2CalState(agc_gain_init=(0x20, 0x21))
     t = FakeTransport()
     phy.update_channel_gain(
         t, cal,
         band_2g=True,
-        bw_40plus=False,
+        width=C.NL80211_CHAN_WIDTH_20,
         has_ext_lna=False,
         chan_radar=False,
-        rssi_thresh=C.MT76X2_RSSI_GAIN_THRESH_2G,
-        low_rssi_thresh=C.MT76X2_LOW_RSSI_GAIN_THRESH_2G,
-        avg_rssi_all=-75,
     )
-    addrs = [a for a, _ in t.writes]
-    assert C.MT_BBP_RXO_R14 in addrs
-    assert C.MT_BBP_RXO_R18 in addrs
-    assert C.MT_BBP_AGC_R35 in addrs
-    assert C.MT_BBP_AGC_R37 in addrs
-    # cal mutated.
-    assert cal.low_gain >= 0
     assert cal.avg_rssi_all == -75
+    assert cal.low_gain == 1
+    assert cal.agc_gain_adjust == 14
+    assert cal.agc_gain_cur == (0x20, 0x21)
+    base = (0x1836 << 16) | 0xF8
+    assert t.writes == [
+        (C.MT_BBP_RXO_R14, 0x00560423),
+        (C.MT_BBP_RXO_R18, 0xF000A991),
+        (C.MT_BBP_AGC_R35, 0x11111516),
+        (C.MT_BBP_AGC_R37, 0x2121262C),
+        (C.MT_BBP_AGC_R8, base | ((0x20 - 14) << 8)),
+        (C.MT_BBP_AGC_R9, base | ((0x21 - 14) << 8)),
+    ]
+
+
+def test_update_channel_gain_width_40_5g_takes_non_80_branches():
+    """phy.c:300, :322 key on WIDTH_80 only: HT40 writes RXO14 0x00560423 and agc_35 0x11111116."""
+    cal = phy.Mt76x2CalState(agc_gain_init=(0x20, 0x21))
+    t = FakeTransport()
+    phy.update_channel_gain(
+        t, cal,
+        band_2g=False,
+        width=C.NL80211_CHAN_WIDTH_40,
+        has_ext_lna=False,
+        chan_radar=False,
+    )
+    writes = dict(t.writes)
+    assert C.MT_BBP_AGC_R26 not in writes
+    assert writes[C.MT_BBP_RXO_R14] == 0x00560423
+    assert writes[C.MT_BBP_AGC_R35] == 0x11111116
+    assert writes[C.MT_BBP_AGC_R8] == (0x1E42 << 16) | 0xF8 | ((0x20 - 14) << 8)
+
+
+def test_update_channel_gain_width_80_5g():
+    """phy.c:300-307, :325-326: RXO14 0x00560211, AGC26 low nibble 0x5, agc_35 0x10101014."""
+    cal = phy.Mt76x2CalState(agc_gain_init=(0x20, 0x21))
+    t = FakeTransport({C.MT_BBP_AGC_R26: 0x1234567F})
+    phy.update_channel_gain(
+        t, cal,
+        band_2g=False,
+        width=C.NL80211_CHAN_WIDTH_80,
+        has_ext_lna=False,
+        chan_radar=False,
+    )
+    writes = dict(t.writes)
+    assert writes[C.MT_BBP_RXO_R14] == 0x00560211
+    assert writes[C.MT_BBP_AGC_R26] == 0x12345675
+    assert writes[C.MT_BBP_AGC_R35] == 0x10101014
 
 
 def test_update_channel_gain_second_call_with_stable_gain_takes_adjust_branch():
-    """Second call with same low_gain → no BBP RXO/AGC retune, just
-    `adjust_vga_gain` + (optional) `phy_set_gain_val`. With CCA in the
-    middle range nothing should write."""
-    cal = phy.Mt76x2CalState(agc_gain_init=(0x20, 0x21), low_gain=2)
-    t = FakeTransport({C.MT_RX_STAT_1: 100})   # middle range → no change
+    """Same low_gain as the last pass -> adjust_vga_gain only; mid-range false CCA writes nothing."""
+    cal = phy.Mt76x2CalState(agc_gain_init=(0x20, 0x21), low_gain=1, agc_gain_adjust=14)
+    t = FakeTransport({C.MT_RX_STAT_1: 100})
     phy.update_channel_gain(
         t, cal,
         band_2g=True,
-        bw_40plus=False,
+        width=C.NL80211_CHAN_WIDTH_20,
         has_ext_lna=False,
         chan_radar=False,
-        rssi_thresh=C.MT76X2_RSSI_GAIN_THRESH_2G,
-        low_rssi_thresh=C.MT76X2_LOW_RSSI_GAIN_THRESH_2G,
-        avg_rssi_all=-30,    # high RSSI → low_gain = 2 (unchanged)
     )
-    addrs = [a for a, _ in t.writes]
-    # Adjust branch with no CCA change → no BBP writes at all.
-    assert C.MT_BBP_RXO_R14 not in addrs
-    assert C.MT_BBP_RXO_R18 not in addrs
-
+    assert t.writes == []
+    assert cal.agc_gain_adjust == 14
 
 
 def test_set_gain_val_on_radar_channel_runs_dfs_adjust_agc():
@@ -267,22 +333,24 @@ def test_set_gain_val_on_non_radar_channel_skips_dfs_adjust_agc():
 class FakeMcu:
     """Records send() calls; transport serves EEPROM reads."""
 
-    def __init__(self, reads: dict[int, int] | None = None):
+    def __init__(self, reads: dict[int, int] | None = None, results: list[bool] | None = None):
         self.transport = FakeTransport(reads)
         self.sends: list[tuple[int, bytes]] = []
+        self.results = results or []
 
-    async def send(self, cmd, payload, wait_resp=False, resp_timeout_ms=0):
+    async def send(self, cmd, payload, wait_resp=False):
         self.sends.append((cmd, bytes(payload)))
-        return True
+        return self.results.pop(0) if self.results else True
 
 
 async def test_mcu_load_cr_sends_8_bytes_with_cfg_dword():
     """`mcu_load_cr` matches the wire (capture-1 frame 2457): cr_mode=2,
     8-byte payload ending in cfg = BIT(31) | NIC_CONF nibbles."""
     # NIC_CONF_0=0xFF00, NIC_CONF_1=0x0000 → cfg low byte 0xFF, high 0x00.
-    word = 0x0000FF00   # low16 = NIC_CONF_0, high16 = NIC_CONF_1
-    mcu = FakeMcu({C.MT_VEND_TYPE_EEPROM | 0x034: word})
-    ok = await phy.mcu_load_cr(mcu)
+    ee = bytearray(512)
+    ee[0x034:0x038] = (0x0000FF00).to_bytes(4, "little")   # NIC_CONF_0, NIC_CONF_1
+    mcu = FakeMcu()
+    ok = await phy.mcu_load_cr(mcu, bytes(ee))
     assert ok
     assert len(mcu.sends) == 1
     cmd, payload = mcu.sends[0]
@@ -317,3 +385,46 @@ async def test_mcu_set_channel_ext_chan_includes_bw_index():
     await phy.mcu_set_channel(mcu, channel=36, bw=1, bw_index=2,
                               scan=False, chainmask=0x0202)
     assert mcu.sends[1][1][6] == 0xE0 + 2
+
+
+async def test_mcu_set_channel_sends_the_second_switch_when_the_first_fails():
+    """mcu.c:36-37 ignores the first send's return."""
+    mcu = FakeMcu(results=[False, True])
+    ok = await phy.mcu_set_channel(mcu, channel=6, bw=0, bw_index=0,
+                                   scan=False, chainmask=0x0202)
+    assert ok
+    assert [payload[6] for _, payload in mcu.sends] == [0x00, 0xE0]
+
+
+@pytest.mark.parametrize("band_5g, set_bit, clear_bit", [
+    (False, C.MT_TX_BAND_CFG_2G, C.MT_TX_BAND_CFG_5G),
+    (True, C.MT_TX_BAND_CFG_5G, C.MT_TX_BAND_CFG_2G),
+])
+def test_phy_set_band_is_three_rmw(band_5g, set_bit, clear_bit):
+    """mt76x02_phy.c:155-165: mt76_set / mt76_clear in band order, then rmw_field UPPER_40M."""
+    t = FakeTransport()
+    phy.phy_set_band(t, band_5g=band_5g, primary_upper=False)
+    if band_5g:
+        band_rmws = [(C.MT_TX_BAND_CFG, clear_bit, 0), (C.MT_TX_BAND_CFG, set_bit, set_bit)]
+    else:
+        band_rmws = [(C.MT_TX_BAND_CFG, set_bit, set_bit), (C.MT_TX_BAND_CFG, clear_bit, 0)]
+    assert t.rmws == band_rmws + [(C.MT_TX_BAND_CFG, C.MT_TX_BAND_CFG_UPPER_40M, 0)]
+    assert t.writes == []
+
+
+def test_apply_gain_adj_reads_then_rmw_fields_each_register():
+    """mt76x2/phy.c:13-41: mt76_rr then mt76_rmw_field on AGC 4, 5, 8, 9."""
+    t = FakeTransport({
+        C.MT_BBP_AGC_R4: 0x20 << C.MT_BBP_AGC_LNA_HIGH_GAIN_SHIFT,
+        C.MT_BBP_AGC_R5: 0x10 << C.MT_BBP_AGC_LNA_HIGH_GAIN_SHIFT,
+        C.MT_BBP_AGC_R8: 0x40 << C.MT_BBP_AGC_GAIN_SHIFT,
+        C.MT_BBP_AGC_R9: 0x05 << C.MT_BBP_AGC_GAIN_SHIFT,
+    })
+    phy.apply_gain_adj(t, (-3, 4))
+    assert t.rmws == [
+        (C.MT_BBP_AGC_R4, C.MT_BBP_AGC_LNA_HIGH_GAIN_MASK, 0x21 << C.MT_BBP_AGC_LNA_HIGH_GAIN_SHIFT),
+        (C.MT_BBP_AGC_R5, C.MT_BBP_AGC_LNA_HIGH_GAIN_MASK, 0x0E << C.MT_BBP_AGC_LNA_HIGH_GAIN_SHIFT),
+        (C.MT_BBP_AGC_R8, C.MT_BBP_AGC_GAIN_MASK, 0x3D << C.MT_BBP_AGC_GAIN_SHIFT),
+        (C.MT_BBP_AGC_R9, C.MT_BBP_AGC_GAIN_MASK, 0x09 << C.MT_BBP_AGC_GAIN_SHIFT),
+    ]
+    assert t.writes == []

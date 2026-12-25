@@ -8,6 +8,7 @@ from wifit3.persist.ap_state import DatedHashline
 from wifit3.ui.vault.modals.cpu_crack import CpuCrackConfigModal
 from wifit3.ui.vault.modals.hashcat import HashcatConfigModal
 from wifit3.ui.vault.modals.hashtopolis import HashtopolisConfigModal
+from wifit3.ui.vault.modals.sae_crack import SaeCrackConfigModal
 
 
 class LaunchModalConstructor(Protocol):
@@ -15,11 +16,13 @@ class LaunchModalConstructor(Protocol):
 
     def __call__(self, confirm_label: str = "Launch", bssid: Optional[str] = None,
                  probed_ssids: Sequence[str] = (),
-                 hashlines: Sequence[DatedHashline] = ()) -> ModalScreen[dict]: ...
+                 hashlines: Sequence[DatedHashline] = (),
+                 capture_ids: Sequence[str] = ()) -> ModalScreen[dict]: ...
 
 
 UI_TOOLS: Dict[ToolName, LaunchModalConstructor] = {
     ToolName.HASHCAT: HashcatConfigModal,
     ToolName.CPU_CRACK: CpuCrackConfigModal,
     ToolName.HASHTOPOLIS: HashtopolisConfigModal,
+    ToolName.SAE_CPU_CRACK: SaeCrackConfigModal,
 }

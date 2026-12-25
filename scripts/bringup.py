@@ -51,7 +51,7 @@ def filter_devices(
         q = chipset.lower()
         return [
             d for d in devs
-            if q in f"{d.chipset} {d.vendor or ''} {d.product_name or ''} {d.description}".lower()
+            if q in d.description.lower()
         ]
 
     return []
@@ -126,9 +126,8 @@ async def main() -> int:
         print("[!] No cards selected. Specify --all or filter by --chipset / --instance.\n", file=sys.stderr)
         print("Available cards:", file=sys.stderr)
         for d in devs:
-            brand = " ".join(x for x in (d.vendor, d.product_name) if x)
             loc = f"{d.bus}:{d.address}" if d.bus is not None else "no WinUSB"
-            print(f"  - {d.chipset:12s} {loc:8s} {brand or d.description}", file=sys.stderr)
+            print(f"  - {d.chipset:12s} {loc:8s} {d.product_names or d.description}", file=sys.stderr)
         return 1
 
     print(f"[*] Testing bring-up on {len(targets)} card(s), {args.n} cycle(s) each:")

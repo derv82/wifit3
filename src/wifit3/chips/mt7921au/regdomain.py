@@ -6,18 +6,17 @@ for each *enabled* channel, ``{ __le16 hw_value; __le16 pad; __le32 flags; }``,
 where ``flags`` is cfg80211's per-channel IEEE80211_CHAN_* bitmask after the
 regulatory domain is applied.
 
-With no userland regulatory subsystem we announce the same world ('00') domain
-the kernel defaults to when no country is set. cfg80211 (v6.18) produces exactly
-the flags below — a *universal* regulatory constant: the 324-byte channel-domain
-payload is byte-identical across every capture and both physical units (pau0f and
-AXML), so this is the same class of fixed external constant as the channel
-frequencies, NOT a per-card value to read from hardware.
+The flags below are copied from the reference captures (world '00', no country set,
+pau0f and AXML), not computed from cfg80211. Those Linux runs had beacon hints, which
+clear NO_IR on 5 GHz channels where an AP was heard: here ch36/44/149/153/157. Plain
+'00' marks every 5 GHz channel NO_IR. The firmware doesn't gate injected TX on NO_IR
+(MT7921AU.md), so the leftover hints change nothing wifit3 does.
 
 Flag bits (uapi/linux/nl80211.h IEEE80211_CHAN_*):
   NO_IR=0x0002  RADAR=0x0008  NO_HT40PLUS=0x0010  NO_HT40MINUS=0x0020
   NO_OFDM=0x0040  NO_80MHZ=0x0080  NO_160MHZ=0x0100  NO_320MHZ=0x80000
-The world domain marks 2.4 GHz ch12-14 and all 5 GHz channels NO_IR (passive),
-the 5 GHz DFS band (ch52-144) RADAR, ch14 NO_OFDM; every channel is NO_320MHZ.
+Plain '00' marks 2.4 GHz ch12-14 and all 5 GHz channels NO_IR (passive), the 5 GHz
+DFS band (ch52-144) RADAR, ch14 NO_OFDM; every channel is NO_320MHZ.
 """
 
 WORLD_ALPHA2 = b"00\x00\x00"

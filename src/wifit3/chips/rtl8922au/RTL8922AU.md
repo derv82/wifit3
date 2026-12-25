@@ -44,7 +44,8 @@ de is per-group (`_parse_tssi` stores the full cck/bw40 efuse arrays; `_tssi` se
 Module map for the tune: set_channel_rf = `phy.set_channel_rf` (ctl_band_ch_bw, RF 0x18/0x10018 per
 path via `phy.read_rf`/`write_rf`). set_txpwr = `txpwr.py` (firmware txpwr elements
 BYRATE/LMT_2GHZ/LMT_RU_2GHZ/TX_SHAPE_LMT via `firmware.txpwr_conf` -> byrate/offset/tx_shape/limit/
-limit_ru + the 8922a diff/ref/sar; the card's efuse country is "00" so **regd = RTW89_WW**).
+limit_ru + the 8922a diff/ref/sar; regd = the efuse's country, looked up in the firmware's REGD element, or `DEFAULT_COUNTRY` = US without one; the C stays on
+RTW89_WW until the user sets a country, 13-16 dB lower on ch 149-165).
 set_channel_done = `phy.set_channel_help(leave)` (hal_reset re-enable + digital_pwr_comp LTPC tables +
 `ctrl_mlo` + rfk_mlo_ctrl). The per-channel RFK = `rfk.rfk_band_changed` + `rfk.rfk_channel`, coex
 notifies = `coex.ntfy_switch_band`/`ntfy_wl_rfk`, efuse-TSSI = `mac._parse_tssi`
@@ -129,7 +130,7 @@ sibling driver). Key files:
 - `mac.c` `rtw89_mac_read_xtal_si_ax`, the power-on sequence.
 - `reg.h` / `mac.h` register addresses and bitfields (paste verbatim, cite `file:line`).
 
-`0b05:1d84` was added to `rtw8922au.c`'s id table so the kernel driver binds; the card runs as
+`0b05:1d84` and `2357:0152` (TP-Link) were added to `rtw8922au.c`'s id table so the kernel driver binds; the card runs as
 a `wlan` interface under `rtw89_8922au_git` for hardware testing and re-captures later.
 
 ## Capture

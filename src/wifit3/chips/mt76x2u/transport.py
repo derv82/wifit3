@@ -28,17 +28,18 @@ import asyncio
 import errno
 import logging
 import struct
+import threading
 import time
 from typing import Optional
 
 import usb.core
+import usb.util
 
 from wifit3.errors import is_device_gone
 
 from .constants import (
-    EP_IN_CMD_RESP,
-    EP_IN_PKT_RX,
-    EP_OUT_INBAND_CMD,
+    MT_EP_IN_MAX,
+    MT_EP_OUT_MAX,
     MT_VEND_MULTI_READ,
     MT_VEND_MULTI_WRITE,
     MT_VEND_READ_CFG,
@@ -71,6 +72,10 @@ class MT76x2UTransport:
         self.timeout_ms = timeout_ms
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self.removed = False   # MT76_REMOVED
+        self.in_ep: list[int] = []    # usb->in_ep, filled by set_endpoints
+        self.out_ep: list[int] = []
+        self.data_len = 0      # usb->data_len, filled by set_endpoints
+        self.usb_ctrl_mtx = threading.RLock()   # reentrant so rmw32 holds it across read32 + write32
 
     # ------------------------------------------------------------------
     # Register read/write — virtual-address-aware routing.
@@ -85,7 +90,8 @@ class MT76x2UTransport:
             req = MT_VEND_READ_CFG
         else:
             req = MT_VEND_MULTI_READ
-        data = self._ctrl_in(req, plain_addr >> 16, plain_addr & 0xFFFF, 4)
+        with self.usb_ctrl_mtx:   # mt76u_rr [SRC] usb.c:105-107
+            data = self._ctrl_in(req, plain_addr >> 16, plain_addr & 0xFFFF, 4)
         if data is None or len(data) < 4:
             return 0xFFFFFFFF          # ___mt76u_rr: data = ~0 unless ret == sizeof(__le32)
         return struct.unpack("<I", bytes(data))[0]
@@ -99,13 +105,29 @@ class MT76x2UTransport:
         else:
             req = MT_VEND_MULTI_WRITE
         payload = struct.pack("<I", val & 0xFFFFFFFF)
-        self._ctrl_out(req, plain_addr >> 16, plain_addr & 0xFFFF, payload)
+        with self.usb_ctrl_mtx:   # mt76u_wr [SRC] usb.c:142-144
+            self._ctrl_out(req, plain_addr >> 16, plain_addr & 0xFFFF, payload)
 
     def rmw32(self, addr: int, mask: int, val: int) -> int:
-        cur = self.read32(addr)
-        new = (cur & ~mask) | (val & mask)
-        self.write32(addr, new)
+        with self.usb_ctrl_mtx:   # mt76u_rmw [SRC] usb.c:150-153
+            cur = self.read32(addr)
+            new = (cur & ~mask) | (val & mask)
+            self.write32(addr, new)
         return new
+
+    def mt76u_copy(self, offset: int, data: bytes) -> None:
+        """mt76u_copy [SRC] usb.c:158-188: MT_VEND_MULTI_WRITE in usb->data_len batches."""
+        length = (len(data) + 3) & ~3   # round_up(len, 4)
+        data = data.ljust(length, b"\x00")
+        i = 0
+        with self.usb_ctrl_mtx:
+            while i < length:
+                current_batch_size = min(self.data_len, length - i)
+                ret = self._vendor_request(0x40, MT_VEND_MULTI_WRITE, 0, (offset + i) & 0xFFFF,
+                                           data[i:i + current_batch_size])
+                if ret is None:
+                    break
+                i += current_batch_size
 
     # ------------------------------------------------------------------
     # FW upload helpers.
@@ -125,16 +147,14 @@ class MT76x2UTransport:
         program MT_FCE_DMA_ADDR (0x0230) and MT_FCE_DMA_LEN (0x0234) for
         each ROM-patch / ILM / DLM chunk.
         """
-        self._ctrl_out_no_payload(MT_VEND_WRITE_FCE, val & 0xFFFF, addr)
-        self._ctrl_out_no_payload(MT_VEND_WRITE_FCE, (val >> 16) & 0xFFFF, addr + 2)
+        with self.usb_ctrl_mtx:   # mt76u_single_wr [SRC] usb.c:218-225
+            self._ctrl_out_no_payload(MT_VEND_WRITE_FCE, val & 0xFFFF, addr)
+            self._ctrl_out_no_payload(MT_VEND_WRITE_FCE, (val >> 16) & 0xFFFF, addr + 2)
 
-    def vendor_dev_mode(self, wvalue: int) -> None:
-        """Issue a vendor MT_VEND_DEV_MODE (bReq=0x01) with no payload.
-
-        Used for FW reset (wValue=0x0001) and IVB trigger (wValue=0x0012).
-        """
-        if self._ctrl_out_no_payload(0x01, wvalue, 0) is None:
-            raise RuntimeError(f"vendor_dev_mode(0x{wvalue:04x}) failed")
+    def mt76u_vendor_request(self, req: int, req_type: int, val: int, offset: int, buf: bytes):
+        """mt76u_vendor_request [SRC] usb.c:49-62: __mt76u_vendor_request under usb_ctrl_mtx."""
+        with self.usb_ctrl_mtx:
+            return self._vendor_request(req_type, req, val, offset, buf)
 
     # ------------------------------------------------------------------
     # Bulk OUT / IN.
@@ -181,9 +201,7 @@ class MT76x2UTransport:
     # ------------------------------------------------------------------
     def _vendor_request(self, bmRequestType: int, bRequest: int, wValue: int, wIndex: int,
                         data_or_wLength):
-        """__mt76u_vendor_request: up to MT_VEND_REQ_MAX_RETRY tries; ENODEV marks the device
-        removed and raises, the last failure is logged and returns None. libusb reports the
-        kernel's -EPROTO as a generic EIO, which stays retryable. [SRC] usb.c:18-46."""
+        """__mt76u_vendor_request [SRC] usb.c:18-46; libusb reports -EPROTO as EIO."""
         last_error = None
         for _ in range(_VEND_REQ_MAX_RETRY):
             if self.removed:
@@ -194,7 +212,7 @@ class MT76x2UTransport:
                                               data_or_wLength=data_or_wLength,
                                               timeout=self.timeout_ms)
             except usb.core.USBError as e:
-                if is_device_gone(e):
+                if is_device_gone(e) or e.errno == errno.EIO:
                     self.removed = True
                     raise
                 last_error = e
@@ -212,27 +230,27 @@ class MT76x2UTransport:
     def _ctrl_out_no_payload(self, bReq: int, wValue: int, wIndex: int) -> Optional[int]:
         return self._vendor_request(0x40, bReq, wValue, wIndex, b"")
 
-    # ------------------------------------------------------------------
-    # Endpoint discovery sanity check (matches kernel's mt76u_set_endpoints).
-    # ------------------------------------------------------------------
-    def assert_expected_endpoints(self) -> None:
-        """Confirm the wireless-mode endpoint layout before any bulk I/O.
-
-        Cold-boot MT7612U enumerates as USB Mass Storage with EPs 0x81/0x02.
-        After Windows opens the device (which triggers usb_reset_device on
-        Linux probe), it flips to wireless mode with 2 bulk-IN + 6 bulk-OUT.
-
-        If we see the mass-storage layout, the device is mid-mode-switch
-        and bulk I/O on EP 0x08 will stall.
-        """
-        cfg = self.dev.get_active_configuration()
-        intf = cfg[(0, 0)]
-        eps = {ep.bEndpointAddress for ep in intf}
-        expected = {EP_IN_PKT_RX, EP_IN_CMD_RESP, EP_OUT_INBAND_CMD}
-        missing = expected - eps
-        if missing:
+    def set_endpoints(self) -> None:
+        """mt76u_init's data_len [SRC] usb.c:1083-1085, then mt76u_set_endpoints [SRC] usb.c:293."""
+        maxpacket = self.dev.bMaxPacketSize0
+        if self.dev.speed >= usb.util.SPEED_SUPER:   # USB 3 ep0: bMaxPacketSize0 is the exponent
+            maxpacket = 1 << maxpacket
+        self.data_len = max(maxpacket, 32)
+        intf = self.dev.get_active_configuration()[(0, 0)]
+        in_ep: list[int] = []
+        out_ep: list[int] = []
+        for ep_desc in intf:
+            if usb.util.endpoint_type(ep_desc.bmAttributes) != usb.util.ENDPOINT_TYPE_BULK:
+                continue
+            if usb.util.endpoint_direction(ep_desc.bEndpointAddress) == usb.util.ENDPOINT_IN:
+                if len(in_ep) < MT_EP_IN_MAX:
+                    in_ep.append(ep_desc.bEndpointAddress)
+            elif len(out_ep) < MT_EP_OUT_MAX:
+                out_ep.append(ep_desc.bEndpointAddress)
+        if len(in_ep) != MT_EP_IN_MAX or len(out_ep) != MT_EP_OUT_MAX:
             raise RuntimeError(
-                f"MT7612U not in wireless mode (missing EPs: "
-                f"{', '.join(f'0x{ep:02x}' for ep in sorted(missing))}). "
-                f"Try unplug+replug; if it persists, Zadig may need re-binding."
+                f"MT7612U: {len(in_ep)} bulk-IN / {len(out_ep)} bulk-OUT endpoints, need "
+                f"{MT_EP_IN_MAX} / {MT_EP_OUT_MAX} (not in wireless mode? replug)"
             )
+        self.in_ep = in_ep
+        self.out_ep = out_ep

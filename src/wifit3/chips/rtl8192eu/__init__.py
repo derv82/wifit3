@@ -3,23 +3,23 @@
 VID:PIDs from rtl8xxxu core.c's device table (``.driver_info = &rtl8192eu_fops``).
 Ported from v6.19.14 source; see RTL8192EU.md for the hardware-verification status.
 """
-from wifit3.chips.products import DLink, TPLink
+from wifit3.chips.products import DLink, Planex, Realtek, TPLink
 from wifit3.models.device_id import DeviceID
 
 _IDS = (
-    (0x0BDA, 0x818B, "RTL8192EU", None, None),
-    (0x2357, 0x0108, "RTL8192EU", "TP-Link", TPLink.TL_WN822N_V4),
-    (0x2001, 0x3319, "RTL8192EU", "D-Link", DLink.DWA_131),
-    (0x2357, 0x0109, "RTL8192EU", None, TPLink.TL_WN823N_V2_V3),
+    (0x0BDA, 0x818B, "RTL8192EU", (Realtek.RTL8192EU,)),
+    (0x2357, 0x0108, "RTL8192EU", (TPLink.TL_WN822N_V4,)),
+    (0x2001, 0x3319, "RTL8192EU", (DLink.DWA_131,)),
+    (0x2357, 0x0109, "RTL8192EU", (TPLink.TL_WN823N_V2_V3,)),
     # found in the rtl8192eu vendor driver (CONFIG_RTL8XXXU_UNTESTED):
-    (0x2357, 0x0107, "RTL8192EU", None, TPLink.TL_WN821N_V5_V6),
-    (0x2019, 0xAB33, "RTL8192EU", None, None),
-    (0x0BDA, 0x818C, "RTL8192EU", None, None),
+    (0x2357, 0x0107, "RTL8192EU", (TPLink.TL_WN821N_V5_V6,)),
+    (0x2019, 0xAB33, "RTL8192EU", (Planex.RTL8192EU,)),
+    (0x0BDA, 0x818C, "RTL8192EU", (Realtek.RTL8192EU,)),
 )
 
 SUPPORTED_IDS = [
-    DeviceID(vid, pid, chipset, vendor, product)
-    for (vid, pid, chipset, vendor, product) in _IDS
+    DeviceID(vid, pid, chipset, products)
+    for (vid, pid, chipset, products) in _IDS
 ]
 
 

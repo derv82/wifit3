@@ -1,16 +1,9 @@
-"""rt2800usb channel tune (2.4 GHz + 5 GHz).
+"""rt2800usb channel tune (2.4 GHz + 5 GHz): rt2800_config_channel (rt2800lib.c:4161).
 
-Mirrors the kernel's `rt2800_config_channel` dispatcher (rt2800lib.c:4161)
-for the chips we support. The dispatcher branches by RF chip, NOT by
-silicon — the same silicon ID can pair with different RF chips on
-some platforms — but for the dongles wifit3 claims:
-
-  silicon 0x5392 (RT5372 / Panda PAU05) → RF53xx code path (2.4 GHz only)
-  silicon 0x3572 (RT3572 / AWUS051NH v2) → RF3052 code path (2.4 + 5 GHz)
-  silicon 0x5592 (RT5572 / Panda PAU09)  → RF55xx code path  (M-B TBD)
-
-M-A1 brought up RT3572 2.4 GHz; M-A2 (this file) extends `_set_channel_3572`
-to the 5 GHz branch of `rt2800_config_channel_rf3052`.
+The C dispatches by RF chip; this port dispatches by silicon, one RF each:
+  silicon 0x5392 → RF53xx (2.4 GHz only)
+  silicon 0x3572 → RF3052
+  silicon 0x5592 → RF5592 (the only silicon 148f:5572 reports)
 
 [SRC] rt2800lib.c:2547-2795 (config_channel_rf3xxx + config_channel_rf3052)
       rt2800lib.c:3387-3483 (config_channel_rf53xx)
@@ -93,20 +86,21 @@ from .constants import (
     TX_PWR_CFG_4,
     TX_PIN_CFG_LNA_PE_A0_EN_BIT,
     TX_PIN_CFG_LNA_PE_A1_EN,
+    TX_PIN_CFG_LNA_PE_A2_EN,
     TX_PIN_CFG_LNA_PE_G0_EN_BIT,
     TX_PIN_CFG_LNA_PE_G1_EN,
+    TX_PIN_CFG_LNA_PE_G2_EN,
     TX_PIN_CFG_PA_PE_A0_EN_BIT,
     TX_PIN_CFG_PA_PE_A1_EN,
+    TX_PIN_CFG_PA_PE_A2_EN,
     TX_PIN_CFG_PA_PE_G0_EN_BIT,
     TX_PIN_CFG_PA_PE_G1_EN,
+    TX_PIN_CFG_PA_PE_G2_EN,
     TX_PIN_CFG_REG,
     TX_PIN_CFG_RFTR_EN_BIT,
     TX_PIN_CFG_TRSW_EN_BIT,
 )
 from .eeprom import (
-    EEPROM_EIRP_MAX_TX_POWER_2GHZ,
-    EEPROM_EIRP_MAX_TX_POWER_5GHZ,
-    EEPROM_OFFSET_EIRP_MAX_TX_POWER,
     EEPROM_OFFSET_TXPOWER_A1,
     EEPROM_OFFSET_TXPOWER_A2,
     EEPROM_OFFSET_TXPOWER_BG1,
@@ -129,10 +123,8 @@ logger = logging.getLogger(__name__)
 # + UNII-3, channels 36-173). Ported verbatim from rt2800lib.c:11435-11494.
 # Tuple format: (rf1, rf2, rf3). For RF53xx (2.4-GHz silicon) these go to
 # RFCSR8/11_R/9; for RF3052 they go to RFCSR2/6_R1/3 — see _set_channel_*.
-# The half-channels (38, 46, 54, 62, 102, 110, ...) are kernel-table
-# artefacts (5-MHz offsets used during channel-bonding); we list them so
-# the table matches the kernel byte-for-byte but expose only the 20-MHz
-# IEEE channels via CHANNELS_5G_NON_DFS / CHANNELS_5G_DFS below.
+# The off-grid rows (38, 46, 54, 62, 102, 110, ...) are kept so the table matches the C;
+# driver.SUPPORTED_CHANNELS lists only the 20 MHz grid (wont-fix.md "20 MHz only").
 # ----------------------------------------------------------------------
 _RF_VALS_3X = {
     # ---- 2.4 GHz ----
@@ -194,10 +186,7 @@ _RF_VALS_3X = {
     173: (0x61, 0,  9),
 }
 
-# Standard 20-MHz IEEE channels — exposed to the scanner/hopper.
-# DFS channels are split out so callers (driver.SUPPORTED_CHANNELS) can
-# pick whether to advertise them. wifit3 currently ships non-DFS only;
-# the silicon will happily tune the DFS list if asked (it's RX-only).
+# 20 MHz 5 GHz channels of rf_vals_3x, split non-DFS / DFS.
 CHANNELS_5G_NON_DFS = (36, 40, 44, 48, 149, 153, 157, 161, 165)
 CHANNELS_5G_DFS = (
     52, 56, 60, 64,
@@ -206,8 +195,7 @@ CHANNELS_5G_DFS = (
 CHANNELS_5G_ALL = CHANNELS_5G_NON_DFS + CHANNELS_5G_DFS
 
 # ----------------------------------------------------------------------
-# RF53xx 2.4 GHz channel tune (RT5390/RT5392).
-# Body unchanged from M-A1; uses the shared `_RF_VALS_3X` table.
+# RF53xx 2.4 GHz channel tune (RT5390/RT5392), from `_RF_VALS_3X`.
 # RF53xx silicon is 2.4 GHz only — caller must not pass channels > 14.
 # ----------------------------------------------------------------------
 def _set_channel_5392(
@@ -621,8 +609,7 @@ def _set_channel_3572(
 
 
 # ----------------------------------------------------------------------
-# RT5592 / RF5592 channel tables — 2.4 GHz only for M-B1; 5 GHz rows
-# land in M-B2 along with the 5 GHz config-channel branch.
+# RT5592 / RF5592 channel tables, 2.4 + 5 GHz.
 #
 # Channel struct is 5-field (channel, N, K, mod, R) — encoded into
 # RFCSR8/9/11 via RFCSR9_K/_N/_MOD + RFCSR11_R/_MOD. The N/K/mod/R
@@ -814,16 +801,11 @@ def iq_calibrate(t: RT5572Transport, channel: int, iq: IqCalChannel | None) -> N
 # Mirrors rt2800_config_channel_rf55xx (rt2800lib.c:3485-3758) for the
 # `rf->channel <= 14` branch, then the post-RF tail of
 # rt2800_config_channel (lines 4257-4555) for the bits that fire on
-# RT5592 specifically. M-B2 will extend to the 5 GHz branch.
+# RT5592 specifically.
 #
 # Defaults match kernel constants at the top of config_channel_rf55xx:
 #   is_11b = false       (we don't run pure CCK)
 #   is_type_ep = false   (no high-power ext-PA chip variant)
-#
-# Deferred for M-B1 (folds into M-B2):
-#   * rt2800_iq_calibrate — RT5592-only per-tune IQ trim from EFUSE.
-#     Without it RX should still work, just degraded SNR. If 2.4G
-#     proves silent on hw, we pull it forward.
 # ----------------------------------------------------------------------
 def _set_channel_5592_2g(
     t: RT5572Transport,
@@ -918,11 +900,7 @@ def _set_channel_5592_2g(
     rfcsr = (rfcsr & ~RFCSR50_TX) | (p2 & RFCSR50_TX)
     rfcsr_write(t, 50, rfcsr & 0xFF)
 
-    # ---- (7) RFCSR1 chain power-domain enables. [SRC] 3698-3714 ----
-    # RT5592 convention: "PD" bits are active-high CHAIN-ENABLE on this
-    # silicon (the naming is misleading — RT3572 inverts the semantic).
-    # Confirmed by RT5392 baseline (driver works with all PD bits set
-    # for its 1T1R chain). For 2T2R RT5592: TX0+TX1+RX0+RX1 all set.
+    # ---- (7) RFCSR1 PD fields from the chain counts. [SRC] 3698-3714 ----
     rfcsr = rfcsr_read(t, 1)
     rfcsr |= RFCSR1_RF_BLOCK_EN | RFCSR1_PLL_PD
     if tx_chain_num >= 1:
@@ -1006,21 +984,25 @@ def _set_channel_5592_2g(
     reg |= TX_BAND_CFG_BG_BIT
     t.write32(TX_BAND_CFG_REG, reg & 0xFFFFFFFF)
 
-    # TX_PIN_CFG — start from 0 (RT5592 is not RT6352). PAs per
-    # tx_chain_num switch (2.4G uses G enables), LNAs per rx_chain_num
-    # (both A and G enables set for every active chain — kernel does
-    # this for every chip in the post-RF tail). [SRC] 4356-4411
+    # TX_PIN_CFG — start from 0 (RT5592 is not RT6352). The C switches fall
+    # through from 3 to 1 and set nothing for 0 or > 3. [SRC] 4356-4411
     tx_pin = 0
-    if tx_chain_num >= 2:
+    if tx_chain_num == 3:
+        tx_pin |= TX_PIN_CFG_PA_PE_G2_EN
+    if tx_chain_num in (2, 3):
         tx_pin |= TX_PIN_CFG_PA_PE_G1_EN
-    if has_cap_bt_coexist:
-        tx_pin |= TX_PIN_CFG_PA_PE_G0_EN_BIT
-    else:
-        tx_pin |= TX_PIN_CFG_PA_PE_G0_EN_BIT     # 2.4 GHz → G0
+    if tx_chain_num in (1, 2, 3):
+        if has_cap_bt_coexist:
+            tx_pin |= TX_PIN_CFG_PA_PE_G0_EN_BIT
+        else:
+            tx_pin |= TX_PIN_CFG_PA_PE_G0_EN_BIT     # 2.4 GHz → G0
 
-    if rx_chain_num >= 2:
+    if rx_chain_num == 3:
+        tx_pin |= TX_PIN_CFG_LNA_PE_A2_EN | TX_PIN_CFG_LNA_PE_G2_EN
+    if rx_chain_num in (2, 3):
         tx_pin |= TX_PIN_CFG_LNA_PE_A1_EN | TX_PIN_CFG_LNA_PE_G1_EN
-    tx_pin |= TX_PIN_CFG_LNA_PE_A0_EN_BIT | TX_PIN_CFG_LNA_PE_G0_EN_BIT
+    if rx_chain_num in (1, 2, 3):
+        tx_pin |= TX_PIN_CFG_LNA_PE_A0_EN_BIT | TX_PIN_CFG_LNA_PE_G0_EN_BIT
 
     tx_pin |= TX_PIN_CFG_RFTR_EN_BIT | TX_PIN_CFG_TRSW_EN_BIT
     t.write32(TX_PIN_CFG_REG, tx_pin & 0xFFFFFFFF)
@@ -1066,9 +1048,7 @@ def _set_channel_5592_2g(
 # (rt2800lib.c:3573-3677) plus the 5 GHz post-RF tail from
 # rt2800_config_channel (4328-4345, 4485-4493). Three sub-bands with
 # overlapping per-channel breakpoint tweaks — UNII-1/2 (ch 36-64),
-# UNII-2-ext (ch 100-138), UNII-3 (ch 140-165). Kernel comments call
-# out half-channel offsets (38/42/46/50/...) that the table includes
-# for 20/40-MHz secondary-channel pairing; we tune them the same way.
+# UNII-2-ext (ch 100-138), UNII-3 (ch 140-165).
 # ----------------------------------------------------------------------
 def _set_channel_5592_5g(
     t: RT5572Transport,
@@ -1082,6 +1062,7 @@ def _set_channel_5592_5g(
     lna_gain: int = 0,
     tx_chain_num: int = 2,
     rx_chain_num: int = 2,
+    has_cap_bt_coexist: bool = False,
     has_cap_external_lna_a: bool = False,
     default_power1: int = 0,
     default_power2: int = 0,
@@ -1181,10 +1162,6 @@ def _set_channel_5592_5g(
         rfcsr_write(t, 58, 0x1D if channel <= 116 else 0x15)
         rfcsr_write(t, 59, 0x3F if channel <= 138 else 0x7C)
         rfcsr_write(t, 62, 0x1D if channel <= 116 else 0x15)
-    else:
-        raise ValueError(
-            f"channel {channel} outside RF5592 5 GHz sub-bands (36-64 + 100-165)"
-        )
 
     # ---- (5) TX power: RFCSR49/50.TX_POWER clamped to POWER_BOUND_5G.
     # [SRC] 3680-3696 — is_type_ep=false so EP bits stay clear.
@@ -1198,9 +1175,7 @@ def _set_channel_5592_5g(
     rfcsr = (rfcsr & ~RFCSR50_TX) | (p2 & RFCSR50_TX)
     rfcsr_write(t, 50, rfcsr & 0xFF)
 
-    # ---- (6) RFCSR1 chain power-domain enables. [SRC] 3698-3714 ----
-    # Same as 2.4G — 2T2R: TX0+TX1+RX0+RX1 active, TX2/RX2 off.
-    # (No BT coex on 5 GHz so the bt_coexist branch is irrelevant.)
+    # ---- (6) RFCSR1 PD fields from the chain counts. [SRC] 3698-3714 ----
     rfcsr = rfcsr_read(t, 1)
     rfcsr |= RFCSR1_RF_BLOCK_EN | RFCSR1_PLL_PD
     if tx_chain_num >= 1:
@@ -1277,17 +1252,24 @@ def _set_channel_5592_5g(
     reg &= ~TX_BAND_CFG_BG_BIT
     t.write32(TX_BAND_CFG_REG, reg & 0xFFFFFFFF)
 
-    # TX_PIN_CFG — start from 0 (RT5592 is not RT6352). PAs use A-side
-    # for 5 GHz. LNAs set BOTH A- and G-side enables per chain (kernel
-    # does this regardless of band). [SRC] 4356-4411
+    # TX_PIN_CFG — start from 0 (RT5592 is not RT6352). The C switches fall
+    # through from 3 to 1 and set nothing for 0 or > 3. [SRC] 4356-4411
     tx_pin = 0
-    if tx_chain_num >= 2:
+    if tx_chain_num == 3:
+        tx_pin |= TX_PIN_CFG_PA_PE_A2_EN
+    if tx_chain_num in (2, 3):
         tx_pin |= TX_PIN_CFG_PA_PE_A1_EN
-    tx_pin |= TX_PIN_CFG_PA_PE_A0_EN_BIT
+    if tx_chain_num in (1, 2, 3):
+        tx_pin |= TX_PIN_CFG_PA_PE_A0_EN_BIT
+        if has_cap_bt_coexist:
+            tx_pin |= TX_PIN_CFG_PA_PE_G0_EN_BIT
 
-    if rx_chain_num >= 2:
+    if rx_chain_num == 3:
+        tx_pin |= TX_PIN_CFG_LNA_PE_A2_EN | TX_PIN_CFG_LNA_PE_G2_EN
+    if rx_chain_num in (2, 3):
         tx_pin |= TX_PIN_CFG_LNA_PE_A1_EN | TX_PIN_CFG_LNA_PE_G1_EN
-    tx_pin |= TX_PIN_CFG_LNA_PE_A0_EN_BIT | TX_PIN_CFG_LNA_PE_G0_EN_BIT
+    if rx_chain_num in (1, 2, 3):
+        tx_pin |= TX_PIN_CFG_LNA_PE_A0_EN_BIT | TX_PIN_CFG_LNA_PE_G0_EN_BIT
 
     tx_pin |= TX_PIN_CFG_RFTR_EN_BIT | TX_PIN_CFG_TRSW_EN_BIT
     t.write32(TX_PIN_CFG_REG, tx_pin & 0xFFFFFFFF)
@@ -1352,10 +1334,8 @@ def txpower_5g_index(silicon_id: int, channel: int, xtal_40mhz: bool = False) ->
 
 def default_power(ev: EepromValues, silicon_id: int, channel: int,
                   xtal_40mhz: bool = False) -> tuple[int, int]:
-    """Per-channel (chain-0, chain-1) TX power decoded from a BURNED EEPROM and
-    clamped to the device range. Callers gate on ``ev.looks_unburned`` first —
-    an unburned EEPROM has no calibration to decode. [SRC] rt2800lib.c:4170-4177
-    + 11923-11957."""
+    """Per-channel (chain-0, chain-1) TX power from the EEPROM, clamped by
+    rt2800_txpower_to_dev. [SRC] rt2800lib.c:4170-4177 + 11924-11957."""
     if channel <= 14:
         p1 = txpower_to_dev(channel, ev.power_byte(EEPROM_OFFSET_TXPOWER_BG1, channel - 1))
         p2 = txpower_to_dev(channel, ev.power_byte(EEPROM_OFFSET_TXPOWER_BG2, channel - 1))
@@ -1369,26 +1349,12 @@ def default_power(ev: EepromValues, silicon_id: int, channel: int,
 _TX_PWR_CFG_REGS = (TX_PWR_CFG_0, TX_PWR_CFG_1, TX_PWR_CFG_2, TX_PWR_CFG_3, TX_PWR_CFG_4)
 
 
-def _compensate_txpower(ev: EepromValues, is_2g: bool, is_rate_b: bool,
-                        txpower: int, delta: int) -> int:
-    """Per-rate TX-power compensation [SRC rt2800lib.c:4748-4797
-    rt2800_compensate_txpower], RT5592 (neither RT3593 nor RT3883). With
-    CAPABILITY_POWER_LIMIT clear, reg_limit collapses to 0 and this is just
-    ``min(txpower + delta, 0xC)`` clamped at 0. power_level is the regulatory
-    max in monitor mode, so it is 0 here."""
-    if ev.power_limit:
-        eirp_word = ev.word(EEPROM_OFFSET_EIRP_MAX_TX_POWER)
-        eirp_mask = EEPROM_EIRP_MAX_TX_POWER_2GHZ if is_2g else EEPROM_EIRP_MAX_TX_POWER_5GHZ
-        eirp_shift = 0 if is_2g else 8
-        eirp_criterion = (eirp_word & eirp_mask) >> eirp_shift
-        # OFDM-6M criterion = RATE0 of the 2nd BYRATE word.
-        criterion = ev.word(EEPROM_OFFSET_TXPOWER_BYRATE + 1) & 0x000F
-        power_level = 0
-        eirp = eirp_criterion + (txpower - criterion) + (4 if is_rate_b else 0) + delta
-        reg_limit = (eirp - power_level) if eirp > power_level else 0
-    else:
-        reg_limit = 0
-    return min(max(0, txpower + delta - reg_limit), 0xC)
+def _compensate_txpower(txpower: int, delta: int) -> int:
+    """rt2800_compensate_txpower (rt2800lib.c:4748-4797), RT5592. No regulatory domain (wont-fix.md):
+    reg_limit is 0 with or without CAPABILITY_POWER_LIMIT, so the 0xc cap is the only limit."""
+    reg_limit = 0
+    txpower = max(0, txpower + delta - reg_limit) & 0xFF
+    return min(txpower, 0xC)
 
 
 def config_ant(t: RT5572Transport, tx_chain_num: int, rx_chain_num: int) -> None:
@@ -1399,25 +1365,29 @@ def config_ant(t: RT5572Transport, tx_chain_num: int, rx_chain_num: int) -> None
     r1 = bbp_read(t, 1)
     r3 = bbp_read(t, 3)
 
-    # TX antenna: 1 chain -> field 0; 2 or 3 chains -> field 2.
-    tx_field = 0 if tx_chain_num == 1 else 2
-    r1 = (r1 & ~BBP1_TX_ANTENNA) | ((tx_field << 3) & BBP1_TX_ANTENNA)
+    # Chain counts outside 1..3 leave the field unchanged. [SRC] rt2800lib.c:2338-2386
+    if tx_chain_num == 1:
+        r1 = (r1 & ~BBP1_TX_ANTENNA) | ((0 << 3) & BBP1_TX_ANTENNA)
+    elif tx_chain_num in (2, 3):
+        r1 = (r1 & ~BBP1_TX_ANTENNA) | ((2 << 3) & BBP1_TX_ANTENNA)
 
-    # RX antenna: 1 -> 0, 2 -> 1, 3 -> 2.
-    rx_field = {1: 0, 2: 1, 3: 2}[rx_chain_num]
-    r3 = (r3 & ~BBP3_RX_ANTENNA) | ((rx_field << 3) & BBP3_RX_ANTENNA)
+    if rx_chain_num == 1:
+        r3 = (r3 & ~BBP3_RX_ANTENNA) | ((0 << 3) & BBP3_RX_ANTENNA)
+    elif rx_chain_num == 2:
+        r3 = (r3 & ~BBP3_RX_ANTENNA) | ((1 << 3) & BBP3_RX_ANTENNA)
+    elif rx_chain_num == 3:
+        r3 = (r3 & ~BBP3_RX_ANTENNA) | ((2 << 3) & BBP3_RX_ANTENNA)
 
     bbp_write(t, 3, r3 & 0xFF)
     bbp_write(t, 1, r1 & 0xFF)
 
 
-def config_txpower(t: RT5572Transport, ev: EepromValues, is_2g: bool) -> None:
+def config_txpower(t: RT5572Transport, ev: EepromValues) -> None:
     """Per-rate TX power → BBP1.TX_POWER_CTRL + TX_PWR_CFG_0..4, from the EEPROM
     TXPOWER_BYRATE table [SRC rt2800lib.c:5338-5519 rt2800_config_txpower_rt28xx].
     RF55xx (RT5592) path: the gain-calibration delta is RT3070/71/90/3572-only
-    (RT5592 falls in the default case → 0), HT20 bw-comp = 0, and monitor tunes
-    to the regulatory max so reg_delta = 0 → total delta = 0. Same kernel
-    function the (verified) chips/rt5370 port covers for 2.4 GHz."""
+    (RT5592 falls in the default case → 0), HT20 bw-comp = 0, and no regulatory domain
+    (wont-fix.md) gives reg_delta = 0 → total delta = 0."""
     delta = 0
     # delta > -6 → BBP1.TX_POWER_CTRL = 0 (no -6/-12 dBm backoff).
     bbp1 = bbp_read(t, 1)
@@ -1430,10 +1400,10 @@ def config_txpower(t: RT5572Transport, ev: EepromValues, is_2g: bool) -> None:
         lo = ev.word(EEPROM_OFFSET_TXPOWER_BYRATE + i)
         hi = ev.word(EEPROM_OFFSET_TXPOWER_BYRATE + i + 1)
         for k in range(4):
-            tp = _compensate_txpower(ev, is_2g, i == 0, (lo >> (4 * k)) & 0xF, delta)
+            tp = _compensate_txpower((lo >> (4 * k)) & 0xF, delta)
             reg = (reg & ~(0xF << (4 * k))) | (tp << (4 * k))
         for k in range(4):
-            tp = _compensate_txpower(ev, is_2g, False, (hi >> (4 * k)) & 0xF, delta)
+            tp = _compensate_txpower((hi >> (4 * k)) & 0xF, delta)
             reg = (reg & ~(0xF << (4 * (4 + k)))) | (tp << (4 * (4 + k)))
         t.write32(offset, reg & 0xFFFFFFFF)
 
@@ -1502,10 +1472,6 @@ def set_channel(
         )
     elif silicon_id == RT_RT5592:
         table = _RF_VALS_5592_XTAL40 if xtal_40mhz else _RF_VALS_5592_XTAL20
-        if channel not in table:
-            raise ValueError(
-                f"RT5592 channel {channel} not in rf_vals_5592_xtal{'40' if xtal_40mhz else '20'}"
-            )
         n, k, mod, r = table[channel]
         iq_for_ch = iq_cal.for_channel(channel) if iq_cal is not None else None
         if channel <= 14:
@@ -1530,6 +1496,7 @@ def set_channel(
                 lna_gain=lna_gain,
                 tx_chain_num=tx_chain_num,
                 rx_chain_num=rx_chain_num,
+                has_cap_bt_coexist=has_cap_bt_coexist,
                 has_cap_external_lna_a=has_cap_external_lna_a,
                 default_power1=default_power1,
                 default_power2=default_power2,
@@ -1541,7 +1508,7 @@ def set_channel(
         # power (TX_PWR_CFG_0..4) is left at its init value. [SRC] rt2800lib.c:
         # 5695 rt2800_config → config_txpower after config_channel.
         if eeprom is not None:
-            config_txpower(t, eeprom, is_2g=channel <= 14)
+            config_txpower(t, eeprom)
     else:
         raise NotImplementedError(
             f"set_channel for silicon 0x{silicon_id:04x} not yet validated"
@@ -1550,17 +1517,9 @@ def set_channel(
 
 def reconfig_channel(t: RT5572Transport, silicon_id: int, channel: int,
                      **sc_kwargs) -> None:
-    """The RF reconfiguration for a channel change, RX assumed already quiesced:
-
-        config_channel + config_txpower  →  reset_tuner  →  config_ant  →  reset_tuner
-
-    This is the shared per-hop core. ``Driver.set_channel`` brackets it with the
-    load-bearing RX toggle (stop_queue → reconfig → start_queue) — the kernel
-    disables RX around config_channel or the RF/BBP writes don't latch, which is
-    the focus-mode dead-radio / band-transition bug. The acceptance gate drives
-    THIS function per hop, so the reconfig sequence is byte-checked against the
-    kernel. [SRC] rt2x00mac_config (config → reset_tuner) + rt2x00lib_config_antenna
-    (config_ant → reset_tuner), rt2x00config.c."""
+    """config_channel + config_txpower → reset_tuner → config_ant → reset_tuner, with RX
+    stopped by the caller (RT5572Driver._rt2x00mac_config). [SRC] rt2800_config
+    (rt2800lib.c:5682-5697), rt2x00lib_config (rt2x00config.c:263), rt2x00lib_config_antenna."""
     from .link_tuner import get_default_vgc, set_vgc
     eeprom = sc_kwargs["eeprom"]
     vgc = get_default_vgc(silicon_id, channel, sc_kwargs["lna_gain"])
@@ -1568,25 +1527,3 @@ def reconfig_channel(t: RT5572Transport, silicon_id: int, channel: int,
     set_vgc(t, silicon_id, vgc, rx_chain_num=eeprom.rxpath, rssi=0)     # reset_tuner
     config_ant(t, eeprom.txpath, eeprom.rxpath)                        # config_antenna
     set_vgc(t, silicon_id, vgc, rx_chain_num=eeprom.rxpath, rssi=0)     # reset_tuner
-
-
-def hop_channel(t: RT5572Transport, silicon_id: int, channel: int,
-                **sc_kwargs) -> None:
-    """One full rt2x00mac_config channel change, RX-quiesce bracket included:
-
-        stop_queue(RX) → update_survey → reconfig_channel → start_queue(RX)
-
-    This is the per-hop unit shared by ``Driver.set_channel`` and the acceptance
-    gate. The kernel disables RX around config_channel (else the RF/BBP writes
-    don't latch — the focus-mode dead-radio bug) and banks the outgoing channel's
-    survey counters *before* retuning. ``Driver.set_channel`` additionally
-    pauses/resumes the RX reader thread around this call; the gate drives it bare
-    against the replayed wire. [SRC] rt2x00mac.c:302-350 rt2x00mac_config +
-    rt2800lib.c:5691 rt2800_config (update_survey then config_channel)."""
-    from .mac import toggle_rx, update_survey
-    toggle_rx(t, False)                                   # stop_queue(RX)
-    try:
-        update_survey(t)                                  # bank outgoing channel's survey
-        reconfig_channel(t, silicon_id, channel, **sc_kwargs)
-    finally:
-        toggle_rx(t, True)                                # start_queue(RX)

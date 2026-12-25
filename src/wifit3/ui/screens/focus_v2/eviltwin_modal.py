@@ -10,12 +10,15 @@ from textual.widgets import Button, Checkbox, Input, Label, Select
 
 from wifit3.chips.driver import FakeMacSupport
 from wifit3.wlan.array import fake_mac_rank
-from wifit3.ui.screens.focus_v2.art import display_name
+from wifit3.wlan.interface import WlanInterface
+from wifit3.id.product import display_name
 from wifit3.campaigns.eviltwin import (
     EvilTwinInput, PuntMode, default_punt_modes, csa_target_channel,
 )
 from wifit3.dot11.chan import is_dfs_channel
+from wifit3.dot11.ie import SSID_MAX_OCTETS
 from wifit3.dot11.pmf import PmfPosture
+from wifit3.text import displayable_ssid
 
 _MAC_RE = re.compile(r"^([0-9a-f]{2}:){5}[0-9a-f]{2}$")
 
@@ -87,6 +90,11 @@ class EvilTwinInputModal(ModalScreen[Optional[EvilTwinInput]]):
         punter = next((m for m in self._punters if m is not twin), twin)
         d_modes = default_punt_modes(self.target)
         robust_frames_blocked = self.target.pmf_posture in (PmfPosture.REQUIRED, PmfPosture.INVALID)
+        ssid_bytes = self.target.ssid_bytes or b""
+        try:
+            ssid_value, ssid_locked = ssid_bytes.decode("utf-8"), False
+        except UnicodeDecodeError:
+            ssid_value, ssid_locked = displayable_ssid(ssid_bytes), True
         with Vertical(id="dialog"):
             yield Label("Evil Twin", id="title")
 
@@ -109,6 +117,10 @@ class EvilTwinInputModal(ModalScreen[Optional[EvilTwinInput]]):
                         yield Button("Same", id="bssid-same")
                         yield Button("+1", id="bssid-plus1")
                         yield Button("Rand", id="bssid-random")
+
+            with Horizontal(classes="row"):
+                yield Label("SSID:", classes="row-label")
+                yield Input(value=ssid_value, id="twin-ssid", disabled=ssid_locked)
 
             with Horizontal(classes="row"):
                 yield Label("Punter interface", classes="row-label")
@@ -231,10 +243,22 @@ class EvilTwinInputModal(ModalScreen[Optional[EvilTwinInput]]):
         if twin_bssid == self.target.bssid and channel == self.target.channel:
             self._error("Same BSSID on the same channel collides; change one")
             return
+        ssid_input = self.query_one("#twin-ssid", Input)
+        if ssid_input.disabled:
+            ssid_bytes = self.target.ssid_bytes or b""
+        else:
+            ssid_bytes = ssid_input.value.encode("utf-8")
+            if not ssid_bytes:
+                self._error("SSID is required")
+                return
+            if len(ssid_bytes) > SSID_MAX_OCTETS:
+                self._error(f"SSID is longer than {SSID_MAX_OCTETS} bytes")
+                return
         _, period, once = _CYCLES[self.query_one("#punt-cycle", Select).value]
         self.dismiss(EvilTwinInput(
             twin_iface=twin, punt_iface=punter, twin_channel=channel, twin_bssid=twin_bssid,
-            punt_modes=self._punt_modes(), csa_channel=None, punt_period_sec=period, punt_once=once))
+            ssid_bytes=ssid_bytes, punt_modes=self._punt_modes(), csa_channel=None,
+            punt_period_sec=period, punt_once=once))
 
     def _punt_modes(self) -> tuple[PuntMode, ...]:
         checked = {"punt-deauth": PuntMode.DEAUTH, "punt-csa": PuntMode.CSA, "punt-btm": PuntMode.BTM}
@@ -245,6 +269,6 @@ class EvilTwinInputModal(ModalScreen[Optional[EvilTwinInput]]):
         self._set_warn(f"[red]{text}[/red]")
 
 
-def _can_host(iface) -> bool:
-    return getattr(getattr(iface, "driver", None), "FAKE_MAC", None) in (
+def _can_host(iface: WlanInterface) -> bool:
+    return iface.driver.FAKE_MAC in (
         FakeMacSupport.SPOOFABLE, FakeMacSupport.FIXED_MAC)

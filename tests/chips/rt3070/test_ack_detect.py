@@ -6,6 +6,7 @@ ACKs, so ``_enable_rx_acks`` is a documented no-op; the tally + arming live on t
 from unittest.mock import MagicMock
 
 import wifit3.chips.rt3070.driver as drv
+from wifit3.chips.rt3070.rx import rxdone_entry_desc
 
 
 def _ack_mpdu(ra: bytes) -> bytes:
@@ -24,7 +25,7 @@ def _mgmt_frame(ta: bytes = bytes.fromhex("020000000001")) -> bytes:
 
 def _driver(monkeypatch, ra: bytes) -> drv.RT3070Driver:
     d = drv.RT3070Driver(MagicMock())
-    monkeypatch.setattr(drv, "iter_frames", lambda buf, ev, lna: [(_ack_mpdu(ra), -40)])
+    monkeypatch.setattr(drv, "rt2x00lib_rxdone", lambda t, buf, ev, lna: (_ack_mpdu(ra), rxdone_entry_desc(rssi=-40)))
     d._parsed = []
     d.register_rx_callback(d._parsed.append)
     return d
@@ -77,16 +78,20 @@ def test_stamp_tx_seq_increments_and_copies():
     assert second[22:24] == b"\x10\x00"         # seq 1 -> (1 << 4) little-endian
 
 
+def test_stamp_tx_seq_keeps_the_fragment_number():
+    """A monitor vif leaves seq_ctrl as injected (tx.c:832-833); only the sequence number is stamped."""
+    d = drv.RT3070Driver(MagicMock())
+    frame = _mgmt_frame()[:22] + b"\x03\x00"
+    d._stamp_tx_seq(frame)
+    assert d._stamp_tx_seq(frame)[22:24] == b"\x13\x00"
+
+
 async def test_inject_sets_ack_bit_and_stamps_seq(monkeypatch):
     d = drv.RT3070Driver(MagicMock())
-    d._bulk_out_ep = 0x01
     sent: list = []
-    monkeypatch.setattr(
-        drv.tx, "send_frame",
-        lambda dev, ep, frame, *, use_no_ack=True, timeout_ms=1000: sent.append((frame, use_no_ack)),
-    )
+    d.transport.dev.write.side_effect = lambda ep, data, timeout: sent.append(bytes(data))
     await d.inject_frame(_mgmt_frame())   # base -> _stamp_tx_seq -> _inject_frame
     assert len(sent) == 1
-    frame, use_no_ack = sent[0]
-    assert use_no_ack is False                  # TXWI ACK bit ON (frame requests the AP's ACK)
-    assert frame[22:24] == b"\x00\x00"          # base stamped the seq before the send
+    urb = sent[0]
+    assert urb[8] & 0x01                        # TXWI_W1_ACK ON (frame requests the AP's ACK)
+    assert urb[20 + 22:20 + 24] == b"\x00\x00"  # base stamped the seq before the send

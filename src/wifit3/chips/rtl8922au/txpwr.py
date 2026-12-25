@@ -19,7 +19,7 @@ from .constants import (
     RTW89_FW_ELEMENT_ID_TXPWR_LMT_2GHZ, RTW89_FW_ELEMENT_ID_TXPWR_LMT_RU_2GHZ,
     RTW89_FW_ELEMENT_ID_TXPWR_LMT_5GHZ, RTW89_FW_ELEMENT_ID_TXPWR_LMT_RU_5GHZ,
     RTW89_BAND_5G, RTW89_5G_CH_NUM, RTW89_5G_BW_NUM,
-    RTW89_FW_ELEMENT_ID_TX_SHAPE_LMT, RTW89_RS_LMT_NUM, RTW89_RS_TX_SHAPE_NUM, RTW89_BF_NUM,
+    RTW89_FW_ELEMENT_ID_REGD, RTW89_FW_ELEMENT_ID_TX_SHAPE_LMT, RTW89_RS_LMT_NUM, RTW89_RS_TX_SHAPE_NUM, RTW89_BF_NUM,
     RTW89_NTX_NUM, RTW89_REGD_NUM, RTW89_WW, RTW89_2G_CH_NUM, RTW89_2G_BW_NUM, RTW89_RU_NUM,
     RTW89_RU26, RTW89_RU52, RTW89_RU106, RTW89_RU52_26, RTW89_RU106_26, RTW89_RU_SEC_NUM_BE,
     RTW89_TXPWR_LMT_PAGE_SIZE_BE, RTW89_TXPWR_LMT_RU_PAGE_SIZE_BE,
@@ -31,6 +31,8 @@ from .constants import (
     R_TXAGC_REF_DBM_RF1_P0, B_TXAGC_OFDM_REF_DBM_RF1_P0, B_TXAGC_CCK_REF_DBM_RF1_P0,
     R_TSSI_K_RF1_P0, B_TSSI_K_OFDM_RF1_P0,
 )
+
+DEFAULT_COUNTRY = b"US"     # of a card without one. The worldwide limits are 13-16 dB lower on 149-165
 
 
 def _s8(v: int) -> int:
@@ -181,10 +183,23 @@ def _set_txpwr_offset(t, chan: dict, phy_idx: int) -> None:
     _mac_txpwr_write32(t, phy_idx, R_BE_PWR_RATE_OFST_CTRL, val)
 
 
-def _regd_get(band: int) -> int:
-    """rtw89_regd_get: this card's efuse country code is "00" (worldwide roaming), so every band
-    resolves to RTW89_WW. [SRC] regd.c rtw89_regd_init_hint / rtw89_regd_get."""
-    return RTW89_WW
+def _load_regd(t) -> dict:
+    """rtw89_recognize_regd_from_elm: country code -> its rule_2ghz, rule_5ghz and rule_6ghz, cached.
+    [SRC] fw.c:1370, fw.h:5731."""
+    if t.regd_map is None:
+        ent_sz, num, content = firmware.txpwr_conf(RTW89_FW_ELEMENT_ID_REGD, 0)
+        t.regd_map = {content[b:b + 2]: content[b + 2:b + 5] for b in range(0, num * ent_sz, ent_sz)}
+    return t.regd_map
+
+
+def _regd_get(t, band: int) -> int:
+    """rtw89_regd_get for the efuse's country, or DEFAULT_COUNTRY without one. The C stays on RTW89_WW
+    until the user or an AP sets a country. [SRC] regd.c:747."""
+    regd_map = _load_regd(t)
+    regd = regd_map.get(t.country_code) or regd_map.get(DEFAULT_COUNTRY)
+    if regd is None:
+        return RTW89_WW
+    return regd[band]
 
 
 def _channel_to_idx(band: int, ch: int) -> int:
@@ -268,7 +283,7 @@ def _set_txpwr_limit(t, chan: dict, phy_idx: int) -> None:
         raise NotImplementedError("txpwr limit >20MHz not needed for monitor hops")
     band = chan["band_type"]
     v = _load_lmt(t, band)
-    regd = _regd_get(band)
+    regd = _regd_get(t, band)
     addr = R_BE_PWR_LMT
     for ntx in range(RTW89_NTX_NUM):
         addr = _write_page(t, phy_idx, addr, _fill_limit_20m(v, band, ntx, chan["channel"], regd))
@@ -328,7 +343,7 @@ def _set_txpwr_limit_ru(t, chan: dict, phy_idx: int) -> None:
         raise NotImplementedError("txpwr limit_ru >20MHz not needed for monitor hops")
     band = chan["band_type"]
     v = _load_lmt_ru(t, band)
-    regd = _regd_get(band)
+    regd = _regd_get(t, band)
     addr = R_BE_PWR_RU_LMT
     for ntx in range(RTW89_NTX_NUM):
         addr = _write_page(t, phy_idx, addr, _fill_limit_ru_20m(v, band, ntx, chan["channel"], regd))
@@ -357,7 +372,7 @@ def _set_tx_shape(t, chan: dict, phy_idx: int) -> None:
     """rtw8922a_set_tx_shape: tx_shape_lmt[band][OFDM][regd] selects bb_tx_triangular on/off
     (R_BEDGE3 B_BEDGE_CFG, PHY_1 shifted). [SRC] rtw8922a.c:2501, 2493."""
     band = chan["band_type"]
-    idx = _load_tx_shape(t)[band][RTW89_RS_OFDM][_regd_get(band)]
+    idx = _load_tx_shape(t)[band][RTW89_RS_OFDM][_regd_get(t, band)]
     phy._phy_write32_idx(t, R_BEDGE3, B_BEDGE_CFG, 0 if idx == 0 else 1, phy_idx)
 
 

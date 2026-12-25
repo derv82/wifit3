@@ -106,7 +106,7 @@ def main() -> int:
     capture = Path(args[0]) if args else DEFAULT_CAP
     if not capture.exists():
         print(f"capture missing: {capture}")
-        print("re-capture with the kernel driver; see capture_mt7601u.py")
+        print("re-capture with the kernel driver; see src/wifit3/scripts/capture.py")
         return 2
 
     recorded = kernel_descriptors(capture)

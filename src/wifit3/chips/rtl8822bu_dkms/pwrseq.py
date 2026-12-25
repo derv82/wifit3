@@ -18,6 +18,8 @@ Ported from:
 """
 from __future__ import annotations
 
+import time
+
 # command codes [SRC] halmac_pwr_seq_cmd.h:30-56
 _CMD_READ = 0x00
 _CMD_WRITE = 0x01
@@ -40,7 +42,8 @@ _U = _INTF_USB
 _P = _INTF_PCI
 _A = _INTF_ALL
 
-# cut masks [SRC] :76-81 — HALMAC_PWR_CUT_x_MSK == BIT(chip_ver + 1); ALL == 0xFF.
+# cut masks [SRC] :73-81 — HALMAC_PWR_CUT_x_MSK == BIT(chip_ver + 1); ALL == 0xFF.
+_CUT_TESTCHIP = 1 << 0
 _CUT_C = 1 << 3
 _CUT_D = 1 << 4
 _CUT_ALL = 0xFF
@@ -49,14 +52,23 @@ _CUT_ALL = 0xFF
 _DELAY_US = 0
 _DELAY_MS = 1
 
+# [SRC] halmac_type.h:563-576
+_CHIP_VER_A_CUT = 0x00
+_CHIP_VER_F_CUT = 0x05
+_CHIP_VER_TEST = 0xFF
+
 INTF_USB = _INTF_USB
-POLLING_CNT = 5000  # HALMAC_PWR_POLLING_CNT order of magnitude; replay matches on read #1
+HALMAC_PWR_POLLING_CNT = 20000  # [SRC] halmac_pwr_seq_cmd.h:21
 
 
 def cut_mask(chip_ver: int) -> int:
     """HALMAC_CHIP_VER_x_CUT (A=0..F=5) -> HALMAC_PWR_CUT_x_MSK == BIT(chip_ver + 1).
     [SRC] halmac_common_88xx.c:2989-3014."""
-    return 1 << (chip_ver + 1)
+    if _CHIP_VER_A_CUT <= chip_ver <= _CHIP_VER_F_CUT:
+        return 1 << (chip_ver + 1)
+    if chip_ver == _CHIP_VER_TEST:
+        return _CUT_TESTCHIP
+    raise RuntimeError(f"RTL8822BU: pwr-seq chip_ver 0x{chip_ver:02x} (HALMAC_RET_SWITCH_CASE_ERROR)")
 
 
 # Each row: (offset, cut_msk, intf_msk, base, cmd, msk, value)
@@ -165,13 +177,21 @@ def _run_table(t, table, cut, intf) -> None:
             v = (v & ~msk) | (value & msk)
             t.write8(offset, v & 0xFF)
         elif cmd == _CMD_POLLING:
-            for _ in range(POLLING_CNT):
+            # pwr_cmd_polling_88xx [SRC] halmac_common_88xx.c:3099-3165; the 50 us retry delay is sub-ms
+            for _ in range(HALMAC_PWR_POLLING_CNT):
                 if (t.read8(offset) & msk) == (value & msk):
                     break
             else:
                 raise RuntimeError(f"RTL8822BU: pwr-seq polling 0x{offset:04x} timed out")
-        elif cmd == _CMD_DELAY or cmd == _CMD_READ:
-            pass            # DELAY: settle only (replay strips it); READ: no-op
+        elif cmd == _CMD_DELAY:
+            if value == _DELAY_US:
+                delay_us = offset
+            else:
+                delay_us = 1000 * offset
+            if delay_us >= 1000:
+                time.sleep(delay_us / 1_000_000)
+        elif cmd == _CMD_READ:
+            pass
         else:
             raise ValueError(f"RTL8822BU: bad pwr-seq cmd {cmd}")
 

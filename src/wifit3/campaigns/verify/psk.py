@@ -28,10 +28,10 @@ class VerifyPskCampaign(VerifyCampaign):
     credential_type = CaptureType.WPA_PSK
 
     async def _exchange(self, iface, our_mac: bytes, our_mac_str: str) -> tuple[VerifyOutcome, Optional[str]]:
-        ap = self.target
+        ap = self.ap
         bssid = ap.bssid.lower()
         trailer = force_psk_akm(ap.rsn_ie or GENERIC_RSN_IE) or GENERIC_RSN_IE
-        association = Association(iface, bssid, ap.ssid or "", ap.channel, our_mac=our_mac,
+        association = Association(iface, bssid, ap.ssid_bytes or b"", ap, our_mac=our_mac,
                                   assoc_trailer_ies=trailer, should_stop=lambda: self.stopped,
                                   beacon_frame=ap.last_beacon_frame)
         association.start()
@@ -66,7 +66,7 @@ class VerifyPskCampaign(VerifyCampaign):
                 return True
             return False
 
-        pmk = derive_pmk(self.value, (ap.ssid or "").encode())
+        pmk = derive_pmk(self.value, ap.ssid_bytes or b"")
         bssid_mac = str_to_mac(bssid)
         for attempt in range(_M2_ATTEMPTS):
             snonce = random_nonce()
@@ -76,7 +76,7 @@ class VerifyPskCampaign(VerifyCampaign):
                                 replay=replay, rsn_ie=trailer)
             if not await iface.send_until_ack(m2, max_retries=_M2_RESENDS):
                 return VerifyOutcome.ERROR, "AP never ACKed M2"
-            self._log_step("M1 received, M2 sent")
+            self._log_step("[cyan bold]M1 → M2[/]: sending our MIC")
             reply = await self.array.next_frame(answers_m2, timeout=_EAPOL_REPLY_TIMEOUT_S)
             if reply is None:
                 return VerifyOutcome.ERROR, "no reply after M2"
@@ -87,7 +87,7 @@ class VerifyPskCampaign(VerifyCampaign):
                     return VerifyOutcome.REJECTED, None
                 return VerifyOutcome.ERROR, f"AP sent {reply.type} (reason {reply.reason}) after M2"
             if reply.msg_num == 3:
-                self._log_step("M3 received")
+                self._log_step("[cyan bold]M3[/]: AP accepted our MIC")
                 return VerifyOutcome.VERIFIED, None
             m1, replay = reply, _replay_counter(reply)
         return VerifyOutcome.REJECTED, None

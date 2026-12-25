@@ -3,7 +3,8 @@
 The init register tables (bb.py / rf.py) write whole 32-bit words, but the channel tune needs
 masked read-modify-write on BB regs and per-bitfield RF access. These mirror the PHYDM accessors
 `[SRC] phydm_hal_api8822b.c`:
-  - odm_get_bb_reg / odm_set_bb_reg: BB read / masked-RMW, value shifted into the mask.
+  - odm_get_bb_reg / odm_set_bb_reg (phydm_interface.c:249,275 -> rtl8822b_read_bb_reg /
+    rtl8822b_write_bb_reg, rtl8822b_phy.c:593-627): BB read / masked-RMW, a MASKDWORD write skips the read.
   - config_phydm_read_rf_reg_8822b: an RF read is a *direct BB read* at
     `{0x2800,0x2c00}[path] + (addr<<2)` (RFREGOFFSETMASK = 20 bits).
   - config_phydm_write_rf_reg_8822b: an RF write packs `((addr&0xFF)<<20 | data[19:0]) & 0x0FFFFFFF`
@@ -45,7 +46,6 @@ def set_rf_reg(t, path: int, addr: int, mask: int, val: int) -> None:
     mask &= RFREGOFFSETMASK
     if mask != RFREGOFFSETMASK:
         cur = read_rf_reg(t, path, addr, RFREGOFFSETMASK)
-        sh = _shift(mask)
-        val = (cur & ~mask) | ((val << sh) & mask)
+        val = (cur & ~mask) | (val << _shift(mask))   # phydm_check_bit_mask: data not masked
     data_and_addr = ((addr << 20) | (val & RFREGOFFSETMASK)) & 0x0FFFFFFF
     t.write32(_RF_WRITE_REG[path], data_and_addr)

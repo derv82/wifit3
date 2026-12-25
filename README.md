@@ -68,8 +68,9 @@
 | Realtek RTL8812AU | 2.4 / 5 GHz | ALFA AWUS036**ACH** |
 | Realtek RTL8814AU | 2.4 / 5 GHz | ALFA AWUS1900, ASUS USB-AC68 |
 | Realtek RTL8821AU | 2.4 / 5 GHz | ALFA AWUS036**ACS**, TP-Link Archer T2U Plus/Nano |
-| Realtek RTL8821CU | 2.4 / 5 GHz | Auscoumer 600 Mbps, Mercusys MU6H |
-| Realtek RTL8922AU | 2.4 / 5 GHz | ASUS USB-BE93 |
+| Realtek RTL8821CU | 2.4 / 5 GHz | Auscoumer 600 Mbps, Mercusys MU6H v1.0/v1.3 |
+| Realtek RTL8852AU | 2.4 / 5 GHz | TP-Link Archer TX20U Plus |
+| Realtek RTL8922AU | 2.4 / 5 GHz | ASUS USB-BE93, TP-Link TL-7DN9200 |
 | Realtek RTL8822BU | 2.4 / 5 GHz | TP-Link T3U Plus, Archer T4U v3 / T4U+ |
 | Realtek RTL8822CU | 2.4 / 5 GHz | D-Link AC13U |
 | Realtek RTL8187L/B | 2.4 GHz | ALFA AWUS036**H** |
@@ -78,7 +79,8 @@
 | Realtek RTL8192CU | 2.4 GHz | TP-Link TL-WN823N v1 |
 | Realtek RTL8192EU | 2.4 GHz | TP-Link TL-WN821N v5/v6, TL-WN823N v2/v3 |
 | Realtek RTL8192FU | 2.4 GHz | D-Link AN3U rev. A1 |
-| Ralink RT2570 | 2.4 GHz | Buffalo Nintendo Wi-Fi USB Controller |
+| Ralink RT2570 | 2.4 GHz | Buffalo Nintendo Wi-Fi USB Connector |
+| Ralink RT2870 | 2.4 / 5 GHz | ALFA AWUS051**NH** v1 |
 | Ralink RT3070 | 2.4 GHz | ALFA AWUS036**NH**, TP-Link TL-WN7200ND |
 | Ralink RT5370 | 2.4 GHz | LOTEKOO 150 Mbps |
 | Ralink RT5372 | 2.4 GHz | Panda PAU05/PAU06 |

@@ -25,6 +25,7 @@ from wifit3.chips.rtl8922au import SUPPORTED_IDS
 from wifit3.chips.rtl8922au.driver import RTL8922AUDriver
 from wifit3.chips.rtl8922au import chan as chanmod
 from wifit3.chips.rtl8922au import rx as rxmod
+from wifit3.chips.rtl8922au import txpwr
 from wifit3.chips.rtl8922au.rx import iter_bulk_frames
 from wifit3.dot11.parser import WlanFrameParser
 
@@ -502,6 +503,7 @@ def validate_rx(bufs: list[bytes], verbose: bool) -> tuple[int, int, int, int]:
 
 def run(cap: str | None = None, verbose: bool = False) -> int:
     logging.getLogger("wifit3").setLevel(logging.CRITICAL)
+    txpwr.DEFAULT_COUNTRY = b"00"     # the captures' country; wifit3 uses US for a card without one
     path = cap or DEFAULT_CAP
     if not Path(path).exists():
         print(f"FAIL: no such capture {path}")

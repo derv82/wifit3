@@ -1,29 +1,4 @@
-"""MT76x0U per-channel frequency tables — ported 1:1 from kernel
-`initvals_phy.h` (post-line 320).
-
-[SRC] driver_sources/mt76-source-v6.18/mt76x0/initvals_phy.h:320-631
-
-Four tables consumed by `mt76x0_phy_set_chan_rf_params`:
-  - FREQUENCY_PLAN          — 125 entries × 20 fields (PLL fractional-N params per channel)
-  - SDM_FREQUENCY_PLAN      — 125 entries × 20 fields (SDM variant for noisy channels)
-  - SDM_CHANNEL             — 26 entries; channels that use SDM_FREQUENCY_PLAN
-  - RF_EXT_PA_TAB           — 44 entries; only 5 GHz channels with ext PA
-
-Per-entry layout from `struct mt76x0_freq_item` ([SRC] mt76x0/phy.h:53-74):
-    channel, band,
-    pllR37, pllR36, pllR35, pllR34, pllR33,
-    pllR32_b7b5, pllR32_b4b0,            # b4b0 = PLL_DEN (denominator - 8)
-    pllR31_b7b5, pllR31_b4b0,            # b4b0 = PLL_K (numerator)
-    pllR30_b7,                            # sdm_reset_n
-    pllR30_b6b2,                          # sdmmash_prbs, sin
-    pllR30_b1,                            # sdm_bp
-    pll_n,                                # u16: R30<0> + R29<7:0>
-    pllR28_b7b6,                          # isi, iso
-    pllR28_b5b4,                          # pfd_dly
-    pllR28_b3b2,                          # clksel option
-    pll_sdm_k,                            # u32: R28<1:0> + R27 + R26
-    pllR24_b1b0                           # xo_div
-"""
+"""MT76x0U per-channel frequency tables: mt76x0/initvals_phy.h:320-631."""
 from __future__ import annotations
 
 from typing import NamedTuple
@@ -33,9 +8,7 @@ from .constants import RF_A_BAND, RF_A_BAND_11J, RF_A_BAND_HB, RF_A_BAND_LB, RF_
 
 
 class FreqItem(NamedTuple):
-    """20-field per-channel PLL programming record. Field order matches
-    `struct mt76x0_freq_item` exactly so the C tables port positionally.
-    """
+    """`struct mt76x0_freq_item` [SRC] mt76x0/phy.h:53-74, field for field."""
     channel:        int
     band:           int
     pllR37:         int
@@ -391,11 +364,7 @@ RF_EXT_PA_TAB: list[tuple[int, int, int]] = [
 
 
 def find_freq_item(channel: int, use_sdm: bool) -> FreqItem | None:
-    """Find the freq_item for `channel` in the appropriate plan.
-
-    Mirrors the kernel's `for (i = 0; i < ARRAY_SIZE(...); i++)` linear search.
-    Returns None if the channel isn't in the plan.
-    """
+    """The linear search of mt76x0_phy_set_chan_rf_params; None if the channel is not in the plan."""
     plan = SDM_FREQUENCY_PLAN if use_sdm else FREQUENCY_PLAN
     for item in plan:
         if item.channel == channel:

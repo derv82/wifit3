@@ -26,7 +26,7 @@ class VerifyWepCampaign(VerifyCampaign):
     credential_type = CaptureType.WEP
 
     async def _exchange(self, iface, our_mac: bytes, our_mac_str: str) -> tuple[VerifyOutcome, Optional[str]]:
-        ap = self.target
+        ap = self.ap
         bssid = ap.bssid.lower()
         try:
             key = bytes.fromhex(self.value)
@@ -46,7 +46,7 @@ class VerifyWepCampaign(VerifyCampaign):
             self._log_step("WEP data decrypted")
             return VerifyOutcome.VERIFIED, None
 
-        association = Association(iface, bssid, ap.ssid or "", ap.channel, our_mac=our_mac,
+        association = Association(iface, bssid, ap.ssid_bytes or b"", ap, our_mac=our_mac,
                                   should_stop=lambda: self.stopped,
                                   beacon_frame=ap.last_beacon_frame)
         association.start()
@@ -73,6 +73,6 @@ class VerifyWepCampaign(VerifyCampaign):
             await asyncio.sleep(0.1)
         self._log_step("encrypted ARP request sent")
         if await relayed is not None:
-            self._log_step("relayed ARP decrypted")
+            self._log_step("AP relayed our ARP; decrypted")
             return VerifyOutcome.VERIFIED, None
         return VerifyOutcome.REJECTED, None

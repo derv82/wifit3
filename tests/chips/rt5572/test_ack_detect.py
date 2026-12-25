@@ -7,6 +7,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import wifit3.chips.rt5572.driver as drv
+from wifit3.chips.rt5572 import constants as C
 
 
 def _ack_mpdu(ra: bytes) -> bytes:
@@ -92,10 +93,24 @@ async def test_inject_sets_ack_bit_and_stamps_seq(monkeypatch):
     sent: list = []
     monkeypatch.setattr(
         drv, "_tx_inject_frame",
-        lambda dev, frame, *, txwi_size, use_no_ack, phymode: sent.append((frame, use_no_ack)) or 0,
+        lambda dev, frame, *, qid, entry_idx, ep, txwi_size, use_no_ack, phymode:
+            sent.append((frame, use_no_ack)) or 0,
     )
     await d.inject_frame(_mgmt_frame())   # base -> _stamp_tx_seq -> _inject_frame
     assert len(sent) == 1
     frame, use_no_ack = sent[0]
     assert use_no_ack is False                  # TXWI ACK bit ON (frame requests the AP's ACK)
     assert frame[22:24] == b"\x00\x00"          # base stamped the seq before the send
+
+
+async def test_active_monitor_mac_is_one_8_byte_multiwrite_with_unicast_to_me_mask():
+    """rt2800_config_intf CONFIG_UPDATE_MAC (rt2800lib.c:2058-2066): MAC_ADDR_DW1_UNICAST_TO_ME_MASK
+    0xff for a non-zero MAC, left 0 for the zero MAC; one USB_MULTI_WRITE of conf->mac."""
+    d = drv.RT5572Driver(MagicMock())
+    await d.enter_active_monitor(bytes.fromhex("020000000001"))
+    await d.exit_active_monitor()
+    writes = [c.args[:5] for c in d.dev.ctrl_transfer.call_args_list]
+    assert writes == [
+        (C.USB_VENDOR_REQUEST_OUT, C.USB_MULTI_WRITE, 0, C.MAC_ADDR_DW0, bytes.fromhex("020000000001ff00")),
+        (C.USB_VENDOR_REQUEST_OUT, C.USB_MULTI_WRITE, 0, C.MAC_ADDR_DW0, bytes(8)),
+    ]

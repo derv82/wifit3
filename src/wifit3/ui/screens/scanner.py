@@ -19,17 +19,19 @@ from ..selectable_rich_log import SelectableRichLog
 
 from wifit3.campaigns import treelog
 from wifit3.campaigns.pin import EMPTY_PIN_LABEL
-from wifit3.persist.ap_state import PasswordStatus
 from wifit3.persist.config import Config
 from wifit3.models import AccessPoint
+from wifit3.models.jobs import JobState
 from wifit3.crack.handshake import pmkid_crackable
 from wifit3.ui.vault.global_tracker import GlobalJobTracker
 from wifit3.watchers.ap_watcher import (
     ApDecloaked, HandshakeCaptured, PbcWindowOpened, PmkidCaptured, UncrackableHandshakeSeen,
-    WepKeyRecovered, WpsPbcPskRecovered, WpsPinRecovered, WpsPskRecovered,
+    WepKeyRecovered, WpsPbcPskRecovered, WpsPinRecovered, WpsPskRecovered, SaeCommitCaptured,
+    HashlineSaveResult
 )
 
-from ..capture_log import DECLOAK_METHOD_LABELS, saved_psk_markup
+from ..capture_log import (DECLOAK_METHOD_LABELS, auto_crack_started_markup, job_finished_markup,
+                           saved_psk_markup)
 from ..encryption_format import EncryptionSummary, wep_key_hex_and_ascii
 from wifit3.dot11.chan import is_dfs_channel
 from wifit3.wlan.array import WlanArray
@@ -67,6 +69,7 @@ def device_scan_summary(members) -> Optional[str]:
 
 class _ChannelReadout(HeaderClock):
     """Header right slot: the live hopped channel(s), polled from the pool, not a clock."""
+    app: "WifiteApp"
     DEFAULT_CSS = "_ChannelReadout { width: auto; }"
     # layout=True so a change re-sizes this auto-width slot; a plain repaint
     # leaves it 0-wide until the next resize.
@@ -159,16 +162,14 @@ class ScannerView(Screen):
     """
 
     BINDINGS = [
-        Binding("q", "app.quit", "Quit", show=True),
-        Binding("v", "open_vault", "Vault", show=True),
-        Binding("n", "set_nickname", "Nickname", show=True),
-        Binding("e", "focus_encryption", "Encryption", show=True),
         Binding("c", "change_channel", "Channels", show=True),
-        Binding("p", "focus_power", "Power", show=True),
+        Binding("e", "focus_encryption", "Encryption", show=True),
         Binding("f", "focus_filter", "Filter", show=True),
         Binding("/", "focus_filter", "Filter", show=False),
+        Binding("p", "focus_power", "Power", show=True),
         Binding("s", "cycle_sort", "Sort Col", show=True),
         Binding("o", "toggle_sort_dir", "Sort Order", show=True),
+        Binding("n", "set_nickname", "Nickname", show=True),
         Binding("l", "toggle_log", "Toggle Log", show=False),
         Binding("w", "wps_pbc_mode", "WPS PBC", show=False),
         Binding("home", "scroll_home", "Top", show=False, priority=True),
@@ -251,6 +252,7 @@ class ScannerView(Screen):
                 self._on_pbc_window(ap)
         if self.app.screen is not self:
             return
+        self.query_one(FilterBar).set_channels(self._channel_filter)
         await array.start_hopping(
             channels=self._channel_filter, interval=0.25,
             include_dfs_channels=Config.enable_dfs_channels,
@@ -325,7 +327,7 @@ class ScannerView(Screen):
 
         row = APRow(
             bssid=ap.bssid,
-            ssid=ap.ssid,
+            ssid=ap.ssid_displayable,
             nickname=Config.nickname(ap.bssid),
             guessid=guessid,
             channel=ap.channel,
@@ -334,6 +336,7 @@ class ScannerView(Screen):
             clients=clients,
             encryption=EncryptionSummary.from_ap(ap),
             wps=ap.wps,
+            wps_version=ap.wps_version,
             wps_locked=ap.wps_locked,
             chipset=ap.chipset or "",
             identity=ap.identity.summary,
@@ -366,7 +369,7 @@ class ScannerView(Screen):
         """
         wep = ap.wep
         return (
-            ap.last_seen, ap.beacons, ap.signal, ap.channel, ap.ssid,
+            ap.last_seen, ap.beacons, ap.signal, ap.channel, ap.ssid_displayable,
             ap.wps, ap.wps_locked, ap.identity.summary,
             wep.unique_ivs if wep else 0, ap.wep_key, ap.wps_pbc_psk,
             clients, is_stale, beacon_flash, guessid,
@@ -403,24 +406,32 @@ class ScannerView(Screen):
 
     def on_wifite_app_ap_event_detected(self, message: "WifiteApp.ApEventDetected") -> None:
         ev = message.event
-        ap_label = escape(ev.ssid or ev.bssid)
+        ap = self.app.array.access_points.get(ev.bssid) if self.app.array else None
+        ssid = ev.ssid
+        if ap is not None:
+            ssid = ap.ssid_displayable
+        ap_label = escape(ssid or ev.bssid)
         if isinstance(ev, HandshakeCaptured):
             msg = (
-                f"[bold green]✓ HANDSHAKE[/bold green] ({ev.messages_label}) on "
-                f"[bold cyan]{ap_label}[/bold cyan] from [bold]{escape(ev.client_mac)}[/bold]"
+                f"Captured [bold green]Handshake[/] [dim]({ev.messages_label})[/] on "
+                f"[bold cyan]{ap_label}[/] from [bold]{escape(ev.client_mac)}[/]"
             )
         elif isinstance(ev, UncrackableHandshakeSeen):
             msg = (
                 f"[bold yellow]● {escape(ev.akm_label)} 4-way[/bold yellow] on "
-                f"[bold cyan]{ap_label}[/bold cyan] [dim](not crackable, -m 22000)[/dim]"
+                f"[bold cyan]{ap_label}[/bold cyan] [dim](not crackable)[/dim]"
             )
         elif isinstance(ev, PmkidCaptured):
             msg = (
-                f"[bold green]✓ PMKID[/bold green] on "
-                f"[bold cyan]{ap_label}[/bold cyan] from [bold]{escape(ev.client_mac)}[/bold]"
+                f"Captured [bold green]PMKID[/] on [bold cyan]{ap_label}[/] from [bold]{escape(ev.client_mac)}[/]"
+            )
+        elif isinstance(ev, SaeCommitCaptured):
+            if ev.save_result is None:
+                return  # not crackable, or held until the SSID is known
+            msg = (
+                f"Captured [bold green]crackable SAE Commit[/] on [bold cyan]{ap_label}[/] to [bold]{escape(ev.client_mac)}[/]"
             )
         elif isinstance(ev, PbcWindowOpened):
-            ap = self.app.array.access_points.get(ev.bssid) if self.app.array else None
             if ap is not None:
                 self._on_pbc_window(ap)
             return
@@ -429,7 +440,7 @@ class ScannerView(Screen):
             method_label = DECLOAK_METHOD_LABELS.get(ev.method or "", ev.method or "?")
             self._write_log(Text.from_markup(treelog.header(
                 f"[bold]Decloaked[/bold] [cyan]{escape(ev.bssid)}[/cyan] → "
-                f"[green]{escape(ev.ssid or '')}[/green] "
+                f"[green]{escape(ssid or '')}[/green] "
                 f"[dim]via {method_label}[/dim]"), emoji=False))
             return
         elif isinstance(ev, WepKeyRecovered):
@@ -446,18 +457,22 @@ class ScannerView(Screen):
                    f'[bold cyan]{ap_label}[/bold cyan] = "{escape(ev.psk)}"')
         else:
             return  # eapol events suppressed in scanner
-        # Leading space aligns the ✓ win with the ● / ├─► / └─► tree log above it.
-        self._write_log(Text.from_markup(f" {msg}", emoji=False))
-        if isinstance(ev, (HandshakeCaptured, PmkidCaptured)):
+        if isinstance(ev, (HandshakeCaptured, PmkidCaptured, SaeCommitCaptured)):
+            self._write_log(treelog.header(msg))
             save_result = ev.save_result
             if save_result is None:
                 reason = "not saved: SSID unknown" if not ev.ssid else "not saved"
                 self._write_log(Text.from_markup(treelog.leaf(f"[dim]({reason})[/dim]"), emoji=False))
             else:
                 verb = "saved" if save_result.was_new else "already saved as"
+                psk_markup = ""
+                if isinstance(save_result, HashlineSaveResult):
+                    psk_markup = saved_psk_markup(save_result.matches_saved_psk)
                 self._write_log(Text.from_markup(treelog.leaf(
-                    f"[dim]({verb} {escape(save_result.path.name)})[/dim]"
-                    f"{saved_psk_markup(save_result.matches_saved_psk)}"), emoji=False))
+                    f"[dim]({verb} {escape(save_result.path.name)})[/dim]{psk_markup}"), emoji=False))
+        else:
+            # Leading space aligns the ✓ win with the ● / ├─► / └─► tree log above it.
+            self._write_log(f" {msg}")
 
     def _write_log(self, text) -> None:
         try:
@@ -537,16 +552,21 @@ class ScannerView(Screen):
                 "[bold]Auto-crack[/bold] is [orange1]disabled[/orange1] "
                 "[dim](change in Prefs: [bold]ctrl+p[/bold])[/dim]", color="orange1"))
 
-    def on_wifite_app_job_cracked(self, message: "WifiteApp.JobCracked") -> None:
+    def on_wifite_app_auto_crack_started(self, message: "WifiteApp.AutoCrackStarted") -> None:
+        self._write_log(treelog.header(auto_crack_started_markup(message.tool_label, self._job_ssid(message.job))))
+
+    def on_wifite_app_job_finished(self, message: "WifiteApp.JobFinished") -> None:
         job = message.job
-        status = self.app.vault.manager.key_status(job) or PasswordStatus.CURRENT
-        if status is PasswordStatus.CURRENT:
-            label = "[bold green]✓ WPA PSK[/bold green]"
-        else:
-            label = f"[bold yellow]✓ WPA PSK ({status.value})[/bold yellow]"
-        self._write_log(Text.from_markup(
-            f' {label} [dim](via {escape(job.display_name)})[/dim] '
-            f'= "{escape(job.key or "")}"', emoji=False))
+        psk_status = self.app.vault.manager.key_status(job)
+        self._write_log(treelog.header(job_finished_markup(job, message.tool_label, psk_status,
+                                                           self._job_ssid(job))))
+
+    def _job_ssid(self, job: JobState) -> str:
+        bssid = self.app.vault.manager.job_bssid(job) or ""
+        ap = self.app.array.access_points.get(bssid) if self.app.array else None
+        if ap is not None:
+            return ap.ssid_displayable or bssid
+        return bssid
 
     def _on_pbc_window(self, ap: AccessPoint) -> None:
         if self.app.screen is not self:
@@ -554,7 +574,7 @@ class ScannerView(Screen):
             if all(isinstance(s, ModalScreen) for s in stack[stack.index(self) + 1:]):
                 self._pbc_bssids_under_modal.add(ap.bssid)
             return
-        label = escape(ap.ssid or ap.bssid)
+        label = escape(ap.ssid_displayable or ap.bssid)
         self._write_log(treelog.header(
             f"[bold cyan]WPS PBC[/bold cyan] [bold green]Window Open[/bold green] on "
             f"[bold]{label}[/bold] [dim]CH{ap.channel}[/dim]"))
@@ -570,9 +590,6 @@ class ScannerView(Screen):
         if ap is None:
             return
         self.app.push_screen(NicknameModal(ap.ssid, ap.bssid))
-
-    def action_open_vault(self) -> None:
-        self.app.action_toggle_vault()
 
     def action_focus_filter(self) -> None:
         self.query_one(FilterBar).focus_text()

@@ -13,13 +13,13 @@ from enum import Enum, auto
 from typing import TYPE_CHECKING, Awaitable, Callable, Optional
 
 from wifit3.wlan.station import Association, WlanTransport, build_client_leaving
-from wifit3.dot11 import random_client_mac, str_to_mac
+from wifit3.dot11 import str_to_mac
 from wifit3.dot11.wsc import messages as M
 from wifit3.dot11.wsc.assoc_ie import WPS_REQ_ENROLLEE, wps_assoc_ie
 
 if TYPE_CHECKING:
     from wifit3.models import AccessPoint
-    from wifit3.wlan.interface import WlanInterface
+    from wifit3.wlan.array import WlanArray
 
 logger = logging.getLogger(__name__)
 
@@ -134,18 +134,19 @@ async def send_fragment(transport: WlanTransport, send: Callable[[bytes], Awaita
     return WpsImplementation.INCONCLUSIVE, f"no response in {RESPONSE_TIMEOUT:.0f}s"
 
 
-async def probe_wps_implementation(iface: WlanInterface, ap: AccessPoint) -> WpsImplementation:
+async def probe_wps_implementation(array: WlanArray, ap: AccessPoint) -> WpsImplementation:
     """Associate as a WPS Enrollee and classify the AP's reply to a zero-length first fragment."""
     bssid = str_to_mac(ap.bssid.lower())
-    await iface.set_channel(ap.channel)
-    fake_mac = await iface.set_fake_mac(None, bssid)
-    our_mac = str_to_mac(fake_mac) if fake_mac else random_client_mac()
+    lease = array.lease(channel=ap.channel, bssid=bssid)
+    await lease.acquire()
+    iface = lease.iface
+    our_mac = lease.active_monitor_mac
     transport = WlanTransport(iface, bssid, our_mac)
 
     async def send(payload_1x: bytes) -> None:
         await transport.send_no_wait(M.build_data_frame(bssid, our_mac, bssid, payload_1x))
 
-    assoc = Association(iface, ap.bssid.lower(), ap.ssid or "", ap.channel, our_mac=our_mac,
+    assoc = Association(iface, ap.bssid.lower(), ap.ssid_bytes or b"", ap, our_mac=our_mac,
                         assoc_trailer_ies=wps_assoc_ie(WPS_REQ_ENROLLEE, False),
                         beacon_frame=ap.last_beacon_frame)
     assoc.start()
@@ -170,4 +171,4 @@ async def probe_wps_implementation(iface: WlanInterface, ap: AccessPoint) -> Wps
         await iface.send_no_wait(build_client_leaving(bssid, our_mac))
         transport.stop()
         assoc.stop()
-        await iface.clear_fake_mac()
+        await lease.release()

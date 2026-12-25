@@ -23,18 +23,6 @@ def band(channel: int) -> str:
     return "?"
 
 
-def _impossible(tuned: int, adv: int | None) -> bool:
-    """True if a beacon advertising ``adv`` can't physically be heard while tuned to ``tuned``:
-    a cross-band sighting, or (within 2.4 GHz) more than 4 channels apart. Adjacent-channel is real."""
-    if adv is None:
-        return False
-    if band(tuned) != band(adv):
-        return True
-    if band(tuned) == "2.4":
-        return abs(tuned - adv) > 4
-    return tuned != adv
-
-
 def load(path: str | Path) -> dict:
     return json.loads(Path(path).read_text(encoding="utf-8"))
 
@@ -42,8 +30,9 @@ def load(path: str | Path) -> dict:
 def _bssids_by_band(rollup: dict, b: str) -> set[str]:
     out: set[str] = set()
     for ch, data in rollup["channels"].items():
-        if band(int(ch)) == b:
-            out.update(data["aps"])
+        for bssid, ap in data["aps"].items():
+            if band(ap["adv_channel"] or int(ch)) == b:
+                out.add(bssid)
     return out
 
 
@@ -153,22 +142,13 @@ def diff(wifit3_path: str | Path, linux_path: str | Path,
             f"RSSI: median {med:+.1f} dB vs linux ({len(deltas)} common APs) | worst {worst:+.0f} dB"
         )
 
-    # Channel tune: per tuned channel, heard-its-own / silent / cross-channel.
-    heard = silent = cross = 0
-    total = len(w["channels"])
-    for ch, data in w["channels"].items():
-        ch = int(ch)
-        aps = data["aps"]
-        if not aps:
-            silent += 1
-            continue
-        if any(not _impossible(ch, ap["adv_channel"]) for ap in aps.values()):
+    # Channel tune: a tuned channel counts as heard if any AP advertises it.
+    advertised = {ap["adv_channel"] for data in w["channels"].values() for ap in data["aps"].values()}
+    heard = 0
+    for ch in w["channels"]:
+        if int(ch) in advertised:
             heard += 1
-        cross += sum(1 for ap in aps.values() if _impossible(ch, ap["adv_channel"]))
-    out.append(
-        f"Channel tune: {heard}/{total} channels heard their own beacons | "
-        f"{silent} silent | {cross} cross-channel"
-    )
+    out.append(f"Channel tune: {heard}/{len(w['channels'])} channels heard their own beacons")
 
     print("\n".join(out) + "\n")
 

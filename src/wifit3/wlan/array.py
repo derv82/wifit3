@@ -8,18 +8,17 @@ A single card is an array of one: dedupe is a no-op and every read passes straig
 import asyncio
 import logging
 import time
-from contextlib import asynccontextmanager
-from typing import AsyncIterator, Callable, Dict, List, Optional, Set
+from typing import Callable, Dict, List, Optional, Set
 
 from wifit3.chips.driver import FakeMacSupport
 from wifit3.dot11.chan import is_dfs_channel
-from wifit3.dot11.packet import BeaconPacket, Packet
+from wifit3.dot11.packet import BeaconPacket, Packet, ProbeResponsePacket
 from wifit3.errors import SetChannelError
 from wifit3.models import AccessPoint, Client
 from wifit3.wlan.dedupe import StreamMerger
 from wifit3.wlan.interface import WlanInterface
 from wifit3.wlan.packet_stats import PacketStats
-from wifit3.wlan.sink import WlanSink
+from wifit3.wlan.sink import OWN_MAC_RELEASE_DELAY_S, WlanSink
 from wifit3.wlan.lease import Lease
 from wifit3.wlan.wep_store import WepCaptureStore
 
@@ -49,8 +48,10 @@ class WlanArray:
         self._sink = sink or WlanSink()
         self._dedupe = StreamMerger(window=window)
         self._stray_beacon_channels: Dict[str, int] = {}  # bssid -> decoy channel; its beacons are ours
+        self._stray_beacon_releases: Dict[str, asyncio.TimerHandle] = {}
         self._evil_twin_bssids: Set[str] = set()          # our own twin APs; hidden from the scanner
-        self._disconnect_callbacks: List[Callable[[Exception, int], None]] = []
+        self._leased: Set[WlanInterface] = set()
+        self._disconnect_callbacks: List[Callable[[Optional[Exception], int], None]] = []
         self._name_counter = 0
         # Hop state: the channel partition is computed only in start_hopping; every membership change
         # while hopping re-invokes it so the SPREAD tracks the live pool. Nothing outside drives it.
@@ -100,8 +101,7 @@ class WlanArray:
         self._name_counter += 1
         iface = WlanInterface(driver, name, id_entry.description,
                               vid=id_entry.vid, pid=id_entry.pid, dev=dev,
-                              chipset=id_entry.chipset, vendor=id_entry.vendor,
-                              product_name=id_entry.product_name,
+                              chipset=id_entry.chipset, products=id_entry.products,
                               bus=dev.bus, address=dev.address)
         if connect and not await iface.connect():
             raise RuntimeError(f"{id_entry.description}: connect returned False")
@@ -164,27 +164,39 @@ class WlanArray:
             return self._preferred
         return min(cands, key=fake_mac_rank)
 
-    def lease(self, channel=None, fake_mac=None, bssid=None, ack_tally=False, iface=None) -> Lease:
+    def lease(self, channel: Optional[int] = None, iface: Optional[WlanInterface] = None,
+              fake_mac: str | bytes | None = None, active_monitor: bool = True, register_mac: bool = True,
+              bssid: Optional[bytes] = None, enable_rx_acks: bool = False) -> Lease:
         """Scoped hold on one interface (selected by ``channel`` unless ``iface`` is given).
-        Restores channel, fake MAC and ACK tally on exit; raises when no interface can serve."""
+        Restores channel, active monitor and RX ACKs on exit; raises when no interface can serve."""
         target = iface
         if target is None and channel is not None:
             target = self.select_iface(channel)
         if target is None:
-            target = self._members[0] if self._members else None
-        if target is None:
-            raise RuntimeError("no interface available to lease")
-        return Lease(self, target, channel=channel, fake_mac=fake_mac,
-                     bssid=bssid, ack_tally=ack_tally)
+            raise RuntimeError(f"no device can tune to channel {channel}")
+        return Lease(self, target, channel=channel, fake_mac=fake_mac, active_monitor=active_monitor,
+                     register_mac=register_mac, bssid=bssid, enable_rx_acks=enable_rx_acks)
 
-    def register_disconnect_callback(self, cb: Callable[[Exception, int], None]) -> None:
+    def mark_leased(self, iface: WlanInterface) -> None:
+        """Called by ``Lease`` on enter; raises when another lease holds ``iface``."""
+        if iface in self._leased:
+            raise RuntimeError(f"{iface.name} is already leased")
+        self._leased.add(iface)
+
+    def unmark_leased(self, iface: WlanInterface) -> None:
+        self._leased.discard(iface)
+
+    def register_disconnect_callback(self, cb: Callable[[Optional[Exception], int], None]) -> None:
         """Subscribe to member loss: cb(exc, remaining_card_count)."""
         if cb not in self._disconnect_callbacks:
             self._disconnect_callbacks.append(cb)
 
     def _ingest(self, iface: WlanInterface, pkt: Packet) -> None:
-        """One card's raw frame: drop our own transmissions, dedupe across cards, and fold the novel
-        copy into the shared 802.11 state (every card still contributes its own signal on a dup)."""
+        """One card's raw frame: drop it while the card's channel is unknown or when we sent it, dedupe
+        across cards, and fold the novel copy into the shared 802.11 state."""
+        channel = iface.current_channel
+        if channel is None:
+            return
         card_id = iface.name
         # Drop frames WE transmitted, keyed on the transmitter (Addr2/TA), NOT pkt.source: on a
         # FromDS frame source is addr3, so the AP's fresh-IV rebroadcast of our replayed ARP (our MAC
@@ -198,21 +210,29 @@ class WlanArray:
             card_id, pkt.raw, time.monotonic()
         )
         if novel_globally:
-            self._sink.update(pkt, card_id, channel_hint=iface.current_channel)
+            self._sink.update(pkt, card_id, channel_hint=channel)
             self._sink.dispatch_rx(pkt)
         elif is_first_for_card:
             self._sink.record_signal(card_id, pkt.bssid, pkt.rssi)
 
     def ignore_stray_beacons(self, bssid: str, channel: int) -> None:
         """Drop this BSSID's beacons/probe-resps on ``channel``."""
+        release = self._stray_beacon_releases.pop(bssid, None)
+        if release is not None:
+            release.cancel()
         self._stray_beacon_channels[bssid] = channel
 
     def stop_ignoring_stray_beacons(self, bssid: str) -> None:
-        self._stray_beacon_channels.pop(bssid, None)
+        """Inverse of ``ignore_stray_beacons``, OWN_MAC_RELEASE_DELAY_S later."""
+        release = self._stray_beacon_releases.pop(bssid, None)
+        if release is not None:
+            release.cancel()
+        self._stray_beacon_releases[bssid] = asyncio.get_running_loop().call_later(
+            OWN_MAC_RELEASE_DELAY_S, self._stray_beacon_channels.pop, bssid, None)
 
     def _is_stray_beacon(self, pkt: Packet) -> bool:
-        return (isinstance(pkt, BeaconPacket)
-                and self._stray_beacon_channels.get(pkt.bssid) == pkt.channel)
+        return (isinstance(pkt, (BeaconPacket, ProbeResponsePacket))
+                and self._stray_beacon_channels.get(pkt.bssid) == pkt.elements.channel)
 
     # ----- sink facade -------------------------------------------------------
 
@@ -252,6 +272,9 @@ class WlanArray:
             return aps
         return [ap for ap in aps if ap.bssid not in self._evil_twin_bssids]
 
+    def guessid_bytes(self, ap: AccessPoint) -> bytes:
+        return self._sink.guessid_bytes(ap)
+
     def guessid(self, ap: AccessPoint) -> str:
         return self._sink.guessid(ap)
 
@@ -262,8 +285,8 @@ class WlanArray:
     def register_forged_mac(self, mac) -> None:
         self._sink.register_forged_mac(mac)
 
-    def decloak(self, ap: AccessPoint, ssid: str, method: str) -> None:
-        self._sink.decloak(ap, ssid, method)
+    def decloak(self, ap: AccessPoint, ssid: str, method: str, reveal_frame: Optional[bytes] = None) -> None:
+        self._sink.decloak(ap, ssid, method, reveal_frame=reveal_frame)
 
     def register_own_mac(self, mac) -> str:
         return self._sink.register_own_mac(mac)
@@ -311,7 +334,7 @@ class WlanArray:
         if not any(m.current_channel == channel for m in self._members):
             raise SetChannelError(f"no device could tune to channel {channel}")
 
-    def _partition(self, channels: List[int], members: Optional[List[WlanInterface]] = None) -> dict:
+    def _partition(self, channels: List[int]) -> dict:
         """SPREAD: give each channel to one capable card, balancing counts, so N cards cover N-way
         more air per hop. Iterate channels high-first (5 GHz before 2.4 GHz) so a dual-band card
         absorbs the scarce 5 GHz work before the all-band 2.4 GHz channels spread. That keeps cards
@@ -319,7 +342,7 @@ class WlanArray:
         channels) then hops every filter channel it supports, doubling up for redundant RX rather
         than stranding on its last channel. A channel no card supports is dropped, and so is a DFS
         channel unless the hop includes them."""
-        pool = members if members is not None else self._members
+        pool = self._members
         if not self._hop_include_dfs_channels:
             channels = [ch for ch in channels if not is_dfs_channel(ch)]
         assignment = {m: [] for m in pool}
@@ -333,30 +356,6 @@ class WlanArray:
             if not assignment[m]:
                 assignment[m] = [ch for ch in channels if ch in m.supported_channels]
         return {m: sorted(chs) for m, chs in assignment.items()}
-
-    @asynccontextmanager
-    async def claim(self, iface: WlanInterface) -> AsyncIterator[WlanInterface]:
-        """Claim one device from hopping; re-partitions remaining devices."""
-        was_hopping = self._hopping
-        hop_channels = self._hop_channels
-        hop_interval = self._hop_interval
-        hop_include_dfs_channels = self._hop_include_dfs_channels
-        await iface.stop_hopping()
-        if was_hopping:
-            remaining = [m for m in self._members if m is not iface]
-            if remaining:
-                chans = hop_channels or self.supported_channels
-                assignment = self._partition(chans, members=remaining)
-                await asyncio.gather(*(
-                    m.start_hopping(channels=subset, interval=hop_interval)
-                    for m, subset in assignment.items() if subset
-                ))
-        try:
-            yield iface
-        finally:
-            if was_hopping and self._hopping:
-                await self.start_hopping(channels=hop_channels, interval=hop_interval,
-                                         include_dfs_channels=hop_include_dfs_channels)
 
     async def start_hopping(self, channels: Optional[List[int]] = None,
                             interval: float = 0.5, include_dfs_channels: bool = True) -> None:

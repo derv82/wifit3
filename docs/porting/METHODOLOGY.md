@@ -9,14 +9,16 @@ FINAL-CHECKLIST.md (before calling the port done).
 
 ## What wifit3 needs from a driver
 
-- **Monitor mode only.** No managed mode, no association. Port the STA setup the driver runs before monitor
-  entry when the bring-up goes through it.
+- **Monitor mode only.** No managed mode, no association. Skip the STA setup: bring-up goes straight to the
+  C's monitor entry. If bring-up or RX fails without it, port the part of the STA path it needs: what looks
+  like station code may be vital to bring-up.
 - **20 MHz channels only.** EAPOL, management and control frames go out at 20 MHz, and APs stay backward
   compatible with 20 MHz clients. Don't implement 40/80/160 MHz tuning, but port the code inside a
   width-conditional when it runs for the 20 MHz path or sets shared state.
 - **Every channel the silicon tunes:** 2.4 GHz 1-14 (channel 14 for users in Japan) and 5 GHz including DFS
   (users in Europe), whether or not a capture covers them. Build `SUPPORTED_CHANNELS` from `Driver.CHANNELS_*`
   (`chips/driver.py`); the app hops DFS with the DFS pref on.
+- If the device sends calibration packets on `set_channel`, don't send them on DFS channels (`Driver.CHANNELS_DFS`).
 - **`inject_frame()` is the app's only TX path.** It takes a raw 802.11 MPDU without FCS (the chip appends it) and
   sends it once; the chip's hardware retry is the only retransmission. Stamp a sequence number unless the
   hardware assigns one (`_stamp_tx_seq`).
@@ -28,6 +30,8 @@ FINAL-CHECKLIST.md (before calling the port done).
   can count them.
 - **RX** hands each frame to the `register_rx_callback` sink as a parsed `Packet`, built from the MPDU without
   its FCS.
+- **Tune to channel 1 during `connect()`**: callers don't tune after bring-up. If the C's bring-up leaves
+  another channel or none, end `connect()` with `set_channel(1)`.
 - **Firmware** ships in `chips/<chip>/assets/`; record its source, licence and sha256 in `docs/FIRMWARE.md`.
 
 ## What a port may edit
@@ -67,7 +71,6 @@ chip's behaviour, values and tables only from its own C source.
 ## Prerequisites
 
 - **uv** for all Python — `uv run …`; bare `python` lacks the deps.
-- **tshark** on PATH — `pcap_slicer.py`, the shared replays and many chips' `verify_pcap.py` shell out to it.
 - **The card, bound to userland** — Windows: WinUSB via Zadig. Linux: the splash's device-setup
   step writes a per-chipset modprobe blacklist + udev access rule and asks for a replug. The
   blacklist (*not* the udev rule) is what keeps the kernel off the card across replugs (a rule
@@ -92,10 +95,19 @@ A capture is the usbmon pcap plus everything recorded with it: the step timestam
 the exact driver and its source, shows that monitor mode and injection work, and maps the bring-up before you
 write code.
 
-- **Capture** — on a Linux machine, card unplugged: `sudo python src/wifit3/scripts/capture.py`
-  (`--target <BSSID>` adds an injection test). It records the usbmon pcap of plug-in, firmware, monitor mode, a
-  channel sweep and injection, with per-step timestamps (`main.log`), the firmware blob and, for DKMS, the driver
-  source, under `captures_<chip>/`. Keep it in `driver_captures/captures_<chip>/` (gitignored: real MACs).
+- **Capture** — on a Linux machine, card unplugged: `sudo python3 src/wifit3/scripts/capture.py`, then plug it
+  in (replug for more captures, Ctrl+C to finish). It records the usbmon pcap of plug-in, firmware, monitor mode,
+  every channel, probe requests to the most-heard AP on each band (only on channels without `no IR` / `radar
+  detection`) and a driver restart, with per-step timestamps (`main.log`), the firmware blob and, for DKMS, the
+  driver source, under `captures_<module>/`, with AP BSSIDs and SSIDs anonymized. A capture cut short by an
+  unplug is discarded. Keep it in `driver_captures/captures_<chip>/` (gitignored: real MACs).
+  Capture at USB 2.0: a USB 2.0 port (VM: USB 2.0 controller), and for rtw88 / rtw89 `switch_usb_mode=n`, which
+  otherwise switches the card to USB 3. Some cards need a USB 3 controller anyway (MT7610U: EHCI times out its
+  firmware upload).
+- **Build flags** — capture the build the port matches: BT-coex off (e.g. `CONFIG_BT_COEXIST = n`) and LED
+  control off (the LED module option; rtw89: the `CONFIG_RTW89_LEDS` ccflags and `led.o`/`led_mc.o` in its
+  Makefile), where the C has a flag or option for them. Where it has none (rtw89 always builds coex.c),
+  capture as is: the port follows `.claude/skills/fix-driver/wont-fix.md`.
 - **Monitor mode works** — the over-air pcap must hold unicast frames between other stations.
 - **Source** — the exact version the capture was taken with: DKMS captures include `driver-source/`. Mainline:
   read the driver name and vermagic from `driver.log` and fetch that tag of `torvalds/linux`.
@@ -114,7 +126,7 @@ sent. The pieces: the dispatcher, a replay shared per USB family (`rtw88_pcap_re
 The reference gate is `scripts/chips/rtl8922au/verify_pcap.py`. A gate:
 
 - drives the driver's own `_bringup()` (`connect()` minus the USB interface claim), `set_channel()` and
-  `inject_frame()`; not `_tune()` or `_inject()`, and not the chip's modules one by one;
+  `_inject_frame()`; not `_tune()` or `_inject()`, and not the chip's modules one by one;
 - reads only runtime inputs from the capture, like the channel a hop targets (`_peek_channel`); never pre-parses
   EFUSE or other state the driver reads itself;
 - absorbs async traffic by its signature (`_absorb_async`), not by skipping a fixed number of ops;
@@ -132,7 +144,7 @@ compare with the C, not a byte to copy.
   shows bugs one capture hides.
 - A full match doesn't mean the port is done: timing, races, missing waits for device ACKs and missed sleeps
   don't show in a replay.
-- TX: pass the 802.11 frame from each captured bulk-OUT URB to `inject_frame()` and byte-diff the URB the driver
+- TX: pass the 802.11 frame from each captured bulk-OUT URB to `_inject_frame()` and byte-diff the URB the driver
   sends against the captured one. If the capture has no bulk-OUT URBs, record that and test TX on air.
 - RX: feed the captured bulk-IN buffers through the driver's RX path (`iter_frames` + `WlanFrameParser`) and
   check that frames and beacons decode (rtl8922au's `validate_rx`).
@@ -152,9 +164,8 @@ The chip package (`src/wifit3/chips/<name>/`):
 - **`driver.py` subclasses the `Driver` ABC** (`chips/driver.py`): class attr `SUPPORTED_CHANNELS`
   (`SUPPORTED_IDS` is not on the class), classmethod `from_usb_device(cls, dev, id_entry)`, and `connect()`,
   `set_channel()`, `inject_frame()`, `close()`, `register_rx_callback()`.
-- **Cold vs warm:** if the vendor probe re-initialises a running chip, `connect()` always runs the cold path.
-  Otherwise it may detect a chip left running and skip bring-up (`chips/rt3070/mac.py:is_chip_warm()`,
-  `chips/mt7921au/driver.py:_warm_reattach`).
+- **Cold vs warm:** MediaTek cold-boots on every load. Realtek and Ralink reattach warm where possible;
+  follow how the existing drivers of that vendor do it.
 - **Registration:** nothing to register unless a different chip shares this chip's VID:PID: then add a
   `_VIDPID_FAMILIES` row with a resolver in `device/manager.py`.
 
@@ -172,9 +183,7 @@ Don't judge a branch irrelevant by its name. "Looks like Bluetooth," "the 40 MHz
 width-conditional has held shared tuning the 20 MHz path depended on.
 
 A branch this card's silicon can't trigger is still ported, behind its real runtime check (the
-`if (efuse->X)` / cut / cap test from the source), marked `# TODO: verify, untested here, needs
-<hardware>` with its citation. That's "ported, untested," not "skipped," and it's what lets a
-sibling card work.
+`if (efuse->X)` / cut / cap test from the source). That's what lets a sibling card work.
 
 ## Step 3 — Test on hardware
 
