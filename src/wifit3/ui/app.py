@@ -300,9 +300,12 @@ class WifiteApp(App):
 
         self._handlers_before_mount = {sig: signal.signal(sig, quit_on_signal) for sig in signals}
 
-    def on_unmount(self) -> None:
+    async def on_unmount(self) -> None:
         for sig, handler in self._handlers_before_mount.items():
             signal.signal(sig, handler)
+        self.vault.manager.kill_all_running()
+        if self.array:
+            await self.array.close()
 
     def _quit_after_signal(self, sig: signal.Signals) -> None:
         logger.info("Received %s, closing the cards before exit", sig.name)
@@ -537,9 +540,6 @@ class WifiteApp(App):
 
     async def action_quit(self):
         self.persist_config()
-        self.vault.manager.kill_all_running()
-        if self.array:
-            await self.array.close()
         self.exit()
 
     def action_toggle_vault(self) -> None:

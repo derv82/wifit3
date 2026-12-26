@@ -72,6 +72,7 @@ def test_runs_app_on_tty(monkeypatch):
 def test_runs_app_on_piped_stdin_under_textual_serve(monkeypatch):
     monkeypatch.setattr("sys.stdin", _Stdin(False))
     monkeypatch.setenv("TEXTUAL_DRIVER", "textual.drivers.web_driver:WebDriver")
+    monkeypatch.setattr("os._exit", lambda status: None)
 
     main()
 

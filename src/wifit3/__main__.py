@@ -97,6 +97,10 @@ def main() -> None:
 
     WifiteApp(cli_log_level=cli_log_level).run()
 
+    # Closing a `textual serve` tab leaves Textual's Windows input thread blocked on stdin.
+    if sys.platform == "win32" and os.environ.get("TEXTUAL_DRIVER"):
+        os._exit(0)
+
 
 if __name__ == "__main__":
     # Frozen (PyInstaller) builds use the `spawn` start method, so each
