@@ -2,7 +2,6 @@
 picture lives in WlanSink (see test_sink.py). These cover the radio behaviors: disconnect latching,
 and the hopper's device-gone guard."""
 import asyncio
-import os
 from unittest.mock import AsyncMock
 
 import pytest
