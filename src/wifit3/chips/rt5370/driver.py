@@ -133,6 +133,9 @@ class RT5370Driver(Driver):
         if progress_cb:
             progress_cb(0.1, "RT5370: probe + EFUSE + firmware + radio bring-up")
         try:
+            # Hold interface 0 for the session: unclaimed, Windows refusing the open (another program
+            # has the card) reads as chipset 0x0000 in probe_rt.
+            await loop.run_in_executor(None, usb.util.claim_interface, self.transport.dev, 0)
             await loop.run_in_executor(None, self._bringup, loop)
         except Exception as e:  # noqa: BLE001
             raise BringUpError("bring-up", str(e)) from e
