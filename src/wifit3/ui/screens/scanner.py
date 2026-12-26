@@ -67,6 +67,17 @@ def device_scan_summary(members) -> Optional[str]:
     return f"Scanning with [bold cyan]{len(members)}[/] {noun}: {', '.join(tags)}"
 
 
+def mac_randomization_rows(members) -> List[str]:
+    """One scanner-log row per card whose randomized session MAC differs from its hardware MAC."""
+    rows = []
+    for member in members:
+        mac = getattr(member, "current_mac", None)
+        hardware = getattr(member, "mac_address", None)
+        if mac and mac != (hardware or "").lower():
+            rows.append(f"[bold]{member.chipset or member.name}[/] MAC: [bold cyan]{mac}[/]")
+    return rows
+
+
 class _ChannelReadout(HeaderClock):
     """Header right slot: the live hopped channel(s), polled from the pool, not a clock."""
     app: "WifiteApp"
@@ -228,6 +239,7 @@ class ScannerView(Screen):
             device_line = device_scan_summary(array.members)
             if device_line:
                 rows.append(device_line)
+            rows.extend(mac_randomization_rows(array.members))
         else:
             rows.append("[yellow]No active interface[/yellow]")
         for i, row in enumerate(rows):

@@ -17,12 +17,21 @@ _DEV = DeviceID(0x0BDA, 0x8813, "RTL8814AU (Alfa AWUS1900)")
 class FakeInterface:
     supported_channels = [1, 6, 11]
 
-    def __init__(self, *, exc=None, ok=True):
+    def __init__(self, *, exc=None, ok=True, new_mac=None, randomize_exc=None):
         self.vid, self.pid, self.description = _DEV.vid, _DEV.pid, _DEV.description
         self.bus, self.address = _DEV.bus, _DEV.address
         self.name = "wlan?"
         self.on_tx = None
         self._exc, self._ok = exc, ok
+        self._new_mac = new_mac
+        self._randomize_exc = randomize_exc
+        self.randomize_calls = 0
+
+    async def randomize_mac(self):
+        self.randomize_calls += 1
+        if self._randomize_exc is not None:
+            raise self._randomize_exc
+        return self._new_mac
 
     @property
     def instance_key(self):
@@ -115,8 +124,9 @@ def _queue_builds(monkeypatch, *ifaces):
     monkeypatch.setattr(manager, "wlan_iface", _build)
 
 
-def _mgr(app=None, setup=None):
-    return DeviceManager(app or FakeApp(), setup=setup or FakeSetup(), prompter=FakePrompter())
+def _mgr(app=None, setup=None, randomize_mac=False):
+    return DeviceManager(app or FakeApp(), setup=setup or FakeSetup(), prompter=FakePrompter(),
+                         randomize_mac=randomize_mac)
 
 
 async def test_run_success_pools_card(monkeypatch):
@@ -245,3 +255,26 @@ async def test_connect_returning_false_is_failed_not_pooled(monkeypatch):
     res = await _mgr(app).bringup(_DEV)
     assert res.status is Status.FAILED
     assert app.array is None                               # never pooled the dead card
+
+
+async def test_randomize_mac_runs_after_connect_and_reports_the_new_mac(monkeypatch):
+    iface = FakeInterface(ok=True, new_mac="02:aa:bb:cc:dd:ee")
+    _queue_builds(monkeypatch, iface)
+    res = await _mgr(randomize_mac=True).bringup(_DEV)
+    assert res.status is Status.READY and res.new_mac == "02:aa:bb:cc:dd:ee"
+    assert iface.randomize_calls == 1
+
+
+async def test_randomize_mac_is_skipped_when_disabled(monkeypatch):
+    iface = FakeInterface(ok=True, new_mac="02:aa:bb:cc:dd:ee")
+    _queue_builds(monkeypatch, iface)
+    res = await _mgr().bringup(_DEV)
+    assert res.status is Status.READY and res.new_mac is None
+    assert iface.randomize_calls == 0
+
+
+async def test_randomize_mac_failure_does_not_fail_bringup(monkeypatch):
+    iface = FakeInterface(ok=True, randomize_exc=RuntimeError("usb hiccup"))
+    _queue_builds(monkeypatch, iface)
+    res = await _mgr(randomize_mac=True).bringup(_DEV)
+    assert res.status is Status.READY and res.new_mac is None

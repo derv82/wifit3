@@ -42,7 +42,7 @@ from .screens.vault.drawer import VaultDrawer
 from .clipboard import copy_copyq_text, copy_macos_text, copy_windows_text
 from .pref import PreferencesModal
 from .themes import register_app_themes
-from .toasts import Toasts
+from .toasts import TOAST_TIMEOUT_S, Toasts
 
 logger = logging.getLogger(__name__)
 
@@ -185,7 +185,7 @@ class WifiteApp(App):
             self._config_error = str(e)
         _configure_file_logging(cli_log_level)
         self.array: Optional[WlanArray] = None
-        self.device_manager = DeviceManager(self)
+        self.device_manager = DeviceManager(self, randomize_mac=Config.randomize_mac)
         self.device_watch = DeviceWatch(device_manager=self.device_manager,
                                         on_change=self._on_devices_changed,
                                         on_fatal=self._on_usb_fatal)
@@ -487,6 +487,9 @@ class WifiteApp(App):
                 self.notify(res.message, severity="error")
             elif res.status is Status.READY:
                 self.notify(f"{dev.description} plugged in", title="New Device", severity="information")
+                if res.new_mac:
+                    self.notify(f"New MAC: [bold]{res.new_mac}[/bold]",
+                                title="MAC address randomized", timeout=TOAST_TIMEOUT_S)
         if self.array is None or not self.array.members:
             self.push_screen(RecoverableErrorModal(WifiteDeviceLostError("the wireless adapter")))
 

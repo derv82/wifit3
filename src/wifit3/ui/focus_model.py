@@ -437,7 +437,7 @@ def card_identity(array: WlanArray) -> tuple[str, str | None]:
         # legacy fallback: strip the "(Make Model)" suffix off a description/name
         label = str(iface.description or iface.name or "card").split("(")[0].strip()
     label = label or "card"
-    mac = iface.driver.mac_address
+    mac = iface.current_mac
     if isinstance(mac, (bytes, bytearray)) and len(mac) == 6:
         mac = ":".join(f"{b:02x}" for b in mac)
     return str(label), (str(mac) if mac else None)

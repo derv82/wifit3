@@ -9,12 +9,14 @@ from textual.widgets import (
 from textual.widgets.selection_list import Selection
 from textual.containers import Vertical, Center, Horizontal
 from textual import events, work
+from rich.markup import escape
 from rich.text import Text
 
 from typing import TYPE_CHECKING
 
 from wifit3.ui.ansi_art import make_black_transparent, recolor_logo
 from wifit3.ui.screens.setup_error import SetupErrorDialog
+from wifit3.ui.toasts import TOAST_TIMEOUT_S
 from wifit3.ui.vault.global_tracker import GlobalJobTracker
 from wifit3.device.manager import Status
 
@@ -382,11 +384,14 @@ class SplashView(Screen):
         self._enter_busy()
         pooled = 0
         failures = []
+        mac_changes = []
         try:
             for dev in devices:
                 res = await self.app.device_manager.bringup(dev)
                 if res.status is Status.READY:
                     pooled += 1
+                    if res.new_mac:
+                        mac_changes.append((dev.description, res.new_mac))
                 elif res.status is Status.FAILED:
                     failures.append(res.message)
         finally:
@@ -396,6 +401,9 @@ class SplashView(Screen):
             if failures:
                 self.notify("\n".join(failures), severity="warning")
             self.app.switch_screen(self.app.scanner_view)
+            for description, mac in mac_changes:
+                self.app.notify(f"{escape(description)}\nNew MAC: [bold]{mac}[/bold]",
+                                title="MAC address randomized", timeout=TOAST_TIMEOUT_S)
         elif failures:
             self._show_error(failures[-1])
         else:  # all declined / nothing checked

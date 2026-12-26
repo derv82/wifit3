@@ -43,6 +43,7 @@ class WlanInterface:
         self._rx_callbacks: List[Callable[[Packet], None]] = []
         self._disconnect_callbacks: List[Callable[[Exception], None]] = []
         self._device_lost = False
+        self._session_mac: Optional[str] = None
 
         # TX observer (frame_bytes) wired by WlanArray to WlanSink.record_tx: the array owns the
         # packet-stats, the card just fires the event.
@@ -113,7 +114,7 @@ class WlanInterface:
             return None
         if mac is None:
             if support is FakeMacSupport.SPOOFABLE:
-                mac = random_client_mac()
+                mac = self._session_mac or mac_to_str(random_client_mac())
             elif self.mac_address:                 # FIXED_MAC: only its own address is ACKable
                 mac = self.mac_address
             else:
@@ -126,11 +127,24 @@ class WlanInterface:
         logger.info("[FAKEMAC] %s now HW-ACKing %s", self._chipset, assumed_str)
         return assumed_str
 
+    async def randomize_mac(self) -> Optional[str]:
+        """Program a random locally-administered MAC on spoofable cards; return it, or None."""
+        if self.driver.FAKE_MAC is not FakeMacSupport.SPOOFABLE:
+            return None
+        assumed = await self.set_fake_mac(mac_to_str(random_client_mac()))
+        if assumed is None:
+            return None
+        self._session_mac = assumed
+        return assumed
+
     async def clear_fake_mac(self) -> None:
-        """Inverse of set_fake_mac: stop HW-ACKing the forged MAC."""
+        """Inverse of set_fake_mac: stop HW-ACKing the forged MAC, keeping any randomized session MAC."""
         if self.driver.FAKE_MAC in (FakeMacSupport.SPOOFABLE, FakeMacSupport.FIXED_MAC):
             await self.driver.exit_active_monitor()
-            logger.info("[FAKEMAC] %s restored plain monitor", self._chipset)
+            if self._session_mac and self.driver.FAKE_MAC is FakeMacSupport.SPOOFABLE:
+                await self.driver.enter_active_monitor(str_to_mac(self._session_mac))
+            logger.info("[FAKEMAC] %s restored %s", self._chipset,
+                        self._session_mac or "plain monitor")
 
     @property
     def instance_key(self) -> tuple:
@@ -147,6 +161,11 @@ class WlanInterface:
     def mac_address(self) -> Optional[str]:
         """The card's own MAC (the driver reads it during bring-up), or None before connect()."""
         return self.driver.mac_address
+
+    @property
+    def current_mac(self) -> Optional[str]:
+        """The MAC the card is programmed to use: randomized session MAC, else its hardware MAC."""
+        return self._session_mac or self.mac_address
 
     def register_disconnect_callback(self, callback_func: Callable[[Exception], None]):
         """Register a subscriber for adapter loss: func(exc)."""

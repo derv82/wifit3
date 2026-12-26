@@ -17,6 +17,7 @@ def _isolate_config(_test_dir, monkeypatch):
     Config.nicknames = None
     Config.hide_silenced = False
     Config.wps_auto_pbc = True
+    Config.randomize_mac = True
     Config.auto_crack = ToolName.CPU_CRACK
     yield
 

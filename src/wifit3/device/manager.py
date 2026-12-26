@@ -46,10 +46,11 @@ class BringupResult:
     """The terminal outcome of a bring-up. The live interface lives in the WlanArray, not here."""
     status: Status
     message: str = ""
+    new_mac: Optional[str] = None
 
     @classmethod
-    def ready(cls) -> "BringupResult":
-        return cls(Status.READY)
+    def ready(cls, new_mac: Optional[str] = None) -> "BringupResult":
+        return cls(Status.READY, new_mac=new_mac)
 
     @classmethod
     def cancelled(cls, message: str = "") -> "BringupResult":
@@ -372,13 +373,15 @@ class DeviceManager:
     functions; ``devices``/``device`` are re-exposed as thin delegating methods so the app and
     ``DeviceWatch`` can call ``dm.devices()``."""
 
-    def __init__(self, app, *, setup: Setup | None = None, prompter=None) -> None:
+    def __init__(self, app, *, setup: Setup | None = None, prompter=None,
+                 randomize_mac: bool = False) -> None:
         self.app = app
         self.setup = setup or Setup.for_platform()
         if prompter is None:
             from wifit3.ui.bringup_prompter import BringupPrompter
             prompter = BringupPrompter(app)
         self.prompter = prompter
+        self.randomize_mac = randomize_mac
         self._name_counter = 0
         self._ejector = ZeroCdEjector(zerocd_ids, raw_devices)
 
@@ -413,8 +416,8 @@ class DeviceManager:
             if device_id is None:
                 return BringupResult.cancelled()
         try:
-            await self._connect_and_attach(device_id)
-            return BringupResult.ready()
+            new_mac = await self._connect_and_attach(device_id)
+            return BringupResult.ready(new_mac)
         except BringUpPermissionsError as e:
             logger.warning("%s: bring-up needs setup (%s): %s", device_id.chipset, e.stage, e.detail)
             if bail_at_permissions:
@@ -435,8 +438,8 @@ class DeviceManager:
             return BringupResult.cancelled()              # declined or failed (setup already reported)
 
         try:
-            await self._connect_and_attach(device_id)
-            return BringupResult.ready()
+            new_mac = await self._connect_and_attach(device_id)
+            return BringupResult.ready(new_mac)
         except BringUpError as e:
             logger.warning("%s: bring-up failed (%s): %s", device_id.chipset, e.stage, e.detail)
             return BringupResult.failed(self._fault_message(device_id, e))
@@ -456,7 +459,7 @@ class DeviceManager:
         finally:
             self.prompter.close()
 
-    async def _connect_and_attach(self, device_id) -> None:
+    async def _connect_and_attach(self, device_id) -> Optional[str]:
         iface = wlan_iface(device_id, name=self._next_name())
         if iface is None:
             raise BringUpError("discover", "card not present")
@@ -472,7 +475,14 @@ class DeviceManager:
             except Exception:
                 pass
             raise
+        new_mac: Optional[str] = None
+        if self.randomize_mac:
+            try:
+                new_mac = await iface.randomize_mac()
+            except Exception:
+                logger.exception("MAC randomization failed on %s", device_id.chipset)
         self._ensure_array().attach(iface)
+        return new_mac
 
     def _ensure_array(self) -> WlanArray:
         if self.app.array is None:

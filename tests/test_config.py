@@ -12,7 +12,7 @@ _DEFAULTS = {n: copy.deepcopy(getattr(Config, n))
                  "theme", "scanner_sort", "scanner_sort_reverse", "scanner_sort_delay",
                  "silenced_bssids", "hide_silenced", "log_level", "captures_dir", "save_pcap",
                  "save_probed_ssids",
-                 "decloaked_ssids", "nicknames", "wps_auto_pbc", "enable_dfs_channels", "auto_crack", "cpu_crack", "hashcat",
+                 "decloaked_ssids", "nicknames", "wps_auto_pbc", "randomize_mac", "enable_dfs_channels", "auto_crack", "cpu_crack", "hashcat",
                  "hashtopolis")}
 
 
@@ -163,6 +163,15 @@ def test_wps_auto_pbc_save_load_roundtrip(config_path):
     Config.wps_auto_pbc = True
     Config.load()
     assert Config.wps_auto_pbc is False
+
+
+def test_randomize_mac_defaults_on_and_roundtrips(config_path):
+    assert Config.randomize_mac is True
+    Config.randomize_mac = False
+    Config.save()
+    Config.randomize_mac = True
+    Config.load()
+    assert Config.randomize_mac is False
 
 
 def test_wps_auto_pbc_absent_key_keeps_default(config_path):

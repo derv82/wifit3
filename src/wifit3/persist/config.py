@@ -64,6 +64,7 @@ class Config:
     nicknames: dict[str, str] | None = None     # None: no [nicknames] table yet, .meta nicknames not moved
     hide_silenced: bool = False
     wps_auto_pbc: bool = True
+    randomize_mac: bool = True
     enable_dfs_channels: bool = False
     auto_crack: ToolName | None = ToolName.CPU_CRACK
     cpu_crack: CpuCrackSettings = CpuCrackSettings()
@@ -139,6 +140,7 @@ class Config:
                              if isinstance(nickname, str) and nickname}
         cls.hide_silenced = bool(data.get("hide_silenced", cls.hide_silenced))
         cls.wps_auto_pbc = bool(data.get("wps_auto_pbc", cls.wps_auto_pbc))
+        cls.randomize_mac = bool(data.get("randomize_mac", cls.randomize_mac))
         cls.enable_dfs_channels = bool(data.get("enable_dfs_channels", cls.enable_dfs_channels))
         cls.auto_crack = _auto_crack(data, cls.auto_crack)
         legacy_wordlists = _legacy_wordlists(data)
@@ -165,6 +167,7 @@ class Config:
             f"silenced_bssids = {_fmt(cls.silenced_bssids)}\n"
             f"hide_silenced = {_fmt(cls.hide_silenced)}\n"
             f"wps_auto_pbc = {_fmt(cls.wps_auto_pbc)}\n"
+            f"randomize_mac = {_fmt(cls.randomize_mac)}\n"
             f"enable_dfs_channels = {_fmt(cls.enable_dfs_channels)}\n"
             f"auto_crack = {_fmt(cls.auto_crack or '')}\n"
         )

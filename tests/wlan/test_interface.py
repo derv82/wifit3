@@ -2,12 +2,17 @@
 picture lives in WlanSink (see test_sink.py). These cover the radio behaviors: disconnect latching,
 and the hopper's device-gone guard."""
 import asyncio
+import os
+from unittest.mock import AsyncMock
 
 import pytest
 import usb.core
 
+from wifit3.chips.driver import FakeMacSupport
+from wifit3.dot11.mac import str_to_mac
 from wifit3.errors import SetChannelError
 from wifit3.wlan.interface import WlanInterface
+from tests.wlan_interface import wlan_interface
 
 
 def test_rx_callback_can_unregister_without_skipping_next_subscriber(mocker):
@@ -133,3 +138,39 @@ async def test_hopper_keeps_hopping_after_a_failed_tune(mocker, caplog, error):
     assert iface._is_hopping is True
     assert "hop to channel 6 failed" in caplog.text
     await iface.stop_hopping()
+
+
+def _spoofable_interface(mac="00:11:22:33:44:55"):
+    iface = wlan_interface("RTL8814AU", fake_mac=FakeMacSupport.SPOOFABLE, mac_address=mac)
+    iface.driver.enter_active_monitor = AsyncMock(side_effect=lambda m, b=None: bytes(m))
+    iface.driver.exit_active_monitor = AsyncMock()
+    return iface
+
+
+async def test_randomize_mac_programs_a_random_mac_and_keeps_the_hardware_mac():
+    iface = _spoofable_interface()
+    new_mac = await iface.randomize_mac()
+
+    programmed = iface.driver.enter_active_monitor.await_args.args[0]
+    assert programmed[0] & 0x02 and not programmed[0] & 0x01
+    assert new_mac == iface.current_mac
+    assert iface.mac_address == "00:11:22:33:44:55"
+
+
+async def test_randomize_mac_is_unavailable_on_fixed_mac_cards():
+    iface = wlan_interface("RTL8187L", fake_mac=FakeMacSupport.FIXED_MAC,
+                           mac_address="00:11:22:33:44:55")
+    assert await iface.randomize_mac() is None
+    assert iface.driver.enter_active_monitor.await_count == 0
+    assert iface.current_mac == "00:11:22:33:44:55"
+
+
+async def test_fake_mac_default_reuses_the_session_mac_and_clear_restores_it():
+    iface = _spoofable_interface()
+    new_mac = await iface.randomize_mac()
+    await iface.set_fake_mac()
+    assert iface.driver.enter_active_monitor.await_args.args[0] == str_to_mac(new_mac)
+
+    await iface.clear_fake_mac()
+    assert iface.driver.exit_active_monitor.await_count == 1
+    assert iface.driver.enter_active_monitor.await_args.args[0] == str_to_mac(new_mac)

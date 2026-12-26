@@ -204,6 +204,10 @@ class PreferencesModal(ModalScreen):
                                 "[u]CH[/]:  [bold]52-64[/] and [bold]100-144[/]\n\n"
                                 "[bold $text-warning]Shared with weather & airport radar[/]\n"
                                 "[dim]Most countries allow transmitting only while an AP is active[/]")
+            yield Checkbox("Randomize MAC on connect", value=Config.randomize_mac,
+                           id="randomize_mac",
+                           tooltip="Change the adapter's MAC to a random locally-administered\n"
+                                "address when it connects, and show the new MAC in the interface.")
             yield CapturesDirSetting()
             yield Checkbox("Save .pcap handshakes", value=Config.save_pcap, id="save_pcap",
                            tooltip="[u]Note[/]: [bold].hc22000[/] files [i]always[/] save")
@@ -225,6 +229,8 @@ class PreferencesModal(ModalScreen):
         Config.save_pcap = self.query_one("#save_pcap", Checkbox).value
         Config.save_probed_ssids = self.query_one("#save_probed_ssids", Checkbox).value
         Config.enable_dfs_channels = self.query_one("#enable_dfs_channels", Checkbox).value
+        Config.randomize_mac = self.query_one("#randomize_mac", Checkbox).value
+        self.app.device_manager.randomize_mac = Config.randomize_mac
         Config.auto_crack = self.query_one(AutoCrackSetting).tool
         Config.scanner_sort_delay = float(self.query_one("#sort_delay", Select).value)
         self._save_and_dismiss()
