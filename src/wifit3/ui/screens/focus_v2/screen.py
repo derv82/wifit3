@@ -503,7 +503,10 @@ class FocusViewV2(Screen):
         card.set_art(art.art_path_for(primary) if primary is not None else art.pool_art(members))
         card.sync_picker(members, ap.channel if ap is not None else None,
                          primary, active is not None)
-        card.update_bssid(members[0].mac_address if len(members) == 1 else None)
+        if len(members) == 1:
+            card.update_bssid(members[0].fake_mac or members[0].mac_address)
+        else:
+            card.update_bssid(None)
 
     def on_tx_device_picker_selected(self, event: TxDevicePicker.Selected) -> None:
         """User pinned a TX card in the picker: record the preference and sync the endpoint."""

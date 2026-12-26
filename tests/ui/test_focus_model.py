@@ -14,7 +14,7 @@ from unittest.mock import MagicMock
 import pytest
 import pytest_asyncio
 from textual.app import App
-from textual.widgets import Button
+from textual.widgets import Button, Label
 
 from wifit3.campaigns.campaign import Campaign
 from wifit3.campaigns.deauth import DeauthCampaign
@@ -24,6 +24,7 @@ from wifit3.campaigns.pin import WpsCampaign
 from wifit3.campaigns.pmkid import PmkidHarvestAttack
 from wifit3.campaigns.verify.psk import VerifyPskCampaign
 from wifit3.campaigns.wep import WepCampaign
+from wifit3.chips.driver import FakeMacSupport
 from wifit3.crack.wep import CRACK_READY_THRESHOLD
 from wifit3.models import AccessPoint, CaptureType, Handshake, HandshakeMessage, IdKey, IdSource, PersistedCapture
 from wifit3.persist.ap_state import Key
@@ -34,10 +35,12 @@ from tests.wlan.mocks import build_ap, mock_array
 from wifit3.ui.screens.focus_v2 import FocusViewV2
 from wifit3.persist.config import Config
 from wifit3.persist.vault import Vault
+from wifit3.wlan.array import WlanArray
 from wifit3.crack import wpa_psk
 from wifit3.dot11.wpa import derive_pmk
 from wifit3.ui.colors import PASSWORD_MISMATCH_COLOR
 from tests.hashline_dates import write_hashline_dates
+from tests.wlan_interface import wlan_interface
 
 
 @pytest.fixture(autouse=True)
@@ -987,3 +990,40 @@ def test_headline_silenced_outranks_listening(monkeypatch):
     ap = _wpa_ap()
     monkeypatch.setattr(Config, "silenced_bssids", [ap.bssid])
     assert "Silenced" in _headline(ap)[0]
+
+
+# ----- MAC under the card art -----
+
+
+async def _shown_macs(fake_mac_support: FakeMacSupport, *fake_macs: str | None) -> list[str]:
+    """The MAC shown while idle, after each set_fake_mac, then after clear_fake_mac."""
+    iface = wlan_interface("MT7612U", fake_mac=fake_mac_support, mac_address="02:00:00:00:00:01")
+    iface.driver.enter_active_monitor.side_effect = lambda mac, bssid=None: mac
+    app = _ButtonHost()
+    app.array = WlanArray()
+    app.array.attach(iface)
+    async with app.run_test(size=(120, 40)) as pilot:
+        await pilot.pause(0)
+        screen = app.screen
+        screen._tick_timer.stop()
+        label = screen.query_one("#card-bssid", Label)
+
+        screen._sync_card()
+        shown = [str(label.render())]
+        for fake_mac in fake_macs:
+            await iface.set_fake_mac(fake_mac)
+            screen._sync_card()
+            shown.append(str(label.render()))
+        await iface.clear_fake_mac()
+        screen._sync_card()
+        shown.append(str(label.render()))
+    return shown
+
+
+async def test_card_shows_each_fake_mac_then_its_own():
+    shown = await _shown_macs(FakeMacSupport.SPOOFABLE, "02:00:00:00:00:0a", "02:00:00:00:00:0b")
+    assert shown == ["02:00:00:00:00:01", "02:00:00:00:00:0a", "02:00:00:00:00:0b", "02:00:00:00:00:01"]
+
+
+async def test_fixed_mac_card_always_shows_its_own():
+    assert await _shown_macs(FakeMacSupport.FIXED_MAC, None) == ["02:00:00:00:00:01"] * 3

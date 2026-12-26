@@ -39,6 +39,7 @@ class WlanInterface:
         self.bus = bus
         self.address = address
         self.current_channel = 1
+        self.fake_mac: Optional[str] = None
 
         self._rx_callbacks: List[Callable[[Packet], None]] = []
         self._disconnect_callbacks: List[Callable[[Exception], None]] = []
@@ -123,6 +124,7 @@ class WlanInterface:
         bssid_b = str_to_mac(bssid) if bssid is not None else None
         assumed = await self.driver.enter_active_monitor(mac_b, bssid_b)
         assumed_str = mac_to_str(assumed)
+        self.fake_mac = assumed_str
         logger.info("[FAKEMAC] %s now HW-ACKing %s", self._chipset, assumed_str)
         return assumed_str
 
@@ -130,6 +132,7 @@ class WlanInterface:
         """Inverse of set_fake_mac: stop HW-ACKing the forged MAC."""
         if self.driver.FAKE_MAC in (FakeMacSupport.SPOOFABLE, FakeMacSupport.FIXED_MAC):
             await self.driver.exit_active_monitor()
+            self.fake_mac = None
             logger.info("[FAKEMAC] %s restored plain monitor", self._chipset)
 
     @property
