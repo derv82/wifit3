@@ -645,6 +645,18 @@ class SetupLinux(Setup):
         """True when a kernel driver is bound to the card, so a cold bring-up would collide."""
         return kernel_driver_bound([(device_id.vid, device_id.pid)])
 
+    def in_use(self, device_id: DeviceID) -> bool:
+        for usb_dir in _matching_usb_dirs([(device_id.vid, device_id.pid)]):
+            try:
+                bus = int((usb_dir / "busnum").read_text())
+                address = int((usb_dir / "devnum").read_text())
+                if (bus, address) == (device_id.bus, device_id.address):
+                    return any(os.path.basename(os.readlink(driver)) == "usbfs"
+                               for driver in usb_dir.glob("*:*/driver"))
+            except OSError:   # unplugged while reading
+                continue
+        return False
+
     async def install(self, device_id: DeviceID, ui: Prompter) -> DeviceID | None:
         target = target_for_vidpid(device_id.vid, device_id.pid)
         if target is None:

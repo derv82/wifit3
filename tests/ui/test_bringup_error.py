@@ -50,6 +50,9 @@ async def test_rt3572_init_io_failure_becomes_bringuperror(monkeypatch):
 
 
 class _NoSetup:
+    def in_use(self, device_id):
+        return False
+
     def requires_setup(self, device_id):
         return False
 

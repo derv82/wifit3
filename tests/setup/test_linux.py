@@ -17,6 +17,7 @@ from pathlib import Path
 import pytest
 
 import wifit3.setup.linux as lin
+from wifit3.models import DeviceID
 from wifit3.setup import SetupTarget
 from wifit3.setup.base import SetupResult
 from wifit3.setup.linux import (
@@ -158,6 +159,25 @@ def test_discover_falls_back_to_hint_when_card_absent(tmp_path, monkeypatch):
     monkeypatch.setattr(lin, "SYSFS_USB", str(tmp_path / "nonexistent"))
     monkeypatch.setattr(lin.shutil, "which", lambda n: None)  # no modprobe
     assert discover_kernel_modules(_target(hints=("ath9k_htc",))) == ["ath9k_htc"]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="colon-named interface dirs + symlinks")
+def test_in_use_tells_identical_cards_apart(tmp_path, monkeypatch):
+    for port, address, driver_name in (("2-1", 5, "usbfs"), ("2-2", 6, "ath9k_htc"), ("2-3", 7, None)):
+        usb_dir = tmp_path / "devices" / port
+        interface_dir = usb_dir / f"{port}:1.0"
+        interface_dir.mkdir(parents=True)
+        for name, value in (("idVendor", "0cf3"), ("idProduct", "9271"), ("busnum", "2"),
+                            ("devnum", str(address))):
+            (usb_dir / name).write_text(value + "\n")
+        if driver_name is not None:
+            driver_dir = tmp_path / "drivers" / driver_name
+            driver_dir.mkdir(parents=True)
+            (interface_dir / "driver").symlink_to(driver_dir)
+    monkeypatch.setattr(lin, "SYSFS_USB", str(tmp_path / "devices"))
+    in_use = {address: lin.SetupLinux().in_use(DeviceID(*AR9271, "AR9271", bus=2, address=address))
+              for address in (5, 6, 7, 8)}
+    assert in_use == {5: True, 6: False, 7: False, 8: False}
 
 
 # --- file naming + text emitters ---------------------------------------------------------------

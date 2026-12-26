@@ -404,6 +404,8 @@ class DeviceManager:
             self.prompter.close()
 
     async def _bringup(self, device_id, *, bail_at_permissions: bool) -> BringupResult:
+        if self.setup.in_use(device_id):
+            return BringupResult.failed(f"{device_id.chipset}: already in use by another program")
         if self.setup.requires_setup(device_id):
             if bail_at_permissions:
                 return BringupResult.failed("Installation required. START it from the main menu.")

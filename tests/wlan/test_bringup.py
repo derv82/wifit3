@@ -83,9 +83,13 @@ class FakePrompter:
 
 
 class FakeSetup:
-    def __init__(self, install=True):
+    def __init__(self, install=True, in_use=False):
         self._install = install
+        self._in_use = in_use
         self.installed = 0
+
+    def in_use(self, device_id):
+        return self._in_use
 
     def requires_setup(self, device_id):
         return False
@@ -123,6 +127,17 @@ async def test_run_success_pools_card(monkeypatch):
     assert res.status is Status.READY
     assert app.array is not None and len(app.array.members) == 1
     assert bm.prompter.opened and bm.prompter.closed
+
+
+async def test_card_in_use_fails_without_offering_the_install(monkeypatch):
+    _queue_builds(monkeypatch, FakeInterface(ok=True))
+    setup = FakeSetup(in_use=True)
+    app = FakeApp()
+    res = await _mgr(app, setup=setup).bringup(_DEV)
+    assert res.status is Status.FAILED
+    assert "already in use by another program" in res.message
+    assert setup.installed == 0
+    assert app.array is None
 
 
 async def test_permission_failure_then_install_succeeds(monkeypatch):
