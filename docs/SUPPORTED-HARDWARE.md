@@ -265,7 +265,7 @@ live in each chip's `<CHIP>.md` (linked under its table).
 | WPS | ✅ | 2026-07-25 | PIN + PBC. |
 | ACKs | ✅ | 2026-07-25 | HW-ACK forged MAC (WPS/PMKID). |
 | AP | ✅ | 2026-11-28 | beacons and completes auth/assoc/m2 (2G+5G) |
-| Stress | ✅ | 2026-07-30 | 30-min 22-ch dual-band soak, flat (trend 1.03). |
+| Stress | ✅ | 2026-12-02 | T2U+, 10-min 39-ch soak: median 124 APs, was 101.5 the day before the December fixes. 30-min 22-ch soak on 2026-07-30: flat (trend 1.03). |
 
 → [RTL8821AU_DKMS.md](../src/wifit3/chips/rtl8821au_dkms/RTL8821AU_DKMS.md)
 

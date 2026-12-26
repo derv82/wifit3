@@ -49,15 +49,6 @@ repaint only on change, 120 s of Focus costs 27.5-30.7 s of CPU on the Windows P
 against 24.8 s for the Scanner (1 run each). Remaining suspects are the per-tick snapshot rebuild
 and Textual compositing.
 
-## RTL8821CU never reports its silicon MAC
-
-`rtl8821cu_dkms` reads the MAC from EFUSE and writes it to the chip during bring-up
-(`bringup.py:124`, `driver.py:307`), but `self.mac_address` stays at its initial `None`
-(`driver.py:75`): nothing assigns it. So `WlanInterface.mac_address` is None for every 8821CU: the
-Focus card shows no MAC, and `scripts/ack/rx_autoack.py` blames a warm boot.
-
-Fix: assign `self.mac_address` from `efuse.mac_address(self.info)` at bring-up, like the other drivers.
-
 ## MT7612U bring-up: LOAD_CR (MCU cmd 2) times out
 
 **Problem.** `connect()` fails with `BringUpError(mcu-load-cr): LOAD_CR (BBP table) failed`
