@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import os
 import re
+import sys
 import traceback
+from typing import Iterator
 
 import usb.core
 
@@ -44,16 +46,34 @@ def is_permission_error(exc: BaseException) -> bool:
     """True if ``exc`` (or anything in its cause/context chain) is the card being unopenable for a
     reason the setup flow can fix: Windows not bound to WinUSB, or Linux EACCES/EBUSY. Drivers wrap
     the libusb error in BringUpError (sometimes through an IOError at claim), so we walk the chain."""
-    seen: set[int] = set()
-    cur = exc
-    while cur is not None and id(cur) not in seen:
-        seen.add(id(cur))
-        if isinstance(cur, NotImplementedError) and _raised_inside_pyusb(cur):
+    for error in _error_chain(exc):
+        if isinstance(error, NotImplementedError) and _raised_inside_pyusb(error):
             return True
-        if isinstance(cur, usb.core.USBError) and _usberror_is_permission(cur):
+        if isinstance(error, usb.core.USBError) and _usberror_is_permission(error):
             return True
-        cur = cur.__cause__ or cur.__context__
     return False
+
+
+def is_in_use_error(exc: BaseException) -> bool:
+    """True if another program has the card open: access denied on Windows, busy on Linux."""
+    if sys.platform == "win32":
+        in_use_errno = _ERRNO_EACCES
+    elif sys.platform.startswith("linux"):
+        in_use_errno = _ERRNO_EBUSY
+    else:
+        return False
+    for error in _error_chain(exc):
+        if isinstance(error, usb.core.USBError) and error.errno == in_use_errno:
+            return True
+    return False
+
+
+def _error_chain(exc: BaseException | None) -> Iterator[BaseException]:
+    seen: set[int] = set()
+    while exc is not None and id(exc) not in seen:
+        seen.add(id(exc))
+        yield exc
+        exc = exc.__cause__ or exc.__context__
 
 
 def _raised_inside_pyusb(exc: BaseException) -> bool:
@@ -87,6 +107,10 @@ class BringUpError(Exception):
 class BringUpPermissionsError(BringUpError):
     """A bring-up failure caused by missing device-access permissions, recoverable via the
     one-time install."""
+
+
+class BringUpInUseError(BringUpError):
+    """Another program has the card open."""
 
 
 class SetChannelError(Exception):

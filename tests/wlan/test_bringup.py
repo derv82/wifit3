@@ -6,7 +6,9 @@ from dataclasses import replace
 import wifit3.device.manager as manager
 from wifit3.chips.driver import DeviceID
 from wifit3.device.manager import DeviceManager, Status
-from wifit3.errors import BringUpError, BringUpPermissionsError, SetChannelError
+from wifit3.errors import (
+    BringUpError, BringUpInUseError, BringUpPermissionsError, SetChannelError,
+)
 from wifit3.setup.base import SetupResult
 
 _DEV = DeviceID(0x0BDA, 0x8813, "RTL8814AU (Alfa AWUS1900)")
@@ -137,6 +139,13 @@ async def test_permission_failure_install_declined(monkeypatch):
     bm = _mgr(setup=FakeSetup(install=False))
     res = await bm.bringup(_DEV)
     assert res.status is Status.CANCELLED
+
+
+async def test_card_in_use_is_failed_not_setup(monkeypatch):
+    _queue_builds(monkeypatch, FakeInterface(exc=BringUpInUseError("open", "Access denied")))
+    setup = FakeSetup(install=True)
+    res = await _mgr(setup=setup).bringup(_DEV)
+    assert res.status is Status.FAILED and "already in use" in res.message and setup.installed == 0
 
 
 async def test_hard_fault_is_failed_not_setup(monkeypatch):

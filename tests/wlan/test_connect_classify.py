@@ -1,14 +1,19 @@
-"""WlanInterface.connect turns a fixable "can't open the card" failure into BringUpPermissionsError.
+"""WlanInterface.connect turns a fixable "can't open the card" failure into BringUpPermissionsError,
+and a card another program has open into BringUpInUseError.
 
 Drivers wrap the libusb open/claim error in BringUpError (sometimes through an IOError), so the
 classifier walks the cause/context chain rather than the top exception. A genuine bring-up fault
 (firmware/init) and an unrelated USBError (e.g. a timeout) must pass through unchanged.
 """
+import sys
+
 import usb.backend
 import usb.core
 import pytest
 
-from wifit3.errors import BringUpError, BringUpPermissionsError, is_permission_error
+from wifit3.errors import (
+    BringUpError, BringUpInUseError, BringUpPermissionsError, is_permission_error,
+)
 from wifit3.wlan.interface import WlanInterface
 
 
@@ -56,19 +61,32 @@ async def test_driver_notimplemented_stays_bringup_error():
     assert not isinstance(ei.value, BringUpPermissionsError)
 
 
-async def test_eacces_usberror_becomes_permissions():
+async def test_eacces_usberror_becomes_permissions_on_linux(monkeypatch):
+    monkeypatch.setattr(sys, "platform", "linux")
     with pytest.raises(BringUpPermissionsError):
         await _iface(usb.core.USBError("access denied", errno=13)).connect()
 
 
-async def test_wrapped_busy_becomes_permissions():
-    be = BringUpError("bring-up", "claim failed")
-    be.__cause__ = usb.core.USBError("busy", -6)   # LIBUSB_ERROR_BUSY
+@pytest.mark.parametrize("platform, code, errno", [("win32", -3, 13), ("linux", -6, 16)])
+async def test_in_use_by_another_program(monkeypatch, platform, code, errno):
+    monkeypatch.setattr(sys, "platform", platform)
+    usb_error = usb.core.USBError("x", code, errno)
+    with pytest.raises(BringUpInUseError):
+        await _iface(usb_error).connect()
+    wrapped = BringUpError("bring-up", "claim failed")
+    wrapped.__cause__ = usb_error
+    with pytest.raises(BringUpInUseError):
+        await _iface(wrapped).connect()
+
+
+async def test_no_winusb_is_not_in_use(monkeypatch):
+    monkeypatch.setattr(sys, "platform", "win32")
     with pytest.raises(BringUpPermissionsError):
-        await _iface(be).connect()
+        await _iface(_pyusb_notimplemented()).connect()
 
 
-async def test_double_wrapped_through_ioerror():
+async def test_double_wrapped_through_ioerror(monkeypatch):
+    monkeypatch.setattr(sys, "platform", "linux")
     inner = usb.core.USBError("access", errno=13)
     mid = IOError("set_configuration failed")
     mid.__cause__ = inner
@@ -78,7 +96,8 @@ async def test_double_wrapped_through_ioerror():
         await _iface(be).connect()
 
 
-async def test_double_wrapped_through_runtimeerror():
+async def test_double_wrapped_through_runtimeerror(monkeypatch):
+    monkeypatch.setattr(sys, "platform", "linux")
     # mt76x0u shape: the transport wraps the claim EACCES in a RuntimeError, the driver wraps that
     # in a BringUpError.
     inner = usb.core.USBError("access", errno=13)

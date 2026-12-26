@@ -21,7 +21,9 @@ import usb.core
 
 from wifit3.device.backend import UsbBackend, usb_backend
 from wifit3.device.zerocd import ZeroCdEjector
-from wifit3.errors import BringUpError, BringUpPermissionsError, WifiteFatalError, is_device_gone
+from wifit3.errors import (
+    BringUpError, BringUpInUseError, BringUpPermissionsError, WifiteFatalError, is_device_gone,
+)
 from wifit3.models.device_id import DeviceID
 from wifit3.setup.base import Setup, SetupResult
 from wifit3.wlan.array import WlanArray
@@ -485,6 +487,8 @@ class DeviceManager:
     @staticmethod
     def _fault_message(device_id, e: BringUpError) -> str:
         chip = device_id.chipset
+        if isinstance(e, BringUpInUseError):
+            return f"{chip}: already in use by another program"
         return f"{chip}: {e.stage} failed" + (f": {e.detail}" if e.detail else "")
 
     @staticmethod

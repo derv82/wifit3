@@ -10,7 +10,8 @@ import usb.core
 from wifit3.chips.driver import Driver, FakeMacSupport, ProgressCallback
 from wifit3.chips.products import ProductName
 from wifit3.errors import (
-    BringUpError, BringUpPermissionsError, is_device_gone, is_permission_error,
+    BringUpError, BringUpInUseError, BringUpPermissionsError, is_device_gone, is_in_use_error,
+    is_permission_error,
 )
 from wifit3.wlan.channels import scan_hop_order
 from wifit3.dot11.packet import Packet
@@ -64,16 +65,19 @@ class WlanInterface:
             self._fire_rx_callbacks(pkt)
 
     async def connect(self, progress_cb: Optional[ProgressCallback] = None) -> bool:
-        """Initializes the underlying hardware handshake. A failure that is really the card being
-        unopenable for a fixable access reason (Windows not WinUSB-bound, Linux EACCES/EBUSY) is
-        re-raised as BringUpPermissionsError so the caller can offer the one-time setup."""
+        """Initializes the hardware. Raises BringUpInUseError if another program has the card open, or
+        BringUpPermissionsError if the one-time setup would make it openable."""
         try:
             return await self.driver.connect(progress_cb=progress_cb)
         except BringUpError as e:
+            if is_in_use_error(e):
+                raise BringUpInUseError(e.stage, e.detail) from e
             if is_permission_error(e):
                 raise BringUpPermissionsError(e.stage, e.detail) from e
             raise
         except (usb.core.USBError, NotImplementedError) as e:
+            if is_in_use_error(e):
+                raise BringUpInUseError("open", str(e)) from e
             if is_permission_error(e):
                 raise BringUpPermissionsError("open", str(e)) from e
             raise
