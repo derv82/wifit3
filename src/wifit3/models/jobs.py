@@ -37,7 +37,7 @@ class JobState:
     job_id: str                 # tool name, capture file stem, submit time; also names the job's files
     tool_name: str
     capture_path: str           # the AP's capture the job was submitted for
-    hashlines_path: str         # the .hc22000 the tool cracks
+    hashlines_path: str         # the .hc22000, .hc49800 or .hc51200 the tool cracks
     status: ToolStatus
     progress_msg: str           # e.g., "12% (ETA: 1h)" or error reason
     display_name: str = "Unknown Job"           # Human-readable name (e.g. "Hashcat (ASUS)")

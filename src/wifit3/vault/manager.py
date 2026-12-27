@@ -16,9 +16,10 @@ from wifit3.vault.tools.hashcat import HashcatTool
 from wifit3.vault.tools.hashtopolis import HashtopolisTool
 from wifit3.vault.tools.sae_crack import SaeCpuCrackTool
 from wifit3.crack import wpa_psk
-from wifit3.crack.hc22000_format import read_hc22000
+from wifit3.crack.hc22000_format import WPA_MODE, read_hc22000
 from wifit3.persist.ap_state import PasswordStatus
 from wifit3.persist.config import Config
+from wifit3.persist.sae_capture import H2E_MODE, HNP_MODE
 
 if TYPE_CHECKING:
     from wifit3.persist.vault import Vault
@@ -137,11 +138,17 @@ class JobManager:
 
     def submit_job(self, tool_name: str, capture: PersistedCapture, config: dict,
                    hashlines: List[str], auto_crack: bool = False) -> str:
-        """Queue a job cracking ``hashlines`` of the AP's ``capture``; it launches on the next poll
-        with a free slot."""
+        """Queue a job cracking ``hashlines`` of the AP's ``capture``, all WPA or one SAE Commit's; it
+        launches on the next poll with a free slot."""
         display_name = f"{self.tools[tool_name].label} ({capture.ssid or Path(capture.path).stem})"
         job_id = self._new_job_id(tool_name, capture)
-        hashlines_path = job_file(job_id, ".hc22000")
+        if hashlines and hashlines[0].startswith("SAE*01*"):
+            hash_mode = HNP_MODE
+        elif hashlines and hashlines[0].startswith("SAE*02*"):
+            hash_mode = H2E_MODE
+        else:
+            hash_mode = WPA_MODE
+        hashlines_path = job_file(job_id, f".hc{hash_mode}")
         if hashlines:
             hashlines_path.parent.mkdir(parents=True, exist_ok=True)
             hashlines_path.write_text("".join(f"{line}\n" for line in hashlines),

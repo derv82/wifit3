@@ -14,6 +14,8 @@ from wifit3.persist.config import Config
 from wifit3.persist.save import SaveResult, existing_captures, fresh_path
 
 SAE_SUFFIX = "_sae.json"
+HNP_MODE = 49800        # hashcat -m, SAE*01* lines
+H2E_MODE = 51200        # hashcat -m, SAE*02* lines; a placeholder until a hashcat release has it
 _HEX_LENGTH = 64
 
 

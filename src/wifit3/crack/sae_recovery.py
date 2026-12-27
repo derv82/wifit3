@@ -9,7 +9,7 @@ from wifit3.crack.state_search import rand_and_mask, recover_state, scalar_of
 from wifit3.dot11.mac import mac_to_str, str_to_mac
 from wifit3.dot11.sae import SaeCommitStatus, SaeGroup
 from wifit3.models import AccessPoint
-from wifit3.persist.sae_capture import SaeCapture
+from wifit3.persist.sae_capture import SaeCapture, hc49800_line, hc51200_line
 
 
 @dataclass(frozen=True)
@@ -63,6 +63,19 @@ def sae_target(capture: SaeCapture) -> Optional[SaeTarget]:
     if pt is None:
         return None
     return SaeTarget(capture.method, capture.ssid_bytes, mac_a, mac_b, pt=pt)
+
+
+def sae_hashline(capture: SaeCapture) -> Optional[str]:
+    """``capture``'s hashcat line; None until its PWE has been recovered, for SAE-PK, and for H2E without
+    an SSID, which hashcat rejects."""
+    target = sae_target(capture)
+    if target is None or target.method == SaeCommitStatus.HASH_TO_ELEMENT_PUBLIC_KEY:
+        return None
+    if target.pwe_x is not None:
+        return hc49800_line(target.pwe_x, target.mac_a, target.mac_b, target.ssid_bytes)
+    if target.pt is None or not target.ssid_bytes:
+        return None
+    return hc51200_line(target.pt[0], target.mac_a, target.mac_b, target.ssid_bytes, b"")
 
 
 def passphrase_matches(target: SaeTarget, passphrase: bytes) -> bool:

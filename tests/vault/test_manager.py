@@ -6,7 +6,7 @@ from concurrent.futures import Future
 from unittest.mock import MagicMock, patch
 from wifit3.vault.manager import JobManager
 from wifit3.models.jobs import JobAction, JobState, ToolCapability, ToolStatus, ToolResult
-from wifit3.models import PersistedCapture
+from wifit3.models import CaptureType, PersistedCapture
 from wifit3.persist.ap_state import PasswordStatus
 from wifit3.crack import wpa_psk
 from wifit3.dot11.wpa import derive_pmk
@@ -592,6 +592,14 @@ def test_jobs_json_keeps_the_progress_fields(tmp_path, mocker):
     loaded = JobManager(MagicMock()).jobs["j1"]
 
     assert (loaded.percent, loaded.detail, loaded.key) == (100.0, "", "k")
+
+
+@pytest.mark.parametrize("hashlines, extension", [
+    (["WPA*02*a", "WPA*01*b"], ".hc22000"), (["SAE*01*a"], ".hc49800"), (["SAE*02*a"], ".hc51200"), ([], ".hc22000")])
+def test_submit_job_names_the_hashlines_file_after_the_hashcat_mode(manager, hashlines, extension):
+    cap = PersistedCapture(type=CaptureType.SAE, timestamp=0, path="a_sae.json", bssid="00:11:22:33:44:55")
+    job_id = manager.submit_job("dummy", cap, {}, hashlines)
+    assert pathlib.Path(manager.jobs[job_id].hashlines_path).name == f"{job_id}{extension}"
 
 
 def test_submit_job_marks_an_auto_crack_job_and_jobs_json_keeps_it(tmp_path, mocker):

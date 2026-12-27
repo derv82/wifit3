@@ -1,5 +1,5 @@
 from wifit3.crack import sae
-from wifit3.crack.sae_recovery import passphrase_matches, sae_target, store_recovered_state
+from wifit3.crack.sae_recovery import passphrase_matches, sae_hashline, sae_target, store_recovered_state
 from wifit3.crack.state_search import rand_and_mask, scalar_of
 from wifit3.dot11.mac import str_to_mac
 from wifit3.dot11.sae import SaeCommitStatus
@@ -94,3 +94,28 @@ def test_a_hash_to_element_target_is_the_mac_independent_pt():
     target = sae_target(capture)
     assert target.pt == sae.derive_pt(_PASSPHRASE, _SSID)
     assert target.pwe_x is None
+
+
+def test_the_hashline_of_a_hunting_and_pecking_commit_holds_its_pwe():
+    capture = _hunting_capture()
+    store_recovered_state(capture, _STATE)
+    pwe_x, _ = sae.derive_pwe_hunting_and_pecking(_PASSPHRASE, _MAC_A, _MAC_B)
+    assert sae_hashline(capture) == f"SAE*01*{pwe_x:064x}*020000000001*020000000002*6578616d706c65"
+
+
+def test_the_hashline_of_a_hash_to_element_commit_holds_its_pt_not_its_pwe():
+    capture = _hash_to_element_capture()
+    store_recovered_state(capture, _STATE)
+    pt_x, _ = sae.derive_pt(_PASSPHRASE, _SSID)
+    assert pt_x != capture.pwe_x
+    assert sae_hashline(capture) == f"SAE*02*{pt_x:064x}*020000000001*020000000002*6578616d706c65*"
+
+
+def test_a_commit_hashcat_cannot_crack_has_no_hashline():
+    capture = _hash_to_element_capture()
+    assert sae_hashline(capture) is None                    # no PWE yet
+    store_recovered_state(capture, _STATE)
+    capture.ssid_bytes = b""
+    assert sae_hashline(capture) is None
+    capture.ssid_bytes, capture.method = _SSID, SaeCommitStatus.HASH_TO_ELEMENT_PUBLIC_KEY
+    assert sae_hashline(capture) is None
