@@ -6,7 +6,6 @@ from wifit3.dot11.wsc.identity import device_type_label, wps_text
 from wifit3.dot11.wsc.messages import (
     iter_wsc_tlvs,
     ATTR_AP_SETUP_LOCKED,
-    ATTR_CONFIG_METHODS,
     ATTR_MANUFACTURER,
     ATTR_MODEL_NAME,
     ATTR_MODEL_NUMBER,
@@ -46,7 +45,6 @@ class WpsElement:
     locked: bool = False
     state: Optional[int] = None            # 1 = unconfigured, 2 = configured
     version: Optional[str] = None
-    config_methods: int = 0
     device_password_id: Optional[int] = None
     selected_registrar: bool = False
     manufacturer: Optional[str] = None
@@ -64,7 +62,6 @@ def parse_wps_element(data: bytes) -> WpsElement:
     """
     locked = False
     state: Optional[int] = None
-    config_methods = 0
     device_password_id: Optional[int] = None
     selected_registrar = False
     manufacturer: Optional[str] = None
@@ -80,8 +77,6 @@ def parse_wps_element(data: bytes) -> WpsElement:
             locked = val[0] == 0x01
         elif attr == ATTR_STATE and ln >= 1:
             state = val[0]
-        elif attr == ATTR_CONFIG_METHODS and ln >= 2:
-            config_methods = (val[0] << 8) | val[1]
         elif attr == ATTR_DEVICE_PASSWORD_ID and ln >= 2:
             device_password_id = (val[0] << 8) | val[1]
         elif attr == ATTR_SELECTED_REGISTRAR and ln >= 1:
@@ -121,7 +116,6 @@ def parse_wps_element(data: bytes) -> WpsElement:
         locked=locked,
         state=state,
         version=version,
-        config_methods=config_methods,
         device_password_id=device_password_id,
         selected_registrar=selected_registrar,
         manufacturer=manufacturer,

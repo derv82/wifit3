@@ -310,7 +310,7 @@ class WpsCampaign(Campaign):
     async def _try(self, pin: str) -> AttemptOutcome:
         """One PIN attempt on a FRESH association."""
         if not await self._ensure_session():
-            return AttemptOutcome(PinResult.PROTO_ERROR, pin, detail="assoc failed")
+            return AttemptOutcome(PinResult.PROTO_ERROR, detail="assoc failed")
         self.transport.drain()
         reg = WpsRegistrar(self.transport, str_to_mac(self.bssid), self.our_mac,
                            channel=self.ap.channel, wsc_2_0=self.wsc_2_0,

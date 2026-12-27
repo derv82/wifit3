@@ -434,12 +434,6 @@ class APTable(ScrollView, can_focus=True):
         self.scroll_to(y=target, animate=animate, force=True,
                        duration=SCROLL_DURATION_S if animate else None)
 
-    def invalidate(self) -> None:
-        """Drop every render cache and rebuild from the row values."""
-        self._drop_caches()
-        self._relayout()
-        self.refresh()
-
     # ----- Diffing / layout --------------------------------------------------
 
     def _drop_caches(self) -> None:

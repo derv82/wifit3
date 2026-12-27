@@ -69,8 +69,6 @@ class AccessPoint:
     ssid_bytes: Optional[bytes] = None
     # What the UI shows: displayable_ssid(ssid_bytes). Log lines and filenames use ssid.
     ssid_displayable: Optional[str] = None
-    # The NUL count of a hidden beacon's SSID element; None when unknown (no NULs, or not hidden).
-    hidden_ssid_len: Optional[int] = None
     channel: int = 1
     encryption: str = "Unknown"
     # Structured security fields from the RSN IE; `encryption` (above) is the airodump-style string.
@@ -101,7 +99,6 @@ class AccessPoint:
     wps: bool = False
     wps_locked: bool = False
     wps_version: Optional[str] = None  # "1.0" / "2.0"
-    wps_config_methods: int = 0  # 0x1008 bitmask
     wps_device_password_id: Optional[int] = None  # 0x0004 = PBC
     identity: ApIdentity = field(default_factory=ApIdentity)
     # Set while the AP is advertising an active Registrar (PIN or, with

@@ -3,7 +3,7 @@ import types
 
 
 from wifit3.ui import focus_model as fm
-from wifit3.ui.screens.focus_v2.art import BreathingArt, art_size, breathe
+from wifit3.ui.screens.focus_v2.art import BreathingArt, _breathe_green, _paint, art_size
 
 
 def test_dashboard_rows_and_rate_vs_count():
@@ -17,8 +17,8 @@ def test_dashboard_rows_and_rate_vs_count():
 
 
 def test_breathe_changes_green_leds():
-    dark = breathe("focus-card.ans", 0.0)
-    bright = breathe("focus-card.ans", 0.5)
+    dark = _paint("focus-card.ans", _breathe_green(0.0))
+    bright = _paint("focus-card.ans", _breathe_green(0.5))
     # Same glyphs + geometry: only the LED cells' colour changes.
     assert dark.plain == bright.plain
     assert art_size("focus-card.ans") == (20, 10)

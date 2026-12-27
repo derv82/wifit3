@@ -194,12 +194,11 @@ def test_handshake_messages_excludes_next_association_m4():
 
 def test_describe_flags():
     good = wpa.describe(_frame(2, 5, nonce=SNONCE))
-    assert good.has_nonce and good.has_mic and good.eapol_complete and good.useful
+    assert good.has_nonce and good.has_mic and good.eapol_complete
     clipped = wpa.describe(_frame(2, 5, nonce=SNONCE, complete=False))
     assert clipped.has_nonce and clipped.has_mic and not clipped.eapol_complete
-    assert not clipped.useful
     m1 = wpa.describe(_frame(1, 5, nonce=ANONCE, mic=False))
-    assert m1.has_nonce and not m1.has_mic and m1.useful   # M1 needs no MIC
+    assert m1.has_nonce and not m1.has_mic
 
 
 # ----- AKM crackability gating (SAE / FT / SHA256-PMKID) ---------------------

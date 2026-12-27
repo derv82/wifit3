@@ -64,14 +64,14 @@ class WpsPbcCampaign(Campaign):
     async def capture(self) -> AttemptOutcome:
         """One PBC enrollment attempt. Returns the WpsEnrollee outcome."""
         if self.stopped:
-            return AttemptOutcome(PinResult.ABORTED, "<PBC>", detail="stopped before start")
+            return AttemptOutcome(PinResult.ABORTED, detail="stopped before start")
         # The lease enters active monitor + own-MAC registration + ACK tally on enter, and
         # clears all three (and restores the channel) on exit.
         try:
             lease = self.array.lease(channel=self.ap.channel,
                                      bssid=str_to_mac(self.bssid), enable_rx_acks=True)
         except RuntimeError as exc:
-            return AttemptOutcome(PinResult.ABORTED, "<PBC>", detail=str(exc))
+            return AttemptOutcome(PinResult.ABORTED, detail=str(exc))
         wsc_2_0 = self.ap.wps_version == "2.0"
         async with lease as iface:
             await asyncio.sleep(SETTLE_S)
@@ -88,7 +88,7 @@ class WpsPbcCampaign(Campaign):
             outcome = None
             try:
                 if self.stopped:
-                    outcome = AttemptOutcome(PinResult.ABORTED, "<PBC>", detail="stopped by user")
+                    outcome = AttemptOutcome(PinResult.ABORTED, detail="stopped by user")
                 else:
                     if not await assoc.associate():
                         self.log(treelog.branch(treelog.on_orange("Assoc failed")

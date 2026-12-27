@@ -164,9 +164,6 @@ class SaveFooter(Horizontal):
         yield Button(Text("Save"), "primary", id="save")
         yield Button(Text("Cancel"), "default", id="cancel")
 
-    def cancel_pressed(self, event: Event):
-        self.app.pop_screen()
-
 
 class PreferencesModal(ModalScreen):
     app: "WifiteApp"
@@ -244,4 +241,3 @@ class PreferencesModal(ModalScreen):
         self.app.theme = self._original_theme
         Config.scanner_sort_delay = self._original_sort_delay
         self.dismiss()
-

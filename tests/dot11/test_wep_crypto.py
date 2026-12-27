@@ -9,8 +9,8 @@ import random
 
 from wifit3.dot11.wep.crypto import (
     CRC32_RESIDUE,
+    arp_request_plaintext,
     chop_last_byte_and_fixup,
-    forge_arp_request,
     icv,
     wep_encrypt,
     _crc,
@@ -45,35 +45,17 @@ def test_wep_encrypt_rejects_short_keystream():
         wep_encrypt(b"\x00" * 4, b"too long for this keystream")
 
 
-def test_forge_arp_request_decrypts_to_valid_arp():
-    ks = bytes((i * 7 + 3) & 0xFF for i in range(64))   # >= 40 needed
+def test_arp_request_plaintext_layout():
     sender_mac = bytes.fromhex("020000000001")
     sender_ip = bytes([192, 168, 1, 123])
     target_ip = bytes([192, 168, 1, 1])
-    body = forge_arp_request(
-        ks, sender_mac=sender_mac, sender_ip=sender_ip, target_ip=target_ip
-    )
-    pt = bytes(b ^ k for b, k in zip(body, ks))
-    msg, trailer = pt[:-4], pt[-4:]
-    # Well-formed: LLC/SNAP + ARP request, our sender, broadcast target MAC.
-    assert msg[:8] == bytes([0xAA, 0xAA, 0x03, 0x00, 0x00, 0x00, 0x08, 0x06])
-    assert msg[8:16] == bytes([0x00, 0x01, 0x08, 0x00, 0x06, 0x04, 0x00, 0x01])
-    assert msg[16:22] == sender_mac
-    assert msg[22:26] == sender_ip
-    assert msg[26:32] == b"\x00" * 6      # target MAC unknown in a request
-    assert msg[32:36] == target_ip
-    # And the AP's ICV check would pass.
-    assert trailer == icv(msg)
-
-
-def test_forge_arp_request_needs_enough_keystream():
-    with pytest.raises(ValueError):
-        forge_arp_request(
-            b"\x00" * 20,                  # < 40
-            sender_mac=b"\x00" * 6,
-            sender_ip=b"\x00" * 4,
-            target_ip=b"\x00" * 4,
-        )
+    plaintext = arp_request_plaintext(sender_mac=sender_mac, sender_ip=sender_ip, target_ip=target_ip)
+    assert plaintext[:8] == bytes([0xAA, 0xAA, 0x03, 0x00, 0x00, 0x00, 0x08, 0x06])
+    assert plaintext[8:16] == bytes([0x00, 0x01, 0x08, 0x00, 0x06, 0x04, 0x00, 0x01])
+    assert plaintext[16:22] == sender_mac
+    assert plaintext[22:26] == sender_ip
+    assert plaintext[26:32] == b"\x00" * 6      # target MAC unknown in a request
+    assert plaintext[32:] == target_ip
 
 
 # ---- ChopChop CRC machinery (each piece verified against zlib) -------------

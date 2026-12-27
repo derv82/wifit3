@@ -120,7 +120,7 @@ class WpsEnrollee:
             timeout = eapol_start_wait(self.wsc_2_0)
             while time.monotonic() < deadline:
                 if self.should_stop():
-                    return AttemptOutcome(PinResult.ABORTED, "<PBC>", detail="stopped by user")
+                    return AttemptOutcome(PinResult.ABORTED, detail="stopped by user")
                 frame = await self.t.recv(min(timeout, deadline - time.monotonic()))
                 if frame is None and start_pending:
                     start_pending = False
@@ -138,7 +138,7 @@ class WpsEnrollee:
                         resends_left -= 1
                         await self.t.send_no_wait(self._last_1x_frame)
                         continue
-                    return AttemptOutcome(PinResult.TIMEOUT, "<PBC>", detail="no EAP response")
+                    return AttemptOutcome(PinResult.TIMEOUT, detail="no EAP response")
                 resends_left = self.max_resends   # AP is talking → fresh silence budget
 
                 p = M.parse_rx_frame(frame)
@@ -149,7 +149,7 @@ class WpsEnrollee:
                         why = disassoc_reason(frame)
                         self.log(treelog.on_orange("Deauthenticated") + f" [dim](reason {why})[/dim]")
                         last_eap_id = None
-                        return AttemptOutcome(PinResult.TIMEOUT, "<PBC>", detail=f"deauth: {why}")
+                        return AttemptOutcome(PinResult.TIMEOUT, detail=f"deauth: {why}")
                     continue
                 last_eap_id = p.eap_id
                 self._request_answered = False
@@ -171,7 +171,7 @@ class WpsEnrollee:
                     if p.is_eap_failure:
                         last_eap_id = None    # the AP has already closed the session
                     nonce_r = nonce_r or p.attrs.get(M.ATTR_REGISTRAR_NONCE)
-                    return AttemptOutcome(PinResult.PROTO_ERROR, "<PBC>",
+                    return AttemptOutcome(PinResult.PROTO_ERROR,
                                           detail=f"{refusal}: {config_error_name(ce)}", config_error=ce)
 
                 # WSC_Start (an opcode, not a msg-type) kicks off M1.
@@ -196,7 +196,7 @@ class WpsEnrollee:
                     pkr = p.attrs.get(M.ATTR_PUBLIC_KEY)
                     nonce_r = p.attrs.get(M.ATTR_REGISTRAR_NONCE)
                     if not pkr or not nonce_r:
-                        return AttemptOutcome(PinResult.PROTO_ERROR, "<PBC>", detail="M2 missing PKr/nonce")
+                        return AttemptOutcome(PinResult.PROTO_ERROR, detail="M2 missing PKr/nonce")
                     shared = wc.dh_shared_secret(pkr, priv)
                     authkey, keywrapkey, _ = wc.derive_keys(shared, nonce_e, mac_e, nonce_r)
                     psk1, psk2 = wc.derive_psk(authkey, M.PBC_PASSWORD)
@@ -209,7 +209,7 @@ class WpsEnrollee:
                 elif mt == M.WPS_M4:
                     phase("← M4")
                     if authkey is None:
-                        return AttemptOutcome(PinResult.PROTO_ERROR, "<PBC>", detail="M4 before keys")
+                        return AttemptOutcome(PinResult.PROTO_ERROR, detail="M4 before keys")
                     m5 = M.build_m5_enrollee(nonce_r, e_s1, authkey, keywrapkey, p.raw_wsc_attrs)
                     phase("→ M5")
                     await self._send_1x(M.eap_wsc_response(p.eap_id, M.WSC_MSG, m5))
@@ -218,7 +218,7 @@ class WpsEnrollee:
                 elif mt == M.WPS_M6:
                     phase("← M6")
                     if authkey is None:
-                        return AttemptOutcome(PinResult.PROTO_ERROR, "<PBC>", detail="M6 before keys")
+                        return AttemptOutcome(PinResult.PROTO_ERROR, detail="M6 before keys")
                     m7 = M.build_m7_enrollee(nonce_r, e_s2, authkey, keywrapkey, p.raw_wsc_attrs)
                     phase("→ M7")
                     await self._send_1x(M.eap_wsc_response(p.eap_id, M.WSC_MSG, m7))
@@ -227,24 +227,24 @@ class WpsEnrollee:
                 elif mt == M.WPS_M8:
                     phase("← M8")
                     if authkey is None:
-                        return AttemptOutcome(PinResult.PROTO_ERROR, "<PBC>", detail="M8 before keys")
+                        return AttemptOutcome(PinResult.PROTO_ERROR, detail="M8 before keys")
                     creds = M.extract_m8_credentials(p.attrs.get(M.ATTR_ENCR_SETTINGS, b""), keywrapkey)
                     phase("→ WSC_DONE")
                     await self._send_1x(M.eap_wsc_response(p.eap_id, M.WSC_DONE,
                                                            M.build_wsc_done(nonce_e, nonce_r)))
                     sent_done = True
                     if not creds or "network_key" not in creds:
-                        return AttemptOutcome(PinResult.PROTO_ERROR, "<PBC>", detail="M8 had no Network Key")
+                        return AttemptOutcome(PinResult.PROTO_ERROR, detail="M8 had no Network Key")
                     ssid = creds.get("ssid")
                     psk = creds["network_key"]
                     once("m8", "[cyan bold]M8[/]: PSK decrypted")
                     return AttemptOutcome(
-                        PinResult.SUCCESS, "<PBC>",
+                        PinResult.SUCCESS,
                         psk=psk.decode("utf-8", "replace"),
                         ssid=displayable_ssid(ssid) if ssid else None,
                     )
 
-            return AttemptOutcome(PinResult.TIMEOUT, "<PBC>", detail="exchange did not converge")
+            return AttemptOutcome(PinResult.TIMEOUT, detail="exchange did not converge")
         finally:
             if not sent_done and last_eap_id is not None:
                 try:

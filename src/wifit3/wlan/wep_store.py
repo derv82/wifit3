@@ -110,7 +110,7 @@ class WepCaptureStore:
             # record_broadcast_frame returns True iff it was ARP-sized: reuse
             # that as the single size gate for the crack sample too (the
             # ciphertext's plaintext is only known for ARP-sized frames).
-            arp_sized = self.record_broadcast_frame(bssid, raw, source=pkt.source)
+            arp_sized = self.record_broadcast_frame(bssid, raw)
             if arp_sized and cipher and len(cipher) == 16:
                 self.record_crack_sample(bssid, iv, cipher)
         return stats
@@ -130,18 +130,13 @@ class WepCaptureStore:
             stats.unique_ivs += 1
         return stats
 
-    def stats(self, bssid: str) -> Optional[WepStats]:
-        return self._stats.get(bssid)
-
     def unique_count(self, bssid: str) -> int:
         stats = self._stats.get(bssid)
         return stats.unique_ivs if stats else 0
 
     # ---- Broadcast-frame candidates (ARP replay + ChopChop seeds) -----------
 
-    def record_broadcast_frame(
-        self, bssid: str, raw: bytes, source: Optional[str] = None
-    ) -> bool:
+    def record_broadcast_frame(self, bssid: str, raw: bytes) -> bool:
         """File one broadcast WEP Data frame into the candidate rings.
 
         Keeps any of usable size as a ChopChop seed, and (for frames matching

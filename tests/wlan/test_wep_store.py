@@ -8,8 +8,7 @@ def test_dedup_counts_unique_ivs():
     c = WepCaptureStore()
     c.record(BSSID, b"\x01\x02\x03")
     c.record(BSSID, b"\x01\x02\x03")   # duplicate IV
-    c.record(BSSID, b"\x04\x05\x06")
-    stats = c.stats(BSSID)
+    stats = c.record(BSSID, b"\x04\x05\x06")
     assert stats.unique_ivs == 2
     assert c.unique_count(BSSID) == 2
 
@@ -22,7 +21,6 @@ def test_remove_purges_all_state_for_one_bssid():
 
     c.remove(BSSID)
 
-    assert c.stats(BSSID) is None
     assert c.unique_count(BSSID) == 0
     assert c.arp_candidates(BSSID) == []
     assert c.chop_candidates(BSSID) == []

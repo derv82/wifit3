@@ -200,32 +200,15 @@ def uncrackable_label(akm: Optional[int], hs: Handshake) -> Optional[str]:
 
 @dataclass(frozen=True)
 class MessageInfo:
-    """Per-frame content descriptor: the hashcat-relevant fields, for logging.
-
-    ``useful`` answers "does this frame contribute what a crackable pair needs?"
-    True unless the frame arrived degraded (e.g. a clipped M2)."""
-    msg_num: int
+    """Per-frame content descriptor: the hashcat-relevant fields, for logging."""
     has_nonce: bool       # a real 32-byte, non-zero nonce
     has_mic: bool         # a real 16-byte, non-zero MIC (M1 legitimately has none)
     eapol_complete: bool  # 802.1X payload reaches through the MIC (>= 97 bytes)
-
-    @property
-    def useful(self) -> bool:
-        if self.msg_num == 1:   # ANonce donor
-            return self.has_nonce
-        if self.msg_num == 2:   # keystone: SNonce + MIC + complete EAPOL
-            return self.has_nonce and self.has_mic and self.eapol_complete
-        if self.msg_num == 3:   # ANonce donor (own MIC/EAPOL unused by hashcat)
-            return self.has_nonce
-        if self.msg_num == 4:   # conditional keystone: needs an echoed SNonce too
-            return self.has_mic and self.eapol_complete and self.has_nonce
-        return False
 
 
 def describe(f: HandshakeMessage) -> MessageInfo:
     """Content descriptor for one EAPOL frame."""
     return MessageInfo(
-        msg_num=f.msg_num,
         has_nonce=len(f.nonce) == _NONCE_LEN and f.nonce != _ZERO_NONCE,
         has_mic=len(f.mic) == _MIC_LEN and f.mic != _ZERO_MIC,
         eapol_complete=len(f.eapol_payload) >= _FULL_EAPOL,

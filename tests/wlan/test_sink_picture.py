@@ -228,7 +228,7 @@ def test_remove_access_point_clears_clients_and_sibling_backlinks():
 
     assert removed is not None and removed.bssid == removed_bssid
     assert client not in s.clients
-    assert s.wep_store.stats(removed_bssid) is None
+    assert s.wep_store.unique_count(removed_bssid) == 0
     assert removed_bssid not in s.packet_stats._counts
     assert s.access_points[remaining_bssid].siblings == []
 

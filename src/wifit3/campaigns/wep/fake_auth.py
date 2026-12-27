@@ -99,10 +99,6 @@ class WepFakeAuth:
         )
         return self.stats
 
-    @property
-    def is_active(self) -> bool:
-        return self._active
-
     def request_reauth(self) -> None:
         """Drop our associated belief so the next ``ensure_associated()`` re-auth."""
         if self.state == "associated":

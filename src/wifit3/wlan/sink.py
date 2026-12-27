@@ -212,7 +212,6 @@ class WlanSink:
                 ap.wps = True
                 ap.wps_locked = wps.locked
                 ap.wps_version = wps.version
-                ap.wps_config_methods = wps.config_methods
                 ap.wps_device_password_id = wps.device_password_id
                 ap.wps_selected_registrar = wps.selected_registrar
                 ap.identity.update(
@@ -267,7 +266,6 @@ class WlanSink:
                 ap.wps = True
                 ap.wps_locked = wps.locked
                 ap.wps_version = wps.version
-                ap.wps_config_methods = wps.config_methods
                 ap.wps_device_password_id = wps.device_password_id
                 ap.wps_selected_registrar = wps.selected_registrar
                 ap.identity.update(
@@ -286,9 +284,6 @@ class WlanSink:
         rsn_ie = elements.rsn_element_raw
         if rsn_ie and (rsn_valid or not ap.rsn_valid):
             ap.rsn_ie = rsn_ie
-
-        if frame_type == "beacon" and pkt.ssid_bytes and not pkt.ssid_bytes.strip(b"\x00"):
-            ap.hidden_ssid_len = len(pkt.ssid_bytes)
 
         # Stash the latest beacon and back-fill handshakes missing one.
         if frame_type == "beacon":

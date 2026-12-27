@@ -4,7 +4,7 @@ These `.ans` are the 20x10 ANSI pixel art images shown in wifit3's Focus view.
 ### Background & LED Colors
 Background: wifit3 replaces pixels with black background (empty foreground) with "transparent" pixels - see `make_black_transparent` in `wifit3.ui.ansi_art`.
 
-LED: wifit3 replaces pixels with dark green foreground `(0, 128, 0)` with "breathing" green pixels - see `breathe()` in `wifit3.ui.screens.focus_v2.art`. The LED blinks when TX is transmitted.
+LED: wifit3 replaces pixels with dark green foreground `(0, 128, 0)` with "breathing" green pixels - see `BreathingArt` in `wifit3.ui.screens.focus_v2.art`. The LED blinks when TX is transmitted.
 
 ### PNGs for SUPPORTED-HARDWARE.md
 `scripts/ui/render_cardart.py` rasterizes each `.ans` into a transparent-background `.png` under `assets/cardart/`, which is what the driver sections of `docs/SUPPORTED-HARDWARE.md` point at.

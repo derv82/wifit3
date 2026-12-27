@@ -278,7 +278,7 @@ async def test_a_crashed_exchange_is_an_error_and_still_sends_the_leaving_deauth
 async def test_verify_pin(monkeypatch, result, outcome):
     array = _array()
     _associates(monkeypatch)
-    try_pin = AsyncMock(return_value=AttemptOutcome(result, pin="12345670"))
+    try_pin = AsyncMock(return_value=AttemptOutcome(result))
     monkeypatch.setattr("wifit3.campaigns.verify.pin.WpsRegistrar.try_pin", try_pin)
 
     campaign = await _run(VerifyPinCampaign, array, "12345670")
@@ -290,7 +290,7 @@ async def test_verify_pin(monkeypatch, result, outcome):
 async def test_verify_pin_tries_an_empty_pin(monkeypatch):
     array = _array()
     _associates(monkeypatch)
-    try_pin = AsyncMock(return_value=AttemptOutcome(PinResult.SUCCESS, pin=""))
+    try_pin = AsyncMock(return_value=AttemptOutcome(PinResult.SUCCESS))
     monkeypatch.setattr("wifit3.campaigns.verify.pin.WpsRegistrar.try_pin", try_pin)
 
     campaign = await _run(VerifyPinCampaign, array, "")
@@ -303,7 +303,7 @@ async def test_verify_pin_session_failure_is_an_error(monkeypatch):
     array = _array()
     _associates(monkeypatch)
     monkeypatch.setattr("wifit3.campaigns.verify.pin.WpsRegistrar.try_pin",
-                        AsyncMock(return_value=AttemptOutcome(PinResult.PROTO_ERROR, pin="1", detail="AP locked")))
+                        AsyncMock(return_value=AttemptOutcome(PinResult.PROTO_ERROR, detail="AP locked")))
 
     campaign = await _run(VerifyPinCampaign, array, "12345670")
 

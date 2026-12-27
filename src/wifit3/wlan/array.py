@@ -52,7 +52,6 @@ class WlanArray:
         self._evil_twin_bssids: Set[str] = set()          # our own twin APs; hidden from the scanner
         self._leased: Set[WlanInterface] = set()
         self._disconnect_callbacks: List[Callable[[Optional[Exception], int], None]] = []
-        self._name_counter = 0
         # Hop state: the channel partition is computed only in start_hopping; every membership change
         # while hopping re-invokes it so the SPREAD tracks the live pool. Nothing outside drives it.
         self._hopping = False
@@ -81,7 +80,6 @@ class WlanArray:
                 self._loop = asyncio.get_running_loop()   # for scheduling re-hop / close from off-loop later
             except RuntimeError:
                 pass
-        self._dedupe.add_source(iface.name)
         iface.on_tx = self._sink.record_tx
         iface.register_rx_callback(lambda pkt, i=iface: self._ingest(i, pkt))
         iface.register_disconnect_callback(lambda exc, i=iface: self._member_lost(i, exc))
@@ -91,48 +89,16 @@ class WlanArray:
             self._repartition()   # a card joined mid-hop: re-spread the channels across the pool
         return iface
 
-    async def add(self, handle, *, connect: bool = True) -> WlanInterface:
-        """Build a driver + interface from a discovery handle (dev, driver_cls, id_entry), connect
-        it (the caller serializes calls: two cards driving RF bring-up over USB at once can collide),
-        and pool it. Raises on bring-up failure; the caller decides splash-fatal vs toast."""
-        dev, driver_cls, id_entry = handle
-        driver = driver_cls.from_usb_device(dev, id_entry)
-        name = f"wlan{self._name_counter}"
-        self._name_counter += 1
-        iface = WlanInterface(driver, name, id_entry.description,
-                              vid=id_entry.vid, pid=id_entry.pid, dev=dev,
-                              chipset=id_entry.chipset, products=id_entry.products,
-                              bus=dev.bus, address=dev.address)
-        if connect and not await iface.connect():
-            raise RuntimeError(f"{id_entry.description}: connect returned False")
-        return self.attach(iface)
-
-    async def hotplug(self, handle, *, connect: bool = True) -> WlanInterface:
-        """add() for a card that arrived mid-session (same build + connect + pool)."""
-        return await self.add(handle, connect=connect)
-
-    async def hot_unplug(self, iface: WlanInterface) -> None:
-        """Deliberately drop a card: close it, remove it from the pool, re-emit disconnect."""
-        try:
-            await iface.close()
-        except Exception:
-            logger.exception("close failed during hot_unplug of %s", iface.name)
-        self._member_lost(iface, None, close=False)   # already closed above
-
-    def _member_lost(self, iface: WlanInterface, exc: Optional[Exception], *,
-                     close: bool = True) -> None:
+    def _member_lost(self, iface: WlanInterface, exc: Optional[Exception]) -> None:
         """Drop a member (unplug or disconnect) and re-emit with the surviving card count so a
-        caller can route: 0 -> back to splash, 1+ -> toast and keep running. ``close`` shuts the dead
-        card down to stop its async tasks; hot_unplug passes False since it already closed."""
+        caller can route: 0 -> back to splash, 1+ -> toast and keep running."""
         if iface in self._members:
             self._members.remove(iface)
         if iface is self._preferred:
             self._preferred = None      # pinned card unplugged: fall back to auto until re-picked
-        self._dedupe.remove_source(iface.name)
         remaining = len(self._members)
         logger.info("lost %s; %d card(s) remain", iface.name, remaining)
-        if close:
-            self._close_lost(iface)   # stop the dead card's async tasks (watchdog / RX / hop)
+        self._close_lost(iface)   # stop the dead card's async tasks (watchdog / RX / hop)
         if self._hopping and remaining:
             self._repartition()   # survivors re-cover the departed card's channels
         for cb in list(self._disconnect_callbacks):
@@ -271,9 +237,6 @@ class WlanArray:
         if include_eviltwin:
             return aps
         return [ap for ap in aps if ap.bssid not in self._evil_twin_bssids]
-
-    def guessid_bytes(self, ap: AccessPoint) -> bytes:
-        return self._sink.guessid_bytes(ap)
 
     def guessid(self, ap: AccessPoint) -> str:
         return self._sink.guessid(ap)

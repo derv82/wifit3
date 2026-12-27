@@ -44,29 +44,10 @@ def arp_request_plaintext(
     *, sender_mac: bytes, sender_ip: bytes, target_ip: bytes
 ) -> bytes:
     """The 36-byte cleartext of a broadcast ARP request (LLC/SNAP ++ ARP), as
-    it sits inside a WEP body before the ICV. ``forge_arp_request`` encrypts it."""
+    it sits inside a WEP body before the ICV."""
     if len(sender_mac) != 6 or len(sender_ip) != 4 or len(target_ip) != 4:
         raise ValueError("sender_mac must be 6 bytes, IPs 4 bytes each")
     return _SNAP_ARP + _ARP_HDR + sender_mac + sender_ip + b"\x00" * 6 + target_ip
-
-
-def forge_arp_request(
-    keystream: bytes,
-    *,
-    sender_mac: bytes,
-    sender_ip: bytes,
-    target_ip: bytes,
-) -> bytes:
-    """Forge a broadcast ARP-request *encrypted body* from recovered keystream.
-
-    Plaintext = LLC/SNAP ++ ARP-request (36 B), so needs >= 40 B of keystream.
-    The caller prepends the IV+KeyID this keystream belongs to and a
-    ToDS MAC header before injection. target_mac is all-zero
-    (unknown, it's a request)."""
-    plaintext = arp_request_plaintext(
-        sender_mac=sender_mac, sender_ip=sender_ip, target_ip=target_ip
-    )
-    return wep_encrypt(keystream, plaintext)
 
 
 # The CRC32 residue: crc32(data ++ icv(data)) == this constant for ALL data

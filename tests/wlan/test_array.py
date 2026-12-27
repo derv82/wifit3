@@ -221,7 +221,7 @@ def test_ingest_drops_our_own_self_mac_transmissions():
     card.emit(pkt({"type": "data", "to_ds": True, "bssid": "11:22:33:44:55:66",
                    "source": "aa:bb:cc:dd:ee:01", "dest": "11:22:33:44:55:66",
                    "rssi": -40, "raw": raw}))
-    assert a._dedupe.rx.get("wlan0", 0) == 0    # transmitter == self-MAC → dropped before dedupe
+    assert a.packet_stats.snapshot("11:22:33:44:55:66")["data"] == 0
 
 
 def test_ingest_counts_ap_echo_of_our_replay():
@@ -237,7 +237,7 @@ def test_ingest_counts_ap_echo_of_our_replay():
     card.emit(pkt({"type": "data", "from_ds": True, "bssid": "11:22:33:44:55:66",
                    "source": "aa:bb:cc:dd:ee:01", "dest": "ff:ff:ff:ff:ff:ff",
                    "rssi": -40, "raw": raw}))
-    assert a._dedupe.rx.get("wlan0", 0) == 1    # transmitter == BSSID → survives the filter
+    assert a.packet_stats.snapshot("11:22:33:44:55:66")["data"] == 1
 
 
 def test_array_of_one_processes_distinct_frames():
@@ -341,15 +341,6 @@ async def test_close_stops_hopping_and_releases_loop_state():
     assert a.members == []
     assert a._hopping is False
     assert a._loop is None
-
-
-async def test_hot_unplug_closes_and_drops():
-    x = FakeIface("wlan0", [6])
-    a = _pool(x)
-    seen = []
-    a.register_disconnect_callback(lambda exc, remaining: seen.append(remaining))
-    await a.hot_unplug(x)
-    assert x.closed is True and a.members == [] and seen == [0]
 
 
 # ----- re-partition on membership change (the array owns hopping) -------------

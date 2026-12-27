@@ -1,4 +1,3 @@
-import logging
 import sys
 from pathlib import Path
 from textual.app import ComposeResult
@@ -20,8 +19,6 @@ from wifit3.device.manager import Status
 
 if TYPE_CHECKING:
     from wifit3.ui.app import WifiteApp
-
-logger = logging.getLogger(__name__)
 
 # Suffix appended to a chipset name when 2+ of the same chip are present, so a multi-card
 # list doesn't read as a wall of identical names. Flip the glyph here (e.g. "_{n}", "·{n}").

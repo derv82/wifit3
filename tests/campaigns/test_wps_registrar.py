@@ -220,16 +220,12 @@ async def test_correct_pin_recovers_psk():
     assert out.result is PinResult.SUCCESS
     assert out.psk == "supersecret123"
     assert out.ssid == "TestNet"
-    # The campaign's headline log line:
-    line = f"WPS PIN {out.pin} CORRECT, PASSWORD: {out.psk}"
-    assert line == "WPS PIN 12345670 CORRECT, PASSWORD: supersecret123"
 
 
 async def test_wrong_first_half():
     out = await _run("12345670", "99995670")
     assert out.result is PinResult.FIRST_HALF_WRONG
     assert not out.first_half_ok
-    assert f"WPS PIN {out.pin} incorrect" == "WPS PIN 99995670 incorrect"
 
 
 async def test_correct_first_half_wrong_second():

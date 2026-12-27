@@ -57,7 +57,7 @@ def test_a_pbc_psk_is_the_current_password(tmp_path):
     [key] = state.keys
     assert (key.type, key.value, key.ap_recovered_at is not None) == (CaptureType.WPA_PSK, _PSK, True)
     assert _status(state) == (PasswordStatus.CURRENT, CaptureType.WPA_PSK, _PSK)
-    assert vault.known_psk(_later_session_ap()) == _PSK and vault.has_psk(_later_session_ap())
+    assert vault.known_psk(_later_session_ap()) == _PSK
 
 
 def test_a_capture_the_pbc_psk_cracks_keeps_it_current_and_auto_cracks_nothing(tmp_path):

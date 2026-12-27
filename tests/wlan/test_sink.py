@@ -237,13 +237,12 @@ def test_decloak_via_probe_resp():
     assert ap.ssid == "Now_Visible" and ap.decloak_method == "probe_resp"
 
 
-def test_a_nul_filled_beacon_gives_the_hidden_ssid_length():
+def test_a_nul_filled_ssid_is_hidden():
     s = WlanSink()
     s.update(pkt({"type": "beacon", "bssid": BSSID, "rssi": -60, "ssid_bytes": bytes(8)}), W0)
     ap = s.access_points[BSSID]
     assert ap.is_hidden
     assert ap.ssid_bytes is None
-    assert ap.hidden_ssid_len == 8
 
 
 def test_last_seen_is_the_latest_frame_time_not_the_last_in_order():
@@ -251,12 +250,6 @@ def test_last_seen_is_the_latest_frame_time_not_the_last_in_order():
     s.update(_beacon(), W0, timestamp=200.0)
     s.update(_beacon(), W0, timestamp=100.0)
     assert s.access_points[BSSID].last_seen == 200.0
-
-
-def test_an_empty_ssid_beacon_gives_no_hidden_ssid_length():
-    s = WlanSink()
-    s.update(pkt({"type": "beacon", "bssid": BSSID, "rssi": -60, "ssid_bytes": b""}), W0)
-    assert s.access_points[BSSID].hidden_ssid_len is None
 
 
 def test_assoc_req_stamps_client_akm():
@@ -768,4 +761,3 @@ def test_guessid_is_the_alphabetically_first_named_sibling():
                       AccessPoint(bssid="aa:bb:cc:dd:ee:02", ssid="Loud", beacons=90),
                       AccessPoint(bssid="aa:bb:cc:dd:ee:03", ssid=None, beacons=500))
     assert sink.guessid(hidden) == "Loud"
-

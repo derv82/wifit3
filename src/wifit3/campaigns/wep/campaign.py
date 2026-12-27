@@ -203,10 +203,6 @@ class WepCampaign(Campaign):
     def chop_active(self) -> bool:
         return self.chop is not None and self.chop.is_active
 
-    @property
-    def is_active(self) -> bool:
-        return self._active
-
     def status_under_card(self) -> str:
         return "● chopping" if self.chop_active else "● replaying"
 

@@ -389,9 +389,6 @@ class DeviceManager:
         """Eject any present ZeroCD stub so it re-enumerates as its Wi-Fi device (rate-limited)."""
         self._ejector.eject_present()
 
-    def device(self, device_id: DeviceID) -> Optional[DeviceID]:
-        return device(device_id)
-
     async def bringup(self, device_id, *, bail_at_permissions: bool = False) -> BringupResult:
         """Bring ``device_id`` up (installing setup if the card can't be opened yet) and attach it. Brings
         up exactly this one card: the caller decides the set (Splash loops over the checked cards). Shows

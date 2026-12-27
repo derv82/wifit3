@@ -71,10 +71,10 @@ class ScriptedCampaign(WpsCampaign):
         self.tried.append(pin)
         f, s = pins.split_pin(pin)
         if f != self.known_pin[:4]:
-            return AttemptOutcome(PinResult.FIRST_HALF_WRONG, pin)
+            return AttemptOutcome(PinResult.FIRST_HALF_WRONG)
         if pin == self.known_pin:
-            return AttemptOutcome(PinResult.SUCCESS, pin, psk=self.psk, ssid="Net")
-        return AttemptOutcome(PinResult.SECOND_HALF_WRONG, pin)   # first half ok
+            return AttemptOutcome(PinResult.SUCCESS, psk=self.psk, ssid="Net")
+        return AttemptOutcome(PinResult.SECOND_HALF_WRONG)   # first half ok
 
 
 async def test_campaign_finds_common_pin_fast(tmp_path, monkeypatch):
@@ -286,7 +286,7 @@ async def test_stopped_search_does_not_claim_there_were_no_matches(monkeypatch):
     c = ScriptedCampaign(_array(), _target(), known_pin=PIXIE_PIN, psk="pw")
     c.log = logged.append
     c._PIXIE_POLL = 0.001
-    out = AttemptOutcome(PinResult.FIRST_HALF_WRONG, PIXIE_PIN,
+    out = AttemptOutcome(PinResult.FIRST_HALF_WRONG,
                          pixie=_pixie_bundle(PIXIE_PIN, zero, zero))
     try:
         attempt = asyncio.ensure_future(c._try_pixie(PIXIE_PIN, out))
@@ -369,7 +369,7 @@ def test_resume_pin_changed_resets_sweep(tmp_path):
     c = WpsCampaign(_array(), _target())
     assert c.state.found_pin == stored
     c.state.phase = "verify"                     # _loop switches done→verify on resume
-    c._apply_outcome(stored, AttemptOutcome(PinResult.FIRST_HALF_WRONG, stored))
+    c._apply_outcome(stored, AttemptOutcome(PinResult.FIRST_HALF_WRONG))
     # Verify saw FIRST_HALF_WRONG → full reset.
     assert c.state.found_pin is None
     assert c.state.found_psk is None
@@ -435,7 +435,7 @@ async def test_rate_limit_does_not_skip_untested_pin(tmp_path, monkeypatch):
             if self.proto_left > 0:
                 self.proto_left -= 1
                 self.tried.append(pin)
-                return AttemptOutcome(PinResult.PROTO_ERROR, pin, detail="rate-limit")
+                return AttemptOutcome(PinResult.PROTO_ERROR, detail="rate-limit")
             return await super()._try(pin)
 
     c = RateLimited(_array(), _target(),
@@ -530,7 +530,7 @@ def test_dead_first_half_skips_shared_prefix_common(tmp_path, monkeypatch):
         if p is None or c.state.phase != "common":
             break
         seen.append(p)
-        c._apply_outcome(p, AttemptOutcome(PinResult.FIRST_HALF_WRONG, p))
+        c._apply_outcome(p, AttemptOutcome(PinResult.FIRST_HALF_WRONG))
 
     assert seen[0] == "12345670"
     assert "1234" in c.state.dead_first_halves
@@ -544,7 +544,7 @@ def test_a_changed_pin_forgets_the_old_pins_dead_first_halves(monkeypatch):
     c.state.found_pin = "12345670"
     c.state.phase = "verify"
 
-    c._apply_verify_outcome("12345670", AttemptOutcome(PinResult.FIRST_HALF_WRONG, "12345670"))
+    c._apply_verify_outcome("12345670", AttemptOutcome(PinResult.FIRST_HALF_WRONG))
 
     assert c.state.dead_first_halves == ["1234"]
     assert c._next_pin() == "00025614"
@@ -602,18 +602,18 @@ def test_lost_reply_retries_for_nacking_ap(tmp_path):
     c = WpsCampaign(_array(), _target())
     # An explicit NACK (config_error set) proves the AP answers wrong guesses.
     c._should_retry_lost_reply("00000000", AttemptOutcome(
-        PinResult.FIRST_HALF_WRONG, "00000000", config_error=18))
+        PinResult.FIRST_HALF_WRONG, config_error=18))
     assert c._ap_sends_nacks
     # A *silent* first-half-wrong is now a lost reply, not a rejection → retry.
     assert c._should_retry_lost_reply("01030006", AttemptOutcome(
-        PinResult.FIRST_HALF_WRONG, "01030006", via_timeout=True)) is True
+        PinResult.FIRST_HALF_WRONG, via_timeout=True)) is True
 
 
 def test_lost_reply_no_retry_for_silent_ap(tmp_path):
     # No NACK ever seen → a silent timeout is genuine timeout-as-NACK; advance, don't retry.
     c = WpsCampaign(_array(), _target())
     assert c._should_retry_lost_reply("01030006", AttemptOutcome(
-        PinResult.FIRST_HALF_WRONG, "01030006", via_timeout=True)) is False
+        PinResult.FIRST_HALF_WRONG, via_timeout=True)) is False
 
 
 async def test_active_refusal_bails_not_churns(tmp_path):
@@ -621,7 +621,7 @@ async def test_active_refusal_bails_not_churns(tmp_path):
     # consecutive refusals, not soft-lock-churned forever. Mere silence would NOT bail.
     class Refusing(WpsCampaign):
         async def _try(self, pin):
-            return AttemptOutcome(PinResult.TIMEOUT, pin, refused=True,
+            return AttemptOutcome(PinResult.TIMEOUT, refused=True,
                                   detail="AP disassociated us (802.1X-auth-failed)")
 
     c = Refusing(_array(), _target())
@@ -656,7 +656,7 @@ def test_lock_counter_resets_after_pin_progress(tmp_path):
     c = WpsCampaign(_array(), _target())
     c._consecutive_locks_no_progress = 4
 
-    c._apply_outcome("12345670", AttemptOutcome(PinResult.FIRST_HALF_WRONG, "12345670"))
+    c._apply_outcome("12345670", AttemptOutcome(PinResult.FIRST_HALF_WRONG))
 
     assert c._consecutive_locks_no_progress == 0
 
@@ -670,7 +670,7 @@ async def test_silence_does_not_bail(tmp_path):
             hits["n"] += 1
             if hits["n"] >= 5:
                 self.request_stop()                  # stop the otherwise-infinite retry
-            return AttemptOutcome(PinResult.TIMEOUT, pin, detail="AP didn't respond")
+            return AttemptOutcome(PinResult.TIMEOUT, detail="AP didn't respond")
 
     c = Silent(_array(), _target())
     await c._loop()
@@ -682,7 +682,7 @@ def test_config_error_setup_locked_locks_immediately(tmp_path):
     # once and do not advance the keyspace.
     c = WpsCampaign(_array(), _target())
     before = c.state.common_index
-    c._apply_outcome("12345670", AttemptOutcome(PinResult.PROTO_ERROR, "12345670", config_error=15))
+    c._apply_outcome("12345670", AttemptOutcome(PinResult.PROTO_ERROR, config_error=15))
     assert c.lock.is_locked(beacon_locked=False)
     assert c.state.common_index == before
 
@@ -690,7 +690,7 @@ def test_config_error_setup_locked_locks_immediately(tmp_path):
 def test_lost_reply_retry_is_bounded(tmp_path):
     c = WpsCampaign(_array(), _target())
     c._ap_sends_nacks = True
-    out = AttemptOutcome(PinResult.FIRST_HALF_WRONG, "01030006", via_timeout=True)
+    out = AttemptOutcome(PinResult.FIRST_HALF_WRONG, via_timeout=True)
     trues = 0
     for _ in range(50):
         if c._should_retry_lost_reply("01030006", out):

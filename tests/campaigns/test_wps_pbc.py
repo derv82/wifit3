@@ -128,7 +128,7 @@ async def test_pbc_capture_arms_and_restores_via_lease(monkeypatch):
     the lease is still armed."""
     iface = _FakeIface()
     array = _FakeArray(iface)
-    aborted = AttemptOutcome(PinResult.ABORTED, "<PBC>", detail="x")
+    aborted = AttemptOutcome(PinResult.ABORTED, detail="x")
     _patch_collaborators(monkeypatch, aborted)
 
     camp = WpsPbcCampaign(array, _pbc_target())
@@ -149,7 +149,7 @@ async def test_pbc_capture_success_skips_leaving_deauth(monkeypatch):
     disarms the card on exit."""
     iface = _FakeIface()
     array = _FakeArray(iface)
-    ok = AttemptOutcome(PinResult.SUCCESS, "<PBC>", psk="secret")
+    ok = AttemptOutcome(PinResult.SUCCESS, psk="secret")
     _patch_collaborators(monkeypatch, ok)
 
     camp = WpsPbcCampaign(array, _pbc_target())

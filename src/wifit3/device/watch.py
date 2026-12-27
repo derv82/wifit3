@@ -5,7 +5,6 @@ no persistence (a replug is a fresh arrival)."""
 from __future__ import annotations
 
 import asyncio
-import logging
 from typing import TYPE_CHECKING, Callable, List, Optional, Tuple
 
 from wifit3.errors import WifiteFatalError
@@ -13,8 +12,6 @@ from wifit3.models.device_id import DeviceID
 
 if TYPE_CHECKING:
     from wifit3.device.manager import DeviceManager
-
-logger = logging.getLogger(__name__)
 
 OnChange = Callable[[List[DeviceID], List[DeviceID], List[DeviceID]], None]
 OnFatal = Callable[[WifiteFatalError], None]

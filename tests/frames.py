@@ -46,7 +46,7 @@ def _elements(r: dict) -> Elements:
     if r.get("wps"):
         wps = WpsElement(
             locked=r.get("wps_locked", False), state=r.get("wps_state"), version=r.get("wps_version"),
-            config_methods=r.get("wps_config_methods", 0), device_password_id=r.get("wps_device_password_id"),
+            device_password_id=r.get("wps_device_password_id"),
             selected_registrar=r.get("wps_selected_registrar", False), manufacturer=r.get("wsc_manufacturer"),
             model_name=r.get("wsc_model_name"), model_number=r.get("wsc_model_number"),
             device_name=r.get("wsc_device_name"), device_type=r.get("wsc_device_type"))

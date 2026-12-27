@@ -31,7 +31,7 @@ async def _start(campaign: WepCampaign) -> None:
     """run() and yield until _loop has leased and started fake-auth + replay (sleeps are collapsed)."""
     campaign.run(lambda _message: None)
     for _ in range(100):
-        if campaign.replay is not None and campaign.replay.is_active:
+        if campaign.replay is not None and campaign.replay._active:
             return
         await asyncio.sleep(0)
     raise AssertionError("fake-auth / replay never started")
@@ -48,14 +48,14 @@ def _reset_active():
 async def test_campaign_starts_and_stops_both_subattacks():
     campaign = WepCampaign(_array(), _ap())
     await _start(campaign)
-    assert campaign.is_active
-    assert campaign.fake_auth.is_active
-    assert campaign.replay.is_active
+    assert campaign._active
+    assert campaign.fake_auth._active
+    assert campaign.replay._active
 
     await campaign.stop()               # cooperative stop + await teardown
-    assert not campaign.is_active
-    assert not campaign.fake_auth.is_active
-    assert not campaign.replay.is_active
+    assert not campaign._active
+    assert not campaign.fake_auth._active
+    assert not campaign.replay._active
 
 
 async def test_subattacks_run_on_the_leased_device_as_the_leases_sta():

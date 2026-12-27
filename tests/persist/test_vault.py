@@ -326,15 +326,15 @@ def test_pcap_handshakes_is_dropped_on_notify_changed(tmp_path):
     assert v.pcap_handshakes(bssid) is not handshakes
 
 
-# ---- known_psk / has_psk: session fields OR a prior-session WPS file ---------
+# ---- known_psk: session fields OR a prior-session WPS file ---------
 
 def test_known_psk_from_session_fields(tmp_path):
     v = Vault()
     ap = AccessPoint(bssid="00:11:22:33:44:55")
-    assert v.has_psk(ap) is False and v.known_psk(ap) is None
+    assert v.known_psk(ap) is None
 
     ap.wps_pbc_psk = "hunter2pbc"
-    assert v.has_psk(ap) is True and v.known_psk(ap) == "hunter2pbc"
+    assert v.known_psk(ap) == "hunter2pbc"
 
     ap2 = AccessPoint(bssid="00:11:22:33:44:66")
     ap2.wps_pin_psk = "hunter2pin"
@@ -343,14 +343,14 @@ def test_known_psk_from_session_fields(tmp_path):
     # A bare PIN with no recovered PSK does NOT count.
     ap3 = AccessPoint(bssid="00:11:22:33:44:77")
     ap3.wps_pin = "12345670"
-    assert v.has_psk(ap3) is False and v.known_psk(ap3) is None
+    assert v.known_psk(ap3) is None
 
 
 def test_known_psk_from_prior_session_wps_file(tmp_path):
     _write_wps_pbc(tmp_path, "00-11-22-33-44-88", psk="diskpsk")
     v = Vault()
     ap = AccessPoint(bssid="00:11:22:33:44:88")   # no session credential
-    assert v.has_psk(ap) is True and v.known_psk(ap) == "diskpsk"
+    assert v.known_psk(ap) == "diskpsk"
 
 
 def test_non_wps_persisted_is_not_a_psk(tmp_path):
@@ -358,7 +358,7 @@ def test_non_wps_persisted_is_not_a_psk(tmp_path):
     ap = _ap_with_hs(bssid="00:11:22:33:44:99", ssid="Net")
     v.save_handshake(ap, "11:22:33:44:55:66")
     v.save_wep_key(ap, b"abcde")
-    assert v.has_psk(ap) is False and v.known_psk(ap) is None
+    assert v.known_psk(ap) is None
 
 
 def test_a_pin_only_capture_is_not_a_psk(tmp_path):
@@ -367,14 +367,14 @@ def test_a_pin_only_capture_is_not_a_psk(tmp_path):
     v = Vault()
     caps = v.persisted(ap.bssid)
     assert len(caps) == 1 and caps[0].pin == "12345670" and caps[0].value is None
-    assert not v.has_psk(ap) and not v.has_wps_psk(ap) and v.summary() is None
+    assert v.known_psk(ap) is None and not v.has_wps_psk(ap) and v.summary() is None
 
 
 def test_known_psk_from_cracked_wpa_psk_file(tmp_path):
     _write_wpa_psk(tmp_path, "00-11-22-33-44-aa", psk="crackedpw")
     v = Vault()
     ap = AccessPoint(bssid="00:11:22:33:44:aa")   # never had WPS, cracked from a handshake
-    assert v.has_psk(ap) is True and v.known_psk(ap) == "crackedpw"
+    assert v.known_psk(ap) == "crackedpw"
 
 
 def test_wpa_psk_has_a_kind_label():
@@ -764,7 +764,7 @@ def test_a_psk_a_newer_capture_refutes_is_not_held(tmp_path, mocker):
 
     assert v.save_pmkid(_ap_with_pmkid_for("newpsk"), _CLIENT).matches_saved_psk is False
 
-    assert v.known_psk(ap) is None and not v.has_psk(ap)
+    assert v.known_psk(ap) is None
 
 
 def test_the_auto_crack_threshold_counts_every_ssid_of_the_ap(tmp_path, mocker):

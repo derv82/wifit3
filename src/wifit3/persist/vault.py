@@ -305,10 +305,6 @@ class Vault:
             return None
         return key.value if state.status in (PasswordStatus.CURRENT, PasswordStatus.NOT_VERIFIED) else None
 
-    def has_psk(self, ap: "AccessPoint") -> bool:
-        """True once we hold this AP's passphrase (see known_psk)."""
-        return self.known_psk(ap) is not None
-
     def propagate_verified_psk(self, source_bssid: str, source_ssid: Optional[str],
                                psk: str) -> Future[List[str]]:
         """Save ``psk`` for every related AP (SSID family or sibling BSSID), one propagation at a time on

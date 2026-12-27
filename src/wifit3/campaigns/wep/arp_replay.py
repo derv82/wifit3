@@ -52,7 +52,6 @@ _BROADCAST = b"\xff" * 6
 @dataclass
 class ArpReplayStats:
     injected: int = 0
-    cycles: int = 0
 
 
 class WepArpReplay:
@@ -158,10 +157,6 @@ class WepArpReplay:
 
     def resume(self) -> None:
         self._paused = False
-
-    @property
-    def is_active(self) -> bool:
-        return self._active
 
     # ---- Candidate selection ------------------------------------------------
 
@@ -287,7 +282,6 @@ class WepArpReplay:
         send_dt = max(1e-3, time.time() - t0)                    # burst only: the hardware cap
         await asyncio.sleep(max(0.0, self._WINDOW_S - send_dt))  # listen: RX airtime for the echoes
         window_dt = max(1e-3, time.time() - t0)
-        self.stats.cycles += 1
         echo_gain = self._echoes - echoes_before
         self._last_echo_rate = echo_gain / window_dt  # the controller's objective
         return echo_gain

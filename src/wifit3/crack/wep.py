@@ -1,7 +1,6 @@
 """WEP key recovery from collected IVs.
 
-``PtwCracker`` implements the ``WepCracker`` protocol: a native,
-self-contained PTW (Pyshkin-Tews-Weinmann 2007) key-recovery. No external
+``PtwCracker`` is a native, self-contained PTW (Pyshkin-Tews-Weinmann 2007) key-recovery. No external
 aircrack. Fed a stream of ``(IV, keystream)`` samples; the per-IV votes are
 *additive*, so it ingests incrementally as IVs arrive and a cheap search
 re-runs on demand.
@@ -21,7 +20,7 @@ replay floods us with.
 
 from __future__ import annotations
 
-from typing import List, Optional, Protocol, Tuple, runtime_checkable
+from typing import List, Optional, Tuple
 
 # ---- RC4 --------------------------------------------------------------------
 
@@ -71,22 +70,6 @@ WEP_KEYLENS = (5, 13)
 # Unique IVs at which recovery is worth attempting. 40-bit falls well under
 # this; 104-bit wants ~40-85k, so the cracker keeps trying as more arrive.
 CRACK_READY_THRESHOLD = 10_000
-
-
-# ---- Cracker protocol -------------------------------------------------------
-
-
-@runtime_checkable
-class WepCracker(Protocol):
-    """Streaming WEP key recovery. ``feed`` ingests samples incrementally;
-    ``recover`` attempts a key from what's been fed so far."""
-
-    def feed(self, iv: bytes, keystream: bytes) -> None: ...
-    def recover(self) -> Optional[bytes]: ...
-    @property
-    def sample_count(self) -> int: ...
-    @property
-    def ready(self) -> bool: ...
 
 
 # ---- Native PTW -------------------------------------------------------------

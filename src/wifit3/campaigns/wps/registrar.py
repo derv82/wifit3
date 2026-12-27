@@ -52,7 +52,6 @@ class PinResult(Enum):
 @dataclass
 class AttemptOutcome:
     result: PinResult
-    pin: str = ""
     psk: Optional[str] = None             # Network Key recovered from M7, on SUCCESS
     ssid: Optional[str] = None
     detail: str = ""
@@ -210,7 +209,7 @@ class WpsRegistrar:
         def _out(result: PinResult, **kw) -> AttemptOutcome:
             # Every outcome carries reached_m1 so the campaign can tell a silent AP
             # (never talked WSC) from one that rejected mid-exchange.
-            return AttemptOutcome(result, pin, reached_m1=reached_m1, pixie=pixie, **kw)
+            return AttemptOutcome(result, reached_m1=reached_m1, pixie=pixie, **kw)
 
         # We answer every retransmit of the CURRENT stage as delivery insurance; the
         # stale-message guard below drops retransmits of stages we have already passed.
