@@ -1,4 +1,4 @@
-from enum import Enum, IntFlag, StrEnum, auto
+from enum import Enum, IntEnum, IntFlag, StrEnum, auto
 from dataclasses import asdict, dataclass, field, fields
 from typing import Any, Optional
 
@@ -7,6 +7,12 @@ class ToolName(StrEnum):
     SAE_CPU_CRACK = "sae_cpu_crack"
     HASHCAT = "hashcat"
     HASHTOPOLIS = "hashtopolis"
+
+class HashMode(IntEnum):
+    """hashcat's ``-m`` for a job's hashlines."""
+    WPA = 22000
+    SAE_HNP = 49800
+    SAE_H2E = 51200
 
 class ToolCapability(IntFlag):
     NONE = 0
@@ -40,6 +46,7 @@ class JobState:
     hashlines_path: str         # the .hc22000, .hc49800 or .hc51200 the tool cracks
     status: ToolStatus
     progress_msg: str           # e.g., "12% (ETA: 1h)" or error reason
+    hash_mode: HashMode = HashMode.WPA          # of the hashlines
     display_name: str = "Unknown Job"           # Human-readable name (e.g. "Hashcat (ASUS)")
     percent: Optional[float] = None             # how far through the current work, once known
     detail: str = ""                            # what the work is on, e.g. "rockyou.txt (2/3)"
@@ -68,6 +75,7 @@ class JobState:
             kwargs.setdefault("auto_crack", data["automatic"])
         kwargs.setdefault("hashlines_path", data["capture_path"])     # older jobs cracked the capture
         kwargs["status"] = ToolStatus(data["status"])
+        kwargs["hash_mode"] = HashMode(data.get("hash_mode", HashMode.WPA))     # older jobs were all WPA
         for name in ("config", "tool_state"):
             if kwargs.get(name) is None:
                 kwargs[name] = {}

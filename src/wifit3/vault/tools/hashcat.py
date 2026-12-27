@@ -10,15 +10,15 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Dict, Optional
 
-from wifit3.crack.hc22000_format import WPA_MODE, read_hc22000
+from wifit3.crack.hc22000_format import read_hc22000
 from wifit3.crack.wpa_psk import hashcat_plain
 from wifit3.crack.passwords import DEFAULT_PASSWORDS_PATH, all_ssid_variants, expand_wordlists, ssid_passwords
 from wifit3.models import HASHLINE_CAPTURE_TYPES, PersistedCapture, ToolCapability, ToolResult, ToolStatus
-from wifit3.models.jobs import JobAction, JobState, ToolName
+from wifit3.models.jobs import HashMode, JobAction, JobState, ToolName
 from wifit3.persist.config import Config
 from wifit3.persist.exhaustion import (SSID_VARIANTS_IDENTITY, capture_hashline_ids,
                                      wordlist_identity)
-from wifit3.persist.sae_capture import H2E_MODE, HNP_MODE, read_sae_capture, sae_capture_id
+from wifit3.persist.sae_capture import read_sae_capture, sae_capture_id
 from wifit3.vault.tools import hashcat_keypress
 from wifit3.vault.tools.base import job_file, require_hashlines
 from wifit3.vault.tools.cracker import CrackerTool, WordlistQueue, capture_ssid_variants
@@ -137,7 +137,7 @@ class HashcatTool(CrackerTool[HashcatQueue]):
             wordlists.insert(0, str(DEFAULT_PASSWORDS_PATH.resolve()))
         wordlists = list(dict.fromkeys(wordlists))
         essid_passwords: list[str] = []
-        if self._hash_mode(job) == WPA_MODE:
+        if job.hash_mode is HashMode.WPA:
             require_hashlines(job.hashlines_path)
             capture_ids = capture_hashline_ids(job.hashlines_path)
             if job.config.get("ap_ssid_passwords"):
@@ -178,7 +178,7 @@ class HashcatTool(CrackerTool[HashcatQueue]):
             raise
 
     @staticmethod
-    def has_hash_mode(hashcat_exe: str, hash_mode: int) -> bool:
+    def has_hash_mode(hashcat_exe: str, hash_mode: HashMode) -> bool:
         """Whether this hashcat has the mode; older versions lack the SAE ones. Can take seconds."""
         try:
             done = subprocess.run([hashcat_exe, "-m", str(hash_mode), "--hash-info"],
@@ -189,16 +189,6 @@ class HashcatTool(CrackerTool[HashcatQueue]):
             logger.warning(f"Could not ask {hashcat_exe} for mode {hash_mode}", exc_info=True)
             return False
         return done.returncode == 0
-
-    @staticmethod
-    def _hash_mode(job: JobState) -> int:
-        """hashcat's ``-m``, from the extension of the job's hashlines file."""
-        extension = Path(job.hashlines_path).suffix
-        if extension == f".hc{HNP_MODE}":
-            return HNP_MODE
-        if extension == f".hc{H2E_MODE}":
-            return H2E_MODE
-        return WPA_MODE
 
     @staticmethod
     def _write_ssid_passwords(passwords: list[str]) -> str:
@@ -224,11 +214,11 @@ class HashcatTool(CrackerTool[HashcatQueue]):
         hashcat_exe = str(job.config.get("hashcat_exe"))
         self._drop_dead_pidfile(hashcat_exe)
         args = _split_args(job.config.get("hashcat_args") or "")
-        if self._hash_mode(job) != WPA_MODE:
+        if job.hash_mode is not HashMode.WPA:
             args = _without_wpa_only_options(args)
         cmd = [
             hashcat_exe,
-            "-m", str(self._hash_mode(job)),
+            "-m", str(job.hash_mode),
             "--potfile-path", self._potfile(job, queue),
             "--status",
             "--status-json",
@@ -280,7 +270,7 @@ class HashcatTool(CrackerTool[HashcatQueue]):
         progress_msg, percent = self._parse_progress(lines) or ("Running...", None)
         entries = self._potfile_entries(self._potfile(job, queue))
         keys = tuple(dict.fromkeys(entries))
-        if self._hash_mode(job) == WPA_MODE:
+        if job.hash_mode is HashMode.WPA:
             hashline_count = len(read_hc22000(job.hashlines_path))
         else:
             hashline_count = 1

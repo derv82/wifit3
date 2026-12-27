@@ -16,7 +16,7 @@ from .access_point import (
 from .client import Client
 from .device_id import DeviceID
 from .identity import ApIdentity, IdKey, IdSource
-from .jobs import JobAction, ToolCapability, ToolName, ToolStatus, JobState, ToolResult
+from .jobs import HashMode, JobAction, ToolCapability, ToolName, ToolStatus, JobState, ToolResult
 
 __all__ = [
     "AP_RECOVERED_CAPTURE_TYPES",
@@ -35,6 +35,7 @@ __all__ = [
     "AccessPoint",
     "Client",
     "DeviceID",
+    "HashMode",
     "JobAction",
     "ToolCapability",
     "ToolName",

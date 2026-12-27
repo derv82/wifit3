@@ -28,8 +28,9 @@ try:
     from wifit3.dot11.parser import WlanFrameParser
     from wifit3.dot11.sae import SaeCommit, SaeCommitStatus, SaeGroup, parse_sae_commit, sae_commit_group
     from wifit3.models.access_point import MEDIATEK_CHIPSET
+    from wifit3.models.jobs import HashMode
     from wifit3.persist.pcap import PCAP_MAGIC, PCAP_MAGIC_NANOSECONDS, PCAPNG_SECTION_HEADER_BLOCK, pcap_frames
-    from wifit3.persist.sae_capture import H2E_MODE, HNP_MODE, hc49800_line, hc51200_line
+    from wifit3.persist.sae_capture import hc49800_line, hc51200_line
 except ImportError as error:
     sys.exit(f"{error}\nRun it with uv, from the wifit3 directory:\n"
              "    uv run --no-dev python scripts/sae/pcap2hashcat.py [-o NAME] PATH...")
@@ -172,7 +173,7 @@ def main() -> None:
     parser.add_argument("paths", nargs="+", type=Path, metavar="PATH",
                         help="pcap/pcapng files (any extension, gzip supported) or directories to search recursively")
     parser.add_argument("-o", dest="output_name", type=Path, metavar="NAME",
-                        help=f"append new lines to NAME.hc{HNP_MODE} and NAME.hc{H2E_MODE} instead of printing them")
+                        help=f"append new lines to NAME.hc{HashMode.SAE_HNP} and NAME.hc{HashMode.SAE_H2E} instead of printing them")
     parser.add_argument("--any-chipset", action="store_true",
                         help="also search APs that aren't MediaTek (up to 2 searches of ~0.2 s per line)")
     args = parser.parse_intermixed_args()
@@ -189,10 +190,10 @@ def main() -> None:
         if args.output_name.is_dir():
             sys.exit(f"Output name is a directory: {args.output_name}")
         output_name = args.output_name
-        if output_name.suffix in (f".hc{HNP_MODE}", f".hc{H2E_MODE}"):
+        if output_name.suffix in (f".hc{HashMode.SAE_HNP}", f".hc{HashMode.SAE_H2E}"):
             output_name = output_name.with_suffix("")
-        hnp_hash_file = HashFile(Path(f"{output_name}.hc{HNP_MODE}"))
-        h2e_hash_file = HashFile(Path(f"{output_name}.hc{H2E_MODE}"))
+        hnp_hash_file = HashFile(Path(f"{output_name}.hc{HashMode.SAE_HNP}"))
+        h2e_hash_file = HashFile(Path(f"{output_name}.hc{HashMode.SAE_H2E}"))
 
     sae_bssids: set[str] = set()
     group19_bssids: set[str] = set()
@@ -420,9 +421,9 @@ def main() -> None:
     h2e_ap_note = ""
     if h2e_line_count != len(h2e_vulnerable_bssids):
         h2e_ap_note = f" from {len(h2e_vulnerable_bssids):,} {_plural(len(h2e_vulnerable_bssids), 'AP', 'APs')}"
-    hnp_summary = f"SAE*01 (H&P): {hnp_line_count:,} {_plural(hnp_line_count, 'line', 'lines')} (-m {HNP_MODE})"
+    hnp_summary = f"SAE*01 (H&P): {hnp_line_count:,} {_plural(hnp_line_count, 'line', 'lines')} (-m {HashMode.SAE_HNP})"
     h2e_summary = (f"SAE*02 (H2E): {h2e_line_count:,} {_plural(h2e_line_count, 'line', 'lines')}{h2e_ap_note}"
-                   f" (-m {H2E_MODE})")
+                   f" (-m {HashMode.SAE_H2E})")
     for summary, hash_file in ((hnp_summary, hnp_hash_file), (h2e_summary, h2e_hash_file)):
         if hash_file is not None and hash_file.new_line_count + hash_file.duplicate_count > 0:
             summary += f", {hash_file.new_line_count:,} new in {hash_file.path}"

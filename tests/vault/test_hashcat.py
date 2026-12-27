@@ -18,7 +18,7 @@ from wifit3.vault.tools.hashcat import (
 )
 from wifit3.models import PersistedCapture
 from wifit3.models.access_point import CaptureType
-from wifit3.models.jobs import JobAction, JobState, ToolStatus
+from wifit3.models.jobs import HashMode, JobAction, JobState, ToolStatus
 from wifit3.vault.tools.base import job_file
 
 
@@ -737,33 +737,33 @@ def test_launch_puts_user_args_before_the_capture_and_wordlist(tmp_path, mocker,
 
 # ----- SAE Commits ----------------------------------------------------------
 
-def _sae_job(tmp_path, extension: str, **sources) -> tuple[JobState, PersistedCapture, SaeCapture]:
+def _sae_job(tmp_path, hash_mode: HashMode, **sources) -> tuple[JobState, PersistedCapture, SaeCapture]:
     """A job cracking one SAE Commit, saved in ``tmp_path``."""
     commit = SaeCapture(bssid="02:00:00:00:00:01", ssid="ab", ssid_bytes=b"ab", client_mac="02:00:00:00:00:02",
                         method=SaeCommitStatus.HUNT_AND_PECK, group=19, captured_at=1765900000,
                         scalar=1 << 255, element_x=2, element_y=3, pwe_x=4, pwe_y=5)
     path = tmp_path / "ab_02-00-00-00-00-01_1765900000_sae.json"
     write_sae_capture(commit, path)
-    hashlines = job_file(_JOB_ID, extension)
+    hashlines = job_file(_JOB_ID, f".hc{hash_mode}")
     hashlines.parent.mkdir(parents=True, exist_ok=True)
     hashlines.write_text("SAE*0x*the Commit\n")
-    job = _job(capture_path=str(path), hashlines_path=str(hashlines),
+    job = _job(capture_path=str(path), hashlines_path=str(hashlines), hash_mode=hash_mode,
                config={"hashcat_exe": sys.executable, **sources})
     return job, PersistedCapture(type=CaptureType.SAE, timestamp=0, path=str(path), bssid=commit.bssid,
                                  ssid=commit.ssid), commit
 
 
-@pytest.mark.parametrize("extension, hash_mode", [(".hc49800", "49800"), (".hc51200", "51200")])
-def test_an_sae_job_runs_the_mode_of_its_hashlines_file(tmp_path, mocker, extension, hash_mode):
+@pytest.mark.parametrize("hash_mode, number", [(HashMode.SAE_HNP, "49800"), (HashMode.SAE_H2E, "51200")])
+def test_an_sae_job_runs_its_hash_mode(tmp_path, mocker, hash_mode, number):
     wordlist = tmp_path / "words.txt"
     wordlist.write_text("one\n")
     spawn = _fake_spawn(mocker)
-    job, capture, commit = _sae_job(tmp_path, extension, wordlists=[str(wordlist)])
+    job, capture, commit = _sae_job(tmp_path, hash_mode, wordlists=[str(wordlist)])
 
     HashcatTool().launch(job, capture)
 
     command = spawn.call_args.args[0]
-    assert command[command.index("-m") + 1] == hash_mode
+    assert command[command.index("-m") + 1] == number
     assert command[-2:] == [str(Path(job.hashlines_path).resolve()), str(wordlist.resolve())]
     assert job.tool_state["capture_ids"] == [sae_capture_id(commit)]
 
@@ -776,7 +776,7 @@ def test_an_sae_job_leaves_out_the_users_wpa_only_args(tmp_path, mocker, wpa_onl
     wordlist.write_text("one\n")
     spawn = _fake_spawn(mocker)
     args = f"-w 3 {wpa_only} --markov-disable -O"
-    job, capture, _ = _sae_job(tmp_path, ".hc49800", wordlists=[str(wordlist)], hashcat_args=args)
+    job, capture, _ = _sae_job(tmp_path, HashMode.SAE_HNP, wordlists=[str(wordlist)], hashcat_args=args)
 
     HashcatTool().launch(job, capture)
 
@@ -795,7 +795,7 @@ def test_a_wpa_job_keeps_the_users_wpa_only_args(tmp_path, mocker):
 
 def test_an_sae_job_tries_the_commits_ssid_variants_and_records_them_as_exhausted(tmp_path, mocker):
     spawn = _fake_spawn(mocker)
-    job, capture, commit = _sae_job(tmp_path, ".hc49800", ap_ssid_passwords=True)
+    job, capture, commit = _sae_job(tmp_path, HashMode.SAE_HNP, ap_ssid_passwords=True)
     tool = HashcatTool()
     tool.launch(job, capture)
     ssid_passwords_path = Path(job.tool_state["ssid_passwords_path"])
@@ -812,7 +812,7 @@ def test_an_sae_job_ends_once_its_commit_is_cracked(tmp_path, mocker):
     wordlist = tmp_path / "words.txt"
     wordlist.write_text("one\n")
     spawn = _fake_spawn(mocker)
-    job, capture, _ = _sae_job(tmp_path, ".hc51200", wordlists=[str(wordlist)])
+    job, capture, _ = _sae_job(tmp_path, HashMode.SAE_H2E, wordlists=[str(wordlist)])
     tool = HashcatTool()
     tool.launch(job, capture)
     assert tool.poll_status(job).status == ToolStatus.RUNNING
@@ -829,19 +829,19 @@ def test_has_hash_mode_is_true_only_for_exit_code_0(mocker, tmp_path, exit_code,
     run = mocker.patch("wifit3.vault.tools.hashcat.subprocess.run",
                        return_value=subprocess.CompletedProcess([], exit_code))
     hashcat_exe = str(tmp_path / "hashcat")
-    assert HashcatTool.has_hash_mode(hashcat_exe, 49800) is has_mode
+    assert HashcatTool.has_hash_mode(hashcat_exe, HashMode.SAE_HNP) is has_mode
     assert run.call_args.args[0] == [hashcat_exe, "-m", "49800", "--hash-info"]
     assert run.call_args.kwargs["cwd"] == str(tmp_path)
 
 
 def test_a_hashcat_that_cannot_run_or_never_answers_has_no_mode(mocker, tmp_path):
-    assert HashcatTool.has_hash_mode(str(tmp_path / "missing"), 49800) is False
+    assert HashcatTool.has_hash_mode(str(tmp_path / "missing"), HashMode.SAE_HNP) is False
     mocker.patch("wifit3.vault.tools.hashcat.subprocess.run", side_effect=subprocess.TimeoutExpired("hashcat", 30))
-    assert HashcatTool.has_hash_mode(str(tmp_path / "hashcat"), 49800) is False
+    assert HashcatTool.has_hash_mode(str(tmp_path / "hashcat"), HashMode.SAE_HNP) is False
 
 
 def test_an_sae_job_whose_capture_file_is_gone_is_refused(tmp_path):
-    job, capture, _ = _sae_job(tmp_path, ".hc49800", default_passwords=True)
+    job, capture, _ = _sae_job(tmp_path, HashMode.SAE_HNP, default_passwords=True)
     Path(capture.path).unlink()
     with pytest.raises(ValueError, match="Not a readable SAE capture"):
         HashcatTool().launch(job, capture)

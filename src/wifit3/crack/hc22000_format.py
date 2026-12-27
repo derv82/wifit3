@@ -36,7 +36,6 @@ from wifit3.crack.handshake import mac_compact
 from wifit3.dot11.ie import ssid_text
 from wifit3.dot11.rsn import AKM_FT_PSK, AKM_PSK_SHA256
 
-WPA_MODE = 22000        # hashcat -m
 PMKID_SHA256_MESSAGE_PAIR_BIT = 0x02
 _PMKID_SHA256_MESSAGE_PAIR = "03"
 _EAPOL_PAIR_LABELS = {0: "M1+M2", 1: "M1+M4", 2: "M2+M3", 3: "M2+M3", 4: "M3+M4", 5: "M3+M4"}

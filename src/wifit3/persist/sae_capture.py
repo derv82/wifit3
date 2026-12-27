@@ -9,13 +9,12 @@ from typing import Optional
 
 from wifit3.dot11.mac import str_to_mac
 from wifit3.dot11.sae import SaeGroup, SaeCommitStatus
+from wifit3.models import HashMode
 from wifit3.persist.common import bssid_to_colon
 from wifit3.persist.config import Config
 from wifit3.persist.save import SaveResult, existing_captures, fresh_path
 
 SAE_SUFFIX = "_sae.json"
-HNP_MODE = 49800        # hashcat -m, SAE*01* lines
-H2E_MODE = 51200        # hashcat -m, SAE*02* lines; a placeholder until a hashcat release has it
 _HEX_LENGTH = 64
 
 
@@ -38,6 +37,10 @@ class SaeCapture:
     mask: Optional[int] = None
     pwe_x: Optional[int] = None
     pwe_y: Optional[int] = None
+
+    @property
+    def hash_mode(self) -> HashMode:
+        return HashMode.SAE_HNP if self.method == SaeCommitStatus.HUNT_AND_PECK else HashMode.SAE_H2E
 
 
 def sae_capture_id(capture: SaeCapture) -> str:
