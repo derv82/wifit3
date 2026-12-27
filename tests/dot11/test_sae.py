@@ -1,17 +1,19 @@
-"""SAE Commit frame build / parse (802.11-2020 9.4.1.x)."""
+"""SAE Commit and Confirm frame build / parse (802.11-2020 9.4.1.x)."""
 import struct
 
 import pytest
 
 from wifit3.dot11.packet import AuthPacket
 from wifit3.dot11.parser import WlanFrameParser
-from wifit3.dot11.sae import (SaeGroup, SaeCommitStatus, SaeCommit, anti_clogging_token,
-                              build_sae_commit, parse_sae_commit, sae_commit_group)
+from wifit3.dot11.sae import (SaeGroup, SaeCommitStatus, SaeCommit, SaeConfirm, anti_clogging_token,
+                              build_sae_commit, build_sae_confirm, parse_sae_commit, parse_sae_confirm,
+                              sae_commit_group)
 
 _STATION = bytes.fromhex("02aabbccddee")
 _BSSID = bytes.fromhex("020000000001")
 _COMMIT = SaeCommit(sender=_STATION, receiver=_BSSID, method=SaeCommitStatus.HUNT_AND_PECK,
                     group=SaeGroup.P256, scalar=0x1122334455667788 << 192, element_x=3, element_y=4)
+_CONFIRM = SaeConfirm(sender=_STATION, receiver=_BSSID, send_confirm=1, confirm=bytes(range(32)))
 _TOKEN_REQUEST = b"\xb0\x00" + bytes(22) + struct.pack("<HHHH", 3, 1, 76, SaeGroup.P256)
 
 
@@ -130,3 +132,27 @@ def test_anti_clogging_token_bare_and_in_its_container():
 
 def test_a_commit_carries_no_anti_clogging_token():
     assert anti_clogging_token(_auth_packet(build_sae_commit(_COMMIT))) == b""
+
+
+def test_confirm_frame_bytes():
+    header = b"\xb0\x00\x00\x00" + _BSSID + _STATION + _BSSID + b"\x00\x00"
+    assert build_sae_confirm(_CONFIRM) == header + bytes.fromhex("0300 0200 0000 0100") + bytes(range(32))
+
+
+def test_confirm_round_trip():
+    assert parse_sae_confirm(_auth_packet(build_sae_confirm(_CONFIRM))) == _CONFIRM
+
+
+def test_parse_confirm_ignores_trailing_elements():
+    assert parse_sae_confirm(_auth_packet(build_sae_confirm(_CONFIRM) + bytes([255, 1, 93]))) == _CONFIRM
+
+
+@pytest.mark.parametrize("offset,value", [(1, 0x04), (1, 0x40), (22, 1), (24, 0), (26, 1), (28, 15)])
+def test_parse_confirm_rejects_other_frames(offset, value):
+    frame = bytearray(build_sae_confirm(_CONFIRM))
+    frame[offset] = value
+    assert parse_sae_confirm(_auth_packet(bytes(frame))) is None
+
+
+def test_parse_confirm_rejects_a_truncated_confirm():
+    assert parse_sae_confirm(_auth_packet(build_sae_confirm(_CONFIRM)[:-1])) is None

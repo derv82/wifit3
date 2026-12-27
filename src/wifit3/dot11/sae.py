@@ -1,4 +1,4 @@
-"""SAE Authentication frames (802.11-2020 9.4.1.x / 12.4.7.4): the group-19 Commit."""
+"""SAE Authentication frames (802.11-2020 9.4.1.x / 12.4.7.4): the Commit and Confirm."""
 import enum
 import struct
 from dataclasses import dataclass
@@ -9,6 +9,8 @@ from wifit3.dot11.packet import AuthPacket
 
 AUTH_SAE = 3
 AUTH_TR_SEQ_SAE_COMMIT = 1
+AUTH_TR_SEQ_SAE_CONFIRM = 2
+STATUS_SUCCESS = 0
 STATUS_ANTI_CLOGGING_TOKEN_REQUIRED = 76
 STATUS_FINITE_CYCLIC_GROUP_UNSUPPORTED = 77
 
@@ -19,6 +21,8 @@ _SEQUENCE_CONTROL_OFFSET = 22
 _FRAGMENT_NUMBER_MASK = 0x0F
 _FIELDS_OFFSET = 30   # 24B MAC header + algorithm, sequence, status
 _GROUP_LENGTH = 2
+_SEND_CONFIRM_LENGTH = 2
+_CONFIRM_LENGTH = 32   # HMAC-SHA256, the hash of group 19
 _ELEMENT_ID_EXTENSION = 255
 _EXTENSION_ID_PASSWORD_IDENTIFIER = 33
 _EXTENSION_ID_ANTI_CLOGGING_TOKEN = 93
@@ -71,16 +75,29 @@ class SaeCommit:
     password_identifier: bytes = b""   # only H2E mixes it into the password element
 
 
+@dataclass(frozen=True)
+class SaeConfirm:
+    sender: bytes
+    receiver: bytes
+    send_confirm: int
+    confirm: bytes
+
+
+def _is_sae_frame(pkt: AuthPacket, transaction_sequence: int) -> bool:
+    """Whether this is an unprotected, unfragmented SAE frame with ``transaction_sequence``."""
+    raw = pkt.raw
+    if len(raw) < _FIELDS_OFFSET:
+        return False
+    if raw[_FRAME_CONTROL_FLAGS_OFFSET] & (_MORE_FRAGMENTS | _PROTECTED_FRAME):
+        return False
+    if raw[_SEQUENCE_CONTROL_OFFSET] & _FRAGMENT_NUMBER_MASK:
+        return False
+    return pkt.algorithm == AUTH_SAE and pkt.transaction_sequence == transaction_sequence
+
+
 def sae_commit_group(pkt: AuthPacket) -> Optional[int]:
     """The group of an unprotected, unfragmented SAE Commit with a known status, else None."""
-    raw = pkt.raw
-    if len(raw) < _FIELDS_OFFSET + _GROUP_LENGTH:
-        return None
-    if raw[_FRAME_CONTROL_FLAGS_OFFSET] & (_MORE_FRAGMENTS | _PROTECTED_FRAME):
-        return None
-    if raw[_SEQUENCE_CONTROL_OFFSET] & _FRAGMENT_NUMBER_MASK:
-        return None
-    if pkt.algorithm != AUTH_SAE or pkt.transaction_sequence != AUTH_TR_SEQ_SAE_COMMIT:
+    if len(pkt.raw) < _FIELDS_OFFSET + _GROUP_LENGTH or not _is_sae_frame(pkt, AUTH_TR_SEQ_SAE_COMMIT):
         return None
     if pkt.status not in tuple(SaeCommitStatus):
         return None
@@ -134,6 +151,26 @@ def build_sae_commit(commit: SaeCommit, token: bytes = b"") -> bytes:
                            _EXTENSION_ID_ANTI_CLOGGING_TOKEN])
         return frame + scalar_and_element + container + token
     return frame + token + scalar_and_element
+
+
+def parse_sae_confirm(pkt: AuthPacket) -> Optional[SaeConfirm]:
+    """The Confirm in a status-0 Authentication frame for group 19, else None."""
+    raw = pkt.raw
+    confirm_start = _FIELDS_OFFSET + _SEND_CONFIRM_LENGTH
+    if len(raw) < confirm_start + _CONFIRM_LENGTH:
+        return None
+    if not _is_sae_frame(pkt, AUTH_TR_SEQ_SAE_CONFIRM) or pkt.status != STATUS_SUCCESS:
+        return None
+    return SaeConfirm(sender=raw[10:16], receiver=raw[4:10],
+                      send_confirm=struct.unpack_from("<H", raw, _FIELDS_OFFSET)[0],
+                      confirm=raw[confirm_start:confirm_start + _CONFIRM_LENGTH])
+
+
+def build_sae_confirm(confirm: SaeConfirm) -> bytes:
+    """``confirm`` as an Authentication frame addressed to the AP, so addr3 is the receiver."""
+    return (mac_header(b"\xb0\x00", confirm.receiver, confirm.sender, confirm.receiver)
+            + struct.pack("<HHHH", AUTH_SAE, AUTH_TR_SEQ_SAE_CONFIRM, STATUS_SUCCESS, confirm.send_confirm)
+            + confirm.confirm)
 
 
 def anti_clogging_token(pkt: AuthPacket) -> bytes:
