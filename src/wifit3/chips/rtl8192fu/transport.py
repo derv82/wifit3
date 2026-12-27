@@ -33,13 +33,9 @@ class RTL8192FUTransport:
         self.interface_number = interface.bInterfaceNumber
 
     def release(self) -> None:
-        if self.interface_number is None:
-            return
-        try:
-            usb.util.release_interface(self.dev, self.interface_number)
-        finally:
-            self.interface = None
-            self.interface_number = None
+        usb.util.dispose_resources(self.dev)
+        self.interface = None
+        self.interface_number = None
 
     def rtl8xxxu_parse_usb(self, priv: Rtl8xxxuPriv) -> None:
         """core.c:7567; pipes hold pyusb endpoint addresses rather than endpoint numbers."""
