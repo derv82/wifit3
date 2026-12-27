@@ -1,7 +1,9 @@
 """The Vault's UNCRACKED SAE COMMITS section, and a PSK checked against a Commit: what ApState carries and how a row and a launch behave."""
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Optional
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -10,7 +12,7 @@ from wifit3.crack.sae_recovery import SaeTarget
 from wifit3.dot11.mac import str_to_mac
 from wifit3.dot11.sae import SaeCommitStatus
 from wifit3.dot11.wpa import psk_bytes
-from wifit3.models import CaptureType
+from wifit3.models import CaptureType, HashMode, ToolName
 from wifit3.persist.ap_state import PasswordStatus, SaeCommitFile, load_ap_state
 from wifit3.persist.config import Config
 from wifit3.persist.exhaustion import (STATE_SEARCH_IDENTITY, STATE_SEARCH_NAME,
@@ -18,14 +20,18 @@ from wifit3.persist.exhaustion import (STATE_SEARCH_IDENTITY, STATE_SEARCH_NAME,
 from wifit3.persist.sae_capture import (SaeCapture, hc49800_path, read_sae_capture, sae_capture_id,
                                        write_sae_capture)
 from wifit3.persist.vault import Vault
+from wifit3.ui.screens.setup_error import SetupErrorDialog
 from wifit3.ui.screens.vault.item import _ApStatePanel
-from wifit3.ui.screens.vault.hashlines import exhausted_count_text, exhausted_tooltip
+from wifit3.ui.screens.vault.hashlines import CrackerButton, exhausted_count_text, exhausted_tooltip
 from wifit3.ui.screens.vault.sae_commits import (PUBLIC_KEY_TOOLTIP, SaeCommitList, is_crackable,
                                                  pwe_tooltip, sae_commit_prompt)
 from textual.app import App
-from textual.widgets import Checkbox, Label
+from textual.widgets import Button, Checkbox, Label
 
 from wifit3.ui.vault.modals.sae_crack import SaeCrackConfigModal
+from wifit3.vault.tools.base import VaultTool
+from wifit3.vault.tools.hashcat import HashcatTool
+from wifit3.vault.tools.sae_crack import SaeCpuCrackTool
 
 _BSSID = "aa:bb:cc:dd:ee:ff"
 _CLIENT = "11:22:33:44:55:66"
@@ -209,28 +215,64 @@ def test_the_section_is_hidden_without_commits():
     assert panel._sae_list.highlighted_commit() is not None
 
 
-def test_launching_files_the_job_under_the_commit_and_sends_no_hashlines():
-    submitted = {}
+def _launch_panel(commit: SaeCommitFile) -> MagicMock:
+    """A panel with ``commit`` highlighted, whose app runs the submit worker into ``panel.submitted``."""
+    panel = MagicMock()
+    panel._sae_list.highlighted_commit.return_value = commit
+    panel._submit_sae_job = partial(_ApStatePanel._submit_sae_job, panel)
+    panel.app.vault.add_probed_ssids.side_effect = lambda config: config
+    return panel
 
-    def submit_job(tool_name, capture, config, hashlines):
-        submitted.update(tool_name=tool_name, capture=capture, hashlines=hashlines, config=config)
-        return "job-1"
 
-    commit = _commit_file()
-    sae_list = SaeCommitList(classes="uncracked")
-    sae_list.show((commit,), [sae_commit_prompt(commit, show_client=False, exhausted_count="", exhausted_width=0, algorithm_width=0)], {})
-    panel = SimpleNamespace(
-        _state=SimpleNamespace(bssid=_BSSID), _sae_list=sae_list,
-        notify=lambda _: None,
-        app=SimpleNamespace(
-            vault=SimpleNamespace(manager=SimpleNamespace(submit_job=submit_job),
-                                  probed_ssids=lambda: ("Probed1",),
-                                  add_probed_ssids=lambda config: config),
-            push_screen=lambda screen, callback: callback({"wordlists": ["w"]})))
-    tool = SimpleNamespace(name="sae_cpu_crack")
+@pytest.mark.parametrize("tool", [SaeCpuCrackTool(), HashcatTool()])
+async def test_a_launch_submits_the_commits_hashline_and_hash_mode(tmp_path: Path, mocker, tool: VaultTool):
+    has_hash_mode = mocker.patch.object(HashcatTool, "has_hash_mode", return_value=True)
+    vault = _vault_with_hunting_and_pecking_commit("password")
+    commit = load_ap_state(_BSSID, vault.persisted(_BSSID)).sae_commits[0]
+    panel = _launch_panel(commit)
+    hashcat_exe = tmp_path / "hashcat"
+    hashcat_exe.touch()
+
     _ApStatePanel._launch_sae_tool(panel, tool)
-    assert submitted["capture"] is commit.capture
-    assert submitted["hashlines"] == []
+    _, on_config = panel.app.push_screen.call_args.args
+    config = {"wordlists": ["w"], "hashcat_exe": str(hashcat_exe)}
+    on_config(config)
+    await panel.app.run_worker.call_args.args[0]
+
+    panel.app.vault.manager.submit_job.assert_called_once_with(
+        tool.name, commit.capture, config, hashlines=[hc49800_path(Path(commit.capture.path)).read_text().strip()],
+        hash_mode=HashMode.SAE_HNP)
+    if tool.name == ToolName.HASHCAT:
+        has_hash_mode.assert_called_once_with(str(hashcat_exe), HashMode.SAE_HNP)
+    else:
+        has_hash_mode.assert_not_called()
+
+
+async def test_an_old_hashcat_gets_a_popup_and_no_job(tmp_path: Path, mocker):
+    mocker.patch.object(HashcatTool, "has_hash_mode", return_value=False)
+    vault = _vault_with_hunting_and_pecking_commit("password")
+    commit = load_ap_state(_BSSID, vault.persisted(_BSSID)).sae_commits[0]
+    panel = _launch_panel(commit)
+    hashcat_exe = tmp_path / "hashcat"
+    hashcat_exe.touch()
+
+    await _ApStatePanel._submit_sae_job(panel, HashcatTool(), commit, {"hashcat_exe": str(hashcat_exe)})
+
+    assert isinstance(panel.app.push_screen.call_args.args[0], SetupErrorDialog)
+    panel.app.vault.manager.submit_job.assert_not_called()
+
+
+def test_a_hashcat_button_launches_for_the_section_it_is_in():
+    hashline_button, sae_button = CrackerButton(HashcatTool()), CrackerButton(HashcatTool())
+    panel = MagicMock(_cracker_buttons=[hashline_button], _sae_buttons=[sae_button])
+
+    _ApStatePanel._button_pressed(panel, Button.Pressed(hashline_button))
+    panel._launch_tool.assert_called_once_with(hashline_button.tool)
+    panel._launch_sae_tool.assert_not_called()
+
+    _ApStatePanel._button_pressed(panel, Button.Pressed(sae_button))
+    panel._launch_tool.assert_called_once()
+    panel._launch_sae_tool.assert_called_once_with(sae_button.tool)
 
 
 async def test_the_modal_composes_every_checkbox_its_launch_config_reads():

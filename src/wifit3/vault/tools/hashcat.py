@@ -13,7 +13,8 @@ from typing import Any, Dict, Optional
 from wifit3.crack.hc22000_format import read_hc22000
 from wifit3.crack.wpa_psk import hashcat_plain
 from wifit3.crack.passwords import DEFAULT_PASSWORDS_PATH, all_ssid_variants, expand_wordlists, ssid_passwords
-from wifit3.models import HASHLINE_CAPTURE_TYPES, PersistedCapture, ToolCapability, ToolResult, ToolStatus
+from wifit3.models import (HASHLINE_CAPTURE_TYPES, CaptureType, PersistedCapture, ToolCapability, ToolResult,
+                           ToolStatus)
 from wifit3.models.jobs import HashMode, JobAction, JobState, ToolName
 from wifit3.persist.config import Config
 from wifit3.persist.exhaustion import (SSID_VARIANTS_IDENTITY, capture_hashline_ids,
@@ -105,7 +106,7 @@ class HashcatTool(CrackerTool[HashcatQueue]):
     # ADOPTABLE: hashcat is left running when wifit3 exits and re-attached on the next launch, so a
     # long crack survives closing the app. KILLABLE is the user's explicit Stop, not shutdown.
     capabilities = ToolCapability.KILLABLE | ToolCapability.SINGLETON | ToolCapability.ADOPTABLE
-    capture_types = HASHLINE_CAPTURE_TYPES
+    capture_types = HASHLINE_CAPTURE_TYPES | {CaptureType.SAE}
     queue_type = HashcatQueue
 
     def __init__(self) -> None:

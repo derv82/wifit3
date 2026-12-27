@@ -1,9 +1,10 @@
 from __future__ import annotations
 
+import asyncio
 import os
 import tempfile
 from pathlib import Path
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING, Any, Optional
 
 from rich.markup import escape
 from textual import on
@@ -18,11 +19,14 @@ from textual.widgets.selection_list import Selection
 
 from wifit3.campaigns.campaign import Campaign
 from wifit3.crack.hc22000_format import Hc22000Line
+from wifit3.crack.sae_recovery import sae_hashline
 from wifit3.models import HASHLINE_CAPTURE_TYPES, CaptureType, PersistedCapture
-from wifit3.persist.ap_state import ApState, DatedHashline, Key, PasswordStatus
+from wifit3.persist.ap_state import ApState, DatedHashline, Key, PasswordStatus, SaeCommitFile
 from wifit3.persist.pcap import FourWayHandshake
+from wifit3.persist.sae_capture import read_sae_capture
 from wifit3.ui.colors import KEY_CHIP_STYLE, PASSWORD_MISMATCH_COLOR
 from wifit3.ui.encryption_format import sae_commit_status_label
+from wifit3.ui.screens.setup_error import SetupErrorDialog
 from wifit3.ui.screens.vault.breakpoints import NARROW, SHORT, TALL, TINY, WIDE
 from wifit3.ui.screens.vault.handshakes import UncrackedHandshakeList, captures_count_markup, handshake_prompt
 from wifit3.ui.screens.vault.sae_commits import (
@@ -35,6 +39,7 @@ from wifit3.ui.screens.vault.key_row import KEY_KINDS, KeyRow, key_text
 from wifit3.ui.screens.vault.rows import date_text
 from wifit3.ui.vault.tools_ui import UI_TOOLS
 from wifit3.vault.tools.base import VaultTool
+from wifit3.vault.tools.hashcat import HashcatTool
 
 if TYPE_CHECKING:
     from wifit3.ui.app import WifiteApp
@@ -47,6 +52,7 @@ _STATUS_COLOR = {
     PasswordStatus.NOT_CRACKED: "$text-error",
 }
 _SHOW_AP_TOOLTIP = "Focus this AP"
+_HASHCAT_RELEASES_URL = "https://github.com/hashcat/hashcat/releases"
 _LIST_INDENT = 2                                        # the UNCRACKED rows under their header
 
 
@@ -376,7 +382,7 @@ class _ApStatePanel(VerticalGroup):
         self._show_sae_buttons()
 
     def _show_sae_buttons(self) -> None:
-        """SAE Crack only for a crackable highlighted Commit; check only for an old one not yet checked."""
+        """Crack only a crackable highlighted Commit; check only an old one not yet checked."""
         commit = self._sae_list.highlighted_commit()
         crackable = commit is not None and is_crackable(commit)
         for button in self._sae_buttons:
@@ -409,7 +415,7 @@ class _ApStatePanel(VerticalGroup):
     @on(Button.Pressed)
     def _button_pressed(self, event: Button.Pressed) -> None:
         if isinstance(event.button, CrackerButton):
-            if CaptureType.SAE in event.button.tool.capture_types:
+            if event.button in self._sae_buttons:
                 self._launch_sae_tool(event.button.tool)
             else:
                 self._launch_tool(event.button.tool)
@@ -467,23 +473,38 @@ class _ApStatePanel(VerticalGroup):
                         title="SAE Commit not crackable", severity="warning")
 
     def _launch_sae_tool(self, tool: VaultTool) -> None:
-        """Queue ``tool`` against the highlighted SAE Commit: the job is filed under that file,
-        and carries no hashlines."""
+        """Queue ``tool`` against the highlighted SAE Commit: the job is filed under that file."""
         state = self._state
         commit = self._sae_list.highlighted_commit()
         if state is None or commit is None:
             return
 
         def _on_config(config: dict | None) -> None:
-            if not config:
-                return
-            job_id = self.app.vault.manager.submit_job(
-                tool.name, commit.capture, self.app.vault.add_probed_ssids(config), hashlines=[])
-            self.notify(f"Queued job: {job_id}")
+            if config:
+                # The app's worker, not this panel's: closing the Vault must not drop the job.
+                self.app.run_worker(self._submit_sae_job(tool, commit, config))
 
         self.app.push_screen(UI_TOOLS[tool.name](bssid=state.bssid,
                                                  probed_ssids=self.app.vault.probed_ssids(),
                                                  capture_ids=[commit.capture_id]), _on_config)
+
+    async def _submit_sae_job(self, tool: VaultTool, commit: SaeCommitFile, config: dict[str, Any]) -> None:
+        """Queue the job, or say so when the chosen hashcat is too old for the Commit's mode."""
+        capture = read_sae_capture(Path(commit.capture.path))
+        hashline = sae_hashline(capture) if capture is not None else None
+        if capture is None or hashline is None:
+            self.notify(f"Not a readable SAE capture: {Path(commit.capture.path).name}", severity="error")
+            return
+        if isinstance(tool, HashcatTool) and Path(config["hashcat_exe"]).is_file():
+            if not await asyncio.to_thread(tool.has_hash_mode, config["hashcat_exe"], capture.hash_mode):
+                self.app.push_screen(SetupErrorDialog("Your version of hashcat cannot crack SAE commits.",
+                                                      "You can download the latest releases from:\n"
+                                                      f'[link="{_HASHCAT_RELEASES_URL}"]{_HASHCAT_RELEASES_URL}[/link]'))
+                return
+        job_id = self.app.vault.manager.submit_job(
+            tool.name, commit.capture, self.app.vault.add_probed_ssids(config), hashlines=[hashline],
+            hash_mode=capture.hash_mode)
+        self.notify(f"Queued job: {job_id}")
 
 
 class VaultItemView(Vertical):

@@ -84,7 +84,7 @@ def hashline_prompt(group: HashlineGroup, show_client: bool, show_ssid: bool,
 
 
 class CrackerButton(Button):
-    """Opens ``tool``'s launch modal for the ticked hashlines."""
+    """Opens ``tool``'s launch modal for the ticked hashlines, or for the highlighted SAE Commit."""
 
     def __init__(self, tool: VaultTool) -> None:
         super().__init__(tool.label, "primary", classes="tool-btn")
