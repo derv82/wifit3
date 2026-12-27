@@ -11,6 +11,7 @@ import string
 
 from wifit3.dot11.aes_cmac import aes_cmac
 from wifit3.dot11.eapol import (
+    AES_128_CMAC,
     LLC_SNAP_EAPOL,
     HMAC_MD5_RC4,
     HMAC_SHA1_AES,
@@ -156,6 +157,8 @@ def build_eapol_m2(
         mic = eapol_mic_hmac_md5(kck, raw_payload)
     elif key_descriptor_version == HMAC_SHA1_AES:
         mic = eapol_mic(kck, raw_payload)
+    elif key_descriptor_version == AES_128_CMAC:
+        mic = eapol_mic_aes_cmac(kck, raw_payload)
     else:
         raise ValueError(f"unsupported key descriptor version {key_descriptor_version}")
     return hdr + LLC_SNAP_EAPOL + set_mic(raw_payload, mic)

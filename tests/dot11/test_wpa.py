@@ -3,6 +3,7 @@ import hmac
 
 import pytest
 
+from wifit3.dot11.aes_cmac import aes_cmac
 from wifit3.dot11.eapol import AES_128_CMAC, HMAC_MD5_RC4, HMAC_SHA1_AES, MIC_OFFSET
 from wifit3.dot11.wpa import build_eapol_m2, derive_pmk, derive_ptk, is_valid_psk
 from wifit3.dot11.parser import WlanFrameParser
@@ -48,11 +49,12 @@ def test_build_eapol_m2_parsed_correctly():
     assert len(parsed.mic) == 16
 
 
-@pytest.mark.parametrize("key_descriptor_version, key_info, digest", [
-    (HMAC_MD5_RC4, 0x0109, hashlib.md5),
-    (HMAC_SHA1_AES, 0x010A, hashlib.sha1),
+@pytest.mark.parametrize("key_descriptor_version, key_info, calculate_mic", [
+    (HMAC_MD5_RC4, 0x0109, lambda kck, payload: hmac.new(kck, payload, hashlib.md5).digest()),
+    (HMAC_SHA1_AES, 0x010A, lambda kck, payload: hmac.new(kck, payload, hashlib.sha1).digest()[:16]),
+    (AES_128_CMAC, 0x010B, aes_cmac),
 ])
-def test_build_eapol_m2_mic_follows_the_key_descriptor_version(key_descriptor_version, key_info, digest):
+def test_build_eapol_m2_mic_follows_the_key_descriptor_version(key_descriptor_version, key_info, calculate_mic):
     kck = b"\xaa" * 16
     frame = build_eapol_m2(bytes.fromhex("000b86289b00"), bytes.fromhex("001302d1e550"), bytes(32), kck,
                            key_descriptor_version=key_descriptor_version)
@@ -61,12 +63,12 @@ def test_build_eapol_m2_mic_follows_the_key_descriptor_version(key_descriptor_ve
     payload = frame[24 + 8:]
     zeroed = payload[:MIC_OFFSET] + bytes(16) + payload[MIC_OFFSET + 16:]
     assert parsed.key_info == key_info
-    assert parsed.mic == hmac.new(kck, zeroed, digest).digest()[:16]
+    assert parsed.mic == calculate_mic(kck, zeroed)
 
 
 def test_build_eapol_m2_rejects_an_unsupported_key_descriptor_version():
     with pytest.raises(ValueError):
-        build_eapol_m2(bytes(6), bytes(6), bytes(32), b"\xaa" * 16, key_descriptor_version=AES_128_CMAC)
+        build_eapol_m2(bytes(6), bytes(6), bytes(32), b"\xaa" * 16, key_descriptor_version=0)
 
 
 def test_is_valid_psk_length_bounds():

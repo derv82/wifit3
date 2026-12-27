@@ -6,10 +6,11 @@ from typing import Optional
 from wifit3.wlan.station import Association
 from wifit3.dot11 import str_to_mac
 from wifit3.dot11.deauth import REASON_4WAY_HANDSHAKE_TIMEOUT, REASON_PREV_AUTH_INVALID
-from wifit3.dot11.eapol import KEY_DESCRIPTOR_VERSION_MASK, KeyDescriptorVersion
+from wifit3.dot11.eapol import AES_128_CMAC, KEY_DESCRIPTOR_VERSION_MASK, KeyDescriptorVersion
 from wifit3.dot11.ie import GENERIC_RSN_IE, force_psk_akm
 from wifit3.dot11.packet import DeauthPacket, EapolPacket
-from wifit3.dot11.wpa import KCK_LEN, build_eapol_m2, derive_pmk, derive_ptk, random_nonce
+from wifit3.dot11.rsn import AKM_PSK, AKM_PSK_SHA256
+from wifit3.dot11.wpa import KCK_LEN, build_eapol_m2, derive_pmk, derive_ptk, derive_ptk_sha256, random_nonce
 from wifit3.models import CaptureType
 
 from .campaign import VerifyCampaign, VerifyOutcome
@@ -30,7 +31,10 @@ class VerifyPskCampaign(VerifyCampaign):
     async def _exchange(self, iface, our_mac: bytes, our_mac_str: str) -> tuple[VerifyOutcome, Optional[str]]:
         ap = self.ap
         bssid = ap.bssid.lower()
-        trailer = force_psk_akm(ap.rsn_ie or GENERIC_RSN_IE, pmf_capable=ap.pmf_capable) or GENERIC_RSN_IE
+        akm = AKM_PSK
+        if AKM_PSK not in ap.akm_suites and AKM_PSK_SHA256 in ap.akm_suites:
+            akm = AKM_PSK_SHA256
+        trailer = force_psk_akm(ap.rsn_ie or GENERIC_RSN_IE, akm, pmf_capable=ap.pmf_capable) or GENERIC_RSN_IE
         association = Association(iface, bssid, ap.ssid_bytes or b"", ap, our_mac=our_mac,
                                   assoc_trailer_ies=trailer, should_stop=lambda: self.stopped,
                                   beacon_frame=ap.last_beacon_frame)
@@ -70,8 +74,11 @@ class VerifyPskCampaign(VerifyCampaign):
         bssid_mac = str_to_mac(bssid)
         for attempt in range(_M2_ATTEMPTS):
             snonce = random_nonce()
-            kck = derive_ptk(pmk, bssid_mac, our_mac, m1.nonce, snonce, KCK_LEN)
             key_descriptor_version = KeyDescriptorVersion(m1.key_info & KEY_DESCRIPTOR_VERSION_MASK)
+            if key_descriptor_version == AES_128_CMAC:
+                kck = derive_ptk_sha256(pmk, bssid_mac, our_mac, m1.nonce, snonce, KCK_LEN)
+            else:
+                kck = derive_ptk(pmk, bssid_mac, our_mac, m1.nonce, snonce, KCK_LEN)
             m2 = build_eapol_m2(bssid_mac, our_mac, snonce, kck, key_descriptor_version=key_descriptor_version,
                                 replay=replay, rsn_ie=trailer)
             if not await iface.send_until_ack(m2, max_retries=_M2_RESENDS):

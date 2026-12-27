@@ -12,12 +12,13 @@ from wifit3.campaigns.verify.wep import VerifyWepCampaign
 from wifit3.campaigns.wps.registrar import AttemptOutcome, PinResult
 from wifit3.crack.wep import rc4_keystream
 from wifit3.dot11 import str_to_mac
-from wifit3.dot11.eapol import HMAC_MD5_RC4, HMAC_SHA1_AES, LLC_SNAP_EAPOL, KeyDescriptorVersion
+from wifit3.dot11.eapol import AES_128_CMAC, HMAC_MD5_RC4, HMAC_SHA1_AES, LLC_SNAP_EAPOL, KeyDescriptorVersion
 from wifit3.dot11.ie import GENERIC_RSN_IE, force_psk_akm
 from wifit3.dot11.packet import DeauthPacket, EapolPacket, Packet, WepDataPacket
 from wifit3.dot11.parser import WlanFrameParser
+from wifit3.dot11.rsn import AKM_PSK, AKM_PSK_SHA256
 from wifit3.dot11.wep.crypto import icv
-from wifit3.dot11.wpa import KCK_LEN, derive_pmk, derive_ptk, eapol_mic
+from wifit3.dot11.wpa import KCK_LEN, derive_pmk, derive_ptk, derive_ptk_sha256, eapol_mic, eapol_mic_aes_cmac
 from wifit3.models import AccessPoint
 from wifit3.wlan.array import WlanArray
 
@@ -127,6 +128,37 @@ async def test_verify_psk_claims_pmf_when_the_ap_supports_it(monkeypatch):
 
     m2 = iface.driver.inject_frame_slow_retry.await_args.args[0]
     assert m2.endswith(force_psk_akm(GENERIC_RSN_IE, pmf_capable=True))
+
+
+async def test_verify_psk_on_a_psk_sha256_only_ap(monkeypatch):
+    array = _array(frames=[_eapol_from_ap(1, 1, key_descriptor_version=AES_128_CMAC),
+                           _eapol_from_ap(3, 2, key_descriptor_version=AES_128_CMAC)])
+    array.access_points[BSSID].akm_suites = [AKM_PSK_SHA256]
+    array.access_points[BSSID].ssid_bytes = b"TestNet"
+    iface = array.members[0]
+    _associates(monkeypatch)
+
+    campaign = await _run(VerifyPskCampaign, array, "pw")
+
+    assert campaign.outcome is VerifyOutcome.VERIFIED
+    m2_frame = iface.driver.inject_frame_slow_retry.await_args.args[0]
+    assert m2_frame.endswith(force_psk_akm(GENERIC_RSN_IE, AKM_PSK_SHA256))
+    eapol = m2_frame[m2_frame.index(LLC_SNAP_EAPOL) + len(LLC_SNAP_EAPOL):]
+    snonce, mic = eapol[17:49], eapol[81:97]
+    kck = derive_ptk_sha256(derive_pmk("pw", b"TestNet"), str_to_mac(BSSID), str_to_mac(OUR_MAC), b"\x11" * 32, snonce,
+                            KCK_LEN)
+    assert eapol_mic_aes_cmac(kck, eapol[:81] + bytes(16) + eapol[97:]) == mic
+
+
+async def test_verify_psk_claims_psk_when_the_ap_offers_both(monkeypatch):
+    array = _array(frames=[_eapol_from_ap(1, 1), _eapol_from_ap(3, 2)])
+    array.access_points[BSSID].akm_suites = [AKM_PSK_SHA256, AKM_PSK]
+    iface = array.members[0]
+    _associates(monkeypatch)
+
+    await _run(VerifyPskCampaign, array, "pw")
+
+    assert iface.driver.inject_frame_slow_retry.await_args.args[0].endswith(force_psk_akm(GENERIC_RSN_IE, AKM_PSK))
 
 
 async def test_verify_psk_m3_after_a_resent_m1_is_verified(monkeypatch):
