@@ -41,12 +41,9 @@ def test_no_response_echoes_tx_but_has_no_m1():
     assert "AP did not respond" in lines[-1]
 
 
-def test_pmf_and_no_psk_are_header_plus_leaf_only():
-    pmf = render_failure(_ESSID, PmkidFail.PMF_REQUIRED)
-    assert len(pmf) == 2                                        # bailed before any TX
-    assert "[black bold on #ffaf00] PMF Required [/black bold on #ffaf00]" in pmf[1]
+def test_pmf_invalid_and_no_psk_are_header_plus_leaf_only():
     invalid = render_failure(_ESSID, PmkidFail.PMF_INVALID)
-    assert len(invalid) == 2
+    assert len(invalid) == 2                                    # bailed before any TX
     assert "[black bold on #ffaf00] PMF Invalid [/black bold on #ffaf00]" in invalid[1]
     no_psk = render_failure(_ESSID, PmkidFail.NO_PSK_AKM)
     assert len(no_psk) == 2

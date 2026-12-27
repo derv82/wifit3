@@ -25,8 +25,6 @@ _FAIL_LEAF = {
     PmkidFail.NO_KDE:       (treelog.on_orange("No PMKID in M1"),
                              "AP does not send PMKID in M1"),
     PmkidFail.NO_RESPONSE:  (treelog.on_red("M1 never received"), "AP did not respond"),
-    PmkidFail.PMF_REQUIRED: (treelog.on_orange("PMF Required"),
-                             "AP only associates protected clients"),
     PmkidFail.PMF_INVALID:  (treelog.on_orange("PMF Invalid"),
                              "contradicting required/capable flags"),
     PmkidFail.NO_PSK_AKM:   (treelog.on_orange("No PSK"),
@@ -34,7 +32,7 @@ _FAIL_LEAF = {
 }
 
 # Reasons reached only AFTER we transmit Auth+Assoc, so their tree echoes those
-# branches. PMF / NO_PSK bail before any TX → header + leaf only.
+# branches. PMF_INVALID / NO_PSK_AKM bail before any TX → header + leaf only.
 _AFTER_TX = (PmkidFail.NO_RESPONSE, PmkidFail.NO_KDE)
 
 

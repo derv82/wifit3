@@ -12,7 +12,7 @@ import pytest
 
 from wifit3.campaigns.pmkid import PmkidFail, PmkidHarvestAttack
 from wifit3.chips.driver import FakeMacSupport
-from wifit3.dot11.ie import force_psk_akm
+from wifit3.dot11.ie import GENERIC_RSN_IE, force_psk_akm
 from wifit3.dot11.mac import BROADCAST_MAC, mac_header, mac_to_str
 from wifit3.dot11.parser import WlanFrameParser
 from wifit3.models import AccessPoint, Handshake
@@ -131,15 +131,14 @@ async def test_silent_ap_retries_then_gives_up_without_deauth():
     assert _deauths(simulated_ap) == []                        # never got M1 → nothing to leave
 
 
-async def test_pmf_required_short_circuits_without_tx():
+async def test_pmf_required_associates_as_a_pmf_capable_client():
     target = _target(pmf_required=True, pmf_capable=True)
-    array, simulated_ap = _array(target, deliver_m1=False)
-    a = PmkidHarvestAttack(array, target)
+    array, simulated_ap = _array(target, deliver_m1=True, pmkid=bytes(range(16)))
+    a = PmkidHarvestAttack(array, target, m1_timeout=0.05)
     await a._loop()
     await a.teardown()
-    assert a.pmkid is None
-    assert a.fail_reason is PmkidFail.PMF_REQUIRED
-    assert simulated_ap.sent == []                             # don't even try: no auth/assoc/deauth
+    assert a.pmkid == bytes(range(16))
+    assert _assoc_reqs(simulated_ap)[0].endswith(force_psk_akm(GENERIC_RSN_IE, pmf_capable=True))
 
 
 async def test_invalid_pmf_short_circuits_without_tx():

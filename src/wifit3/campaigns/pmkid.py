@@ -47,7 +47,6 @@ logger = logging.getLogger(__name__)
 
 class PmkidFail(enum.Enum):
     """Why a PMKID harvest failed."""
-    PMF_REQUIRED = "pmf_required"   # AP only associates protected (802.11w) clients
     PMF_INVALID = "pmf_invalid"       # AP advertises contradictory MFPC/MFPR bits
     NO_PSK_AKM = "no_psk_akm"       # AP offers no PSK AKM to harvest (e.g. SAE-only)
     NO_KDE = "no_kde"               # M1 arrived but carried no PMKID KDE
@@ -148,13 +147,9 @@ class PmkidHarvestAttack(Campaign):
         """Try up to ``self.attempts`` association rounds."""
         self.fail_reason = None
 
-        posture = self.ap.pmf_posture
-        if posture is PmfPosture.REQUIRED:
-            self.fail_reason = PmkidFail.PMF_REQUIRED
-        elif posture is PmfPosture.INVALID:
+        if self.ap.pmf_posture is PmfPosture.INVALID:
             self.fail_reason = PmkidFail.PMF_INVALID
-        if self.fail_reason is not None:
-            logger.info("[PMKID] %s has %s PMF, skipping.", self.ap.bssid, posture)
+            logger.info("[PMKID] %s has invalid PMF, skipping.", self.ap.bssid)
             return
 
         # Force a single AKM = PSK in our Assoc IE

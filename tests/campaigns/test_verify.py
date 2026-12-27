@@ -13,6 +13,7 @@ from wifit3.campaigns.wps.registrar import AttemptOutcome, PinResult
 from wifit3.crack.wep import rc4_keystream
 from wifit3.dot11 import str_to_mac
 from wifit3.dot11.eapol import HMAC_MD5_RC4, HMAC_SHA1_AES, LLC_SNAP_EAPOL, KeyDescriptorVersion
+from wifit3.dot11.ie import GENERIC_RSN_IE, force_psk_akm
 from wifit3.dot11.packet import DeauthPacket, EapolPacket, Packet, WepDataPacket
 from wifit3.dot11.parser import WlanFrameParser
 from wifit3.dot11.wep.crypto import icv
@@ -114,6 +115,18 @@ async def test_verify_psk_m2_takes_the_m1s_key_descriptor_version(monkeypatch):
 
     m2 = WlanFrameParser.parse_80211_frame(iface.driver.inject_frame_slow_retry.await_args.args[0], rssi=0)
     assert m2.key_info == 0x0109
+
+
+async def test_verify_psk_claims_pmf_when_the_ap_supports_it(monkeypatch):
+    array = _array(frames=[_eapol_from_ap(1, 1), _eapol_from_ap(3, 2)])
+    array.access_points[BSSID].pmf_capable = True
+    iface = array.members[0]
+    _associates(monkeypatch)
+
+    await _run(VerifyPskCampaign, array, "pw")
+
+    m2 = iface.driver.inject_frame_slow_retry.await_args.args[0]
+    assert m2.endswith(force_psk_akm(GENERIC_RSN_IE, pmf_capable=True))
 
 
 async def test_verify_psk_m3_after_a_resent_m1_is_verified(monkeypatch):
