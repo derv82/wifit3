@@ -431,12 +431,13 @@ def _pairs_ignoring_akm(hs: Handshake) -> List[CrackablePair]:
 
     cands.sort(key=lambda c: c[:4])
     out: List[CrackablePair] = []
-    used_keystones: set[int] = set()
+    used_keystones: set[tuple[str, bytes, bytes]] = set()     # by content: a resent M2 is the same M2
     seen_anonce: set[bytes] = set()
     for _rejected, _rcgap, _conf, _dist, donor, mic_f, pair_byte in cands:
-        if id(mic_f) in used_keystones or donor.nonce in seen_anonce:
+        keystone = (mic_f.replay_hex, mic_f.nonce, mic_f.mic)
+        if keystone in used_keystones or donor.nonce in seen_anonce:
             continue
-        used_keystones.add(id(mic_f))
+        used_keystones.add(keystone)
         seen_anonce.add(donor.nonce)
         out.append(CrackablePair(donor, mic_f, pair_byte))
     return out

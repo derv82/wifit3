@@ -182,6 +182,20 @@ def test_previous_attempts_m1_cracks_when_the_ap_counts_its_anonce_up():
     assert _cracks(hs, pair)
 
 
+def test_a_resent_m2_is_not_a_second_handshake():
+    """The copy must not pair with the previous attempt's M1, whose replay counter also matches."""
+    previous_anonce, anonce = b"\xaa" * 32, b"\xbb" * 32
+    previous_m1 = _frame(1, 7, nonce=previous_anonce, mic=False, ts=100.0)
+    m1 = _frame(1, 7, nonce=anonce, mic=False, ts=101.530)
+    m2 = _signed_m2(7, answered_anonce=anonce, ts=101.538)
+    resent_m2 = _signed_m2(7, answered_anonce=anonce, ts=101.539)
+    m3 = _frame(3, 8, nonce=anonce, ts=101.549)
+    hs = _hs(previous_m1, m1, m2, resent_m2, m3)
+    [pair] = wpa.crackable_pairs(hs)
+    assert _cracks(hs, pair)
+    assert wpa.handshake_messages(hs, pair) == [m1, m2, resent_m2, m3]
+
+
 def test_one_instance_per_anonce():
     # M1+M2 and M2+M3 of the SAME association collapse to one instance.
     hs = _hs(
