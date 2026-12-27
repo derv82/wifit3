@@ -12,7 +12,7 @@ from wifit3.crack import sae
 from wifit3.dot11 import str_to_mac
 from wifit3.dot11.ie import SaePwe
 from wifit3.dot11.mac import mac_header
-from wifit3.dot11.packet import AuthPacket, Packet
+from wifit3.dot11.packet import AuthPacket
 from wifit3.dot11.parser import WlanFrameParser
 from wifit3.dot11.sae import SaeCommit, SaeCommitStatus, SaeConfirm, SaeGroup, build_sae_commit, build_sae_confirm
 from wifit3.models import AccessPoint
@@ -33,11 +33,6 @@ def _no_leaving_echo_wait(monkeypatch):
     monkeypatch.setattr("wifit3.campaigns.verify.campaign._LEAVING_ECHO_S", 0)
 
 
-class _WlanArrayShortTimeout(WlanArray):
-    async def next_frame(self, match, timeout: float) -> Optional[Packet]:
-        return await super().next_frame(match, 0.2)
-
-
 def _refusal(transaction_sequence: int, status: int, body: bytes = b"") -> bytes:
     return (mac_header(b"\xb0\x00", _OUR_MAC, _BSSID_MAC, _BSSID_MAC)
             + struct.pack("<HHH", 3, transaction_sequence, status) + body)
@@ -54,7 +49,7 @@ class _SaeAccessPoint:
         self.confirms_before_checking = False   # as mt_wifi does
         self.iface = wlan_interface("RTL8812AU", mac_address=OUR_MAC)
         self.iface.driver.inject_frame.side_effect = self._on_frame
-        self.array = _WlanArrayShortTimeout()
+        self.array = WlanArray()
         self.array.attach(self.iface)
         self.array.access_points[BSSID] = AccessPoint(bssid=BSSID, ssid="TestNet", ssid_bytes=SSID, channel=1,
                                                       sae_pwe=sae_pwe)
@@ -75,6 +70,9 @@ class _SaeAccessPoint:
             # addr3 is the AP's BSSID; numbered, or the array drops it as a duplicate
             reply = reply[:16] + _BSSID_MAC + struct.pack("<H", len(self.received) << 4) + reply[24:]
             self.array._ingest(self.iface, WlanFrameParser.parse_80211_frame(reply, 0))
+        else:
+            for _, waiter, _ in self.array._sink._waiters:      # next_frame times out at once
+                waiter.set_result(None)
 
     def _commit(self, frame: bytes, status: int) -> bytes:
         if status == SaeCommitStatus.HASH_TO_ELEMENT:
