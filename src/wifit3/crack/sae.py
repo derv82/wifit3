@@ -5,6 +5,9 @@ import hashlib
 import hmac
 from typing import Optional
 
+from wifit3.dot11.sae import SaeCommit
+from wifit3.dot11.wpa import kdf_sha256
+
 P256_PRIME = 0xffffffff00000001000000000000000000000000ffffffffffffffffffffffff
 P256_ORDER = 0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551
 A = P256_PRIME - 3
@@ -163,6 +166,27 @@ def derive_pwe_hunting_and_pecking(password: bytes, mac_a: bytes,
             y = P256_PRIME - y
         return x, y
     return None
+
+
+def derive_kck(pwe: Point, rand: int, our_commit: SaeCommit, ap_commit: SaeCommit) -> Optional[bytes]:
+    """The key of both Confirms: hostap sae_derive_k_ecc() plus sae_derive_keys().
+    None when the shared point is infinity."""
+    ap_element = (ap_commit.element_x, ap_commit.element_y)
+    shared = point_multiply(rand, point_add(point_multiply(ap_commit.scalar, pwe), ap_element))
+    if shared is None:
+        return None
+    keyseed = hkdf_extract(bytes(HASH_LENGTH), shared[0].to_bytes(P256_PRIME_LENGTH, "big"))
+    context = ((our_commit.scalar + ap_commit.scalar) % P256_ORDER).to_bytes(P256_PRIME_LENGTH, "big")
+    return kdf_sha256(keyseed, b"SAE KCK and PMK", context, 512)[:HASH_LENGTH]
+
+
+def derive_confirm(kck: bytes, send_confirm: int, sender: SaeCommit, receiver: SaeCommit) -> bytes:
+    """The Confirm that ``sender`` sends: hostap sae_cn_confirm()."""
+    data = send_confirm.to_bytes(2, "little")
+    for commit in (sender, receiver):
+        for value in (commit.scalar, commit.element_x, commit.element_y):
+            data += value.to_bytes(P256_PRIME_LENGTH, "big")
+    return hmac.new(kck, data, hashlib.sha256).digest()
 
 
 def pwe_from_commit(mask: int, element: Point) -> Optional[Point]:
