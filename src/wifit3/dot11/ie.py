@@ -152,7 +152,8 @@ def secondary_channel_offset_ie(offset: int = 0) -> bytes:
 
 def force_psk_akm(rsn_ie: bytes, akm: int = AKM_PSK, *, pmf_capable: bool = False) -> Optional[bytes]:
     """Rewrite an RSN IE to a single ``00-0F-AC:akm`` AKM (PSK by default) over the
-    AP's ciphers, authoring a client RSN tail that mirrors the AP's PMF posture:
+    AP's group cipher and one pairwise cipher (CCMP if offered, else the AP's list as-is),
+    authoring a client RSN tail that mirrors the AP's PMF posture:
     ``pmf_capable`` → MFPC=1 (MFPR=0) + BIP group-mgmt (a transition AP often only
     associates PMF-capable STAs); else clean 0x0000 caps. Drops the AP's PMKID list
     either way; returns None if the IE is malformed (caller falls back to generic).
@@ -174,12 +175,18 @@ def force_psk_akm(rsn_ie: bytes, akm: int = AKM_PSK, *, pmf_capable: bool = Fals
     akm_end = akm_off + 2 + 4 * akm_count
     if akm_end > len(body):
         return None
+    ccmp_suite = RSN_OUI + bytes([CIPHER_CCMP])
+    pairwise_suites = [body[i:i + 4] for i in range(8, akm_off, 4)]
+    if ccmp_suite in pairwise_suites:
+        new_pairwise = b"\x01\x00" + ccmp_suite            # count=1 + 00-0F-AC:4
+    else:
+        new_pairwise = body[6:akm_off]
     new_akm = b"\x01\x00" + RSN_OUI + bytes([akm])        # count=1 + 00-0F-AC:akm
     if pmf_capable:                                       # MFPC=1, PMKID-count 0, BIP
         tail = _RSN_CAP_MFPC.to_bytes(2, "little") + b"\x00\x00" + _BIP_CMAC_128
     else:
         tail = b"\x00\x00"                               # clean caps, no MFP
-    new_body = body[:akm_off] + new_akm + tail
+    new_body = body[:6] + new_pairwise + new_akm + tail
     return bytes([0x30, len(new_body)]) + new_body
 
 

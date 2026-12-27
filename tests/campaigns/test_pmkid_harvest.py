@@ -195,6 +195,18 @@ def test_force_psk_akm_pmf_capable_advertises_mfpc_and_bip():
     assert caps & 0x0080 and not (caps & 0x0040)             # MFPC set, MFPR clear
 
 
+def test_force_psk_akm_selects_ccmp_from_tkip_ccmp_list():
+    # Group TKIP, pairwise TKIP+CCMP → group TKIP kept, pairwise CCMP only.
+    rsn = bytes.fromhex("30180100000fac020200000fac02000fac040100000fac020000")
+    assert force_psk_akm(rsn) == bytes.fromhex(
+        "30140100000fac020100000fac040100000fac020000")
+
+
+def test_force_psk_akm_keeps_pairwise_list_without_ccmp():
+    rsn = bytes.fromhex("30140100000fac020100000fac020100000fac020000")   # TKIP only
+    assert force_psk_akm(rsn) == rsn
+
+
 def test_force_psk_akm_rejects_malformed():
     assert force_psk_akm(b"\x30\x02\x01\x00") is None         # too short for an AKM list
     assert force_psk_akm(b"\xdd\x10rubbish!!") is None        # not an RSN IE (tag 0xDD)
