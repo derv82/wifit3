@@ -3,6 +3,9 @@ WPA 4-way crackability + hc22000 emission."""
 from wifit3.models import HandshakeMessage, Handshake
 from wifit3.crack import handshake as wpa
 from wifit3.crack import hc22000_format as hc
+from wifit3.crack.wpa_psk import mic_for, psk_matches
+from wifit3.dot11.eapol import eapol_key, set_mic
+from wifit3.dot11.mac import str_to_mac
 
 ANONCE = b"\xaa" * 32
 SNONCE = b"\x02" * 32
@@ -135,6 +138,48 @@ def test_reconnect_spam_does_not_cross_pair():
     assert pairs[0].anonce_frame.nonce == a_new
     assert pairs[0].mic_frame.nonce == s_new
     assert a_old not in {p.anonce_frame.nonce for p in pairs}
+
+
+_PSK = "correct horse"
+_SSID = b"HomeNet"
+
+
+def _signed_m2(replay, *, answered_anonce, ts):
+    """An M2 whose MIC a client knowing _PSK makes for the M1 that carried answered_anonce."""
+    payload = eapol_key(key_info=0x010A, key_len=0, replay=replay, nonce=SNONCE,
+                        key_data=bytes.fromhex("30140100000fac040100000fac040100000fac020000"))
+    mic = mic_for(_PSK, _SSID, str_to_mac("aa:bb:cc:dd:ee:ff"), str_to_mac("11:22:33:44:55:66"),
+                  answered_anonce, SNONCE, payload)
+    return HandshakeMessage(raw=b"", msg_num=2, replay_hex=_rc(replay), nonce=SNONCE, mic=mic,
+                            eapol_payload=set_mic(payload, mic), timestamp=ts, akm=2)
+
+
+def _cracks(hs, pair):
+    return psk_matches(_PSK, hc.parse_hc22000(wpa.hc22000_line(_SSID, hs, pair)))
+
+
+def test_m2_is_not_paired_with_the_previous_attempts_m1():
+    """The replay counter restarts with each attempt, so an M1 above the M2's is from an earlier one."""
+    previous_anonce, anonce = b"\xaa" * 32, b"\xbb" * 32
+    hs = _hs(_frame(1, 3, nonce=previous_anonce, mic=False, ts=100.0),
+             _frame(1, 4, nonce=previous_anonce, mic=False, ts=101.0),
+             _signed_m2(1, answered_anonce=anonce, ts=104.2))
+    assert wpa.crackable_pairs(hs) == []
+
+    hs.messages.append(_frame(1, 2, nonce=anonce, mic=False, ts=105.2))
+    hs.messages.append(_signed_m2(3, answered_anonce=anonce, ts=106.2))
+    [pair] = wpa.crackable_pairs(hs)
+    assert _cracks(hs, pair)
+
+
+def test_previous_attempts_m1_cracks_when_the_ap_counts_its_anonce_up():
+    anonces = [b"\xaa" * 28 + counter.to_bytes(4, "big") for counter in (0x2683CCF2, 0x2683CCF3, 0x2683CCF4)]
+    hs = _hs(_frame(1, 6, nonce=anonces[0], mic=False, ts=90.0),
+             _frame(1, 6, nonce=anonces[1], mic=False, ts=100.0),
+             _signed_m2(1, answered_anonce=anonces[2], ts=104.8))
+    [pair] = wpa.crackable_pairs(hs)
+    assert pair.anonce_frame.nonce == anonces[1]
+    assert _cracks(hs, pair)
 
 
 def test_one_instance_per_anonce():

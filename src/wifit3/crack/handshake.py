@@ -361,6 +361,15 @@ def handshake_akm_is_sae(hs: Handshake) -> bool:
     return handshake_uncrackable_label(hs) == _SAE_LABEL
 
 
+def _anonce_counts_up(message: HandshakeMessage, ap_messages: List[HandshakeMessage]) -> bool:
+    """True when the AP sent another ANonce that differs only in the last 4 bytes, the ones that
+    nonce-error-correction corrects."""
+    for other in ap_messages:
+        if other.nonce[:-4] == message.nonce[:-4] and other.nonce != message.nonce:
+            return True
+    return False
+
+
 def _pairs_ignoring_akm(hs: Handshake) -> List[CrackablePair]:
     """The pairing algorithm alone, *before* the AKM crackability gate, extracted
     the way hcxpcapngtool does. Callers that want the real crackable set must use
@@ -371,7 +380,9 @@ def _pairs_ignoring_akm(hs: Handshake) -> List[CrackablePair]:
     ANonce donor (M1/M3) whose replay counter is within ``NONCE_ERROR_CORRECTIONS`` of the
     expected value (the nonce-error-correction tolerance) AND that sits on the
     correct side of it in arrival order: the 4-way runs M1→M2→M3→M4, so the
-    lower-numbered message is captured first. Candidates are then taken best-first:
+    lower-numbered message is captured first. The replay counter never goes down
+    within one attempt, so a pair where it does is kept only when correction can
+    fix the other attempt's ANonce. Candidates are then taken best-first:
     keystones whose AKM selection wasn't rejected, then smallest replay gap, then
     AP-confirmed ("authorized": M2+M3 / M3+M4) over "challenge" (M1+M2 / M1+M4),
     then the temporally nearest donor. Each keystone AND each ANonce is emitted once,
@@ -405,6 +416,12 @@ def _pairs_ignoring_akm(hs: Handshake) -> List[CrackablePair]:
                     continue          # lower-numbered message must arrive first
                 if not _within_window(d, mic_f):
                     continue
+                if d.msg_num < mic_f.msg_num:
+                    counter_went_down = _replay(d) > exp_rc
+                else:
+                    counter_went_down = _replay(d) < exp_rc
+                if counter_went_down and not _anonce_counts_up(d, by_msg[1] + by_msg[3]):
+                    continue          # the counter restarts with each attempt: d is from another one
                 rcgap = abs(_replay(d) - exp_rc)
                 if rcgap > NONCE_ERROR_CORRECTIONS:
                     continue

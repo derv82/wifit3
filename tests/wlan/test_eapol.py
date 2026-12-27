@@ -416,7 +416,7 @@ def test_truncated_m1_pmkid_fragment_stays_usable_without_payload():
 
 def test_truncated_m1_still_donates_anonce_to_a_full_m2():
     m1 = _build_eapol_frame(_BSSID, _CLIENT, key_info=0x0080 | 0x0008,
-                            replay_counter=b"\x00" * 7 + b"\x05",
+                            replay_counter=b"\x00" * 7 + b"\x01",
                             nonce=b"\xaa" * 32, key_data=_pmkid_kde(bytes(range(16))) + b"\x00" * 18)
     m1_parsed = WlanFrameParser.parse_80211_frame(m1[:-18], -42)
     m2_parsed = WlanFrameParser.parse_80211_frame(
