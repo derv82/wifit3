@@ -11,6 +11,7 @@ from wifit3.models import CaptureType, PersistedCapture
 from wifit3.models.jobs import JobAction, JobState, ToolCapability, ToolStatus, ToolResult
 from wifit3.vault.tools.base import VaultTool, job_file, jobs_dir
 from wifit3.vault.tools.cpu_crack import CpuCrackTool
+from wifit3.vault.tools.cracker import WordlistQueue
 from wifit3.vault.tools.hashcat import HashcatTool
 from wifit3.vault.tools.hashtopolis import HashtopolisTool
 from wifit3.vault.tools.sae_crack import SaeCpuCrackTool
@@ -266,15 +267,19 @@ class JobManager:
     def _job_capture(job: JobState, capture_for: Callable[[str], Optional[PersistedCapture]]
                      ) -> Optional[PersistedCapture]:
         """The job's capture; once it's gone from the vault, one standing in for it, read from the
-        job's own hashlines file."""
+        job's own hashlines file, or from its queue when it cracks an SAE Commit."""
         capture = capture_for(job.capture_path)
         if capture is not None:
             return capture
         line = next((line for _, line in read_hc22000(job.hashlines_path)), None)
-        if line is None:
+        if line is not None:
+            return PersistedCapture(type=CaptureType.PMKID if line.is_pmkid else CaptureType.HS, timestamp=0,
+                                    path=job.hashlines_path, bssid=line.bssid, ssid=line.ssid)
+        queue = WordlistQueue.from_job(job)
+        if not queue.bssid:
             return None
-        return PersistedCapture(type=CaptureType.PMKID if line.is_pmkid else CaptureType.HS, timestamp=0,
-                                path=job.hashlines_path, bssid=line.bssid, ssid=line.ssid)
+        return PersistedCapture(type=CaptureType.SAE, timestamp=0, path=job.capture_path, bssid=queue.bssid,
+                                ssid=queue.ssid or None)
 
     def _persist_cracked_key(self, job: JobState, res: ToolResult,
                              capture_for: Callable[[str], Optional[PersistedCapture]]) -> None:

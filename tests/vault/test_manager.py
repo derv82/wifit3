@@ -10,6 +10,7 @@ from wifit3.models import PersistedCapture
 from wifit3.persist.ap_state import PasswordStatus
 from wifit3.crack import wpa_psk
 from wifit3.dot11.wpa import derive_pmk
+from wifit3.vault.tools.cracker import WordlistQueue
 
 class DummyTool:
     def __init__(self, name="dummy", capabilities=ToolCapability.NONE):
@@ -352,6 +353,23 @@ def test_a_job_whose_capture_is_gone_still_launches_and_saves_its_key_from_its_o
         manager.poll_jobs()
 
     manager.vault.save_wpa_psk.assert_called_once_with("Cafe WiFi", "00:11:22:33:44:55", "newpass1")
+
+
+def test_a_running_sae_job_whose_capture_is_deleted_still_saves_its_key(manager):
+    from wifit3.models.access_point import CaptureType
+    cap = PersistedCapture(type=CaptureType.SAE, timestamp=0, path="Cafe_00-11-22-33-44-55_1_sae.json",
+                           bssid="00:11:22:33:44:55", ssid="Cafe")
+    manager.vault.all_captures.return_value = [cap]
+    job_id = manager.submit_job("dummy", cap, {}, [])
+    manager.poll_jobs()
+    WordlistQueue(bssid=cap.bssid, ssid="Cafe").write_to(manager.jobs[job_id])
+    manager.vault.all_captures.return_value = []
+    with patch.object(manager.tools["dummy"], "poll_status") as mock_poll:
+        mock_poll.return_value = ToolResult(status=ToolStatus.SUCCESS, value="Cracked!", keys=("password",))
+        manager.poll_jobs()
+
+    manager.vault.save_wpa_psk.assert_called_once_with("Cafe", "00:11:22:33:44:55", "password")
+    assert manager.job_bssid(manager.jobs[job_id]) == "00:11:22:33:44:55"
 
 
 def test_a_job_with_neither_capture_nor_hashlines_errors(manager):

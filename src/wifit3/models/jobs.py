@@ -50,7 +50,7 @@ class JobState:
     log_path: Optional[str] = None
     api_id: Optional[str] = None
     config: dict[str, Any] = field(default_factory=dict)        # launch request from the tool's modal
-    tool_state: dict[str, Any] = field(default_factory=dict)    # tool-owned; no caller reads inside it
+    tool_state: dict[str, Any] = field(default_factory=dict)    # tool-owned; read through the tool's queue class
     actions: JobAction = JobAction.NONE                         # derived each poll, not persisted
 
     def to_dict(self) -> dict[str, Any]:
