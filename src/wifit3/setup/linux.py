@@ -436,12 +436,6 @@ def _desc_from_conf(path: Path) -> str | None:
     return None
 
 
-def confs_blacklisting(module: str) -> list[str]:
-    """The wifit3 chipset keys whose blacklist conf blocks ``module``."""
-    return sorted(k for k, p in _installed_blacklist_confs().items()
-                  if module in modules_in_conf(p))
-
-
 def _target_modules(target: SetupTarget) -> set[str]:
     """The kernel modules ``target`` blocks: its own conf if installed, else live discovery (which
     works even on an unbound card via modalias) so the never-explicitly-installed sibling case still

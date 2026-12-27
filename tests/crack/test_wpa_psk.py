@@ -294,6 +294,8 @@ def test_psk_verdict_judges_on_authorized_lines_when_there_are_any():
     assert _verdict(["hashcat!"], _HASHCAT_EAPOL_LINE) is True
     assert _verdict(["hashcat?"], _HASHCAT_EAPOL_LINE) is False
     assert _verdict(["hashcat!"], _CHALLENGE_LINE, _UNMATCHED_AUTHORIZED_LINE) is False
+    unmatched_challenge_line = _UNMATCHED_AUTHORIZED_LINE[:-2] + "80"
+    assert _verdict(["hashcat!"], unmatched_challenge_line, _HASHCAT_EAPOL_LINE) is True
 
 
 def test_psk_verdict_on_only_m1m2_lines_matches_or_cannot_tell():

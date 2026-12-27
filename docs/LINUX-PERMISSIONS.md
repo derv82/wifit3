@@ -160,8 +160,8 @@ VID:PIDs granted) or not.
 
 ### 6a. What this simplifies
 
-The reference-counting machinery (`SiblingConf`, `plan_uninstall`, `_residual_blocked`,
-`confs_blacklisting`) exists only because two files could blacklist the same module. With one file per
+The reference-counting machinery (`SiblingConf`, `plan_uninstall`, `_residual_blocked`)
+exists only because two files could blacklist the same module. With one file per
 module that cannot happen, so that whole subsystem can be deleted. Uninstall becomes: remove this
 module's pair.
 

@@ -10,7 +10,7 @@ module via the RX callback rather than in the hot-path beacon parser.
 The WSC spec primitives are pure and live in `dot11/wsc/`, reused by both roles:
 - `dot11/wsc/crypto.py`: DH over RFC-3526 MODP group 5 (`pow()`), HMAC-SHA256, the WPS
   KDF, DHKey/KDK/AuthKey/KeyWrapKey derivation, AES-128-CBC (M5/M7 encrypted settings),
-  PIN checksum, and `check_pin_half`. Pure functions with no I/O, offline-testable
+  and the PIN checksum. Pure functions with no I/O, offline-testable
   against hostapd/pixiewps vectors.
 - `dot11/wsc/messages.py`: the WSC TLV codec + EAP/EAPOL framing (Expanded type 254, WFA
   vendor ID). Builds M2/M4/M6; parses M1/M3/M5/M7/NACK/ACK/DONE.

@@ -4,7 +4,7 @@ The single sink for everything we passively learn from WEP-encrypted Data
 frames on the RX/parse path. One ``observe(bssid, parsed)`` call routes a frame to all the
 right buckets:
 
-  - unique 3-byte IVs (deduped) → the count that drives "ETA to 10k"
+  - unique 3-byte IVs (deduped) → the unique-IV count
   - broadcast ARP-sized frames → replay seeds for the ARP-replay attack
   - those same frames' (IV, ciphertext) → PTW crack samples (known plaintext)
 
@@ -18,7 +18,6 @@ the heavy buffers live here so the ``WepStats`` model stays cheap to poll.
 """
 from __future__ import annotations
 
-import time
 from collections import deque
 from typing import TYPE_CHECKING, Deque, Dict, List, Optional, Set
 
@@ -26,10 +25,6 @@ from wifit3.models import WepStats
 
 if TYPE_CHECKING:
     from wifit3.dot11.packet import WepDataPacket
-
-# Unique-IV count at which a 40-bit (5-byte) WEP key typically becomes
-# recoverable with PTW. Drives the Focus "ETA to Nk" line.
-WEP_CRACK_IV_THRESHOLD = 10_000
 
 # WEP-encrypted ARP REQUEST recognition (passive, no decrypt). ARP requests
 # are broadcast; the on-air 802.11 length is the tell:
@@ -58,87 +53,41 @@ CHOP_RING_MAXLEN = 64
 CHOP_MIN_LEN = 68
 
 
-class RateTracker:
-    """Sliding-window event-rate estimator (events/second).
-
-    Records event timestamps and reports the rate over a trailing window.
-    ``rate()`` prunes to *now* on every call, so the rate decays correctly
-    toward zero when events stop arriving, important for the ETA readout,
-    which must not freeze on the last-seen rate when a target goes quiet.
-    """
-
-    def __init__(self, window_s: float = 10.0):
-        self._window_s = window_s
-        self._events: Deque[float] = deque()
-
-    def mark(self, now: Optional[float] = None) -> None:
-        now = time.time() if now is None else now
-        self._events.append(now)
-        self._prune(now)
-
-    def rate(self, now: Optional[float] = None) -> float:
-        now = time.time() if now is None else now
-        self._prune(now)
-        if not self._events:
-            return 0.0
-        span = now - self._events[0]
-        if span <= 0:
-            # All events landed this same instant, not enough spread to
-            # divide by; report the raw count as a 1-second rate floor.
-            return float(len(self._events))
-        return len(self._events) / span
-
-    def _prune(self, now: float) -> None:
-        cutoff = now - self._window_s
-        while self._events and self._events[0] < cutoff:
-            self._events.popleft()
-
-
 class WepCaptureStore:
     """Per-interface registry of WEP capture state, keyed by BSSID.
 
     One instance lives on each ``WlanInterface``. ``observe()`` is the single
     RX entry point; the ``record_*`` methods are the low-level buckets it
     routes to (and are unit-tested directly). Everything else is read-only
-    accessors for the UI / cracker (counts, rate, ETA, seeds, samples).
+    accessors for the UI / cracker (counts, seeds, samples).
     """
 
     # Frames whose destination is broadcast are ARP-replay / crack candidates.
     _BROADCAST = "ff:ff:ff:ff:ff:ff"
 
-    def __init__(self, rate_window_s: float = 10.0):
-        self._rate_window_s = rate_window_s
+    def __init__(self):
         self._unique_ivs: Dict[str, Set[bytes]] = {}
         self._stats: Dict[str, WepStats] = {}
-        self._rates: Dict[str, RateTracker] = {}
         # Per-BSSID ring of replayable (ToDS) ARP-like frames (raw bytes).
         self._arp_candidates: Dict[str, Deque[bytes]] = {}
         # Broadcast WEP data frames of any size: ChopChop chop seeds (superset
         # of the ARP-sized ring above; includes IP broadcasts).
         self._chop_candidates: Dict[str, Deque[bytes]] = {}
-        # Per-BSSID count of ALL broadcast WEP frames seen (both directions,
-        # any size), for visibility ("N seen / M usable seeds").
-        self._broadcast_seen: Dict[str, int] = {}
         # Per-BSSID PTW crack samples: (iv, cipher16) for ARP-sized broadcast
         # frames (known plaintext), deduped by IV. This is the cracker's input,
         # kept separate from the small replay-seed ring because the cracker
         # needs tens of thousands of distinct IVs.
         self._crack_samples: Dict[str, List[tuple]] = {}
         self._crack_ivs: Dict[str, Set[bytes]] = {}
-        # Sample acquisition rate (samples/s), for the crack ETA.
-        self._sample_rates: Dict[str, RateTracker] = {}
 
     def remove(self, bssid: str) -> None:
         for registry in (
             self._unique_ivs,
             self._stats,
-            self._rates,
             self._arp_candidates,
             self._chop_candidates,
-            self._broadcast_seen,
             self._crack_samples,
             self._crack_ivs,
-            self._sample_rates,
         ):
             registry.pop(bssid, None)
 
@@ -166,24 +115,19 @@ class WepCaptureStore:
                 self.record_crack_sample(bssid, iv, cipher)
         return stats
 
-    def record(self, bssid: str, iv: bytes, now: Optional[float] = None) -> WepStats:
+    def record(self, bssid: str, iv: bytes) -> WepStats:
         """Tally one WEP Data frame's IV for ``bssid``.
 
-        Bumps ``unique_ivs`` and marks the rate tracker only when ``iv`` is
-        one we haven't seen for this BSSID (unique IVs are what cracking
-        actually needs: replayed frames reuse
-        a fixed IV and must not inflate the count or the rate). Returns the
-        BSSID's ``WepStats`` so the caller can attach it to the AP on first
-        sight.
+        Bumps ``unique_ivs`` only when ``iv`` is one we haven't seen for this
+        BSSID (unique IVs are what cracking actually needs: replayed frames
+        reuse a fixed IV and must not inflate the count). Returns the BSSID's
+        ``WepStats`` so the caller can attach it to the AP on first sight.
         """
         stats = self._stats.setdefault(bssid, WepStats())
         seen = self._unique_ivs.setdefault(bssid, set())
         if iv not in seen:
             seen.add(iv)
             stats.unique_ivs += 1
-            self._rates.setdefault(
-                bssid, RateTracker(self._rate_window_s)
-            ).mark(now)
         return stats
 
     def stats(self, bssid: str) -> Optional[WepStats]:
@@ -193,30 +137,6 @@ class WepCaptureStore:
         stats = self._stats.get(bssid)
         return stats.unique_ivs if stats else 0
 
-    def rate(self, bssid: str, now: Optional[float] = None) -> float:
-        """Unique-IV acquisition rate (IVs/second) over the trailing window."""
-        rt = self._rates.get(bssid)
-        return rt.rate(now) if rt else 0.0
-
-    def eta_seconds(
-        self,
-        bssid: str,
-        target: int = WEP_CRACK_IV_THRESHOLD,
-        now: Optional[float] = None,
-    ) -> Optional[float]:
-        """Seconds until ``target`` unique IVs at the current rate.
-
-        Returns 0.0 if already at/past the target, and None when there's no
-        usable rate yet (can't estimate: caller renders a placeholder).
-        """
-        remaining = target - self.unique_count(bssid)
-        if remaining <= 0:
-            return 0.0
-        r = self.rate(bssid, now)
-        if r <= 0:
-            return None
-        return remaining / r
-
     # ---- Broadcast-frame candidates (ARP replay + ChopChop seeds) -----------
 
     def record_broadcast_frame(
@@ -224,14 +144,12 @@ class WepCaptureStore:
     ) -> bool:
         """File one broadcast WEP Data frame into the candidate rings.
 
-        Counts every broadcast frame seen (for the UI's 'N seen / M usable'
-        visibility), keeps any of usable size as a ChopChop seed, and (for
-        frames matching the ARP-request length heuristic, regardless of DS
-        direction) also keeps it in the ARP-replay ring (the replay engine
-        re-addresses it into a replayable ToDS frame). Returns True if it was
-        ARP-sized (i.e. landed in the ARP ring).
+        Keeps any of usable size as a ChopChop seed, and (for frames matching
+        the ARP-request length heuristic, regardless of DS direction) also keeps
+        it in the ARP-replay ring (the replay engine re-addresses it into a
+        replayable ToDS frame). Returns True if it was ARP-sized (i.e. landed in
+        the ARP ring).
         """
-        self._broadcast_seen[bssid] = self._broadcast_seen.get(bssid, 0) + 1
         # Any broadcast WEP data frame of usable size is a ChopChop seed (ARP or
         # IP alike). Keep a broad ring so ChopChop isn't limited to ARP frames.
         if len(raw) >= CHOP_MIN_LEN:
@@ -254,19 +172,9 @@ class WepCaptureStore:
         captured frames, any size, ARP and IP alike)."""
         return list(self._chop_candidates.get(bssid, ()))
 
-    def arp_candidate_count(self, bssid: str) -> int:
-        return len(self._arp_candidates.get(bssid, ()))
-
-    def broadcast_seen_count(self, bssid: str) -> int:
-        """All broadcast WEP frames seen (any size/direction), for the UI's
-        'N seen / M usable' visibility."""
-        return self._broadcast_seen.get(bssid, 0)
-
     # ---- PTW crack samples --------------------------------------------------
 
-    def record_crack_sample(
-        self, bssid: str, iv: bytes, cipher: bytes, now: Optional[float] = None
-    ) -> bool:
+    def record_crack_sample(self, bssid: str, iv: bytes, cipher: bytes) -> bool:
         """Store one (IV, cipher) PTW sample, deduped by IV. Caller passes
         these only for ARP-sized broadcast frames, where the plaintext (hence
         keystream) is known. Returns True if it was a new IV."""
@@ -275,13 +183,6 @@ class WepCaptureStore:
             return False
         seen.add(iv)
         self._crack_samples.setdefault(bssid, []).append((bytes(iv), bytes(cipher)))
-        # Track the SAMPLE acquisition rate separately from unique IVs. Samples
-        # (ARP-sized broadcast, known-plaintext) are a subset, and they're what
-        # actually gates cracking, so the crack ETA must use this rate, not the
-        # unique-IV rate (which races ahead via the client's organic traffic).
-        self._sample_rates.setdefault(
-            bssid, RateTracker(self._rate_window_s)
-        ).mark(now)
         return True
 
     def crack_samples(self, bssid: str) -> List[tuple]:
@@ -290,22 +191,3 @@ class WepCaptureStore:
 
     def crack_sample_count(self, bssid: str) -> int:
         return len(self._crack_samples.get(bssid, ()))
-
-    def crack_rate(self, bssid: str, now: Optional[float] = None) -> float:
-        """Usable-IV (crack-sample) acquisition rate, samples/second."""
-        rt = self._sample_rates.get(bssid)
-        return rt.rate(now) if rt else 0.0
-
-    def crack_eta_seconds(
-        self, bssid: str, target: int, now: Optional[float] = None
-    ) -> Optional[float]:
-        """Seconds until ``target`` crack samples at the current sample rate.
-        This is the REAL ETA-to-crackable (the cracker gates on samples, not
-        unique IVs). 0.0 if already there; None when there's no usable rate."""
-        remaining = target - self.crack_sample_count(bssid)
-        if remaining <= 0:
-            return 0.0
-        r = self.crack_rate(bssid, now)
-        if r <= 0:
-            return None
-        return remaining / r

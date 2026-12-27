@@ -153,20 +153,6 @@ def e_or_r_hash(
     return hmac_sha256(authkey, secret_nonce, psk, pke, pkr)
 
 
-def check_pin_half(
-    authkey: bytes,
-    secret_nonce: bytes,
-    expected_hash: bytes,
-    pin_half_ascii: bytes,
-    pke: bytes,
-    pkr: bytes,
-) -> bool:
-    """PixieWPS verify primitive: does ``pin_half`` reproduce ``expected_hash``
-    given the recovered secret nonce E-S{1,2}? (hostapd-equivalent check.)"""
-    psk = hmac_sha256(authkey, pin_half_ascii)[:PSK_LEN]
-    return hmac_sha256(authkey, secret_nonce, psk, pke, pkr) == expected_hash
-
-
 # ---------------------------------------------------------------------------
 # Authenticator / Key Wrap Authenticator (truncated HMACs)
 # ---------------------------------------------------------------------------

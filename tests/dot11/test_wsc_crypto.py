@@ -80,17 +80,10 @@ def test_derive_keys_and_pin_halves():
     authkey, kwk, emsk = wc.derive_keys(shared_r, nonce_e, mac_e, nonce_r)
     assert len(authkey) == 32 and len(kwk) == 16 and len(emsk) == 32
 
-    # Enrollee commits E-Hash1/2 over its secret nonces for the real PIN.
     pin = "12345670"                            # valid checksum; not a real cred
     psk1, psk2 = wc.derive_psk(authkey, pin)
-    es1, es2 = b"\x11" * 16, b"\x22" * 16
-    ehash1 = wc.e_or_r_hash(authkey, es1, psk1, pke, pkr)
-    ehash2 = wc.e_or_r_hash(authkey, es2, psk2, pke, pkr)
-
-    # PixieWPS verify primitive: the true halves match, wrong halves don't.
-    assert wc.check_pin_half(authkey, es1, ehash1, b"1234", pke, pkr)
-    assert wc.check_pin_half(authkey, es2, ehash2, b"5670", pke, pkr)
-    assert not wc.check_pin_half(authkey, es1, ehash1, b"9999", pke, pkr)
+    assert psk1 == wc.hmac_sha256(authkey, b"1234")[:wc.PSK_LEN]
+    assert psk2 == wc.hmac_sha256(authkey, b"5670")[:wc.PSK_LEN]
 
 
 # ---- Encrypted-settings round-trip (KeyWrapKey + KWA) ---------------------

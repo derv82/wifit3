@@ -408,11 +408,9 @@ def test_kind_predicates(tmp_path):
     assert v.has_wep_key(wep_ap)
 
     wps_ap = AccessPoint(bssid="00:11:22:33:44:bb", ssid="P")
-    assert v.wps_capture(wps_ap) is None and not v.has_wps_psk(wps_ap)
+    assert not v.has_wps_psk(wps_ap)
     v.save_wps_pbc(wps_ap, "hunter2")
     assert v.has_wps_psk(wps_ap)
-    cap = v.wps_capture(wps_ap)
-    assert cap is not None and cap.value == "hunter2"
 
 
 def test_detailed_summary(tmp_path):
@@ -433,7 +431,7 @@ def test_detailed_summary(tmp_path):
     assert summary["WPS PBC"][0].value == "hunter2"
 
 
-# ---- all_captures / delete / zip / open_directory / capture_payload ----------
+# ---- all_captures / delete / zip / open_directory ----------------------------
 
 def test_all_captures_flat_across_aps(tmp_path):
     v = Vault()
@@ -562,18 +560,6 @@ def test_open_directory_raises_file_not_found_before_the_first_capture(tmp_path,
     with pytest.raises(FileNotFoundError):
         Vault().open_directory()
     popen.assert_not_called()
-
-
-def test_capture_payload_value_then_file(tmp_path):
-    v = Vault()
-    ap = _ap_with_hs()
-    v.save_handshake(ap, "11:22:33:44:55:66")
-    hs_cap = v.persisted(ap.bssid)[0]
-    Path(hs_cap.path).write_text("WPA*02*deadbeef\n", encoding="utf-8")
-    assert v.capture_payload(hs_cap) == "WPA*02*deadbeef"
-    v.save_wep_key(ap, b"abcde")
-    wep_cap = next(c for c in v.persisted(ap.bssid) if c.type == CaptureType.WEP)
-    assert v.capture_payload(wep_cap) == b"abcde".hex()
 
 
 # ---- auto-crack threshold ----------------------------------------------------
@@ -866,25 +852,6 @@ def _write_m1m2_line(d, ssid: str, bssid: str, psk: str) -> None:
     (d / f"{ssid}_{bssid.replace(':', '-')}.hc22000").write_text(line, encoding="utf-8")
 
 
-def test_verify_wpa_psk_true_false_none_and_raw_pmk(tmp_path):
-    pmk = derive_pmk("correct horse", b"HomeNet")
-    _write_pmkid_line(tmp_path, "HomeNet", "aa:bb:cc:dd:ee:01", pmk)
-    v = Vault()
-    assert v.verify_wpa_psk("aa:bb:cc:dd:ee:01", "correct horse") is True
-    assert v.verify_wpa_psk("aa:bb:cc:dd:ee:01", "wrong horse") is False
-    assert v.verify_wpa_psk("aa:bb:cc:dd:ee:01", pmk.hex().upper()) is True
-    assert v.verify_wpa_psk("aa:bb:cc:dd:ee:99", "correct horse") is None
-
-
-def _append_eapol_line(d, ssid: str, bssid: str, message_pair: str) -> None:
-    """One EAPOL hashline with a MIC no PSK matches, appended to the AP's .hc22000."""
-    mac_ap = bssid.replace(":", "")
-    line = (f"WPA*02*{'00' * 16}*{mac_ap}*{_STA}*{ssid.encode().hex()}*{'11' * 32}"
-            f"*{_eapol_payload(bytes(16)).hex()}*{message_pair}\n")
-    with (d / f"{ssid}_{bssid.replace(':', '-')}.hc22000").open("a", encoding="utf-8") as f:
-        f.write(line)
-
-
 def test_dates_read_from_pcaps_are_saved_so_they_are_read_once(tmp_path):
     bssid, pmk = "aa:bb:cc:dd:ee:01", derive_pmk("correct horse", b"HomeNet")
     _write_pmkid_line(tmp_path, "HomeNet", bssid, pmk)
@@ -909,7 +876,6 @@ def test_a_typed_psk_a_dated_authorized_capture_refutes_is_stale_and_not_held(tm
     write_hashline_dates("HomeNet", bssid, {v.ap_state(bssid).hashlines[0].raw: 1_700_000_000})
     v.notify_changed(bssid)
 
-    assert v.verify_wpa_psk(bssid, "wrong horse") is False
     v.save_wpa_psk("HomeNet", bssid, "wrong horse")
 
     state = v.ap_state(bssid)
@@ -927,25 +893,6 @@ def test_a_typed_psk_does_not_block_auto_crack_once_a_capture_refutes_it(tmp_pat
 
     assert v.known_psk(AccessPoint(bssid="aa:bb:cc:dd:ee:ff")) is None
     submit.assert_called_once()
-
-
-def test_verify_wpa_psk_m1m2_lines_cannot_reject(tmp_path):
-    _append_eapol_line(tmp_path, "HomeNet", "02:00:00:00:00:01", "00")
-    _append_eapol_line(tmp_path, "HomeNet", "02:00:00:00:00:01", "80")
-    v = Vault()
-    assert v.verify_wpa_psk("02:00:00:00:00:01", "wrong horse") is None
-    _append_eapol_line(tmp_path, "HomeNet", "02:00:00:00:00:01", "02")
-    v = Vault()
-    assert v.verify_wpa_psk("02:00:00:00:00:01", "wrong horse") is False
-
-
-def test_verify_wpa_psk_matches_beside_m1m2_lines(tmp_path):
-    pmk = derive_pmk("correct horse", b"HomeNet")
-    _write_pmkid_line(tmp_path, "HomeNet", "02:00:00:00:00:01", pmk)
-    _append_eapol_line(tmp_path, "HomeNet", "02:00:00:00:00:01", "00")
-    v = Vault()
-    assert v.verify_wpa_psk("02:00:00:00:00:01", pmk.hex()) is True
-    assert v.verify_wpa_psk("02:00:00:00:00:01", "f" * 64) is False
 
 
 def test_propagate_saves_only_related_aps_whose_lines_it_cracks(tmp_path):

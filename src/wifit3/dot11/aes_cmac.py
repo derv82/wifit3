@@ -80,11 +80,6 @@ def _double(value: int) -> int:
     return shifted ^ _CMAC_RB if value >> 127 else shifted
 
 
-def aes128_encrypt(key: bytes, block: bytes) -> bytes:
-    """AES-128 encryption of one 16-byte block."""
-    return _encrypt(_expand_key(key), int.from_bytes(block, "big")).to_bytes(_BLOCK_LEN, "big")
-
-
 def aes_cmac(key: bytes, message: bytes) -> bytes:
     """AES-128-CMAC tag (RFC 4493), 16 bytes."""
     w = _expand_key(key)

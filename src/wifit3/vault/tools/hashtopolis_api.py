@@ -309,11 +309,6 @@ def api_endpoint(url: str, access_key: str) -> str:
     return _server_base(url) + suffix
 
 
-def user_api_endpoint(url: str) -> str:
-    """``http://host:8080`` (scheme optional) to its ``/api/user.php``."""
-    return _server_base(url) + "/api/user.php"
-
-
 def _server_base(url: str) -> str:
     base = url.strip().rstrip("/")
     if "://" not in base:

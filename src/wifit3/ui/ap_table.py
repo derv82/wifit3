@@ -343,10 +343,6 @@ class APTable(ScrollView, can_focus=True):
         return len(self._order)
 
     @property
-    def ordered_bssids(self) -> List[str]:
-        return list(self._order)
-
-    @property
     def cursor_bssid(self) -> Optional[str]:
         return self._cursor_bssid
 
@@ -356,10 +352,6 @@ class APTable(ScrollView, can_focus=True):
         if self._cursor_bssid is None:
             return -1
         return self._index.get(self._cursor_bssid, -1)
-
-    def row_data(self, bssid: str) -> Optional[APRow]:
-        entry = self._rows.get(bssid)
-        return entry.data if entry else None
 
     def set_rows(self, rows: Iterable[APRow]) -> None:
         """Replace the row set. Only cells whose values moved are rebuilt, and only

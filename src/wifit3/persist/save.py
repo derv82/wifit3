@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import os
 import time
-from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
@@ -12,8 +11,6 @@ from typing import Optional
 from wifit3.crack.hc22000_format import eapol_hashlines, parse_hc22000, pmkid_hashline, read_hc22000
 from wifit3.models import AccessPoint
 from wifit3.persist.common import (
-    LEGACY_CAPTURE_RE,
-    bssid_to_colon,
     bssid_to_dashed,
     safe_ssid,
 )
@@ -136,66 +133,6 @@ class HcFiles:
             self.agg_path.write_text(line + "\n", encoding="utf-8")
         return self.agg_path
 
-    def consolidate(self, legacy_paths: list[Path]) -> tuple[int, int]:
-        """Merge legacy paths into self.agg_path and unlink legacy files."""
-        seen_anonces: set[str] = set()
-        seen_pmkids: set[str] = set()
-        merged_lines: list[str] = []
-
-        if self.agg_path.exists():
-            try:
-                for ln in self.agg_path.read_text(encoding="utf-8", errors="replace").splitlines():
-                    ln = ln.strip()
-                    if not ln:
-                        continue
-                    e = parse_hc22000(ln)
-                    if e:
-                        if e.is_pmkid and e.pmkid_or_mic:
-                            seen_pmkids.add(e.pmkid_or_mic)
-                        elif not e.is_pmkid and e.anonce:
-                            seen_anonces.add(e.anonce)
-                    merged_lines.append(ln)
-            except OSError:
-                pass
-
-        files_to_delete: list[Path] = []
-        for lf in legacy_paths:
-            try:
-                text = lf.read_text(encoding="utf-8", errors="replace")
-            except OSError:
-                continue
-
-            for ln in text.splitlines():
-                ln = ln.strip()
-                if not ln:
-                    continue
-                e = parse_hc22000(ln)
-                if e:
-                    if e.is_pmkid and e.pmkid_or_mic:
-                        if e.pmkid_or_mic in seen_pmkids:
-                            continue
-                        seen_pmkids.add(e.pmkid_or_mic)
-                    elif not e.is_pmkid and e.anonce:
-                        if e.anonce in seen_anonces:
-                            continue
-                        seen_anonces.add(e.anonce)
-                merged_lines.append(ln)
-
-            files_to_delete.append(lf)
-
-        deleted = 0
-        if merged_lines:
-            self.agg_path.write_text("\n".join(merged_lines) + "\n", encoding="utf-8")
-            for lf in files_to_delete:
-                if lf.resolve() != self.agg_path.resolve():
-                    try:
-                        lf.unlink()
-                        deleted += 1
-                    except OSError:
-                        pass
-            return 1, deleted
-        return 0, 0
-
 
 def save_handshake(ap: AccessPoint, client_mac: str) -> Optional[SaveResult]:
     """Save (unless deduped) 4-way handshake for ap.handshakes[client_mac]"""
@@ -257,33 +194,6 @@ def save_pmkid(ap: AccessPoint, client_mac: str) -> Optional[SaveResult]:
 
     target_path = hc.write_pmkid(line)
     return SaveResult(path=target_path, was_new=True)
-
-
-def consolidate_hc_files(captures_dir: Path) -> tuple[int, int]:
-    """Merge legacy timestamped .hc22000 files into 1 .hc22000 file per AP.
-
-    Returns (migrated_target_count, deleted_legacy_count).
-    """
-    if not captures_dir.is_dir():
-        return 0, 0
-
-    groups: dict[tuple[str, str], list[Path]] = defaultdict(list)
-    for p in captures_dir.iterdir():
-        if not p.is_file():
-            continue
-        m = LEGACY_CAPTURE_RE.match(p.name)
-        if m and m.group("ext") == "hc22000" and m.group("kind") in ("handshake", "pmkid"):
-            groups[(m.group("ssid"), bssid_to_colon(m.group("bssid")))].append(p)
-
-    migrated_total = 0
-    deleted_total = 0
-    for (ssid, bssid), legacy_paths in groups.items():
-        hc = HcFiles(captures_dir, ssid, bssid)
-        migrated, deleted = hc.consolidate(legacy_paths)
-        migrated_total += migrated
-        deleted_total += deleted
-
-    return migrated_total, deleted_total
 
 
 # ----- WEP key --------------------------------------------------------------

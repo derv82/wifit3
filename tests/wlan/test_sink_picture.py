@@ -51,8 +51,7 @@ def test_broadcast_wep_stored_as_arp_candidate_either_direction():
     for src, to_ds in (("aa:bb:cc:dd:ee:01", True), ("aa:bb:cc:dd:ee:02", False)):
         s.update(pkt({"type": "wep_data", "bssid": b, "source": src, "dest": "ff:ff:ff:ff:ff:ff",
                       "to_ds": to_ds, "rssi": -45, "wep_iv": b"\x09\x08\x07", "raw": b"\x00" * 68}), W0)
-    assert s.wep_store.arp_candidate_count(b) == 2
-    assert s.wep_store.broadcast_seen_count(b) == 2
+    assert len(s.wep_store.arp_candidates(b)) == 2
 
 
 def test_real_client_creates_handshake_with_eapol_frames():

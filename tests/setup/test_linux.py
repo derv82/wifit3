@@ -571,15 +571,6 @@ def test_modules_in_conf_parses_blacklist_lines(monkeypatch, tmp_path):
     assert lin.modules_in_conf(blacklist_path("rt5372")) == {"rt2800usb", "rt2800lib"}
 
 
-def test_confs_blacklisting_finds_every_holder_of_a_module(monkeypatch, tmp_path):
-    _point_paths_at_tmp(monkeypatch, tmp_path)
-    _write_blacklist("rt5372", "Ralink RT5372", "rt2800usb")
-    _write_blacklist("rt2800usb", "Ralink RT5572 (PAU09)", "rt2800usb")
-    _write_blacklist("ar9271", "Atheros AR9271", "ath9k_htc")
-    assert lin.confs_blacklisting("rt2800usb") == ["rt2800usb", "rt5372"]
-    assert lin.confs_blacklisting("ath9k_htc") == ["ar9271"]
-
-
 def test_plan_uninstall_no_siblings(monkeypatch, tmp_path):
     _point_paths_at_tmp(monkeypatch, tmp_path)
     _write_blacklist("ar9271", "Atheros AR9271", "ath9k_htc")

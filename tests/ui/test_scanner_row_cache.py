@@ -284,12 +284,12 @@ async def test_the_live_tick_still_tracks_a_mutating_ap(scanner):
 
     screen.refresh_table()
     table = screen.query_one("#ap-table")
-    assert table.row_data(ap.bssid).clients == 0
+    assert table._rows[ap.bssid].data.clients == 0
 
     app.array.clients[client.mac] = client
     screen.refresh_table()
-    assert table.row_data(ap.bssid).clients == 1
+    assert table._rows[ap.bssid].data.clients == 1
 
     ap.signal_by_card["card0"] = -31
     screen.refresh_table()
-    assert table.row_data(ap.bssid).signal == -31
+    assert table._rows[ap.bssid].data.signal == -31

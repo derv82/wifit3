@@ -263,16 +263,6 @@ class Vault:
         """Every saved capture across all APs, unordered (callers sort as needed)."""
         return [c for caps in self._index.values() for c in caps]
 
-    def capture_payload(self, capture: PersistedCapture) -> str:
-        """Copyable text for a capture: its stored value (WEP/WPS), else the file's
-        own contents (HS/PMKID hashlines). Empty string if unreadable."""
-        if capture.value is not None:
-            return capture.value
-        try:
-            return Path(capture.path).read_text(encoding="utf-8", errors="replace").strip()
-        except OSError:
-            return ""
-
     def summary(self) -> Optional[str]:
         """One-line count of every saved capture, e.g. '3 handshakes, 1 WEP key',
         or None when nothing is saved."""
@@ -319,10 +309,6 @@ class Vault:
         """True once we hold this AP's passphrase (see known_psk)."""
         return self.known_psk(ap) is not None
 
-    def verify_wpa_psk(self, bssid: str, psk: str) -> Optional[bool]:
-        """Check a PSK or 64-hex raw PMK against the AP's saved hashlines (see psk_verdict)."""
-        return psk_verdict([psk], [line for _, line in read_hashlines(bssid, self.persisted(bssid)).values()])
-
     def propagate_verified_psk(self, source_bssid: str, source_ssid: Optional[str],
                                psk: str) -> Future[List[str]]:
         """Save ``psk`` for every related AP (SSID family or sibling BSSID), one propagation at a time on
@@ -367,11 +353,6 @@ class Vault:
 
     def has_wps_psk(self, ap: "AccessPoint") -> bool:
         return any(c.type in WPS_CAPTURE_TYPES and c.value for c in self.persisted(ap.bssid))
-
-    def wps_capture(self, ap: "AccessPoint") -> Optional[PersistedCapture]:
-        """Newest saved WPS credential for this AP (PIN- or PBC-derived), or None."""
-        return next((c for c in self.persisted(ap.bssid)
-                     if c.type in WPS_CAPTURE_TYPES and c.value), None)
 
     def _has(self, bssid: str, kind: CaptureType) -> bool:
         return any(c.type == kind for c in self.persisted(bssid))
@@ -693,35 +674,6 @@ class Vault:
         if not captures_dir.is_dir():
             raise FileNotFoundError(f"No captures dir: {captures_dir}")
         _open_in_file_manager(captures_dir)
-
-    # ----- legacy .hc22000 consolidation (temporary: pre-aggregate installs) ---
-
-    def _legacy_hc_files(self) -> List[Path]:
-        """Pre-aggregate per-capture .hc22000 files still on disk (one file per
-        capture, vs today's one aggregate file per AP)."""
-        root = Path(Config.captures_dir)
-        if not root.is_dir():
-            return []
-        return [p for p in root.iterdir()
-                if p.is_file() and (m := LEGACY_CAPTURE_RE.match(p.name))
-                and m.group("ext") == "hc22000"]
-
-    def legacy_hc_file_count(self) -> int:
-        """Number of legacy per-capture .hc22000 files that could be consolidated."""
-        return len(self._legacy_hc_files())
-
-    def legacy_hc_unique_count(self) -> int:
-        """Distinct SSID+BSSID the legacy files would collapse into (one file each)."""
-        return len({f"{safe_ssid(m.group('ssid'))}_{bssid_to_dashed(m.group('bssid'))}"
-                    for p in self._legacy_hc_files()
-                    if (m := LEGACY_CAPTURE_RE.match(p.name))})
-
-    def consolidate_legacy_hc_files(self) -> tuple[int, int]:
-        """Merge legacy per-capture .hc22000 files into one per AP, then refresh the
-        cache. Returns (migrated_ap_count, deleted_file_count)."""
-        migrated, deleted = save.consolidate_hc_files(Path(Config.captures_dir))
-        self.refresh()
-        return migrated, deleted
 
     # ----- .hc49800 files of SAE Commits saved before v0.9 -----
 

@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.ecos_models import ecos_simple_model
 from wifit3.crack import prng as P
 
 _VEC = json.loads((Path(__file__).parent / "data" / "prng_vectors.json").read_text())
@@ -42,9 +43,9 @@ def test_ralink_forward_matches_reference(sreg, want):
 def test_ralink_recover_matches_reference(sreg, rec):
     forward = bytes.fromhex(_VEC["ralink_forward"][sreg])
     e_nonce = forward[32:48]
-    out = P.ralink_recover(e_nonce)
-    assert out is not None
-    es1, es2 = out
+    pairs = P.ralink_recover_pairs(e_nonce)
+    assert pairs is not None
+    es1, es2 = pairs[0]
     assert es1.hex() == rec["es1"]
     assert es2.hex() == rec["es2"]
     # The two secrets precede the nonce in the forward stream.
@@ -57,7 +58,7 @@ def test_ralink_recover_rejects_impossible_nonce():
     # 32-bit state is fixed by the final bytes, so byte 0 no longer regenerates).
     valid = P.ralink_forward_stream(0xCAFEBABE, 48)[32:48]
     corrupt = bytes([valid[0] ^ 0xFF]) + valid[1:]
-    assert P.ralink_recover(corrupt) is None
+    assert P.ralink_recover_pairs(corrupt) is None
 
 
 def test_find_glibc_nonce_seed_roundtrips_in_window():
@@ -84,7 +85,7 @@ def test_ecos_rand_stream_matches_reference(seed, want):
 
 def test_ecos_simple_model_recover_roundtrip():
     seed = (0x05 << 25) | 137          # small low 25 bits so the sweep finishes fast
-    nonce, es1, es2 = P.ecos_simple_model(seed)
+    nonce, es1, es2 = ecos_simple_model(seed)
     assert P.ecos_simple_recover(nonce, max_counter=1000) == (es1, es2)
 
 

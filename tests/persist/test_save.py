@@ -5,7 +5,6 @@ from wifit3.crack.hc22000_format import read_hc22000
 from wifit3.models import AccessPoint, HandshakeMessage, Handshake
 from wifit3.persist.save import (
     HcFiles,
-    consolidate_hc_files,
     save_handshake,
     save_pmkid,
     write_wep_key,
@@ -324,74 +323,6 @@ class TestSaveAggregatedCombined:
         assert len(lines_after) == 2
 
 
-# ---- Consolidate legacy captures -------------------------------------------
-
-class TestConsolidateHcFiles:
-    def test_consolidate_empty_and_nonexistent_dir(self, tmp_path):
-        assert consolidate_hc_files(tmp_path / "nonexistent") == (0, 0)
-        assert consolidate_hc_files(tmp_path) == (0, 0)
-
-    def test_consolidate_multiple_aps_and_deduplicates(self, tmp_path):
-        hs_line1 = f"WPA*02*{'01' * 16}*aabbccddeeff*112233445566*5465737431*{'11' * 32}**00\n"
-        hs_line2 = f"WPA*02*{'01' * 16}*aabbccddeeff*112233445566*5465737431*{'22' * 32}**00\n"
-        pmk_line1 = f"WPA*01*{'33' * 16}*aabbccddeeff*112233445566*5465737431***\n"
-        office_hs = f"WPA*02*{'01' * 16}*112233445566*aabbccddeeff*4f6666696365*{'44' * 32}**00\n"
-
-        # AP1 files: 2 handshakes (one duplicate), 1 pmkid
-        (tmp_path / "HomeNet_aa-bb-cc-dd-ee-ff_1700000001_handshake.hc22000").write_text(hs_line1, encoding="utf-8")
-        (tmp_path / "HomeNet_aa-bb-cc-dd-ee-ff_1700000002_handshake.hc22000").write_text(hs_line1, encoding="utf-8")  # dupe
-        (tmp_path / "HomeNet_aa-bb-cc-dd-ee-ff_1700000003_handshake.hc22000").write_text(hs_line2, encoding="utf-8")
-        (tmp_path / "HomeNet_aa-bb-cc-dd-ee-ff_1700000004_pmkid.hc22000").write_text(pmk_line1, encoding="utf-8")
-
-        # AP2 files: 1 handshake
-        (tmp_path / "Office_11-22-33-44-55-66_1700000005_handshake.hc22000").write_text(office_hs, encoding="utf-8")
-
-        # Non-legacy files: should stay untouched
-        pcap_file = tmp_path / "HomeNet_aa-bb-cc-dd-ee-ff_1700000001_handshake.pcap"
-        pcap_file.write_text("dummy pcap", encoding="utf-8")
-        wps_file = tmp_path / "HomeNet_aa-bb-cc-dd-ee-ff_1700000006_wps_pin.txt"
-        wps_file.write_text("PIN: 12345670", encoding="utf-8")
-        other_file = tmp_path / "notes.txt"
-        other_file.write_text("notes", encoding="utf-8")
-
-        migrated, deleted = consolidate_hc_files(tmp_path)
-        assert migrated == 2
-        assert deleted == 5
-
-        # Verify AP1 file has 3 unique lines (2 handshakes + 1 pmkid)
-        ap1_target = tmp_path / "HomeNet_aa-bb-cc-dd-ee-ff.hc22000"
-        assert ap1_target.exists()
-        ap1_lines = ap1_target.read_text(encoding="utf-8").strip().splitlines()
-        assert len(ap1_lines) == 3
-
-        # Verify AP2 file has 1 line
-        ap2_target = tmp_path / "Office_11-22-33-44-55-66.hc22000"
-        assert ap2_target.exists()
-        ap2_lines = ap2_target.read_text(encoding="utf-8").strip().splitlines()
-        assert len(ap2_lines) == 1
-
-        # Verify non-legacy files are preserved
-        assert pcap_file.exists()
-        assert wps_file.exists()
-        assert other_file.exists()
-
-    def test_consolidate_appends_to_existing_target(self, tmp_path):
-        hs_line1 = f"WPA*02*{'01' * 16}*aabbccddeeff*112233445566*5465737431*{'11' * 32}**00\n"
-        hs_line2 = f"WPA*02*{'01' * 16}*aabbccddeeff*112233445566*5465737431*{'22' * 32}**00\n"
-
-        target = tmp_path / "HomeNet_aa-bb-cc-dd-ee-ff.hc22000"
-        target.write_text(hs_line1, encoding="utf-8")
-
-        legacy = tmp_path / "HomeNet_aa-bb-cc-dd-ee-ff_1700000002_handshake.hc22000"
-        legacy.write_text(hs_line2, encoding="utf-8")
-
-        migrated, deleted = consolidate_hc_files(tmp_path)
-        assert migrated == 1
-        assert deleted == 1
-        assert not legacy.exists()
-
-        lines = target.read_text(encoding="utf-8").strip().splitlines()
-        assert len(lines) == 2
 
 
 # ---- HcFiles class ---------------------------------------------------------

@@ -1,5 +1,6 @@
 """Tests for native PixieWPS offline recovery."""
 
+from tests.ecos_models import ecos_knuth_model, ecos_simple_model, ecos_simplest_model
 from wifit3.campaigns.wps import pins
 from wifit3.crack import prng
 from wifit3.campaigns.wps.pixie import PixieBundle, PixieMode, recover_pin
@@ -200,7 +201,7 @@ def test_default_modes_recover_ralink_bundle():
 def test_ecos_simple_mode_recovers_pin():
     pin = pins.full_pin("8642", "097")
     seed = (0x05 << 25) | 137          # small low bits so the 25-bit sweep is fast in a test
-    nonce, es1, es2 = prng.ecos_simple_model(seed)
+    nonce, es1, es2 = ecos_simple_model(seed)
     bundle = _bundle_for(pin, es1, es2, nonce)
     result = recover_pin(bundle, modes=(PixieMode.ECOS_SIMPLE,), ecos_max_counter=1000)
     assert result.found and result.pin == pin and result.mode is PixieMode.ECOS_SIMPLE
@@ -208,7 +209,7 @@ def test_ecos_simple_mode_recovers_pin():
 
 def test_ecos_simplest_mode_recovers_pin_when_explicitly_bounded():
     pin = pins.full_pin("8642", "097")
-    nonce, es1, es2 = prng.ecos_simplest_model(137)
+    nonce, es1, es2 = ecos_simplest_model(137)
     bundle = _bundle_for(pin, es1, es2, nonce)
     result = recover_pin(
         bundle, modes=(PixieMode.ECOS_SIMPLEST,), ecos_simplest_max_counter=1_000,
@@ -218,7 +219,7 @@ def test_ecos_simplest_mode_recovers_pin_when_explicitly_bounded():
 
 def test_ecos_knuth_mode_recovers_pin_when_explicitly_bounded():
     pin = pins.full_pin("8642", "097")
-    nonce, es1, es2 = prng.ecos_knuth_model(137)
+    nonce, es1, es2 = ecos_knuth_model(137)
     bundle = _bundle_for(pin, es1, es2, nonce)
     result = recover_pin(bundle, modes=(PixieMode.ECOS_KNUTH,), ecos_knuth_max_counter=1_000)
     assert result.found and result.pin == pin and result.mode is PixieMode.ECOS_KNUTH

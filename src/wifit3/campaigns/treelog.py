@@ -18,11 +18,6 @@ def branch(msg: str) -> str:
     return f" [dim]├─►[/dim] {msg}"
 
 
-def branch_ok(msg: str) -> str:
-    """A non-terminal step that succeeded (├─✓); the group continues below it."""
-    return f" [dim]├─[/dim][green]✓[/green] {msg}"
-
-
 def leaf_ok(msg: str) -> str:
     """The terminal success line that closes the current group (└─✓)."""
     return f" [dim]└─[/dim][green]✓[/green] {msg}"
@@ -31,12 +26,6 @@ def leaf_ok(msg: str) -> str:
 def leaf_fail(msg: str) -> str:
     """The terminal failure / give-up line that closes the current group (└─╳)."""
     return f" [dim]└─[/dim][red]╳[/red] {msg}"
-
-
-def leaf_warn(msg: str) -> str:
-    """A terminal warning line closing the group (└─⚠) for inconclusive outcomes: neither
-    success nor clean failure (e.g. SAE probe rate-limited / PMF / off-channel)."""
-    return f" [dim]└─[/dim][yellow]⚠ [/yellow] {msg}"
 
 
 def leaf(msg: str) -> str:

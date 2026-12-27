@@ -163,11 +163,6 @@ class WepArpReplay:
     def is_active(self) -> bool:
         return self._active
 
-    @property
-    def target_pps(self) -> float:
-        """The controller's chosen injection rate, packets/second (target injects / window)."""
-        return self._target / self._WINDOW_S if self._WINDOW_S > 0 else self._target
-
     # ---- Candidate selection ------------------------------------------------
 
     def _next_candidate(self, candidates: List[bytes]) -> Optional[bytes]:
@@ -390,4 +385,3 @@ class WepArpReplay:
         self._last_state = state
         if state == "waiting-arp":
             self._log(treelog.branch("waiting for an ARP to replay"))
-

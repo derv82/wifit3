@@ -66,17 +66,8 @@ class FakeCollector:
     def unique_count(self, bssid: str) -> int:
         return self._unique
 
-    def rate(self, bssid: str, now=None) -> float:
-        return 0.0
-
     def arp_candidates(self, bssid: str) -> list[bytes]:
         return list(self._candidates)
-
-    def arp_candidate_count(self, bssid: str) -> int:
-        return len(self._candidates)
-
-    def broadcast_seen_count(self, bssid: str) -> int:
-        return len(self._candidates)
 
 
 def _fake_auth(iface, ap: AccessPoint, *, associated: bool) -> WepFakeAuth:

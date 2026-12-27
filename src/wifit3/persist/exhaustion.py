@@ -21,7 +21,6 @@ WORDLISTS_KEY = "wordlists"
 @dataclass(frozen=True)
 class Exhaustion:
     identity: str
-    wordlist_names: tuple[str, ...]     # as recorded, else the configured wordlist's; empty if unknown
     exhausted_hashlines: int
     hashlines: int
     latest: int             # epoch seconds of the newest record among the exhausted hashlines
@@ -119,12 +118,11 @@ def _names_for(identities: Iterable[str], names: dict[str, list[str]]) -> dict[s
 def read_exhaustion(metas: list[dict], capture_ids: Iterable[str]) -> dict[str, Exhaustion]:
     """Per wordlist identity that ran out on any of these hashlines or Commits, from the AP's .meta files
     (every SSID's, see ``read_bssid_metas``)."""
-    exhausted, names = _merged_records(metas)
+    exhausted, _ = _merged_records(metas)
     wanted = list(dict.fromkeys(capture_ids))
     epochs_by_identity = {identity: epochs for identity, recorded in exhausted.items()
                           if (epochs := [recorded[capture_id] for capture_id in wanted if capture_id in recorded])}
-    resolved = _names_for(epochs_by_identity, names)
-    return {identity: Exhaustion(identity, resolved[identity], len(epochs), len(wanted), max(epochs))
+    return {identity: Exhaustion(identity, len(epochs), len(wanted), max(epochs))
             for identity, epochs in epochs_by_identity.items()}
 
 

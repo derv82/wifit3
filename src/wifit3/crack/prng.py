@@ -181,12 +181,6 @@ def ralink_recover_pairs(e_nonce: bytes) -> Optional[Tuple[Tuple[bytes, bytes], 
     return (e_s1, e_s2), (e_s1_forward, e_s2_forward)
 
 
-def ralink_recover(e_nonce: bytes) -> Optional[Tuple[bytes, bytes]]:
-    """Rebuild the backward-compatible (E-S1, E-S2) pair for callers that need one pair."""
-    pairs = ralink_recover_pairs(e_nonce)
-    return pairs[0] if pairs is not None else None
-
-
 # --- eCos "simple" rand(): three LCG advances composed from disjoint top-bit slices ----------
 
 _ECOS_MULTIPLIER = 1103515245
@@ -215,16 +209,6 @@ def _ecos_low_bytes(state: int, count: int) -> Tuple[bytes, int]:
         value, state = ecos_rand(state)
         out.append(value & 0xFF)
     return bytes(out), state
-
-
-def ecos_simple_model(seed: int) -> Tuple[bytes, bytes, bytes]:
-    """The (nonce, E-S1, E-S2) a vulnerable eCos enrollee derives from ``seed``."""
-    state = seed & _U32
-    nonce_head = bytes([(state >> _ECOS_SEED_HIGH_SHIFT) & 0xFF])  # the seed's top 7 bits leak
-    nonce_tail, state = _ecos_low_bytes(state, _NONCE_LEN - 1)
-    e_s1, state = _ecos_low_bytes(state, _NONCE_LEN)
-    e_s2, _ = _ecos_low_bytes(state, _NONCE_LEN)
-    return nonce_head + nonce_tail, e_s1, e_s2
 
 
 def ecos_simple_recover(
@@ -273,20 +257,6 @@ def _ecos_stream(advance, seed: int, count: int) -> Tuple[bytes, int]:
         seed = advance(seed)
         output.append(seed & 0xFF)
     return bytes(output), seed
-
-
-def ecos_simplest_model(seed: int) -> Tuple[bytes, bytes, bytes]:
-    nonce, state = _ecos_stream(_ecos_simplest_advance, seed, _NONCE_LEN)
-    e_s1, state = _ecos_stream(_ecos_simplest_advance, state, _NONCE_LEN)
-    e_s2, _ = _ecos_stream(_ecos_simplest_advance, state, _NONCE_LEN)
-    return nonce, e_s1, e_s2
-
-
-def ecos_knuth_model(seed: int) -> Tuple[bytes, bytes, bytes]:
-    nonce, state = _ecos_stream(_ecos_knuth_advance, seed, _NONCE_LEN)
-    e_s1, state = _ecos_stream(_ecos_knuth_advance, state, _NONCE_LEN)
-    e_s2, _ = _ecos_stream(_ecos_knuth_advance, state, _NONCE_LEN)
-    return nonce, e_s1, e_s2
 
 
 def _ecos_full_seed_recover(advance, e_nonce: bytes, max_counter: int) -> Optional[Tuple[bytes, bytes]]:

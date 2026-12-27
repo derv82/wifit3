@@ -18,7 +18,7 @@ from wifit3.vault.tools import hashtopolis as ht
 from wifit3.vault.tools import hashtopolis_api as api_module
 from wifit3.vault.tools.hashtopolis_api import (AccessGroup, HashtopolisApi, HashtopolisError,
                                                 HashtopolisUnreachable, ServerFile, TaskProgress,
-                                                api_endpoint, user_api_endpoint)
+                                                api_endpoint)
 
 _ESSID = "test".encode().hex()
 _PMKID = f"WPA*01*{'11' * 16}*020000000a01*020000000b02*{_ESSID}***"
@@ -192,7 +192,7 @@ def test_job_on_another_server_is_not_adopted(server, tmp_path, monkeypatch):
     capture = _capture(tmp_path, _PMKID)
     job = _job(capture)
     job.api_id = "50"
-    job.tool_state.update(hashlist_id=40, server=user_api_endpoint("http://old-server:8080"))
+    job.tool_state.update(hashlist_id=40, server="http://old-server:8080/api/user.php")
 
     result = ht.HashtopolisTool().poll_status(job)
 
@@ -329,7 +329,7 @@ def test_newest_hashcat_version_is_the_highest_version_id(monkeypatch):
 @pytest.mark.parametrize("url", ["server:8080", "http://server:8080/",
                                  "http://server:8080/api/user.php"])
 def test_user_api_endpoint(url):
-    assert user_api_endpoint(url) == "http://server:8080/api/user.php"
+    assert api_endpoint(url, "key") == "http://server:8080/api/user.php"
 
 
 @pytest.mark.parametrize("error", [ValueError("unknown url type: 'server'"),
