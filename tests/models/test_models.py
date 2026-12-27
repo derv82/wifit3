@@ -1,3 +1,4 @@
+from wifit3.crack.handshake import crackable_pairs
 from wifit3.dot11.packet import EapolPacket
 from wifit3.models import AccessPoint, HandshakeMessage, Handshake
 from wifit3.models.access_point import eap_only, no_passphrase
@@ -103,7 +104,7 @@ def test_handshake_prune_keeps_the_best_pair_over_newer_ones():
     hs = Handshake(bssid="00:11:22:33:44:55", client_mac="AA:BB:CC:DD:EE:FF", beacon_frame=b"beacon")
     hs.add_message(frame(1, replay=1000, nonce=1))
     hs.add_message(frame(2, replay=1000, nonce=2))
-    best = hs.find_valid_pair()
+    best = crackable_pairs(hs)[0]
     for instance in range(2, Handshake.MAX_COMPLETE_INSTANCES + 10):
         hs.add_message(frame(1, replay=instance * 1000, nonce=instance * 2 + 1))
         hs.add_message(frame(2, replay=instance * 1000 + 1, nonce=instance * 2 + 2))
@@ -111,7 +112,7 @@ def test_handshake_prune_keeps_the_best_pair_over_newer_ones():
         hs.add_message(frame(0, replay=10**9 + index, nonce=0))
 
     assert len(hs.messages) <= Handshake.MAX_MESSAGES
-    assert hs.find_valid_pair() == best
+    assert crackable_pairs(hs)[0] == best
 
 
 def test_handshake_index_tracks_direct_fixture_mutations():

@@ -569,8 +569,8 @@ def test_no_beacon_means_incomplete():
 def test_m1_plus_m2_same_replay_is_complete():
     hs = _make_hs(_ef(1, 5), _ef(2, 5))
     assert hs.is_complete
-    pair = hs.find_valid_pair()
-    assert (pair[0].msg_num, pair[1].msg_num) == (1, 2)
+    pair = crackable_pairs(hs)[0]
+    assert (pair.anonce_frame.msg_num, pair.mic_frame.msg_num) == (1, 2)
 
 
 def test_two_m1_retries_NOT_complete():
@@ -578,7 +578,6 @@ def test_two_m1_retries_NOT_complete():
     incorrectly being treated as a valid M1+M2 pair."""
     hs = _make_hs(_ef(1, 5), _ef(1, 5))
     assert not hs.is_complete
-    assert hs.captured_messages == {1}
 
 
 def test_m1_plus_m1_plus_m3_NOT_complete():
@@ -590,7 +589,8 @@ def test_m1_plus_m1_plus_m3_NOT_complete():
 def test_m2_plus_m3_pair_replay_plus_one_is_complete():
     hs = _make_hs(_ef(2, 5), _ef(3, 6))
     assert hs.is_complete
-    assert (hs.find_valid_pair()[0].msg_num, hs.find_valid_pair()[1].msg_num) == (2, 3)
+    pair = crackable_pairs(hs)[0]
+    assert (pair.anonce_frame.msg_num, pair.mic_frame.msg_num) == (3, 2)
 
 
 def test_m2_plus_m3_within_nc_tolerance_is_complete():
@@ -637,8 +637,8 @@ def test_pair_rejected_when_frames_far_apart_in_time():
 def test_pair_accepted_when_frames_within_window():
     hs = _make_hs(_ef(1, 5, ts=1000.0), _ef(2, 5, ts=1000.05))
     assert hs.is_complete
-    pair = hs.find_valid_pair()
-    assert (pair[0].msg_num, pair[1].msg_num) == (1, 2)
+    pair = crackable_pairs(hs)[0]
+    assert (pair.anonce_frame.msg_num, pair.mic_frame.msg_num) == (1, 2)
 
 
 def test_m1_m2_valid_despite_unrelated_later_m3():
@@ -653,9 +653,9 @@ def test_m1_m2_valid_despite_unrelated_later_m3():
         _ef(3, 6, ts=200.0, nonce=b"\xbb" * 32),   # unrelated later M3 (assoc B)
     )
     assert hs.is_complete
-    pair = hs.find_valid_pair()
-    assert (pair[0].msg_num, pair[1].msg_num) == (1, 2)
-    assert pair[0].nonce == b"\xaa" * 32           # ANonce from assoc A's M1
+    pair = crackable_pairs(hs)[0]
+    assert (pair.anonce_frame.msg_num, pair.mic_frame.msg_num) == (1, 2)
+    assert pair.anonce_frame.nonce == b"\xaa" * 32           # ANonce from assoc A's M1
 
 
 def test_timestampless_frames_still_pair_on_replay():
@@ -688,11 +688,6 @@ def test_complete_instances_one_4way_is_single_instance():
         _ef(4, 6, ts=100.3, nonce=b"\x11" * 32),
     )
     assert hs.complete_instances == 1
-
-
-def test_captured_messages_set():
-    hs = _make_hs(_ef(1, 5), _ef(1, 5), _ef(3, 6))
-    assert hs.captured_messages == {1, 3}
 
 
 def test_total_eapol_frames():

@@ -2,7 +2,7 @@
 4-way handshake (or PMKID) they assemble into.
 """
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, ClassVar, Optional, List, Set, Dict, Tuple
+from typing import TYPE_CHECKING, ClassVar, Optional, List, Set, Dict
 
 from wifit3.dot11.packet import EapolPacket
 
@@ -100,17 +100,6 @@ class Handshake:
         from wifit3.crack import handshake as _wpa
         return _wpa.crackable_pairs(self)
 
-    @staticmethod
-    def _ordered(pair) -> Tuple[HandshakeMessage, HandshakeMessage]:
-        """A CrackablePair rendered as a (lower-msg, higher-msg) frame tuple."""
-        return tuple(sorted((pair.anonce_frame, pair.mic_frame),
-                            key=lambda f: f.msg_num))
-
-    def find_valid_pair(self) -> Optional[Tuple[HandshakeMessage, HandshakeMessage]]:
-        """Highest-confidence crackable (lower-msg, higher-msg) pair, or None."""
-        pairs = self._crackable_pairs()
-        return self._ordered(pairs[0]) if pairs else None
-
     def valid_pairs_by_instance(self) -> Dict[bytes, "CrackablePair"]:
         """Each crackable handshake instance (keyed by its ANonce, fresh per
         association) mapped to its pair. Gated on a beacon: we don't announce a
@@ -127,11 +116,6 @@ class Handshake:
     @property
     def is_complete(self) -> bool:
         return bool(self.beacon_frame) and bool(self._crackable_pairs())
-
-    @property
-    def captured_messages(self) -> Set[int]:
-        """Set of message numbers (1-4) we've seen, ignoring unclassified."""
-        return {f.msg_num for f in self.messages if f.msg_num}
 
     @property
     def total_messages(self) -> int:
