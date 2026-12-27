@@ -37,13 +37,9 @@ class RTL8192CUTransport:
         self.interface_number = interface.bInterfaceNumber
 
     def release(self) -> None:
-        if self.interface_number is None:
-            return
-        try:
-            usb.util.release_interface(self.dev, self.interface_number)
-        finally:
-            self.interface = None
-            self.interface_number = None
+        usb.util.dispose_resources(self.dev)
+        self.interface = None
+        self.interface_number = None
 
     def is_high_speed(self) -> bool:
         return self.dev.speed == usb.util.SPEED_HIGH
