@@ -768,6 +768,31 @@ def test_an_sae_job_runs_the_mode_of_its_hashlines_file(tmp_path, mocker, extens
     assert job.tool_state["capture_ids"] == [sae_capture_id(commit)]
 
 
+@pytest.mark.parametrize("wpa_only", [
+    "--nonce-error-corrections 8", "--nonce-error-corrections=8", "--hccapx-message-pair 2", "-m 22000", "-m22000",
+    "--hash-type=22000"])
+def test_an_sae_job_leaves_out_the_users_wpa_only_args(tmp_path, mocker, wpa_only):
+    wordlist = tmp_path / "words.txt"
+    wordlist.write_text("one\n")
+    spawn = _fake_spawn(mocker)
+    args = f"-w 3 {wpa_only} --markov-disable -O"
+    job, capture, _ = _sae_job(tmp_path, ".hc49800", wordlists=[str(wordlist)], hashcat_args=args)
+
+    HashcatTool().launch(job, capture)
+
+    command = spawn.call_args.args[0]
+    assert command[1:3] == ["-m", "49800"]
+    assert command[-6:-2] == ["-w", "3", "--markov-disable", "-O"]
+
+
+def test_a_wpa_job_keeps_the_users_wpa_only_args(tmp_path, mocker):
+    wordlist = tmp_path / "words.txt"
+    wordlist.write_text("one\n")
+    spawn = _fake_spawn(mocker)
+    HashcatTool().launch(_queued_job(tmp_path, [wordlist], args="--nonce-error-corrections 8"), _cap(tmp_path))
+    assert spawn.call_args.args[0][-4:-2] == ["--nonce-error-corrections", "8"]
+
+
 def test_an_sae_job_tries_the_commits_ssid_variants_and_records_them_as_exhausted(tmp_path, mocker):
     spawn = _fake_spawn(mocker)
     job, capture, commit = _sae_job(tmp_path, ".hc49800", ap_ssid_passwords=True)

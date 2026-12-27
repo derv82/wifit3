@@ -33,6 +33,7 @@ _EXIT_WAIT_SECONDS = 5.0
 _TERMINATE_WAIT_SECONDS = 0.5                   # no SIGTERM handler in hashcat: it exits at once
 _HASH_INFO_TIMEOUT_SECONDS = 30.0              # usually 0.1 s; the first run after an install has taken 9 s
 _QUIT_GRACE_SECONDS = 10.0                      # how long 'q' has to work before we kill instead
+_WPA_ONLY_OPTIONS = ("-m", "--hash-type", "--nonce-error-corrections", "--eapol-message-pair", "--hccapx-message-pair")
 _STATUS_NAMES = {2: "Autotuning", 3: "Running", 4: "Paused"}   # hashcat --status-json codes
 
 
@@ -64,6 +65,20 @@ def _read_log_tail(path, limit: int = _LOG_TAIL_BYTES, start: int = 0) -> list[s
 def _split_args(raw: str) -> list[str]:
     # posix=False to retain Windows backslashes. Strip unnecessary quotes.
     return [token.strip('"') for token in shlex.split(raw, posix=False)]
+
+
+def _without_wpa_only_options(args: list[str]) -> list[str]:
+    """For an SAE job: hashcat refuses 22000's own options there, and a ``-m`` would replace the job's."""
+    kept: list[str] = []
+    is_option_value = False
+    for arg in args:
+        if is_option_value:
+            is_option_value = False
+        elif arg in _WPA_ONLY_OPTIONS:
+            is_option_value = True
+        elif arg.partition("=")[0] not in _WPA_ONLY_OPTIONS and not arg.startswith("-m"):
+            kept.append(arg)
+    return kept
 
 
 @dataclass
@@ -208,6 +223,9 @@ class HashcatTool(CrackerTool[HashcatQueue]):
             raise ValueError(f"hashcat job {job.job_id} has no log path")
         hashcat_exe = str(job.config.get("hashcat_exe"))
         self._drop_dead_pidfile(hashcat_exe)
+        args = _split_args(job.config.get("hashcat_args") or "")
+        if self._hash_mode(job) != WPA_MODE:
+            args = _without_wpa_only_options(args)
         cmd = [
             hashcat_exe,
             "-m", str(self._hash_mode(job)),
@@ -215,7 +233,7 @@ class HashcatTool(CrackerTool[HashcatQueue]):
             "--status",
             "--status-json",
             "--status-timer", "1",
-            *_split_args(job.config.get("hashcat_args") or ""),
+            *args,
             str(Path(job.hashlines_path).resolve()),
             str(queue.current),
         ]
