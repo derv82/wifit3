@@ -12,7 +12,9 @@ import pytest
 
 from wifit3.campaigns.pmkid import PmkidFail, PmkidHarvestAttack
 from wifit3.chips.driver import FakeMacSupport
+from wifit3.crack.hc22000_format import pmkid_hashline
 from wifit3.dot11.ie import GENERIC_RSN_IE, force_psk_akm
+from wifit3.dot11.rsn import AKM_PSK, AKM_PSK_SHA256
 from wifit3.dot11.mac import BROADCAST_MAC, mac_header, mac_to_str
 from wifit3.dot11.parser import WlanFrameParser
 from wifit3.models import AccessPoint, Handshake
@@ -149,6 +151,23 @@ async def test_invalid_pmf_short_circuits_without_tx():
     await a.teardown()
     assert a.fail_reason is PmkidFail.PMF_INVALID
     assert simulated_ap.sent == []
+
+
+@pytest.mark.parametrize("offered, claimed", [
+    ((AKM_PSK_SHA256,), AKM_PSK_SHA256),
+    ((AKM_PSK_SHA256, AKM_PSK), AKM_PSK),
+])
+async def test_harvest_claims_one_psk_akm_and_saves_the_pmkid_under_it(offered, claimed):
+    target = _target(akm_suites=offered)
+    array, simulated_ap = _array(target, deliver_m1=True, pmkid=bytes(range(16)))
+    a = PmkidHarvestAttack(array, target, m1_timeout=0.05)
+    await a._loop()
+    await a.teardown()
+    assert _assoc_reqs(simulated_ap)[0].endswith(force_psk_akm(GENERIC_RSN_IE, claimed))
+    handshake = target.handshakes[a.client_mac]
+    hashline = pmkid_hashline(b"TESTNET", handshake)
+    assert handshake.pmkid_akm == claimed
+    assert hashline.endswith("***03" if claimed == AKM_PSK_SHA256 else "***")
 
 
 async def test_no_psk_akm_short_circuits():
