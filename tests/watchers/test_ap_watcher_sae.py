@@ -9,14 +9,14 @@ from typing import Optional
 import pytest
 
 from wifit3.crack import sae
-from wifit3.crack.sae_recovery import recover_sae_capture, sae_hashline, store_recovered_state
+from wifit3.crack.sae_recovery import recover_sae_capture, store_recovered_state
 from wifit3.crack.state_search import rand_and_mask, scalar_of
 from wifit3.dot11.mac import str_to_mac
 from wifit3.dot11.sae import SaeCommitStatus, SaeCommit, SaeGroup
 from wifit3.models import AccessPoint, CaptureType, HashMode, ToolName
 from wifit3.persist.capture_history import load_capture_index
 from wifit3.persist.config import Config
-from wifit3.persist.sae_capture import SAE_SUFFIX, SaeCapture, read_sae_capture
+from wifit3.persist.sae_capture import SAE_SUFFIX, SaeCapture, read_sae_capture, sae_hashline
 from wifit3.persist.vault import Vault
 from wifit3.vault.tools.hashcat import HashcatTool
 from wifit3.watchers.ap_watcher import (

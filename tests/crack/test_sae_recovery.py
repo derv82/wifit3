@@ -1,9 +1,9 @@
 from wifit3.crack import sae
-from wifit3.crack.sae_recovery import passphrase_matches, sae_hashline, sae_target, store_recovered_state
+from wifit3.crack.sae_recovery import passphrase_matches, sae_target, store_recovered_state
 from wifit3.crack.state_search import rand_and_mask, scalar_of
 from wifit3.dot11.mac import str_to_mac
 from wifit3.dot11.sae import SaeCommitStatus
-from wifit3.persist.sae_capture import SaeCapture
+from wifit3.persist.sae_capture import SaeCapture, sae_hashline
 
 _STATE = 0x1e1bb039
 _SSID = b"example"

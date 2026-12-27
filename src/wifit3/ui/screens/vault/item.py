@@ -19,11 +19,10 @@ from textual.widgets.selection_list import Selection
 
 from wifit3.campaigns.campaign import Campaign
 from wifit3.crack.hc22000_format import Hc22000Line
-from wifit3.crack.sae_recovery import sae_hashline
 from wifit3.models import HASHLINE_CAPTURE_TYPES, CaptureType, PersistedCapture
 from wifit3.persist.ap_state import ApState, DatedHashline, Key, PasswordStatus, SaeCommitFile
 from wifit3.persist.pcap import FourWayHandshake
-from wifit3.persist.sae_capture import read_sae_capture
+from wifit3.persist.sae_capture import read_sae_capture, sae_hashline
 from wifit3.ui.colors import KEY_CHIP_STYLE, PASSWORD_MISMATCH_COLOR
 from wifit3.ui.encryption_format import sae_commit_status_label
 from wifit3.ui.screens.setup_error import SetupErrorDialog

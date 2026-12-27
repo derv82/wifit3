@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, List, Optional
 
 from wifit3.crack.hc22000_format import Hc22000Line
-from wifit3.crack.sae_recovery import passphrase_matches, sae_hashline, sae_target, store_recovered_state
+from wifit3.crack.sae_recovery import passphrase_matches, sae_target, store_recovered_state
 from wifit3.crack.state_search import recover_state
 from wifit3.crack.wpa_psk import RAW_PMK_RE, psk_matches, psk_verdict
 from wifit3.dot11.wpa import psk_bytes
@@ -30,8 +30,9 @@ from wifit3.persist.config import Config
 from wifit3.persist.meta import clear_meta_paths_cache, meta_path, read_meta, update_meta, update_meta_file
 from wifit3.persist.pcap import FourWayHandshake, HandshakePcaps, read_handshakes
 from wifit3.persist.exhaustion import STATE_SEARCH_IDENTITY, STATE_SEARCH_NAME, record_exhausted
-from wifit3.persist.sae_capture import (SaeCapture, hc49800_path, read_sae_capture, sae_capture_id,
-                                       save_sae_capture, write_hc49800, write_sae_capture)
+from wifit3.persist.sae_capture import (SaeCapture, read_sae_capture, sae_capture_id, sae_hashline,
+                                       sae_hashline_path, save_sae_capture, write_sae_capture,
+                                       write_sae_hashline)
 from wifit3.persist.save import SaveResult
 from wifit3.text import displayable_ssid
 from wifit3.vault.manager import JobManager
@@ -758,22 +759,25 @@ class Vault:
         self.refresh()
         return migrated, deleted
 
-    # ----- .hc49800 files of SAE Commits saved before v0.9 -----
+    # ----- .hc49800 and .hc51200 files of SAE Commits saved before wifit3 wrote them -----
 
-    def write_missing_hc49800_files(self) -> None:
-        """Write the .hc49800 of each H&P Commit whose PWE was recovered before wifit3 wrote them."""
+    def write_missing_sae_hashline_files(self) -> None:
+        """Write the .hc49800 or .hc51200 of each Commit whose PWE was recovered before wifit3 wrote them."""
         for captures in self._index.values():
             for capture in captures:
                 if capture.type is not CaptureType.SAE:
                     continue
                 path = Path(capture.path)
                 sae_capture = read_sae_capture(path)
-                if sae_capture is None or hc49800_path(path).exists():
+                if sae_capture is None:
+                    continue
+                hashline_path = sae_hashline_path(path, sae_capture.hash_mode)
+                if hashline_path.exists():
                     continue
                 try:
-                    write_hc49800(sae_capture, path)
+                    write_sae_hashline(sae_capture, path)
                 except (OSError, ValueError):       # ValueError: a malformed MAC in the _sae.json
-                    logger.warning(f"Could not write {hc49800_path(path)}", exc_info=True)
+                    logger.warning(f"Could not write {hashline_path}", exc_info=True)
 
     # ----- legacy .meta nicknames (v0.6 to v0.7) -----
 

@@ -7,7 +7,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from wifit3.crack.sae import derive_pwe_hunting_and_pecking
+from wifit3.crack.sae import derive_pt, derive_pwe_from_pt, derive_pwe_hunting_and_pecking
 from wifit3.crack.sae_recovery import SaeTarget
 from wifit3.dot11.mac import str_to_mac
 from wifit3.dot11.sae import SaeCommitStatus
@@ -17,7 +17,7 @@ from wifit3.persist.ap_state import PasswordStatus, SaeCommitFile, load_ap_state
 from wifit3.persist.config import Config
 from wifit3.persist.exhaustion import (STATE_SEARCH_IDENTITY, STATE_SEARCH_NAME,
                                       record_exhausted, wordlist_identity)
-from wifit3.persist.sae_capture import (SaeCapture, hc49800_path, read_sae_capture, sae_capture_id,
+from wifit3.persist.sae_capture import (SaeCapture, read_sae_capture, sae_capture_id, sae_hashline_path,
                                        write_sae_capture)
 from wifit3.persist.vault import Vault
 from wifit3.ui.screens.setup_error import SetupErrorDialog
@@ -51,6 +51,16 @@ def _commit_file(status: int = 126, target: Optional[SaeTarget] = None,
         capture=SimpleNamespace(timestamp=1765900000, path="x_sae.json"),
         capture_id="0" * 16, method=SaeCommitStatus(status), client_mac=_CLIENT,
         state_search_failed=state_search_failed, target=target)
+
+
+def _vault_with_hash_to_element_commit(passphrase: str) -> Vault:
+    """A saved H2E Commit whose stored PWE is the one ``passphrase`` derives."""
+    vault = Vault()
+    capture = _capture()
+    capture.pwe_x, capture.pwe_y = derive_pwe_from_pt(
+        derive_pt(psk_bytes(passphrase), b"example"), str_to_mac(_BSSID), str_to_mac(_CLIENT))
+    vault.save_sae_commit(capture)
+    return vault
 
 
 def _vault_with_hunting_and_pecking_commit(passphrase: str) -> Vault:
@@ -87,31 +97,35 @@ def test_ap_state_reports_a_commit_whose_pwe_is_stored():
     assert state.sae_commits[0].target is not None
 
 
-def test_only_missing_hc49800_files_are_written_at_startup():
-    old_commit = Path(_vault_with_hunting_and_pecking_commit("password").persisted(_BSSID)[0].path)
-    hashcat_path = hc49800_path(old_commit)
+@pytest.mark.parametrize("vault_with_commit, hash_mode", [
+    (_vault_with_hunting_and_pecking_commit, HashMode.SAE_HNP), (_vault_with_hash_to_element_commit, HashMode.SAE_H2E)])
+def test_only_missing_sae_hashline_files_are_written_at_startup(vault_with_commit, hash_mode):
+    old_commit = Path(vault_with_commit("password").persisted(_BSSID)[0].path)
+    hashcat_path = sae_hashline_path(old_commit, hash_mode)
     line = hashcat_path.read_bytes()
     hashcat_path.unlink()
-    Vault().write_missing_hc49800_files()
+    Vault().write_missing_sae_hashline_files()
     assert hashcat_path.read_bytes() == line
     hashcat_path.write_text("edited", encoding="utf-8")
-    Vault().write_missing_hc49800_files()
+    Vault().write_missing_sae_hashline_files()
     assert hashcat_path.read_text(encoding="utf-8") == "edited"
 
 
-def test_a_malformed_mac_does_not_stop_the_other_hc49800_files(caplog):
+def test_a_malformed_mac_does_not_stop_the_other_sae_hashline_files(caplog):
     good_commit = Path(_vault_with_hunting_and_pecking_commit("password").persisted(_BSSID)[0].path)
-    hc49800_path(good_commit).unlink()
+    sae_hashline_path(good_commit, HashMode.SAE_HNP).unlink()
     bad_commit = good_commit.with_name("example_aa-bb-cc-dd-ee-ff_1765900001_sae.json")
     bad_commit.write_text(good_commit.read_text(encoding="utf-8").replace(_CLIENT, "not a MAC"), encoding="utf-8")
-    Vault().write_missing_hc49800_files()
-    assert hc49800_path(good_commit).exists() and not hc49800_path(bad_commit).exists()
-    assert hc49800_path(bad_commit).name in caplog.text
+    Vault().write_missing_sae_hashline_files()
+    assert sae_hashline_path(good_commit, HashMode.SAE_HNP).exists() and not sae_hashline_path(bad_commit, HashMode.SAE_HNP).exists()
+    assert sae_hashline_path(bad_commit, HashMode.SAE_HNP).name in caplog.text
 
 
-def test_the_vault_does_not_list_a_hc49800_and_deletes_it_with_its_ap():
-    vault = _vault_with_hunting_and_pecking_commit("password")
-    hashcat_path = hc49800_path(Path(vault.persisted(_BSSID)[0].path))
+@pytest.mark.parametrize("vault_with_commit, hash_mode", [
+    (_vault_with_hunting_and_pecking_commit, HashMode.SAE_HNP), (_vault_with_hash_to_element_commit, HashMode.SAE_H2E)])
+def test_the_vault_does_not_list_a_sae_hashline_file_and_deletes_it_with_its_ap(vault_with_commit, hash_mode):
+    vault = vault_with_commit("password")
+    hashcat_path = sae_hashline_path(Path(vault.persisted(_BSSID)[0].path), hash_mode)
     assert hashcat_path.exists()
     vault.refresh()
     assert [capture.type for capture in vault.persisted(_BSSID)] == [CaptureType.SAE]
@@ -240,7 +254,7 @@ async def test_a_launch_submits_the_commits_hashline_and_hash_mode(tmp_path: Pat
     await panel.app.run_worker.call_args.args[0]
 
     panel.app.vault.manager.submit_job.assert_called_once_with(
-        tool.name, commit.capture, config, hashlines=[hc49800_path(Path(commit.capture.path)).read_text().strip()],
+        tool.name, commit.capture, config, hashlines=[sae_hashline_path(Path(commit.capture.path), HashMode.SAE_HNP).read_text().strip()],
         hash_mode=HashMode.SAE_HNP)
     if tool.name == ToolName.HASHCAT:
         has_hash_mode.assert_called_once_with(str(hashcat_exe), HashMode.SAE_HNP)

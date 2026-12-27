@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
+from wifit3.crack.sae import pt_from_pwe
 from wifit3.dot11.mac import str_to_mac
 from wifit3.dot11.sae import SaeGroup, SaeCommitStatus
 from wifit3.models import HashMode
@@ -64,22 +65,35 @@ def hc51200_line(pt_x: int, ap_mac: bytes, client_mac: bytes, ssid_bytes: bytes,
             f"*{password_identifier.hex()}")
 
 
-def hc49800_path(sae_path: Path) -> Path:
-    """The .hc49800 beside a Commit's _sae.json, with the same name."""
-    return sae_path.with_name(sae_path.name.removesuffix(SAE_SUFFIX) + ".hc49800")
+def sae_hashline(capture: SaeCapture) -> Optional[str]:
+    """``capture``'s line for its ``hash_mode``; None until its PWE has been recovered, for SAE-PK, and for
+    H2E without an SSID, which hashcat rejects."""
+    if (capture.pwe_x is None or capture.pwe_y is None
+            or capture.method == SaeCommitStatus.HASH_TO_ELEMENT_PUBLIC_KEY):
+        return None
+    ap_mac, client_mac = str_to_mac(capture.bssid), str_to_mac(capture.client_mac)
+    if capture.hash_mode is HashMode.SAE_HNP:
+        return hc49800_line(capture.pwe_x, ap_mac, client_mac, capture.ssid_bytes or b"")
+    pt = pt_from_pwe((capture.pwe_x, capture.pwe_y), ap_mac, client_mac)
+    if pt is None or not capture.ssid_bytes:
+        return None
+    return hc51200_line(pt[0], ap_mac, client_mac, capture.ssid_bytes, b"")
 
 
-def write_hc49800(capture: SaeCapture, sae_path: Path) -> None:
-    """Write or overwrite the .hc49800 of a hunting-and-pecking Commit with a recovered PWE; nothing for others."""
-    if capture.method != SaeCommitStatus.HUNT_AND_PECK or capture.pwe_x is None:
-        return
-    line = hc49800_line(capture.pwe_x, str_to_mac(capture.bssid), str_to_mac(capture.client_mac),
-                        capture.ssid_bytes or b"")
-    hc49800_path(sae_path).write_text(f"{line}\n", encoding="utf-8", newline="\n")
+def sae_hashline_path(sae_path: Path, hash_mode: HashMode) -> Path:
+    """The .hc49800 or .hc51200 beside a Commit's _sae.json, with the same name."""
+    return sae_path.with_name(f"{sae_path.name.removesuffix(SAE_SUFFIX)}.hc{hash_mode}")
+
+
+def write_sae_hashline(capture: SaeCapture, sae_path: Path) -> None:
+    """Write or overwrite the Commit's .hc49800 or .hc51200; nothing when it has no ``sae_hashline``."""
+    hashline = sae_hashline(capture)
+    if hashline is not None:
+        sae_hashline_path(sae_path, capture.hash_mode).write_text(f"{hashline}\n", encoding="utf-8", newline="\n")
 
 
 def write_sae_capture(capture: SaeCapture, path: Path) -> None:
-    """Write or overwrite ``path``, for a new capture or to store a recovered PWE, and its .hc49800."""
+    """Write or overwrite ``path``, for a new capture or to store a recovered PWE, and its .hc49800 or .hc51200."""
     document = {
         "bssid": capture.bssid,
         "ssid": capture.ssid,
@@ -97,7 +111,7 @@ def write_sae_capture(capture: SaeCapture, path: Path) -> None:
         "pwe_y": None if capture.pwe_y is None else f"{capture.pwe_y:0{_HEX_LENGTH}x}",
     }
     path.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
-    write_hc49800(capture, path)
+    write_sae_hashline(capture, path)
 
 
 def read_sae_capture(path: Path) -> Optional[SaeCapture]:
