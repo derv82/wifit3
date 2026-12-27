@@ -3,10 +3,13 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Optional
 
+import pytest
+
 from wifit3.crack.sae import derive_pwe_hunting_and_pecking
 from wifit3.crack.sae_recovery import SaeTarget
 from wifit3.dot11.mac import str_to_mac
 from wifit3.dot11.sae import SaeCommitStatus
+from wifit3.dot11.wpa import psk_bytes
 from wifit3.models import CaptureType
 from wifit3.persist.ap_state import PasswordStatus, SaeCommitFile, load_ap_state
 from wifit3.persist.config import Config
@@ -50,7 +53,7 @@ def _vault_with_hunting_and_pecking_commit(passphrase: str) -> Vault:
     result = vault.save_sae_commit(_capture(method=SaeCommitStatus.HUNT_AND_PECK))
     capture = read_sae_capture(result.path)
     capture.pwe_x, capture.pwe_y = derive_pwe_hunting_and_pecking(
-        passphrase.encode(), str_to_mac(_BSSID), str_to_mac(_CLIENT))
+        psk_bytes(passphrase), str_to_mac(_BSSID), str_to_mac(_CLIENT))
     capture.mask, capture.lfsr_state = 7, 10
     write_sae_capture(capture, result.path)
     return vault
@@ -152,9 +155,10 @@ def test_a_commits_exhaustion_record_stays_out_of_the_hashline_lists():
     assert state.sae_commits[0].state_search_failed is True
 
 
-def test_a_psk_that_derives_a_commits_pwe_verifies_it_and_takes_it_out_of_uncracked():
-    vault = _vault_with_hunting_and_pecking_commit("password")
-    vault.save_wpa_psk("example", _BSSID, "password", manual=True, ssid_bytes=b"example")
+@pytest.mark.parametrize("psk", ["password", "$HEX[636166e931323334]"])
+def test_a_psk_that_derives_a_commits_pwe_verifies_it_and_takes_it_out_of_uncracked(psk: str):
+    vault = _vault_with_hunting_and_pecking_commit(psk)
+    vault.save_wpa_psk("example", _BSSID, psk, manual=True, ssid_bytes=b"example")
     state = load_ap_state(_BSSID, vault.persisted(_BSSID))
     assert state.status is PasswordStatus.CURRENT
     assert state.status_key.sae_commit_ids == {state.sae_commits[0].capture_id}

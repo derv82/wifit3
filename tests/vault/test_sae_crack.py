@@ -9,6 +9,7 @@ from wifit3.crack.sae_recovery import store_recovered_state
 from wifit3.crack.state_search import rand_and_mask, scalar_of
 from wifit3.dot11.mac import str_to_mac
 from wifit3.dot11.sae import SaeCommitStatus
+from wifit3.dot11.wpa import psk_bytes
 from wifit3.models import CaptureType, PersistedCapture, ToolStatus
 from wifit3.models.jobs import JobAction, JobState, ToolName
 from wifit3.persist.exhaustion import read_exhaustion
@@ -27,10 +28,10 @@ _PASSPHRASE = "password"
 def _capture_with_pwe(status: int, passphrase: str = _PASSPHRASE) -> SaeCapture:
     rand, mask = rand_and_mask(_STATE)
     if status == 126:
-        pwe = sae.derive_pwe_from_pt(sae.derive_pt(passphrase.encode(), _SSID),
+        pwe = sae.derive_pwe_from_pt(sae.derive_pt(psk_bytes(passphrase), _SSID),
                                      str_to_mac(_BSSID), str_to_mac(_CLIENT))
     else:
-        pwe = sae.derive_pwe_hunting_and_pecking(passphrase.encode(), str_to_mac(_BSSID),
+        pwe = sae.derive_pwe_hunting_and_pecking(psk_bytes(passphrase), str_to_mac(_BSSID),
                                                  str_to_mac(_CLIENT))
     element_x, element_y = sae.point_negate(sae.point_multiply(mask, pwe))
     capture = SaeCapture(bssid=_BSSID, ssid="example", ssid_bytes=_SSID, client_mac=_CLIENT,
@@ -41,9 +42,10 @@ def _capture_with_pwe(status: int, passphrase: str = _PASSPHRASE) -> SaeCapture:
     return capture
 
 
-def _job_for(tmp_path: Path, status: int, words: list[str]) -> tuple[JobState, PersistedCapture]:
+def _job_for(tmp_path: Path, status: int, words: list[str],
+             passphrase: str = _PASSPHRASE) -> tuple[JobState, PersistedCapture]:
     capture_path = tmp_path / f"example_{_BSSID.replace(':', '-')}_1765900000_sae.json"
-    write_sae_capture(_capture_with_pwe(status), capture_path)
+    write_sae_capture(_capture_with_pwe(status, passphrase), capture_path)
     wordlist = tmp_path / "words.txt"
     wordlist.write_text("\n".join(words) + "\n", encoding="utf-8")
     job = JobState(job_id="sae_cpu_crack_example_1", tool_name=ToolName.SAE_CPU_CRACK,
@@ -88,6 +90,14 @@ def test_a_stored_pwe_cracks(tmp_path: Path, status: int):
     result = _run_to_completion(tool, job)
     assert result.status == ToolStatus.SUCCESS
     assert result.keys == (_PASSPHRASE,)
+
+
+def test_a_password_that_is_not_utf8_cracks(tmp_path: Path):
+    psk = "$HEX[636166e931323334]"
+    tool = SaeCpuCrackTool()
+    job, capture = _job_for(tmp_path, 0, [psk], passphrase=psk)
+    tool.launch(job, capture)
+    assert _run_to_completion(tool, job).keys == (psk,)
 
 
 def test_an_exhausted_wordlist_reports_not_found(tmp_path: Path):

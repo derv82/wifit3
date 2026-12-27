@@ -9,6 +9,7 @@ from wifit3.crack.passwords import read_passwords
 from wifit3.crack.sae_recovery import passphrase_matches, sae_target, store_recovered_state
 from wifit3.crack.state_search import recover_state
 from wifit3.dot11.sae import SaeCommitStatus
+from wifit3.dot11.wpa import psk_bytes
 from wifit3.persist.sae_capture import read_sae_capture, write_sae_capture
 
 
@@ -50,7 +51,7 @@ def main() -> None:
     tried = 0
     for passphrase in read_passwords(Path(args.wordlist)):
         tried += 1
-        if passphrase_matches(target, passphrase.encode()):
+        if passphrase_matches(target, psk_bytes(passphrase)):
             print(f"[+] passphrase: {passphrase}  ({tried} candidates, "
                   f"{time.monotonic() - started:.1f} s)")
             return

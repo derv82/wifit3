@@ -11,6 +11,7 @@ from wifit3.crack.hc22000_format import Hc22000Line
 from wifit3.crack.passwords import (DEFAULT_PASSWORDS_PATH, all_ssid_variants, expand_wordlists,
                                     read_passwords, ssid_passwords)
 from wifit3.crack.sae_recovery import passphrase_matches, sae_target
+from wifit3.dot11.wpa import psk_bytes
 from wifit3.models import CaptureType, PersistedCapture, ToolCapability, ToolResult, ToolStatus
 from wifit3.persist.config import Config
 from wifit3.models.jobs import JobAction, JobState, ToolName
@@ -142,7 +143,7 @@ class SaeCpuCrackTool(CrackerTool[SaeCrackQueue]):
                 run.unpaused.wait()
                 if run.stop_requested.is_set():
                     return
-                if passphrase_matches(target, passphrase.encode()):
+                if passphrase_matches(target, psk_bytes(passphrase)):
                     run.keys.append(passphrase)
                     return
                 run.passwords_tried += 1

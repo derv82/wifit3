@@ -14,6 +14,7 @@ from wifit3.crack.wpa_psk import RAW_PMK_RE, psk_matches
 from wifit3.dot11.eapol import LLC_SNAP_EAPOL, MIC_LEN, MIC_OFFSET
 from wifit3.dot11.rsn import RSN_OUI
 from wifit3.dot11.sae import SaeCommitStatus
+from wifit3.dot11.wpa import psk_bytes
 from wifit3.models import AP_RECOVERED_CAPTURE_TYPES, PSK_CAPTURE_TYPES, CaptureType, PersistedCapture
 from wifit3.persist.common import safe_ssid
 from wifit3.persist.exhaustion import (ExhaustedWordlist, read_exhausted_wordlists,
@@ -348,7 +349,7 @@ def load_ap_state(bssid: str, captures: list[PersistedCapture]) -> ApState:
         matched_commits = frozenset(c.capture_id for c in sae_commits
                                     if key_type == CaptureType.WPA_PSK and c.target is not None
                                     and not RAW_PMK_RE.fullmatch(value)
-                                    and passphrase_matches(c.target, value.encode()))
+                                    and passphrase_matches(c.target, psk_bytes(value)))
         keys.append(Key(key_type, value, tuple(key_captures), matched,
                         tuple(sorted(verifications.get((key_type, value), []), key=lambda v: v.at)),
                         manual_capture_names.intersection(Path(c.path).name for c in key_captures),
