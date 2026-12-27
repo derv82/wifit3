@@ -285,7 +285,7 @@ def crackable_pairs(hs: Handshake) -> List[CrackablePair]:
 def handshake_messages(hs: Handshake, pair: CrackablePair) -> List[HandshakeMessage]:
     """Every frame of the pair's 4-way, in arrival order: M1/M3 carrying its ANonce, M2s
     carrying its SNonce that answer one of those M1/M3s by replay counter, M4s carrying its
-    SNonce, and each zero-nonce M4 answering one of those M3s."""
+    SNonce, and each zero-nonce M4 answering one of those M3s with no other ANonce in between."""
     anonce = pair.anonce_frame.nonce
     snonce = pair.mic_frame.nonce
     answering_m2_replays: set[int] = set()
@@ -296,7 +296,10 @@ def handshake_messages(hs: Handshake, pair: CrackablePair) -> List[HandshakeMess
             elif f.msg_num == 3:
                 answering_m2_replays.add(_replay(f) - 1)
     messages: List[HandshakeMessage] = []
+    latest_anonce = b""
     for f in hs.messages:
+        if f.msg_num in (1, 3):
+            latest_anonce = f.nonce
         if not _within_window(f, pair.mic_frame):
             continue
         if f.msg_num in (1, 3) and f.nonce == anonce:
@@ -307,7 +310,7 @@ def handshake_messages(hs: Handshake, pair: CrackablePair) -> List[HandshakeMess
             messages.append(f)
         elif f.msg_num == 4 and f.nonce == snonce:
             messages.append(f)
-        elif f.msg_num == 4 and f.nonce == _ZERO_NONCE:
+        elif f.msg_num == 4 and f.nonce == _ZERO_NONCE and latest_anonce == anonce:
             for m3 in messages:
                 if m3.msg_num == 3 and abs(_replay(m3) - _replay(f)) <= NONCE_ERROR_CORRECTIONS:
                     messages.append(f)

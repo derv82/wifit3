@@ -251,6 +251,22 @@ def test_handshake_messages_excludes_next_association_m4():
     assert wpa.handshake_messages(hs, by_anonce[b"\x55" * 32]) == [b_m1, b_m2, b_m3, b_m4]
 
 
+def test_handshake_messages_excludes_the_m4_of_a_reconnect_within_the_window():
+    zero_nonce, next_anonce = b"\x00" * 32, b"\xbb" * 32
+    m1 = _frame(1, 0, nonce=ANONCE, mic=False, ts=100.0)
+    m2 = _frame(2, 0, nonce=SNONCE, ts=100.01)
+    m3 = _frame(3, 1, nonce=ANONCE, ts=100.02)
+    m4 = _frame(4, 1, nonce=zero_nonce, ts=100.03)
+    next_m1 = _frame(1, 0, nonce=next_anonce, mic=False, ts=104.0)
+    next_m2 = _frame(2, 0, nonce=b"\x07" * 32, ts=104.01)
+    next_m3 = _frame(3, 1, nonce=next_anonce, ts=104.02)
+    next_m4 = _frame(4, 1, nonce=zero_nonce, ts=104.03)
+    hs = _hs(m1, m2, m3, m4, next_m1, next_m2, next_m3, next_m4)
+    by_anonce = {p.anonce_frame.nonce: p for p in wpa.crackable_pairs(hs)}
+    assert wpa.handshake_messages(hs, by_anonce[ANONCE]) == [m1, m2, m3, m4]
+    assert wpa.handshake_messages(hs, by_anonce[next_anonce]) == [next_m1, next_m2, next_m3, next_m4]
+
+
 def test_describe_flags():
     good = wpa.describe(_frame(2, 5, nonce=SNONCE))
     assert good.has_nonce and good.has_mic and good.eapol_complete
