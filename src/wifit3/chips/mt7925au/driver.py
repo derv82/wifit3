@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Callable, Optional
 
 import usb.core
+import usb.util
 
 from . import init as chip_init
 from . import mcu, rx, tx
@@ -227,6 +228,7 @@ class MT7925AUDriver(Driver):
 
     async def close(self):
         await self.transport.stop_rx()
+        usb.util.dispose_resources(self.dev)
 
     def _on_raw_rx(self, data: bytes):
         """Decode one 802.11 frame off EP 0x84 (MCU responses are demuxed by the
