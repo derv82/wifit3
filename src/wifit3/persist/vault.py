@@ -12,16 +12,15 @@ import zipfile
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Callable, Dict, Iterable, List, Optional
+from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, List, Optional
 
 from wifit3.crack.hc22000_format import Hc22000Line
-from wifit3.crack.sae_recovery import passphrase_matches, sae_target, store_recovered_state
+from wifit3.crack.sae_recovery import passphrase_matches, sae_hashline, sae_target, store_recovered_state
 from wifit3.crack.state_search import recover_state
 from wifit3.crack.wpa_psk import RAW_PMK_RE, psk_matches, psk_verdict
-from wifit3.dot11.sae import SaeCommitStatus
 from wifit3.dot11.wpa import psk_bytes
 from wifit3.id.ssid import strip_suffix
-from wifit3.models import WPS_CAPTURE_TYPES, CaptureType, PersistedCapture, ToolName
+from wifit3.models import WPS_CAPTURE_TYPES, CaptureType, HashMode, PersistedCapture, ToolName
 from wifit3.persist import ap_state, save
 from wifit3.persist.ap_state import (ApState, Key, PasswordStatus, SaeCommitFile,
                                      read_hashlines)
@@ -36,6 +35,7 @@ from wifit3.persist.sae_capture import (SaeCapture, hc49800_path, read_sae_captu
 from wifit3.persist.save import SaveResult
 from wifit3.text import displayable_ssid
 from wifit3.vault.manager import JobManager
+from wifit3.vault.tools.hashcat import HashcatTool
 from wifit3.wlan.sink import WlanSink
 
 if TYPE_CHECKING:
@@ -82,6 +82,16 @@ class HashlineSaveResult(SaveResult):
     matches_saved_psk: Optional[bool] = None    # the new hashlines vs the saved PSKs (psk_verdict)
 
 
+@dataclass(frozen=True)
+class _HashModeCheck:
+    """An SAE Commit to auto-crack once hashcat has answered whether it has the mode."""
+    has_hash_mode: Future[bool]
+    capture: PersistedCapture
+    hashline: str
+    hash_mode: HashMode
+    hashcat_config: dict[str, Any]
+
+
 def crosses_auto_crack_threshold(before: List[Hc22000Line], after: List[Hc22000Line]) -> bool:
     """True when a save gives an AP (all its SSIDs) its first line, or its first PMKID / authorized
     EAPOL line after only M1+M2 lines; at most twice per AP."""
@@ -123,6 +133,8 @@ class Vault:
         self._change_counts: Dict[str, int] = {}
         self.errors: list[str] = []                       # surfaced as toasts by the app on mount
         self._propagation_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="psk-propagation")
+        self._hash_mode_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="hash-mode")
+        self._hash_mode_checks: list[_HashModeCheck] = []
         self._handshake_pcaps = HandshakePcaps()
         try:
             self.refresh()
@@ -423,26 +435,49 @@ class Vault:
                 if target is not None and passphrase_matches(target, psk_bytes(psk)):
                     self.save_wpa_psk(capture.ssid, capture.bssid, psk)
                     break
-            if capture.method != SaeCommitStatus.HASH_TO_ELEMENT_PUBLIC_KEY:
-                self._auto_crack_sae(persisted)
+            self._auto_crack_sae(persisted, capture)
         return result
 
-    def _auto_crack_sae(self, capture: PersistedCapture) -> None:
-        """SAE Crack a new Commit when auto-crack is on, whichever tool it names: no other tool
-        reads a Commit."""
-        if not Config.auto_crack:
-            return
-        tool = self.manager.tools.get(ToolName.SAE_CPU_CRACK)
-        config = tool.auto_crack_config() if tool is not None else None
-        if tool is None or config is None:
+    def _auto_crack_sae(self, capture: PersistedCapture, commit: SaeCapture) -> None:
+        """Crack a new Commit when auto-crack is on: with hashcat when it is the chosen tool and has the
+        mode (see ``submit_checked_auto_cracks``), else with SAE Crack."""
+        hashline = sae_hashline(commit)
+        if not Config.auto_crack or hashline is None:
             return
         state = self.ap_state(capture.bssid)
         if state.status is PasswordStatus.CURRENT:
             return      # don't auto-crack known networks
         if not crosses_sae_auto_crack_threshold(state.sae_commits):
             return
-        self.manager.submit_job(tool.name, capture, self.add_probed_ssids(config),
-                                hashlines=[], auto_crack=True)
+        hashcat_config = None
+        if Config.auto_crack == ToolName.HASHCAT:
+            hashcat_config = self.manager.tools[ToolName.HASHCAT].auto_crack_config()
+        if hashcat_config is None:
+            self._auto_crack_with_sae_crack(capture, hashline, commit.hash_mode)
+            return
+        has_hash_mode = self._hash_mode_executor.submit(
+            HashcatTool.has_hash_mode, hashcat_config["hashcat_exe"], commit.hash_mode)
+        self._hash_mode_checks.append(
+            _HashModeCheck(has_hash_mode, capture, hashline, commit.hash_mode, hashcat_config))
+
+    def submit_checked_auto_cracks(self) -> None:
+        """Queue the new SAE Commits whose hashcat has answered; polled, so only the UI thread adds jobs."""
+        for check in list(self._hash_mode_checks):
+            if not check.has_hash_mode.done():
+                continue
+            self._hash_mode_checks.remove(check)
+            if check.has_hash_mode.result():
+                self.manager.submit_job(ToolName.HASHCAT, check.capture, self.add_probed_ssids(check.hashcat_config),
+                                        hashlines=[check.hashline], auto_crack=True, hash_mode=check.hash_mode)
+            else:
+                logger.info(f"{check.hashcat_config['hashcat_exe']} has no mode {check.hash_mode}: using SAE Crack")
+                self._auto_crack_with_sae_crack(check.capture, check.hashline, check.hash_mode)
+
+    def _auto_crack_with_sae_crack(self, capture: PersistedCapture, hashline: str, hash_mode: HashMode) -> None:
+        config = self.manager.tools[ToolName.SAE_CPU_CRACK].auto_crack_config()
+        if config is not None:
+            self.manager.submit_job(ToolName.SAE_CPU_CRACK, capture, self.add_probed_ssids(config),
+                                    hashlines=[hashline], auto_crack=True, hash_mode=hash_mode)
 
     def _save_hashlines(self, ap: "AccessPoint", kind: CaptureType,
                         write: Callable[[], Optional[SaveResult]]) -> Optional[HashlineSaveResult]:

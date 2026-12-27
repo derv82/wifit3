@@ -312,6 +312,7 @@ class WifiteApp(App):
         self.call_later(self.action_quit)
 
     def _poll_jobs(self) -> None:
+        self.vault.submit_checked_auto_cracks()
         self.vault.manager.poll_jobs()
         self.active_jobs = self.vault.manager.get_active_jobs()
         self._notify_completions()

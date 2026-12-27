@@ -1,19 +1,24 @@
 """SaeCommitDetector and the Vault write it drives."""
 from __future__ import annotations
 
+import threading
+from concurrent.futures import wait
 from dataclasses import replace
 from typing import Optional
 
+import pytest
+
 from wifit3.crack import sae
-from wifit3.crack.sae_recovery import recover_sae_capture, store_recovered_state
+from wifit3.crack.sae_recovery import recover_sae_capture, sae_hashline, store_recovered_state
 from wifit3.crack.state_search import rand_and_mask, scalar_of
 from wifit3.dot11.mac import str_to_mac
 from wifit3.dot11.sae import SaeCommitStatus, SaeCommit, SaeGroup
-from wifit3.models import AccessPoint, CaptureType, ToolName
+from wifit3.models import AccessPoint, CaptureType, HashMode, ToolName
 from wifit3.persist.capture_history import load_capture_index
 from wifit3.persist.config import Config
 from wifit3.persist.sae_capture import SAE_SUFFIX, SaeCapture, read_sae_capture
 from wifit3.persist.vault import Vault
+from wifit3.vault.tools.hashcat import HashcatTool
 from wifit3.watchers.ap_watcher import (
     ApWatcher, CaptureEventDetector, SaeCommitCaptured, SaeCommitDetector,
 )
@@ -145,7 +150,48 @@ def test_a_new_commit_is_auto_cracked(mocker):
     tool_name, capture, config = vault.manager.submit_job.call_args.args
     assert tool_name is ToolName.SAE_CPU_CRACK and capture.type is CaptureType.SAE
     assert config["default_passwords"] and config["ap_ssid_passwords"]
-    assert vault.manager.submit_job.call_args.kwargs == {"hashlines": [], "auto_crack": True}
+    assert vault.manager.submit_job.call_args.kwargs == {
+        "hashlines": [sae_hashline(_sae_capture())], "auto_crack": True, "hash_mode": HashMode.SAE_H2E}
+
+
+@pytest.mark.parametrize("has_hash_mode, tool_name", [
+    (True, ToolName.HASHCAT), (False, ToolName.SAE_CPU_CRACK)])
+def test_auto_crack_with_hashcat_falls_back_to_sae_crack_when_it_lacks_the_mode(
+        mocker, monkeypatch, has_hash_mode, tool_name):
+    monkeypatch.setattr(Config, "auto_crack", ToolName.HASHCAT)
+    monkeypatch.setattr(Config.hashcat, "path", "/usr/bin/hashcat")
+    answer = threading.Event()
+
+    def _has_hash_mode(hashcat_exe: str, hash_mode: HashMode) -> bool:
+        answer.wait(timeout=10)
+        return has_hash_mode
+
+    check = mocker.patch.object(HashcatTool, "has_hash_mode", side_effect=_has_hash_mode)
+    vault = Vault()
+    mocker.patch.object(vault.manager, "submit_job")
+
+    vault.save_sae_commit(_sae_capture())
+    vault.submit_checked_auto_cracks()
+    vault.manager.submit_job.assert_not_called()        # hashcat has not answered yet
+
+    answer.set()
+    wait([vault._hash_mode_checks[0].has_hash_mode], timeout=10)
+    vault.submit_checked_auto_cracks()
+    vault.submit_checked_auto_cracks()
+
+    check.assert_called_once_with("/usr/bin/hashcat", HashMode.SAE_H2E)
+    vault.manager.submit_job.assert_called_once()
+    assert vault.manager.submit_job.call_args.args[0] is tool_name
+    assert vault.manager.submit_job.call_args.kwargs == {
+        "hashlines": [sae_hashline(_sae_capture())], "auto_crack": True, "hash_mode": HashMode.SAE_H2E}
+
+
+def test_auto_crack_with_an_unconfigured_hashcat_uses_sae_crack(mocker, monkeypatch):
+    monkeypatch.setattr(Config, "auto_crack", ToolName.HASHCAT)
+    vault = Vault()
+    mocker.patch.object(vault.manager, "submit_job")
+    vault.save_sae_commit(_sae_capture())
+    assert vault.manager.submit_job.call_args.args[0] is ToolName.SAE_CPU_CRACK
 
 
 def test_a_public_key_commit_is_not_auto_cracked(mocker):
