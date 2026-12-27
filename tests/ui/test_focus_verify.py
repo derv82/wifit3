@@ -9,7 +9,9 @@ from wifit3.campaigns.campaign import Campaign
 from wifit3.campaigns.verify.campaign import VerifyOutcome
 from wifit3.campaigns.verify.pin import VerifyPinCampaign
 from wifit3.campaigns.verify.psk import VerifyPskCampaign
+from wifit3.campaigns.verify.sae import VerifySaeCampaign
 from wifit3.campaigns.verify.wep import VerifyWepCampaign
+from wifit3.dot11.rsn import AKM_PSK, AKM_SAE
 from wifit3.models import AccessPoint, CaptureType, PersistedCapture
 from wifit3.persist.ap_state import Key
 from wifit3.ui.screens.focus_v2.campaign_controls import CampaignControls
@@ -64,6 +66,21 @@ def test_the_chosen_credentials_type_picks_the_campaign(key_type, campaign_class
     assert started_class is campaign_class
     assert host._controls.start.call_args.args[3] == "6162636465"
     assert host._verify_key is key
+
+
+@pytest.mark.parametrize("akm_suites, campaign_class", [
+    ([AKM_SAE], VerifySaeCampaign),
+    ([AKM_PSK, AKM_SAE], VerifyPskCampaign),
+    ([AKM_PSK], VerifyPskCampaign),
+])
+def test_a_psk_is_verified_over_sae_only_without_a_psk_akm(akm_suites, campaign_class):
+    key = _key(CaptureType.WPA_PSK, "hunter22", 10)
+    host = _host([key])
+    host._target_ap.akm_suites = akm_suites
+
+    FocusViewV2._start_verify(host, key)
+
+    assert host._controls.start.call_args.args[0] is campaign_class
 
 
 def test_start_logs_the_credential_being_verified():

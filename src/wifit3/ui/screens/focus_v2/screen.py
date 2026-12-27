@@ -47,7 +47,7 @@ from wifit3.campaigns.pin import (EMPTY_PIN_LABEL, WpsCampaign, load_run_state,
 from wifit3.campaigns.probe import probe_ap
 from wifit3.campaigns.probe.broadcom_wps import WpsImplementation, probe_wps_implementation
 from wifit3.campaigns.saenguine import SaeCommitCampaign
-from wifit3.campaigns.verify import VERIFY_CAMPAIGNS
+from wifit3.campaigns.verify import verify_campaign
 from wifit3.campaigns.verify.campaign import VerifyCampaign, VerifyOutcome
 from wifit3.campaigns.wps.registrar import PinResult
 from wifit3.crack.handshake import handshake_uncrackable_label
@@ -1595,7 +1595,7 @@ class FocusViewV2(Screen):
         array = self.app.array
         if key is None or ap is None or array is None:
             return
-        campaign = VERIFY_CAMPAIGNS[key.type]
+        campaign = verify_campaign(key.type, ap)
         self._log(f"[bold]Verifying[/] {CREDENTIAL_NAMES[key.type]} [bold green]{escape(key_text(key))}[/] "
                   f"on [bold cyan]{escape(ap.ssid_displayable or ap.bssid)}[/]")
         started = self._controls.start(campaign, array, ap, key.value, log=self._log)
