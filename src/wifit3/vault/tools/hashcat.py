@@ -31,6 +31,7 @@ _PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 _LOG_TAIL_BYTES = 256 * 1024
 _EXIT_WAIT_SECONDS = 5.0
 _TERMINATE_WAIT_SECONDS = 0.5                   # no SIGTERM handler in hashcat: it exits at once
+_HASH_INFO_TIMEOUT_SECONDS = 30.0              # usually 0.1 s; the first run after an install has taken 9 s
 _QUIT_GRACE_SECONDS = 10.0                      # how long 'q' has to work before we kill instead
 _STATUS_NAMES = {2: "Autotuning", 3: "Running", 4: "Paused"}   # hashcat --status-json codes
 
@@ -160,6 +161,19 @@ class HashcatTool(CrackerTool[HashcatQueue]):
         except Exception:
             self._remove_ssid_passwords(queue)
             raise
+
+    @staticmethod
+    def has_hash_mode(hashcat_exe: str, hash_mode: int) -> bool:
+        """Whether this hashcat has the mode; older versions lack the SAE ones. Can take seconds."""
+        try:
+            done = subprocess.run([hashcat_exe, "-m", str(hash_mode), "--hash-info"],
+                                  cwd=str(Path(hashcat_exe).parent), stdin=subprocess.DEVNULL, capture_output=True,
+                                  creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+                                  timeout=_HASH_INFO_TIMEOUT_SECONDS)
+        except (OSError, subprocess.SubprocessError):
+            logger.warning(f"Could not ask {hashcat_exe} for mode {hash_mode}", exc_info=True)
+            return False
+        return done.returncode == 0
 
     @staticmethod
     def _hash_mode(job: JobState) -> int:

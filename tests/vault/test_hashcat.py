@@ -799,6 +799,22 @@ def test_an_sae_job_ends_once_its_commit_is_cracked(tmp_path, mocker):
     spawn.proc.kill.assert_called_once()
 
 
+@pytest.mark.parametrize("exit_code, has_mode", [(0, True), (255, False), (4294967294, False)])
+def test_has_hash_mode_is_true_only_for_exit_code_0(mocker, tmp_path, exit_code, has_mode):
+    run = mocker.patch("wifit3.vault.tools.hashcat.subprocess.run",
+                       return_value=subprocess.CompletedProcess([], exit_code))
+    hashcat_exe = str(tmp_path / "hashcat")
+    assert HashcatTool.has_hash_mode(hashcat_exe, 49800) is has_mode
+    assert run.call_args.args[0] == [hashcat_exe, "-m", "49800", "--hash-info"]
+    assert run.call_args.kwargs["cwd"] == str(tmp_path)
+
+
+def test_a_hashcat_that_cannot_run_or_never_answers_has_no_mode(mocker, tmp_path):
+    assert HashcatTool.has_hash_mode(str(tmp_path / "missing"), 49800) is False
+    mocker.patch("wifit3.vault.tools.hashcat.subprocess.run", side_effect=subprocess.TimeoutExpired("hashcat", 30))
+    assert HashcatTool.has_hash_mode(str(tmp_path / "hashcat"), 49800) is False
+
+
 def test_an_sae_job_whose_capture_file_is_gone_is_refused(tmp_path):
     job, capture, _ = _sae_job(tmp_path, ".hc49800", default_passwords=True)
     Path(capture.path).unlink()
