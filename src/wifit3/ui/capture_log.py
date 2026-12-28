@@ -36,23 +36,23 @@ def short_sta(mac: str) -> str:
 def _eapol_fields(ev: EapolFrameSeen) -> List[str]:
     """The per-field ``label✓/✗`` fragments for one EAPOL frame. Which fields show is
     message-specific: hashcat wants an ANonce from M1/M3 and SNonce + MIC + complete EAPOL
-    from the M2/M4 keystone, so we tick exactly those."""
+    from M2/M4, so we tick exactly those."""
     has_nonce = bool(ev.has_nonce)
     has_mic = bool(ev.has_mic)
     complete = bool(ev.eapol_complete)
     eapol_field = f"EAPOL{_tick(complete)}"
-    if ev.msg_num == 1:        # ANonce donor, no MIC by design
+    if ev.msg_num == 1:        # no MIC by design
         # PMKID rides M1's key data; ev.has_pmkid is set (True/False) only for
         # M1, so a ✓ here pre-explains the "PMKID captured" banner that follows.
         fields = [f"ANonce{_tick(has_nonce)}"]
         if ev.has_pmkid is not None:
             fields.append(f"PMKID{_tick(bool(ev.has_pmkid))}")
         return fields
-    if ev.msg_num == 2:        # keystone: SNonce + MIC + complete EAPOL
+    if ev.msg_num == 2:        # SNonce + MIC + complete EAPOL
         return [f"SNonce{_tick(has_nonce)}", f"MIC{_tick(has_mic)}", eapol_field]
-    if ev.msg_num == 3:        # ANonce donor (its own MIC/EAPOL unused by hashcat)
+    if ev.msg_num == 3:        # ANonce (its own MIC/EAPOL unused by hashcat)
         return [f"ANonce{_tick(has_nonce)}", f"MIC{_tick(has_mic)}"]
-    if ev.msg_num == 4:        # conditional keystone: needs an echoed (non-zero) SNonce
+    if ev.msg_num == 4:        # only usable with an echoed (non-zero) SNonce
         return [f"SNonce{_tick(has_nonce)}", f"MIC{_tick(has_mic)}", eapol_field]
     return []                  # unclassified (group rekey etc.): label only
 

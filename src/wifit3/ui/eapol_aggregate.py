@@ -69,7 +69,7 @@ class _Burst:
 
 
 def _missing_message(burst: _Burst) -> str:
-    """A crackable pair needs an ANonce donor (M1/M3) and a MIC keystone (M2/M4)."""
+    """A crackable pair needs an ANonce (M1/M3) and a MIC (M2/M4)."""
     nums = set(burst.msgs)
     if not nums & {2, 4}:
         return "Missing M2"

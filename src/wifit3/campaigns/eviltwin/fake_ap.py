@@ -4,7 +4,7 @@ Runs on the twin lease's interface (tuned, in active monitor as the twin BSSID):
 answers probe/auth/assoc, and crafts + injects M1 with a fresh per-client ANonce. It emits nothing
 to the UI. The campaign polls ``stats`` for the activity log and reads the sink for the
 crackable-handshake stop condition. Each M1 is passed to ``record_m1`` (the campaign seeds the sink)
-*before* it is injected, so an immediate M2 already has its donor.
+*before* it is injected, so an immediate M2 already has its M1.
 """
 from __future__ import annotations
 

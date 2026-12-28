@@ -56,12 +56,12 @@ def test_m1_m2_crackable():
     assert pairs[0].anonce_frame.nonce == ANONCE
 
 
-def test_m2_m3_crackable_uses_m2_keystone():
+def test_m2_m3_crackable_uses_the_m2_mic():
     hs = _hs(_frame(2, 5, nonce=SNONCE), _frame(3, 6, nonce=ANONCE))
     pairs = wpa.crackable_pairs(hs)
     assert len(pairs) == 1
     assert pairs[0].pair_byte == 0x02
-    assert pairs[0].mic_frame.msg_num == 2          # keystone is M2, never M3
+    assert pairs[0].mic_frame.msg_num == 2          # the MIC is M2's, never M3's
 
 
 def test_clipped_m2_is_not_crackable():
@@ -296,16 +296,16 @@ def _hs_pmkid(*, offered, client=None, m1_key_descriptor_version=None, vendor=Fa
     return hs
 
 
-def _keystone_akm(hs):
+def _m2_akm(hs):
     return next((f.akm for f in hs.messages if f.msg_num == 2), None)
 
 
 def _verdict(hs):
-    return wpa.eapol_verdict(_keystone_akm(hs), hs)
+    return wpa.eapol_verdict(_m2_akm(hs), hs)
 
 
 def _label(hs):
-    return wpa.uncrackable_label(_keystone_akm(hs), hs)
+    return wpa.uncrackable_label(_m2_akm(hs), hs)
 
 
 # --- EAPOL gate: suppress SAE, FT-PSK only as a complete WPA*04 ----------------
@@ -365,7 +365,7 @@ def test_ft_psk_handshake_withheld_unless_m2_keyver_3():
     assert wpa.withheld_capture_label(hs) == "FT"
 
 
-def test_ft_psk_handshake_withheld_on_m4_keystone():
+def test_ft_psk_handshake_withheld_when_the_mic_is_from_m4():
     hs = _hs(_frame(3, 6, nonce=ANONCE), _frame(4, 6, nonce=SNONCE, akm=4, keyver=3, **_FT_IDENTIFIERS))
     hs.akm_offered = [4]
     assert wpa.crackable_pairs(hs) == []
@@ -436,7 +436,7 @@ def test_mixed_akm_only_the_psk_instance_is_crackable():
     )
     hs.akm_offered = [2, 8]                                             # transition AP
     pairs = wpa.crackable_pairs(hs)
-    assert len(pairs) == 1 and pairs[0].mic_frame.akm == 2             # the PSK keystone only
+    assert len(pairs) == 1 and pairs[0].mic_frame.akm == 2             # the PSK M2 only
     assert wpa.withheld_capture_label(hs) == "SAE"                     # SAE instance still surfaced
 
 

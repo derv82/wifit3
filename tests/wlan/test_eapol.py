@@ -382,7 +382,7 @@ def test_inconsistent_body_with_complete_physical_padding_withholds_payload():
     assert WlanFrameParser.parse_80211_frame(padded, -42).payload == b""
 
 
-def test_oversized_keystone_yields_no_crackable_pair_or_hashline():
+def test_oversized_m4_yields_no_crackable_pair_or_hashline():
     m1 = WlanFrameParser.parse_80211_frame(
         _build_eapol_frame(_BSSID, _CLIENT, key_info=0x0080 | 0x0008,
                            replay_counter=b"\x00" * 7 + b"\x05", nonce=b"\xaa" * 32), -42)
@@ -414,7 +414,7 @@ def test_truncated_m1_pmkid_fragment_stays_usable_without_payload():
     assert parsed.nonce == b"\xaa" * 32 and parsed.payload == b""
 
 
-def test_truncated_m1_still_donates_anonce_to_a_full_m2():
+def test_truncated_m1_still_pairs_with_a_full_m2():
     m1 = _build_eapol_frame(_BSSID, _CLIENT, key_info=0x0080 | 0x0008,
                             replay_counter=b"\x00" * 7 + b"\x01",
                             nonce=b"\xaa" * 32, key_data=_pmkid_kde(bytes(range(16))) + b"\x00" * 18)
@@ -534,7 +534,7 @@ def test_parser_no_client_akm_on_m1():
 def _ef(msg_num, replay_int, raw=None, *, ts=0.0, nonce=None, mic=True, complete=True):
     """HandshakeMessage builder for the model-delegation tests. By default produces a
     *usable* frame: a real (non-zero) nonce, a real MIC, and a complete 802.1X
-    payload, so M2/M4 qualify as MIC keystones and M1/M3 as ANonce donors, the
+    payload, so M2/M4 qualify as a mic_frame and M1/M3 as an anonce_frame, the
     way a clean capture looks. Pass mic=False for an M1-style no-MIC frame or
     complete=False to simulate a clipped payload.
 

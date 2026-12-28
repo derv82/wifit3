@@ -20,7 +20,7 @@ _CLIENT = "11:22:33:44:55:66"
 
 def _ef(msg, rc, nonce, ts):
     """A *usable* EAPOL frame (real MIC + complete 802.1X payload), so an M2 is a
-    valid MIC keystone and the detector can fire a real completion banner."""
+    valid mic_frame and the detector can fire a real completion banner."""
     return HandshakeMessage(
         raw=bytes([msg]) + rc.to_bytes(8, "big") + nonce[:1],
         msg_num=msg,

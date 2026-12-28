@@ -50,7 +50,7 @@ def test_wps_pbc_active_detection():
 
 def _eapol(msg_num: int, replay: int) -> HandshakeMessage:
     """A *usable* EAPOL frame: non-zero nonce, real MIC, complete 802.1X payload,
-    so M2/M4 qualify as MIC keystones and M1/M3 as ANonce donors."""
+    so M2/M4 qualify as a mic_frame and M1/M3 as an anonce_frame."""
     return HandshakeMessage(
         raw=bytes([msg_num, replay & 0xFF]),
         msg_num=msg_num,
@@ -67,11 +67,11 @@ def test_handshake_add_deduplicates_and_bounds_history():
         client_mac="AA:BB:CC:DD:EE:FF",
         beacon_frame=b"beacon",
     )
-    donor = _eapol(1, replay=5)
-    keystone = _eapol(2, replay=5)
-    assert hs.add_message(donor) is True
-    assert hs.add_message(donor) is False
-    assert hs.add_message(keystone) is True
+    m1 = _eapol(1, replay=5)
+    m2 = _eapol(2, replay=5)
+    assert hs.add_message(m1) is True
+    assert hs.add_message(m1) is False
+    assert hs.add_message(m2) is True
 
     for index in range(Handshake.MAX_MESSAGES + 50):
         hs.add_message(HandshakeMessage(
@@ -83,8 +83,8 @@ def test_handshake_add_deduplicates_and_bounds_history():
         ))
 
     assert Handshake.RETAINED_MESSAGES <= len(hs.messages) <= Handshake.MAX_MESSAGES
-    assert donor in hs.messages
-    assert keystone in hs.messages
+    assert m1 in hs.messages
+    assert m2 in hs.messages
     assert hs.is_complete
     assert hs.has_message(b"junk" + (Handshake.MAX_MESSAGES + 49).to_bytes(4, "big"))
     assert not hs.has_message(b"junk" + (0).to_bytes(4, "big"))

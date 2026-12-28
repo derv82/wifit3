@@ -12,8 +12,8 @@ EAPOL frame, and comparing. So it needs ANonce, SNonce, a MIC, and the exact
 802.1X bytes that MIC covered.
 
     Msg  Dir      Nonce field      MIC   Gives hashcat
-    M1   AP->STA  ANonce           no    ANonce (donor only)
-    M2   STA->AP  SNonce           yes   SNonce + MIC + EAPOL  (the keystone)
+    M1   AP->STA  ANonce           no    ANonce only
+    M2   STA->AP  SNonce           yes   SNonce + MIC + EAPOL
     M3   AP->STA  ANonce (repeat)  yes   ANonce (its own MIC/EAPOL are unused)
     M4   STA->AP  usually ZERO     yes   MIC + EAPOL; SNonce only if not zeroed
 
@@ -28,9 +28,8 @@ frame must actually contain the SNonce. That means the MIC frame is always M2
     0x01  M1+M4, EAPOL from M4   only if M4's nonce != 0
     0x03/0x04 (EAPOL from M3)    marked "unused" by hashcat, never emitted here
 
-So a "captured handshake" requires a usable *keystone*: a complete M2 (or, rarely,
-a complete M4 with a non-zero nonce) plus an ANonce donor (M1 or M3) from the
-same association.
+So a "captured handshake" requires a complete M2 (or, rarely, a complete M4 with a
+non-zero nonce) plus an M1 or M3 from the same association.
 
 References:
   - hashcat 22000 hashline format + MESSAGEPAIR semantics:
@@ -219,8 +218,8 @@ def describe(f: HandshakeMessage) -> MessageInfo:
 class CrackablePair:
     """A pair that yields a hashcat-crackable WPA*02 or WPA*04 line.
 
-    ``anonce_frame`` donates the ANonce; ``mic_frame`` (always M2 or a non-zeroed
-    M4) donates the MIC, the SNonce, and the EAPOL bytes."""
+    ``anonce_frame`` (M1 or M3) has the ANonce; ``mic_frame`` (M2 or a non-zeroed M4) has
+    the MIC, the SNonce, and the EAPOL bytes."""
     anonce_frame: HandshakeMessage
     mic_frame: HandshakeMessage
     pair_byte: int
@@ -263,7 +262,7 @@ def ft_identifiers_frame(hs: Handshake) -> Optional[HandshakeMessage]:
 
 
 def _ft_pair_incomplete(pair: CrackablePair) -> bool:
-    """An FT-PSK pair WPA*04 can't carry: its keystone must be an M2 of keyver 3 with all
+    """An FT-PSK pair WPA*04 can't carry: its mic_frame must be an M2 of keyver 3 with all
     three FT identifiers."""
     f = pair.mic_frame
     if f.akm != AKM_FT_PSK:
@@ -275,7 +274,7 @@ def _ft_pair_incomplete(pair: CrackablePair) -> bool:
 
 def crackable_pairs(hs: Handshake) -> List[CrackablePair]:
     """Every hashcat-crackable handshake instance: the structural pairs of
-    ``_pairs_ignoring_akm`` kept only when the keystone (M2/M4) frame's AKM cracks."""
+    ``_pairs_ignoring_akm`` kept only when the M2/M4's AKM cracks."""
     return [p for p in _pairs_ignoring_akm(hs)
             if not p.mic_frame.akm_selection_rejected
             and eapol_verdict(p.mic_frame.akm, hs) == "crackable"
@@ -374,75 +373,63 @@ def _anonce_counts_up(message: HandshakeMessage, ap_messages: List[HandshakeMess
 
 
 def _pairs_ignoring_akm(hs: Handshake) -> List[CrackablePair]:
-    """The pairing algorithm alone, *before* the AKM crackability gate, extracted
-    the way hcxpcapngtool does. Callers that want the real crackable set must use
-    ``crackable_pairs`` (which applies the AKM gate); this exists so the UI can
-    tell 'a usable 4-way arrived but its AKM is worthless' from 'no 4-way yet'.
-
-    Each usable keystone (a complete M2, or a non-zeroed M4) is paired with every
-    ANonce donor (M1/M3) whose replay counter is within ``NONCE_ERROR_CORRECTIONS`` of the
-    expected value (the nonce-error-correction tolerance) AND that sits on the
-    correct side of it in arrival order: the 4-way runs M1→M2→M3→M4, so the
-    lower-numbered message is captured first. The replay counter never goes down
-    within one attempt, so a pair where it does is kept only when correction can
-    fix the other attempt's ANonce. Candidates are then taken best-first:
-    keystones whose AKM selection wasn't rejected, then smallest replay gap, then
-    AP-confirmed ("authorized": M2+M3 / M3+M4) over "challenge" (M1+M2 / M1+M4),
-    then the temporally nearest donor. Each keystone AND each ANonce is emitted once,
-    so spurious cross-association donors collapse to the single best pair while a
-    genuine re-handshake (fresh ANonce) adds another."""
+    """Every M1/M3 + M2/M4 pair that fits, best first, each message and ANonce used once.
+    Includes pairs whose AKM can't be cracked: use ``crackable_pairs`` for the ones that can."""
     pos = {id(f): i for i, f in enumerate(hs.messages)}
     by_msg: dict[int, List[HandshakeMessage]] = {1: [], 2: [], 3: [], 4: []}
     for f in hs.messages:
         if f.msg_num in by_msg:
             by_msg[f.msg_num].append(f)
 
-    # (selection-rejected, replay-gap, confidence, arrival-distance, donor, keystone, pair_byte).
+    # (selection-rejected, replay-gap, confidence, arrival-distance, anonce_frame, mic_frame, pair_byte).
     # confidence: 0/2 = AP-confirmed pairs, 1/3 = challenge, lower sorts first.
     cands: list = []
-    for mic_f in by_msg[2] + by_msg[4]:
-        if not _mic_frame_usable(mic_f):
+    for mic_frame in by_msg[2] + by_msg[4]:
+        if not _mic_frame_usable(mic_frame):
             continue
-        rc = _replay(mic_f)
-        if mic_f.msg_num == 2:        # keystone M2: M3 (authorized) or M1 (challenge)
+        rc = _replay(mic_frame)
+        if mic_frame.msg_num == 2:    # M3 (authorized) or M1 (challenge)
             options = ((by_msg[3], rc + 1, _PAIR_M2M3_E2, 0),
                        (by_msg[1], rc,     _PAIR_M1M2_E2, 1))
-        else:                         # keystone M4: M3 (authorized) or M1 (challenge)
+        else:                         # M4: M3 (authorized) or M1 (challenge)
             options = ((by_msg[3], rc,     _PAIR_M3M4_E4, 2),
                        (by_msg[1], rc - 1, _PAIR_M1M4_E4, 3))
-        for donors, exp_rc, pair_byte, confidence in options:
-            for d in donors:
-                if len(d.nonce) != _NONCE_LEN or d.nonce == _ZERO_NONCE:
+        for anonce_frames, exp_rc, pair_byte, confidence in options:
+            for anonce_frame in anonce_frames:
+                if len(anonce_frame.nonce) != _NONCE_LEN or anonce_frame.nonce == _ZERO_NONCE:
                     continue
-                lo, hi = (d, mic_f) if d.msg_num < mic_f.msg_num else (mic_f, d)
+                if anonce_frame.msg_num < mic_frame.msg_num:
+                    lo, hi = anonce_frame, mic_frame
+                else:
+                    lo, hi = mic_frame, anonce_frame
                 if pos[id(lo)] > pos[id(hi)]:
                     continue          # lower-numbered message must arrive first
-                if not _within_window(d, mic_f):
+                if not _within_window(anonce_frame, mic_frame):
                     continue
-                if d.msg_num < mic_f.msg_num:
-                    counter_went_down = _replay(d) > exp_rc
+                if anonce_frame.msg_num < mic_frame.msg_num:
+                    counter_went_down = _replay(anonce_frame) > exp_rc
                 else:
-                    counter_went_down = _replay(d) < exp_rc
-                if counter_went_down and not _anonce_counts_up(d, by_msg[1] + by_msg[3]):
-                    continue          # the counter restarts with each attempt: d is from another one
-                rcgap = abs(_replay(d) - exp_rc)
+                    counter_went_down = _replay(anonce_frame) < exp_rc
+                if counter_went_down and not _anonce_counts_up(anonce_frame, by_msg[1] + by_msg[3]):
+                    continue          # the counter restarts with each attempt: this ANonce is from another one
+                rcgap = abs(_replay(anonce_frame) - exp_rc)
                 if rcgap > NONCE_ERROR_CORRECTIONS:
                     continue
-                dist = abs(pos[id(d)] - pos[id(mic_f)])
-                cands.append((mic_f.akm_selection_rejected, rcgap, confidence, dist,
-                              d, mic_f, pair_byte))
+                dist = abs(pos[id(anonce_frame)] - pos[id(mic_frame)])
+                cands.append((mic_frame.akm_selection_rejected, rcgap, confidence, dist,
+                              anonce_frame, mic_frame, pair_byte))
 
     cands.sort(key=lambda c: c[:4])
     out: List[CrackablePair] = []
-    used_keystones: set[tuple[str, bytes, bytes]] = set()     # by content: a resent M2 is the same M2
+    used_mic_frames: set[tuple[str, bytes, bytes]] = set()     # by content: a resent M2 is the same M2
     seen_anonce: set[bytes] = set()
-    for _rejected, _rcgap, _conf, _dist, donor, mic_f, pair_byte in cands:
-        keystone = (mic_f.replay_hex, mic_f.nonce, mic_f.mic)
-        if keystone in used_keystones or donor.nonce in seen_anonce:
+    for _rejected, _rcgap, _conf, _dist, anonce_frame, mic_frame, pair_byte in cands:
+        mic_frame_content = (mic_frame.replay_hex, mic_frame.nonce, mic_frame.mic)
+        if mic_frame_content in used_mic_frames or anonce_frame.nonce in seen_anonce:
             continue
-        used_keystones.add(keystone)
-        seen_anonce.add(donor.nonce)
-        out.append(CrackablePair(donor, mic_f, pair_byte))
+        used_mic_frames.add(mic_frame_content)
+        seen_anonce.add(anonce_frame.nonce)
+        out.append(CrackablePair(anonce_frame, mic_frame, pair_byte))
     return out
 
 
