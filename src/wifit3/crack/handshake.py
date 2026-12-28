@@ -79,6 +79,8 @@ _ZERO_MIC = b"\x00" * _MIC_LEN
 # aren't paired. The precise binding is arrival order in crackable_pairs; this is
 # skipped when timestamps are unset (fixtures / round-tripped pcaps).
 _EAPOL_PAIR_WINDOW_S = 5.0
+# How far apart an M2 and its M1 or M3 may be when their replay counters match exactly.
+_EAPOL_ANSWER_WINDOW_S = 0.5
 
 # hcxpcapngtool/hashcat --nonce-error-corrections default and MESSAGEPAIR bit 7.
 NONCE_ERROR_CORRECTIONS = 8
@@ -234,13 +236,13 @@ def _replay(f: HandshakeMessage) -> int:
     return int.from_bytes(bytes.fromhex(f.replay_hex), "big")
 
 
-def _within_window(a: HandshakeMessage, b: HandshakeMessage) -> bool:
+def _within_window(a: HandshakeMessage, b: HandshakeMessage, seconds: float = _EAPOL_PAIR_WINDOW_S) -> bool:
     """True if two frames are close enough in time to be one handshake. Skipped
     when either timestamp is unset (0.0), keeps fixtures / pre-timestamp
     captures working off the replay-counter rules alone."""
     if a.timestamp <= 0 or b.timestamp <= 0:
         return True
-    return abs(a.timestamp - b.timestamp) <= _EAPOL_PAIR_WINDOW_S
+    return abs(a.timestamp - b.timestamp) <= seconds
 
 
 def _mic_frame_usable(f: HandshakeMessage) -> bool:
@@ -410,11 +412,13 @@ def _pairs_ignoring_akm(hs: Handshake) -> List[CrackablePair]:
                     counter_went_down = _replay(anonce_frame) > exp_rc
                 else:
                     counter_went_down = _replay(anonce_frame) < exp_rc
-                if counter_went_down and not _anonce_counts_up(anonce_frame, by_msg[1] + by_msg[3]):
-                    continue          # the counter restarts with each attempt: this ANonce is from another one
                 rcgap = abs(_replay(anonce_frame) - exp_rc)
                 if rcgap > NONCE_ERROR_CORRECTIONS:
                     continue
+                if ((rcgap == 0 or counter_went_down)
+                        and not _within_window(anonce_frame, mic_frame, _EAPOL_ANSWER_WINDOW_S)
+                        and not _anonce_counts_up(anonce_frame, by_msg[1] + by_msg[3])):
+                    continue          # the counter restarts with each attempt: this ANonce is from another one
                 dist = abs(pos[id(anonce_frame)] - pos[id(mic_frame)])
                 if anonce_frame.timestamp > 0 and mic_frame.timestamp > 0:
                     time_apart = abs(anonce_frame.timestamp - mic_frame.timestamp)
@@ -432,13 +436,12 @@ def _pairs_ignoring_akm(hs: Handshake) -> List[CrackablePair]:
 
     cands.sort(key=lambda c: c[0])
     out: List[CrackablePair] = []
-    used_mic_frames: set[tuple[str, bytes, bytes]] = set()     # by content: a resent M2 is the same M2
+    used_snonces: set[bytes] = set()        # a client's resent M2s all have the same one
     seen_anonce: set[bytes] = set()
     for _sort_order, anonce_frame, mic_frame, pair_byte in cands:
-        mic_frame_content = (mic_frame.replay_hex, mic_frame.nonce, mic_frame.mic)
-        if mic_frame_content in used_mic_frames or anonce_frame.nonce in seen_anonce:
+        if mic_frame.nonce in used_snonces or anonce_frame.nonce in seen_anonce:
             continue
-        used_mic_frames.add(mic_frame_content)
+        used_snonces.add(mic_frame.nonce)
         seen_anonce.add(anonce_frame.nonce)
         out.append(CrackablePair(anonce_frame, mic_frame, pair_byte))
     return out

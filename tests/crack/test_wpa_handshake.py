@@ -216,6 +216,37 @@ def test_m2_is_paired_with_its_own_m3_not_the_previous_connections_m1():
     assert _cracks(hs, pair)
 
 
+def test_resent_m2_is_not_paired_with_the_previous_connections_m1():
+    previous_anonce, anonce = b"\xaa" * 32, b"\xbb" * 32
+    hs = _hs(_frame(1, 1, nonce=previous_anonce, mic=False, ts=100.0),
+             _frame(1, 1, nonce=anonce, mic=False, ts=103.0),
+             _signed_m2(1, answered_anonce=anonce, ts=103.01),
+             _signed_m2(2, answered_anonce=anonce, ts=103.11))
+    [pair] = wpa.crackable_pairs(hs)
+    assert pair.anonce_frame.nonce == anonce
+    assert _cracks(hs, pair)
+
+
+def test_previous_connections_m2_does_not_take_the_resent_m3():
+    anonce = b"\xbb" * 32
+    previous_m2 = _frame(2, 2, nonce=b"\x0a" * 32, ts=100.0)
+    hs = _hs(previous_m2,
+             _frame(1, 1, nonce=anonce, mic=False, ts=103.0),
+             _signed_m2(1, answered_anonce=anonce, ts=103.01),
+             _frame(3, 3, nonce=anonce, ts=103.12))
+    [pair] = wpa.crackable_pairs(hs)
+    assert pair.mic_frame is not previous_m2
+    assert _cracks(hs, pair)
+
+
+def test_m2_answers_the_first_m1_after_the_ap_resent_it():
+    anonce = b"\xaa" * 32
+    hs = _hs(_frame(1, 2, nonce=anonce, mic=False, ts=100.1),
+             _signed_m2(1, answered_anonce=anonce, ts=100.15))
+    [pair] = wpa.crackable_pairs(hs)
+    assert _cracks(hs, pair)
+
+
 def test_one_instance_per_anonce():
     # M1+M2 and M2+M3 of the SAME association collapse to one instance.
     hs = _hs(
@@ -245,16 +276,14 @@ def test_handshake_messages_full_4way_with_m1_retry():
     assert wpa.handshake_messages(hs, pair) == [m1, m1_retry, m2, m3, m4]
 
 
-def test_handshake_messages_snonce_answering_several_anonces():
-    # The AP sends a fresh ANonce with each M1 retry; the client keeps one SNonce.
+def test_one_handshake_when_the_ap_changes_its_anonce_on_each_m1_retry():
+    # The client keeps one SNonce, so it is one connection.
     anonces = [b"\x31" * 32, b"\x32" * 32, b"\x33" * 32]
     m1s = [_frame(1, rc, nonce=anonces[rc - 1], mic=False, ts=100.0 + rc) for rc in (1, 2, 3)]
     m2s = [_frame(2, rc, nonce=SNONCE, ts=100.005 + rc) for rc in (1, 2, 3)]
     hs = _hs(m1s[0], m2s[0], m1s[1], m2s[1], m1s[2], m2s[2])
-    by_anonce = {p.anonce_frame.nonce: p for p in wpa.crackable_pairs(hs)}
-    assert len(by_anonce) == 3
-    for rc in (1, 2, 3):
-        assert wpa.handshake_messages(hs, by_anonce[anonces[rc - 1]]) == [m1s[rc - 1], m2s[rc - 1]]
+    [pair] = wpa.crackable_pairs(hs)
+    assert wpa.handshake_messages(hs, pair) == [m1s[0], m2s[0]]
 
 
 def test_handshake_messages_excludes_next_association_m4():
