@@ -381,9 +381,8 @@ def _pairs_ignoring_akm(hs: Handshake) -> List[CrackablePair]:
         if f.msg_num in by_msg:
             by_msg[f.msg_num].append(f)
 
-    # (selection-rejected, replay-gap, confidence, arrival-distance, anonce_frame, mic_frame, pair_byte).
     # confidence: 0/2 = AP-confirmed pairs, 1/3 = challenge, lower sorts first.
-    cands: list = []
+    cands: list = []                  # (sort_order, anonce_frame, mic_frame, pair_byte)
     for mic_frame in by_msg[2] + by_msg[4]:
         if not _mic_frame_usable(mic_frame):
             continue
@@ -394,6 +393,7 @@ def _pairs_ignoring_akm(hs: Handshake) -> List[CrackablePair]:
         else:                         # M4: M3 (authorized) or M1 (challenge)
             options = ((by_msg[3], rc,     _PAIR_M3M4_E4, 2),
                        (by_msg[1], rc - 1, _PAIR_M1M4_E4, 3))
+        matching_anonce_frames: list = []
         for anonce_frames, exp_rc, pair_byte, confidence in options:
             for anonce_frame in anonce_frames:
                 if len(anonce_frame.nonce) != _NONCE_LEN or anonce_frame.nonce == _ZERO_NONCE:
@@ -416,14 +416,25 @@ def _pairs_ignoring_akm(hs: Handshake) -> List[CrackablePair]:
                 if rcgap > NONCE_ERROR_CORRECTIONS:
                     continue
                 dist = abs(pos[id(anonce_frame)] - pos[id(mic_frame)])
-                cands.append((mic_frame.akm_selection_rejected, rcgap, confidence, dist,
-                              anonce_frame, mic_frame, pair_byte))
+                if anonce_frame.timestamp > 0 and mic_frame.timestamp > 0:
+                    time_apart = abs(anonce_frame.timestamp - mic_frame.timestamp)
+                else:
+                    time_apart = dist
+                matching_anonce_frames.append((rcgap, time_apart, confidence, dist, anonce_frame, pair_byte))
+        if not matching_anonce_frames:
+            continue
+        # Of the M1/M3s with the smallest replay gap, the one heard closest to this M2/M4.
+        anonce_closest_in_time = min(matching_anonce_frames, key=lambda m: m[:2])[4].nonce
+        for rcgap, _time_apart, confidence, dist, anonce_frame, pair_byte in matching_anonce_frames:
+            sort_order = (mic_frame.akm_selection_rejected, rcgap, anonce_frame.nonce != anonce_closest_in_time,
+                          confidence, dist)
+            cands.append((sort_order, anonce_frame, mic_frame, pair_byte))
 
-    cands.sort(key=lambda c: c[:4])
+    cands.sort(key=lambda c: c[0])
     out: List[CrackablePair] = []
     used_mic_frames: set[tuple[str, bytes, bytes]] = set()     # by content: a resent M2 is the same M2
     seen_anonce: set[bytes] = set()
-    for _rejected, _rcgap, _conf, _dist, anonce_frame, mic_frame, pair_byte in cands:
+    for _sort_order, anonce_frame, mic_frame, pair_byte in cands:
         mic_frame_content = (mic_frame.replay_hex, mic_frame.nonce, mic_frame.mic)
         if mic_frame_content in used_mic_frames or anonce_frame.nonce in seen_anonce:
             continue

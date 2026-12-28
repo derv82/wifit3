@@ -196,6 +196,26 @@ def test_a_resent_m2_is_not_a_second_handshake():
     assert wpa.handshake_messages(hs, pair) == [m1, m2, resent_m2, m3]
 
 
+def test_m2_is_paired_with_its_own_m1_not_the_next_connections_m3():
+    anonce, next_anonce = b"\xaa" * 32, b"\xbb" * 32
+    hs = _hs(_frame(1, 0, nonce=anonce, mic=False, ts=100.0),
+             _signed_m2(0, answered_anonce=anonce, ts=100.01),
+             _frame(3, 1, nonce=next_anonce, ts=103.0))
+    [pair] = wpa.crackable_pairs(hs)
+    assert pair.anonce_frame.msg_num == 1
+    assert _cracks(hs, pair)
+
+
+def test_m2_is_paired_with_its_own_m3_not_the_previous_connections_m1():
+    previous_anonce, anonce = b"\xaa" * 32, b"\xbb" * 32
+    hs = _hs(_frame(1, 0, nonce=previous_anonce, mic=False, ts=100.0),
+             _signed_m2(0, answered_anonce=anonce, ts=103.0),
+             _frame(3, 1, nonce=anonce, ts=103.01))
+    [pair] = wpa.crackable_pairs(hs)
+    assert pair.anonce_frame.msg_num == 3
+    assert _cracks(hs, pair)
+
+
 def test_one_instance_per_anonce():
     # M1+M2 and M2+M3 of the SAME association collapse to one instance.
     hs = _hs(
