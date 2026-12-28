@@ -180,6 +180,7 @@ class DLink(ProductName, brand="D-Link"):
     AC13U_REV_A1    = "AC13U rev. A1"
     AN3U_REV_A1     = "AN3U rev. A1"
     DWA_131         = "DWA-131"
+    DWA_131_REV_C1  = "DWA-131 rev.C1"  # 2001:3312, rtl8xxxu rtl8192eu_fops
     DWA_121B1       = "DWA-121B1"  # https://linux-hardware.org/?id=usb:2001-331b
     DWA_123_REV_D1  = "DWA-123 rev.D1"
     DWA_125_REV_A2  = "DWA-125 rev.A2"
@@ -345,6 +346,8 @@ class Mercusys(ProductName, brand="Mercusys", oui_vendor=r"Mercusys Technologies
     MA30H     = "MA30H"
     MA30N     = "MA30N"
     MW150US   = "MW150US"  # 2c4e:0102, rtl8xxxu core.c:7984
+    MW300UH   = "MW300UH"  # 2c4e:0104, rtl8xxxu rtl8192eu_fops
+    MW300UM   = "MW300UM"  # 2c4e:0100, rtl8xxxu rtl8192eu_fops
     MU6H_V1_0 = "MU6H v1.0"  # 0bda:c811, issue #53
     MU6H_V1_3 = "MU6H v1.3"  # 2c4e:0105, morrownr/8821cu-20210916 PR #206
     RTL8922AU = "RTL8922AU"
@@ -538,6 +541,7 @@ class TPLink(ProductName, brand="TP-Link", oui_vendor=r"Tp-Link\b"):
     TL_WN823N_V2       = "TL-WN823N v2"
     TL_WN823N_V2_V3    = "TL-WN823N v2/v3"  # 2357:0109, rtl8xxxu rtl8192eu_fops
     TL_WN8200ND        = "TL-WN8200ND"
+    TL_WN8200ND_V2     = "TL-WN8200ND v2"  # 2357:0126, rtl8xxxu rtl8192eu_fops
     TL_WN727N_V5_21    = "TL-WN727N v5.21"  # 2357:0111, aircrack-ng/rtl8188eus os_dep/linux/usb_intf.c
     TL_WN727N_V4       = "TL-WN727N v4"
     MT7921AU           = "MT7921AU"

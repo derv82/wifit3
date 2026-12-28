@@ -38,7 +38,9 @@ re-`attach`ed between runs.
 ## VID:PIDs (`rtl8192eu_fops`, core.c device table)
 
 Tested (outside `CONFIG_RTL8XXXU_UNTESTED`): `0bda:818b`, `2357:0108` (TP-Link TL-WN822N v4),
-`2001:3319` (D-Link DWA-131 rev E1), `2357:0109`. Untested-guarded: `2357:0107`, `2019:ab33`, `0bda:818c`.
+`2001:3319` (D-Link DWA-131 rev E1), `2357:0109`. Untested-guarded: `2357:0107`, `2019:ab33`, `0bda:818c`,
+`2001:3312` (D-Link DWA-131 rev C1), `2357:0126` (TP-Link TL-WN8200ND v2), `2c4e:0100` (Mercusys MW300UM),
+`2c4e:0104` (Mercusys MW300UH).
 
 ## fops map (8192e.c:1721)
 
