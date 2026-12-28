@@ -220,14 +220,21 @@ def test_force_psk_akm_selects_ccmp_from_tkip_ccmp_list():
         "30140100000fac020100000fac040100000fac020000")
 
 
-def test_force_psk_akm_keeps_pairwise_list_without_ccmp():
-    rsn = bytes.fromhex("30140100000fac020100000fac020100000fac020000")   # TKIP only
-    assert force_psk_akm(rsn) == rsn
+@pytest.mark.parametrize("offered, claimed", [
+    ("0100000fac02", "0100000fac02"),                  # TKIP only
+    ("0200000fac09000fac08", "0100000fac08"),          # GCMP-256 + GCMP -> GCMP
+    ("0200000fac0a000fac09", "0100000fac0a"),          # CCMP-256 + GCMP-256 -> the first
+])
+def test_force_psk_akm_selects_one_pairwise_cipher_without_ccmp(offered, claimed):
+    body = bytes.fromhex("0100000fac04" + offered + "0100000fac020000")
+    assert force_psk_akm(bytes([0x30, len(body)]) + body) == bytes.fromhex(
+        "30140100000fac04" + claimed + "0100000fac020000")
 
 
 def test_force_psk_akm_rejects_malformed():
     assert force_psk_akm(b"\x30\x02\x01\x00") is None         # too short for an AKM list
     assert force_psk_akm(b"\xdd\x10rubbish!!") is None        # not an RSN IE (tag 0xDD)
+    assert force_psk_akm(bytes.fromhex("30100100000fac0400000100000fac020000")) is None   # no pairwise cipher
 
 
 async def test_active_monitor_armed_when_supported():

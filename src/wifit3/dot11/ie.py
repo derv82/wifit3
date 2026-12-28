@@ -16,6 +16,7 @@ from wifit3.dot11.rsn import (
     AKM_PSK,
     CIPHER_AES_128_CMAC,
     CIPHER_CCMP,
+    CIPHER_GCMP,
     PSK_AKM_SUITES,
     RSN_OUI,
     SAE_AKM_SUITES,
@@ -152,7 +153,7 @@ def secondary_channel_offset_ie(offset: int = 0) -> bytes:
 
 def force_psk_akm(rsn_ie: bytes, akm: int = AKM_PSK, *, pmf_capable: bool = False) -> Optional[bytes]:
     """Rewrite an RSN IE to a single ``00-0F-AC:akm`` AKM (PSK by default) over the
-    AP's group cipher and one pairwise cipher (CCMP if offered, else the AP's list as-is),
+    AP's group cipher and one pairwise cipher (CCMP, else GCMP, else the AP's first),
     authoring a client RSN tail that mirrors the AP's PMF posture:
     ``pmf_capable`` → MFPC=1 (MFPR=0) + BIP group-mgmt (a transition AP often only
     associates PMF-capable STAs); else clean 0x0000 caps. Drops the AP's PMKID list
@@ -168,6 +169,8 @@ def force_psk_akm(rsn_ie: bytes, akm: int = AKM_PSK, *, pmf_capable: bool = Fals
     if len(body) < 8:
         return None
     pw_count = int.from_bytes(body[6:8], "little")
+    if pw_count == 0:
+        return None
     akm_off = 8 + 4 * pw_count
     if akm_off + 2 > len(body):
         return None
@@ -176,11 +179,15 @@ def force_psk_akm(rsn_ie: bytes, akm: int = AKM_PSK, *, pmf_capable: bool = Fals
     if akm_end > len(body):
         return None
     ccmp_suite = RSN_OUI + bytes([CIPHER_CCMP])
+    gcmp_suite = RSN_OUI + bytes([CIPHER_GCMP])
     pairwise_suites = [body[i:i + 4] for i in range(8, akm_off, 4)]
     if ccmp_suite in pairwise_suites:
-        new_pairwise = b"\x01\x00" + ccmp_suite            # count=1 + 00-0F-AC:4
+        pairwise_suite = ccmp_suite
+    elif gcmp_suite in pairwise_suites:
+        pairwise_suite = gcmp_suite
     else:
-        new_pairwise = body[6:akm_off]
+        pairwise_suite = pairwise_suites[0]
+    new_pairwise = b"\x01\x00" + pairwise_suite          # count=1 + the suite
     new_akm = b"\x01\x00" + RSN_OUI + bytes([akm])        # count=1 + 00-0F-AC:akm
     if pmf_capable:                                       # MFPC=1, PMKID-count 0, BIP
         tail = _RSN_CAP_MFPC.to_bytes(2, "little") + b"\x00\x00" + _BIP_CMAC_128
