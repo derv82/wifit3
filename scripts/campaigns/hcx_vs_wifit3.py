@@ -6,6 +6,12 @@ in the output folder, as if it were captures/.
     hcxpcapngtool --all --nonce-error-corrections=8 -o hcx.hc22000 recording.pcap
     uv run python scripts/campaigns/hcx_vs_wifit3.py recording.pcap hcx.hc22000 output_folder
 
+Then check that hcxpcapngtool finds the same handshakes in the pcaps wifit3 saved. When the output folder
+exists, the recording isn't read again:
+
+    hcxpcapngtool --all --nonce-error-corrections=8 -o pcaps.hc22000 output_folder/*_handshake.pcap
+    uv run python scripts/campaigns/hcx_vs_wifit3.py recording.pcap hcx.hc22000 output_folder --pcap-hashlines pcaps.hc22000
+
 To run another version of wifit3, point PYTHONPATH at its src folder.
 """
 from __future__ import annotations
@@ -110,7 +116,7 @@ def show(title: str, captures: list[Capture], lines: dict[Capture, list[Hc22000L
         print(f"    {ssid[:16]:16} client ..{capture.client_mac[-4:]}  {what:36} pair {pairs:12} {verdict}")
 
 
-def show_line_differences(ours: dict[Capture, list[Hc22000Line]], theirs: dict[Capture, list[Hc22000Line]]) -> None:
+def show_line_differences(title: str, ours: dict[Capture, list[Hc22000Line]], theirs: dict[Capture, list[Hc22000Line]]) -> None:
     """For the captures both saved, whether hcxpcapngtool wrote our exact hashline."""
     results: Counter[str] = Counter()
     for capture in ours.keys() & theirs.keys():
@@ -122,7 +128,7 @@ def show_line_differences(ours: dict[Capture, list[Hc22000Line]], theirs: dict[C
                 results[f"only the message pair differs: ours '{line.message_pair}', theirs '{'/'.join(sorted(their_pairs))}'"] += 1
             else:
                 results[f"DIFFERENT: {line.ssid} client ..{line.mac_sta[-4:]} {line.pmkid_or_mic[:8]}"] += 1
-    print("\nOur hashlines, field by field")
+    print(f"\n{title}")
     for result, count in results.most_common():
         print(f"  {count:4} {result}")
 
@@ -131,13 +137,17 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("recording", type=Path)
     parser.add_argument("hcx_hashlines", type=Path)
-    parser.add_argument("output", type=Path, help="a new folder for what wifit3 saves")
+    parser.add_argument("output", type=Path, help="folder for what wifit3 saves")
+    parser.add_argument("--pcap-hashlines", type=Path, help="what hcxpcapngtool finds in the output folder's pcaps")
     parser.add_argument("--passwords", type=Path, default=Path("captures"), help="folder with *_wpa_psk.txt files")
     args = parser.parse_args()
-    args.output.mkdir(parents=True)
 
-    print(f"wifit3 from {Path(wifit3.__path__[0])}")
-    run_wifit3(args.recording, args.output)
+    if args.output.exists():
+        print(f"Using what wifit3 already saved in {args.output}")
+    else:
+        args.output.mkdir(parents=True)
+        print(f"wifit3 from {Path(wifit3.__path__[0])}")
+        run_wifit3(args.recording, args.output)
     ours = read_captures(list(args.output.rglob("*.hc22000")))
     theirs = read_captures([args.hcx_hashlines])
     passwords = read_passwords(args.passwords)
@@ -150,7 +160,16 @@ def main() -> None:
     show("Only hcxpcapngtool, but we saved the same ANonce with another SNonce",
          [capture for capture in missing if capture[:4] in our_anonces], theirs, passwords)
     show("Only wifit3", [capture for capture in ours if capture not in theirs], ours, passwords)
-    show_line_differences(ours, theirs)
+    show_line_differences("Our hashlines, field by field", ours, theirs)
+
+    if args.pcap_hashlines:
+        our_handshakes = {capture: lines for capture, lines in ours.items() if not capture.pmkid}
+        in_pcaps = {capture: lines for capture, lines in read_captures([args.pcap_hashlines]).items() if not capture.pmkid}
+        show("Our hashline, but no saved pcap has the handshake",
+             [capture for capture in our_handshakes if capture not in in_pcaps], ours, passwords)
+        show("In a saved pcap, but not in our hashlines",
+             [capture for capture in in_pcaps if capture not in our_handshakes], in_pcaps, passwords)
+        show_line_differences("Our hashlines against the saved pcaps, field by field", our_handshakes, in_pcaps)
 
 
 if __name__ == "__main__":
