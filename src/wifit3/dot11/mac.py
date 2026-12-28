@@ -15,6 +15,7 @@ def mac_to_str(mac: bytes) -> str:
 
 
 BROADCAST_MAC = b"\xff" * 6
+_FC1_RETRY = 0x08
 
 
 def mac_header(fc: bytes, addr1: bytes, addr2: bytes, addr3: bytes, duration: bytes = b"\x00\x00") -> bytes:
@@ -32,6 +33,12 @@ def header_len(fc0: int, fc1: int) -> int:
     if fc1 & 0x80:
         length += 4
     return length
+
+
+def clear_retry_flag(frame: bytes) -> bytes:
+    if len(frame) < 2:
+        return frame
+    return frame[:1] + bytes([frame[1] & ~_FC1_RETRY]) + frame[2:]
 
 
 def random_client_mac() -> bytes:

@@ -19,7 +19,7 @@ from wifit3.models import AccessPoint, Client, Handshake, HandshakeMessage, IdSo
 from wifit3.text import displayable_ssid
 from wifit3.dot11.eapol import AES_128_CMAC, HMAC_SHA1_AES, KEY_DESCRIPTOR_VERSION_MASK
 from wifit3.dot11.ie import SaePwe
-from wifit3.dot11.mac import mac_to_str
+from wifit3.dot11.mac import clear_retry_flag, mac_to_str
 from wifit3.dot11.parser import WlanFrameParser
 from wifit3.dot11.rsn import AKM_FT_PSK, AKM_PSK, AKM_PSK_SHA256
 from wifit3.dot11.sae import parse_sae_commit
@@ -68,6 +68,7 @@ class WlanSink:
     SIBLING_BIT_DIFF_MAX = 4
     SIGNAL_WINDOW_SIZE = 8
     ASSOC_RESPONSE_WINDOW_S = 0.1  # Max time gap between an Assoc Req & Assoc Resp
+    AUTH_ASSOC_MAX_AGE_S = 5.0
     SAE_COMMITS_MAX = 8            # One is enough to recover the stream; the rest bound memory
 
     def __init__(self):
@@ -113,6 +114,7 @@ class WlanSink:
         received; None means now."""
         if timestamp is None:
             timestamp = time.time()
+        pkt.timestamp = timestamp
         frame_type = pkt.type
         bssid = pkt.bssid
 
@@ -320,7 +322,7 @@ class WlanSink:
         if frame_type not in (
             "probe_req", "assoc_req", "reassoc_req", "data", "wep_data", "eapol", "eap",
             "deauth", "disassoc", "assoc_resp", "reassoc_resp",
-        ):
+        ) and not isinstance(pkt, AuthPacket):
             return False
         bssid = pkt.bssid
         rssi = pkt.rssi
@@ -364,6 +366,13 @@ class WlanSink:
 
         if frame_type in ("deauth", "disassoc") and client.bssid == bssid:
             client.akm_selected = None
+
+        if isinstance(pkt, (AuthPacket, AssocRequestPacket, AssocRespPacket)):
+            heard = {clear_retry_flag(frame.raw) for frame in client.auth_assoc_frames}
+            if clear_retry_flag(pkt.raw) not in heard:
+                if isinstance(pkt, AuthPacket) and pkt.source == client_mac and pkt.transaction_sequence == 1:
+                    client.auth_assoc_frames.clear()        # a new connection attempt
+                client.auth_assoc_frames.append(pkt)
 
         if isinstance(pkt, AssocRequestPacket):
             self._assoc_request_by_client[(bssid, client_mac)] = (pkt, timestamp)
@@ -439,6 +448,12 @@ class WlanSink:
         # Forged MACs keep a Handshake (for PMKID) but skip the EAPOL list.
         if client_mac not in self.own_macs and not hs.has_message(raw_frame):
             eapol = HandshakeMessage.from_packet(pkt, akm, timestamp)
+            client = self.clients.get(client_mac)
+            if client is not None:
+                for frame in client.auth_assoc_frames:
+                    if frame.bssid == bssid and timestamp - frame.timestamp <= self.AUTH_ASSOC_MAX_AGE_S:
+                        eapol.auth_assoc_frames.append(frame)
+                client.auth_assoc_frames.clear()
             hs.add_message(eapol)
             msg_label = f"M{eapol.msg_num}" if eapol.msg_num else "EAPOL-?"
             logger.info(f"[{msg_label}] {bssid} <-> {client_mac} (replay {eapol.replay_hex})")

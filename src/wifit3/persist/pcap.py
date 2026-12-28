@@ -12,7 +12,9 @@ from typing import Iterable, Iterator, Optional
 from wifit3.crack.handshake import CrackablePair, handshake_messages, hc22000_line, messages_label
 from wifit3.crack.hc22000_format import Hc22000Line, parse_hc22000
 from wifit3.crack.wpa_psk import psk_matches
-from wifit3.dot11.packet import AssocRequestPacket, BeaconPacket, EapolPacket, ProbeResponsePacket
+from wifit3.dot11.packet import (
+    AssocRequestPacket, AssocRespPacket, AuthPacket, BeaconPacket, EapolPacket, Packet, ProbeResponsePacket,
+)
 from wifit3.dot11.parser import WlanFrameParser
 from wifit3.models import AccessPoint, Handshake, HandshakeMessage
 from wifit3.persist.config import Config
@@ -276,11 +278,18 @@ class FourWayHandshake:
         return self.hashline is not None and psk_matches(psk, self.hashline)
 
     def write(self, path: Path) -> int:
-        """The beacon, then every frame, as a pcap at ``path``; returns the frame count."""
-        records = [(self.beacon, self.first_seen)]
+        """The beacon, the client's Auth and Assoc/Reassoc frames if heard, then the 4-way, as a pcap at
+        ``path``; returns the frame count."""
+        records: list[tuple[bytes, float]] = []
+        for message in self.messages:
+            for frame in message.auth_assoc_frames:
+                if frame.raw != self.decloak_reveal_frame:
+                    records.append((frame.raw, frame.timestamp))
+            records.append((message.raw, message.timestamp))
+        first_timestamp = records[0][1]
         if self.decloak_reveal_frame is not None:
-            records.append((self.decloak_reveal_frame, self.first_seen))
-        records += [(message.raw, message.timestamp) for message in self.messages]
+            records.insert(0, (self.decloak_reveal_frame, first_timestamp))
+        records.insert(0, (self.beacon, first_timestamp))
         return write_pcap(path, records)
 
 
@@ -314,8 +323,8 @@ class HandshakePcaps:
 
 
 def read_handshakes(bssid: str, ssid: Optional[str], paths: Iterable[Path]) -> list[FourWayHandshake]:
-    """Every 4-way of the AP in its pcaps, newest first. A frame in several pcaps is read once:
-    a pcap saved before one-pcap-per-handshake holds every earlier frame of its client."""
+    """Every 4-way of ``bssid`` in ``paths``, newest first. Older wifit3 versions saved the same frame in
+    several pcaps, so each frame is read once."""
     timestamps: dict[bytes, float] = {}
     for path in paths:
         for frame, timestamp in read_pcap(path):
@@ -323,10 +332,14 @@ def read_handshakes(bssid: str, ssid: Optional[str], paths: Iterable[Path]) -> l
     beacon: Optional[BeaconPacket] = None
     reveal_packet: Optional[ProbeResponsePacket | AssocRequestPacket] = None
     by_client: dict[str, Handshake] = {}
+    auth_assoc_by_client: dict[str, list[Packet]] = {}
     for frame, timestamp in sorted(timestamps.items(), key=lambda item: item[1]):
         packet = WlanFrameParser.parse_80211_frame(frame, 0)
         if packet is None or packet.bssid != bssid:
             continue
+        packet.timestamp = timestamp
+        if isinstance(packet, (AuthPacket, AssocRequestPacket, AssocRespPacket)) and packet.client_mac:
+            auth_assoc_by_client.setdefault(packet.client_mac, []).append(packet)
         if isinstance(packet, BeaconPacket):
             beacon = packet
         elif isinstance(packet, (ProbeResponsePacket, AssocRequestPacket)) and packet.ssid:
@@ -334,7 +347,9 @@ def read_handshakes(bssid: str, ssid: Optional[str], paths: Iterable[Path]) -> l
         elif isinstance(packet, EapolPacket) and packet.client_mac and packet.replay_counter:
             if packet.client_mac not in by_client:
                 by_client[packet.client_mac] = Handshake(bssid=bssid, client_mac=packet.client_mac)
-            by_client[packet.client_mac].messages.append(HandshakeMessage.from_packet(packet, packet.akm, timestamp))
+            message = HandshakeMessage.from_packet(packet, packet.akm, timestamp)
+            message.auth_assoc_frames = auth_assoc_by_client.pop(packet.client_mac, [])
+            by_client[packet.client_mac].messages.append(message)
     if beacon is None:
         return []
     decloak_reveal_frame: Optional[bytes] = None

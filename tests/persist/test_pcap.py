@@ -403,6 +403,74 @@ def test_four_way_handshake_write_round_trips_through_read_pcap(tmp_path):
     assert _frames(tmp_path / "b.pcap") == [handshake.beacon, *(message.raw for message in handshake.messages)]
 
 
+def _connection(index: int, timestamp: float) -> list[tuple[bytes, float]]:
+    """Auth and Assoc, both ways, then the M1 and M2 of the ``index``th association."""
+    sequence = index.to_bytes(2, "little")
+    to_ap, to_client = _AA + _SPA + _AA + sequence, _SPA + _AA + _AA + sequence
+    frames = [b"\xb0\x00\x00\x00" + to_ap + bytes.fromhex("000001000000"),
+              b"\xb0\x00\x00\x00" + to_client + bytes.fromhex("000002000000"),
+              b"\x00\x00\x00\x00" + to_ap + bytes.fromhex("31040100") + b"\x00\x07HomeNet" + _RSN_IE_PSK,
+              b"\x10\x00\x00\x00" + to_client + bytes.fromhex("3104000001c0")]
+    return [*((frame, timestamp + 0.001 * i) for i, frame in enumerate(frames)), *_m1_m2(index, timestamp + 0.01)]
+
+
+def _saved_frames(records: list[tuple[bytes, float]], folder) -> list[list[bytes]]:
+    """What HandshakePcaps writes for the client after the sink hears ``records``: each pcap's frames."""
+    [ap] = read_access_points("test", records)
+    HandshakePcaps().save(ap, "02:00:00:00:00:02")
+    return [_frames(path) for path in sorted(folder.glob("*_handshake.pcap"))]
+
+
+def test_handshake_pcap_has_the_auth_and_assoc_frames(tmp_path):
+    connection = _connection(1, 1000.0)
+    [frames] = _saved_frames([(_beacon(), 999.0), *connection], tmp_path)
+    assert frames == [_beacon(), *(frame for frame, _ in connection)]
+
+    [path] = tmp_path.glob("*_handshake.pcap")
+    [handshake] = read_handshakes(_BSSID, None, [path])
+    assert handshake.matches_psk(_PSK)
+    handshake.write(tmp_path / "again.pcap")
+    assert _frames(tmp_path / "again.pcap") == frames
+
+
+def test_handshake_pcap_has_a_resent_frame_once(tmp_path):
+    def resent(frame: bytes) -> bytes:
+        return frame[:1] + bytes([frame[1] | 0x08]) + frame[2:]     # the Retry flag
+
+    connection = _connection(1, 1000.0)
+    records = [(_beacon(), 999.0)]
+    for index, (frame, timestamp) in enumerate(connection):
+        if index != 5:                                              # only the resent M2 was heard
+            records.append((frame, timestamp))
+        records.append((resent(frame), timestamp + 0.0005))
+    [frames] = _saved_frames(records, tmp_path)
+    assert frames == [_beacon(), *(frame for frame, _ in connection[:5]), resent(connection[5][0])]
+
+
+def test_handshake_pcap_has_the_auth_and_assoc_frames_of_its_own_connection(tmp_path):
+    first, second = _connection(1, 1000.0), _connection(2, 1003.0)
+    first_auth_assoc = first[:4]                                    # its M1 and M2 were missed
+    [frames] = _saved_frames([(_beacon(), 999.0), *first_auth_assoc, *second], tmp_path)
+    assert frames == [_beacon(), *(frame for frame, _ in second)]
+
+
+def test_handshake_pcap_has_the_auth_and_assoc_frames_when_the_m1_was_missed(tmp_path):
+    auth_assoc, (_m1, m2) = _connection(1, 1000.0)[:4], _connection(1, 1000.0)[4:]
+    anonce = b"\xa0" + (1).to_bytes(31, "big")
+    m3 = (data_header(to_ds=False, bssid=_AA, client=_SPA) + LLC_SNAP_EAPOL
+          + eapol_key(key_info=0x13ca, key_len=16, replay=2, nonce=anonce, key_data=bytes(56), mic=b"\x01" * 16))
+    records = [*auth_assoc, m2, (m3, 1000.02)]
+    [frames] = _saved_frames([(_beacon(), 999.0), *records], tmp_path)
+    assert frames == [_beacon(), *(frame for frame, _ in records)]
+
+
+def test_handshake_pcap_leaves_out_old_auth_and_assoc_frames(tmp_path):
+    records = _connection(1, 1000.0)
+    m1_m2 = _m1_m2(1, 1006.0)                                       # more than 5 s later
+    [frames] = _saved_frames([(_beacon(), 999.0), *records[:4], *m1_m2], tmp_path)
+    assert frames == [_beacon(), *(frame for frame, _ in m1_m2)]
+
+
 def test_four_way_handshake_matches_psk(tmp_path):
     write_pcap(tmp_path / "a.pcap", [(_beacon(), 999.0), *_m1_m2(1, 1000.0)])
     [handshake] = read_handshakes(_BSSID, None, [tmp_path / "a.pcap"])

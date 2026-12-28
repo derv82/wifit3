@@ -4,10 +4,14 @@ from __future__ import annotations
 from collections import deque
 from dataclasses import dataclass, field
 from functools import cached_property
-from typing import TYPE_CHECKING, Dict, Optional
+from typing import TYPE_CHECKING, Deque, Dict, Optional
+
+from wifit3.dot11.packet import Packet
 
 if TYPE_CHECKING:
     from wifit3.id import Fingerprint
+
+MAX_AUTH_ASSOC_FRAMES = 16      # arbitrary, so the list can't grow forever
 
 
 @dataclass
@@ -18,6 +22,8 @@ class Client:
     packets: int = 0
     # AKM from the latest (Re)Association Request to `bssid`; cleared when that association ends.
     akm_selected: Optional[int] = None
+    # Auth and Assoc/Reassoc frames since the last Auth Request or EAPOL message we heard.
+    auth_assoc_frames: Deque[Packet] = field(default_factory=lambda: deque(maxlen=MAX_AUTH_ASSOC_FRAMES))
     # Smoothed RSSI per receiving card (card name -> dBm), written by WlanSink.
     signal_by_card: Dict[str, int] = field(default_factory=dict)
     signal_history: Dict[str, deque[int]] = field(default_factory=dict, repr=False)

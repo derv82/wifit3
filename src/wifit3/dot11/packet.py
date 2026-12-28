@@ -33,6 +33,7 @@ class Packet:
     raw: bytes
     ssid: Optional[str] = None   # a real SSID on beacon/probe_resp/probe_req/assoc_req; None when hidden or absent
     ssid_bytes: Optional[bytes] = None   # the SSID element as sent, also when hidden (b"" or NULs)
+    timestamp: float = 0.0               # epoch seconds it was received; 0.0 = unset
 
     @property
     def transmitter(self) -> str:

@@ -4,7 +4,8 @@
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, ClassVar, Optional, List, Set, Dict
 
-from wifit3.dot11.packet import EapolPacket
+from wifit3.dot11.mac import clear_retry_flag
+from wifit3.dot11.packet import EapolPacket, Packet
 
 if TYPE_CHECKING:
     from wifit3.crack.handshake import CrackablePair
@@ -35,6 +36,8 @@ class HandshakeMessage:
     mdid: bytes = b""
     r0khid: bytes = b""
     r1khid: bytes = b""
+    # Empty except on the first message heard after the client's Auth and Assoc/Reassoc.
+    auth_assoc_frames: List[Packet] = field(default_factory=list)
 
     @classmethod
     def from_packet(cls, packet: EapolPacket, akm: Optional[int], timestamp: float) -> "HandshakeMessage":
@@ -123,19 +126,18 @@ class Handshake:
 
     def _sync_message_index(self) -> None:
         if self._indexed_messages != len(self.messages):
-            self._raw_messages = {message.raw for message in self.messages}
+            self._raw_messages = {clear_retry_flag(message.raw) for message in self.messages}
             self._indexed_messages = len(self.messages)
 
     def has_message(self, raw: bytes) -> bool:
         self._sync_message_index()
-        return raw in self._raw_messages
+        return clear_retry_flag(raw) in self._raw_messages
 
     def add_message(self, message: HandshakeMessage) -> bool:
-        self._sync_message_index()
-        if message.raw in self._raw_messages:
+        if self.has_message(message.raw):
             return False
         self.messages.append(message)
-        self._raw_messages.add(message.raw)
+        self._raw_messages.add(clear_retry_flag(message.raw))
         self._indexed_messages += 1
         if len(self.messages) > self.MAX_MESSAGES:
             self._prune_messages()
@@ -156,5 +158,5 @@ class Handshake:
                 break
             keep_ids.add(id(message))
         self.messages = [message for message in self.messages if id(message) in keep_ids]
-        self._raw_messages = {message.raw for message in self.messages}
+        self._raw_messages = {clear_retry_flag(message.raw) for message in self.messages}
         self._indexed_messages = len(self.messages)
