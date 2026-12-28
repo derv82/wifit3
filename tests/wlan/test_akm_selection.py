@@ -147,7 +147,7 @@ def test_matching_m2_confirms_pmkid_akm_and_hashline(akm, m1_flags, m2_flags, di
     hashline = pmkid_hashline(b"Lab", hs)
     assert hashline == (
         f"WPA*01*{pmkid.hex()}*020000000001*020000000002*4c6162***"
-        + ("03" if akm == 6 else ""))
+        + ("03" if akm == 6 else "01"))
     assert pmk_matches(_PMK, parse_hc22000(hashline))
     assert not pmk_matches(bytes(32), parse_hc22000(hashline))
 

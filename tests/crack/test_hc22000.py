@@ -71,7 +71,7 @@ def test_pmkid_hashline_basic():
         "*aabbccddeeff"
         "*112233445566"
         f"*{b'MyWiFi'.hex()}"
-        "***"
+        "***01"
     )
     assert line == expected
 

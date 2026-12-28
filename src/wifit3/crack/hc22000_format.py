@@ -37,6 +37,7 @@ from wifit3.dot11.ie import ssid_text
 from wifit3.dot11.rsn import AKM_FT_PSK, AKM_PSK_SHA256
 
 PMKID_SHA256_MESSAGE_PAIR_BIT = 0x02
+_PMKID_MESSAGE_PAIR = "01"             # taken from the AP
 _PMKID_SHA256_MESSAGE_PAIR = "03"
 _EAPOL_PAIR_LABELS = {0: "M1+M2", 1: "M1+M4", 2: "M2+M3", 3: "M2+M3", 4: "M3+M4", 5: "M3+M4"}
 
@@ -60,7 +61,7 @@ def pmkid_hashline(ssid_bytes: bytes, hs: Handshake) -> Optional[str]:
         # hashcat uses a PMKID's MESSAGEPAIR only on WPA*01, so it stays empty here.
         return (f"WPA*03{prefix}***"
                 f"*{ft_frame.mdid.hex()}*{ft_frame.r0khid.hex()}*{ft_frame.r1khid.hex()}")
-    message_pair = _PMKID_SHA256_MESSAGE_PAIR if akm == AKM_PSK_SHA256 else ""
+    message_pair = _PMKID_SHA256_MESSAGE_PAIR if akm == AKM_PSK_SHA256 else _PMKID_MESSAGE_PAIR
     return f"WPA*01{prefix}***{message_pair}"
 
 

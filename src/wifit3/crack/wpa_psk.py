@@ -6,7 +6,7 @@ import re
 from typing import Iterable, Optional
 
 from wifit3.crack.hc22000_format import PMKID_SHA256_MESSAGE_PAIR_BIT, Hc22000Line
-from wifit3.crack.handshake import NONCE_CORRECTION_BIT, NONCE_ERROR_CORRECTIONS
+from wifit3.crack.handshake import BE_ROUTER_BIT, LE_ROUTER_BIT, NONCE_CORRECTION_BIT, NONCE_ERROR_CORRECTIONS
 from wifit3.dot11.eapol import AES_128_CMAC, HMAC_MD5_RC4, HMAC_SHA1_AES, KEY_DESCRIPTOR_VERSION_MASK
 from wifit3.dot11.wpa import (
     KCK_LEN,
@@ -28,8 +28,6 @@ _NONCE_LEN = 32
 # hcxpcapngtool's FT message pairs 3 and 4 hold the SNonce in the ANONCE field (module_22000.c).
 _FT_MESSAGE_PAIRS_WITH_SNONCE_FIELD = frozenset({3, 4})
 _MESSAGE_PAIR_AP_LESS = 0x10
-_MESSAGE_PAIR_LE_ROUTER = 0x20
-_MESSAGE_PAIR_BE_ROUTER = 0x40
 RAW_PMK_RE = re.compile(r"[0-9a-fA-F]{64}")      # a PMK given in place of a passphrase
 
 
@@ -86,9 +84,9 @@ def _anonce_candidates(anonce: bytes, message_pair: int) -> tuple[bytes, ...]:
     if not (message_pair & NONCE_CORRECTION_BIT) or message_pair & _MESSAGE_PAIR_AP_LESS:
         return (anonce,)
     counter = anonce[-4:]
-    if message_pair & _MESSAGE_PAIR_LE_ROUTER:
+    if message_pair & LE_ROUTER_BIT:
         byte_orders = ("big",)
-    elif message_pair & _MESSAGE_PAIR_BE_ROUTER:
+    elif message_pair & BE_ROUTER_BIT:
         byte_orders = ("little",)
     else:
         byte_orders = ("big", "little")

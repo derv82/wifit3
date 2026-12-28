@@ -167,7 +167,7 @@ async def test_harvest_claims_one_psk_akm_and_saves_the_pmkid_under_it(offered, 
     handshake = target.handshakes[a.client_mac]
     hashline = pmkid_hashline(b"TESTNET", handshake)
     assert handshake.pmkid_akm == claimed
-    assert hashline.endswith("***03" if claimed == AKM_PSK_SHA256 else "***")
+    assert hashline.endswith("***03" if claimed == AKM_PSK_SHA256 else "***01")
 
 
 async def test_no_psk_akm_short_circuits():

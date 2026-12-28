@@ -1,5 +1,7 @@
 """Unit tests for crack/handshake.py: the single source of truth for
 WPA 4-way crackability + hc22000 emission."""
+import pytest
+
 from wifit3.models import HandshakeMessage, Handshake
 from wifit3.crack import handshake as wpa
 from wifit3.crack import hc22000_format as hc
@@ -664,6 +666,21 @@ def test_hc22000_line_shape():
     assert parts[3] == "aabbccddeeff"            # AP MAC
     assert parts[6] == ANONCE.hex()              # ANonce
     assert parts[8] == "80"                      # M1+M2 (0x00) | NC bit (0x80)
+
+
+@pytest.mark.parametrize("other_anonce, message_pair", [
+    (b"\xaa" * 28 + bytes.fromhex("2683ccf4"), "a0"),      # the last bytes count up
+    (b"\xaa" * 28 + bytes.fromhex("2783ccf3"), "c0"),      # the first of the last 4 bytes counts up
+    (b"\xbb" * 32, "80"),                                   # a random ANonce
+])
+def test_hc22000_line_has_the_byte_order_of_an_ap_that_counts_its_anonce_up(other_anonce, message_pair):
+    anonce = b"\xaa" * 28 + bytes.fromhex("2683ccf3")
+    hs = _hs(_frame(1, 1, nonce=other_anonce, mic=False, ts=100.0),
+             _frame(1, 1, nonce=anonce, mic=False, ts=200.0),
+             _signed_m2(1, answered_anonce=anonce, ts=200.01))
+    [pair] = wpa.crackable_pairs(hs)
+    assert wpa.hc22000_line(_SSID, hs, pair).endswith(f"*{message_pair}")
+    assert _cracks(hs, pair)
 
 
 def test_reserved_akm_is_not_crackable_and_never_misnamed_sae():

@@ -85,6 +85,9 @@ _EAPOL_ANSWER_WINDOW_S = 0.5
 # hcxpcapngtool/hashcat --nonce-error-corrections default and MESSAGEPAIR bit 7.
 NONCE_ERROR_CORRECTIONS = 8
 NONCE_CORRECTION_BIT = 0x80
+# MESSAGEPAIR bits 5 and 6: which end of the ANonce's last 4 bytes the AP counts up.
+LE_ROUTER_BIT = 0x20
+BE_ROUTER_BIT = 0x40
 
 # ----- AKM crackability (00-0F-AC suite numbers) -----------------------------
 # A capture is worth emitting only if hashcat -m 22000 can crack the *specific
@@ -365,13 +368,15 @@ def handshake_akm_is_sae(hs: Handshake) -> bool:
     return handshake_uncrackable_label(hs) == _SAE_LABEL
 
 
-def _anonce_counts_up(message: HandshakeMessage, ap_messages: List[HandshakeMessage]) -> bool:
-    """True when the AP sent another ANonce that differs only in the last 4 bytes, the ones that
-    nonce-error-correction corrects."""
+def _anonce_byte_order(message: HandshakeMessage, ap_messages: List[HandshakeMessage]) -> int:
+    """LE_ROUTER_BIT or BE_ROUTER_BIT, as hcxpcapngtool picks it, when the AP sent another ANonce that
+    differs only in the last 4 bytes, the ones that nonce-error-correction corrects; else 0."""
     for other in ap_messages:
         if other.nonce[:-4] == message.nonce[:-4] and other.nonce != message.nonce:
-            return True
-    return False
+            if other.nonce[-2:] != message.nonce[-2:]:
+                return LE_ROUTER_BIT
+            return BE_ROUTER_BIT
+    return 0
 
 
 def _pairs_ignoring_akm(hs: Handshake) -> List[CrackablePair]:
@@ -417,7 +422,7 @@ def _pairs_ignoring_akm(hs: Handshake) -> List[CrackablePair]:
                     continue
                 if ((rcgap == 0 or counter_went_down)
                         and not _within_window(anonce_frame, mic_frame, _EAPOL_ANSWER_WINDOW_S)
-                        and not _anonce_counts_up(anonce_frame, by_msg[1] + by_msg[3])):
+                        and not _anonce_byte_order(anonce_frame, by_msg[1] + by_msg[3])):
                     continue          # the counter restarts with each attempt: this ANonce is from another one
                 dist = abs(pos[id(anonce_frame)] - pos[id(mic_frame)])
                 if anonce_frame.timestamp > 0 and mic_frame.timestamp > 0:
@@ -466,6 +471,7 @@ def hc22000_line(ssid_bytes: bytes, hs: Handshake, pair: CrackablePair) -> str:
     payload[_MIC_OFFSET: _MIC_OFFSET + _MIC_LEN] = _ZERO_MIC
     f = pair.mic_frame
     is_ft = f.akm == AKM_FT_PSK
+    byte_order_bit = _anonce_byte_order(pair.anonce_frame, [m for m in hs.messages if m.msg_num in (1, 3)])
     line = (
         f"WPA*{'04' if is_ft else '02'}"
         f"*{f.mic.hex()}"
@@ -474,7 +480,7 @@ def hc22000_line(ssid_bytes: bytes, hs: Handshake, pair: CrackablePair) -> str:
         f"*{ssid_bytes.hex()}"
         f"*{pair.anonce_frame.nonce.hex()}"
         f"*{bytes(payload).hex()}"
-        f"*{pair.pair_byte | NONCE_CORRECTION_BIT:02x}"
+        f"*{pair.pair_byte | NONCE_CORRECTION_BIT | byte_order_bit:02x}"
     )
     if is_ft:
         line += f"*{f.mdid.hex()}*{f.r0khid.hex()}*{f.r1khid.hex()}"
