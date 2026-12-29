@@ -6,6 +6,10 @@ associate() now waits for the Open-System Auth Resp (status 0), then sends Assoc
 falling back to sending it anyway if no matchable Auth Resp arrives.
 """
 import struct
+
+import pytest
+
+from wifit3.dot11.ie import STATION_HT_CAP_IE, WMM_INFORMATION_IE
 from wifit3.dot11.parser import WlanFrameParser
 from wifit3.models import AccessPoint
 
@@ -143,20 +147,32 @@ def test_rx_cb_decodes_deauth_and_disassoc_reason():
     assert "class3-from-nonassoc" in (a.fail_reason or "")
 
 
-def test_assoc_req_rates_and_ht_caps_per_band():
+def test_assoc_req_rates_per_band():
     from wifit3.dot11.auth_assoc import assoc_req
     f_24 = assoc_req(_BSSID_B, _US, b"Net", channel=6)
     # 2.4 GHz has DSSS basic rate 0x82 (1 Mbps) and extended rates tag 50
     assert b"\x82" in f_24
     assert b"\x32\x04" in f_24       # Tag 50, len 4
-    assert b"\x2d\x1a" in f_24       # Tag 45 (HT Caps), len 26
 
     f_5g = assoc_req(_BSSID_B, _US, b"Net", channel=36)
-    # 5 GHz has OFDM basic rate 0x8C (6 Mbps), no tag 50, and HT caps
+    # 5 GHz has OFDM basic rate 0x8C (6 Mbps), no tag 50
     assert b"\x8c" in f_5g
     assert b"\x82" not in f_5g
     assert b"\x32" not in f_5g       # No Tag 50 on 5 GHz
-    assert b"\x2d\x1a" in f_5g       # Tag 45 (HT Caps), len 26
+
+
+@pytest.mark.parametrize("rate_elements, ht_required", [
+    pytest.param("010882848b960c121824" "32043048606c", False, id="HT not required"),
+    pytest.param("010882848b960c121824" "32053048606cff", True, id="HT required, in Extended Supported Rates"),
+    pytest.param("01088c129824b04860ff", True, id="HT required, in Supported Rates"),
+])
+def test_assoc_req_sends_ht_caps_and_wmm_only_when_the_ap_requires_ht(rate_elements, ht_required):
+    from wifit3.dot11.auth_assoc import assoc_req
+    header = b"\x80\x00\x00\x00" + b"\xff" * 6 + _BSSID_B + _BSSID_B + b"\x00\x00"
+    beacon = header + bytes(8) + b"\x64\x00" + b"\x11\x04" + b"\x00\x03Net" + bytes.fromhex(rate_elements)
+    request = assoc_req(_BSSID_B, _US, b"Net", beacon_frame=beacon)
+    assert (STATION_HT_CAP_IE in request) == ht_required
+    assert (WMM_INFORMATION_IE in request) == ht_required
 
 
 def test_assoc_req_dynamic_privacy():

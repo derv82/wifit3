@@ -47,6 +47,7 @@ SUPPORTED_RATES = bytes([0x82, 0x84, 0x8B, 0x96, 0x0C, 0x12, 0x18, 0x24])
 EXT_SUPPORTED_RATES = bytes([0x30, 0x48, 0x60, 0x6C])
 SUPPORTED_RATES_5GHZ = bytes([0x8C, 0x12, 0x98, 0x24, 0xB0, 0x48, 0x60, 0x6C])
 SAE_H2E_ONLY = 0x80 | 123  # BSS membership selector for SAE H2E only; 0x80 is the selector bit.
+HT_REQUIRED = 0x80 | 127   # BSS membership selector for HT PHY: the AP refuses clients without HT.
 
 _RSN_HEAD = bytes.fromhex("30140100000fac")                  # version 1, group cipher OUI
 _RSN_TAIL = bytes.fromhex("0100000fac040100000fac020000")    # CCMP pairwise, PSK AKM, PMF off
@@ -71,6 +72,8 @@ AP_HT_CAP_IE = bytes.fromhex("2d1a0c0000ff" + "00" * 22)
 STATION_HT_CAP_IE = bytes.fromhex("2d1a2d011bff" + "00" * 22)
 # WMM Parameter (tag 221, OUI 00:50:F2 type 2), hostapd's default AC parameters.
 WMM_PARAMETER_IE = bytes.fromhex("dd180050f20201010000" "03a40000" "27a40000" "42435e00" "62322f00")
+# WMM Information (tag 221, OUI 00:50:F2 type 2 subtype 0): hostapd ignores a client's HT caps without it.
+WMM_INFORMATION_IE = bytes.fromhex("dd070050f202000100")
 _HT_OPERATION_LEN = 22
 
 ELEMID_COUNTRY = 0x07

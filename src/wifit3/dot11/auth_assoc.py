@@ -6,7 +6,10 @@ the campaign that drives these, ``wlan.station``.
 import struct
 from typing import Optional
 
-from wifit3.dot11.ie import ssid_ie, rates_ie, ext_rates_ie, STATION_HT_CAP_IE
+from wifit3.dot11.ie import (
+    HT_REQUIRED, STATION_HT_CAP_IE, WMM_INFORMATION_IE, ext_rates_ie, iter_information_elements, rates_ie,
+    ssid_ie,
+)
 from wifit3.dot11.mac import mac_header
 
 CAP_ESS = 0x0001
@@ -14,6 +17,7 @@ CAP_PRIVACY = 0x0010
 CAP_SHORT_PREAMBLE = 0x0020
 CAP_SHORT_SLOT = 0x0400
 _BEACON_CAPABILITY_OFFSET = 34   # 24B MAC header + 8B timestamp + 2B beacon interval
+_BEACON_ELEMENTS_OFFSET = 36
 
 # 802.11 Authentication / Association response status codes (hostapd ieee802_11_defs.h).
 STATUS_CODES = {
@@ -74,11 +78,15 @@ def auth_req(bssid: bytes, our_mac: bytes) -> bytes:
 def assoc_req(bssid: bytes, our_mac: bytes, ssid_bytes: bytes, trailer_ies: bytes = b"",
               channel: int = 1, privacy: Optional[bool] = None,
               beacon_frame: Optional[bytes] = None) -> bytes:
-    """Association Request: band-aware rates, 20MHz HT caps, and the capability field: ESS plus
-    the AP's Privacy, Short Preamble and Short Slot bits from ``beacon_frame`` when given."""
+    """Association Request: band-aware rates, and from ``beacon_frame`` when given: the AP's Privacy,
+    Short Preamble and Short Slot bits, and 20MHz HT caps and WMM if the AP requires HT."""
     beacon_capability = None
+    ht_required = False
     if beacon_frame is not None and len(beacon_frame) >= _BEACON_CAPABILITY_OFFSET + 2:
         beacon_capability = struct.unpack_from("<H", beacon_frame, _BEACON_CAPABILITY_OFFSET)[0]
+        for tag_id, body, _ in iter_information_elements(beacon_frame, _BEACON_ELEMENTS_OFFSET):
+            if tag_id in (1, 50) and HT_REQUIRED in body:   # Supported Rates, Extended Supported Rates
+                ht_required = True
 
     if privacy is None:
         has_rsn = b"\x30" in trailer_ies or b"\x00\x50\xf2\x01" in trailer_ies
@@ -99,5 +107,7 @@ def assoc_req(bssid: bytes, our_mac: bytes, ssid_bytes: bytes, trailer_ies: byte
         cap_val |= CAP_SHORT_PREAMBLE
     cap = struct.pack("<H", cap_val)
     listen = struct.pack("<H", 0x0001)
-    ies = (ssid_ie(ssid_bytes) + rates_ie(channel) + ext_rates_ie(channel) + STATION_HT_CAP_IE + trailer_ies)
+    if ht_required:
+        trailer_ies = STATION_HT_CAP_IE + trailer_ies + WMM_INFORMATION_IE
+    ies = ssid_ie(ssid_bytes) + rates_ie(channel) + ext_rates_ie(channel) + trailer_ies
     return _hdr(b"\x00\x00", bssid, our_mac) + cap + listen + ies
