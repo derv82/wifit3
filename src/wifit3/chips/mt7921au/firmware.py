@@ -10,6 +10,7 @@ See src/wifit3/chips/mt7921au/MT7921AU.md for wire-format details.
 import logging
 import struct
 import asyncio
+import sys
 import time
 import usb.core
 import usb.util
@@ -41,7 +42,11 @@ class MT7921AUFirmwareLoader:
         warm re-attach passes clear_halts=False for its pre-reset claim so the
         freshly-enumerated pipes are clear-halted exactly ONCE — by the subsequent
         load_firmware. A second clear_halt on the re-enumerated pipes desyncs them
-        on WinUSB and wedges the device (see MT7921AU.md "Warm re-attach")."""
+        on WinUSB and wedges the device (see MT7921AU.md "Warm re-attach").
+
+        Linux skips the clear-halts: a cold card's pipes aren't halted, and while btusb
+        is setting up the card's Bluetooth side the two bulk-OUT ones block ~5 s each
+        and fail (see MT7921AU.md "clear-halt skipped on Linux")."""
         dev = self.transport.dev
         try:
             for intf in dev.get_active_configuration():
@@ -54,7 +59,7 @@ class MT7921AUFirmwareLoader:
                     except (NotImplementedError, usb.core.USBError) as e:
                         logger.debug("kernel-driver detach skipped: %s", e)
                     usb.util.claim_interface(dev, intf.bInterfaceNumber)
-                    if clear_halts:
+                    if clear_halts and not sys.platform.startswith("linux"):
                         for ep in (EP_OUT_FW, EP_OUT_MCU, EP_IN_BULK, EP_IN_MCU):
                             self.transport.clear_halt(ep)
                     return intf.bInterfaceNumber
@@ -123,8 +128,8 @@ class MT7921AUFirmwareLoader:
                 raise BringUpError("permissions", str(e)) from e
             logger.error(
                 f"Chip-id read failed ({e}). The control endpoint is unresponsive — "
-                "the chip is warm or wedged from a prior boot, which userland cannot "
-                "reset on Windows. PLEASE PHYSICALLY REPLUG the card for a cold boot."
+                "the chip is warm or wedged from a prior boot. "
+                "PLEASE PHYSICALLY REPLUG the card for a cold boot."
             )
             return False
         if (chip_id & 0xFFFF) != MT_CHIP_ID_EXPECTED:
