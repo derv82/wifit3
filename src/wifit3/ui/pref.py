@@ -205,9 +205,11 @@ class PreferencesModal(ModalScreen):
             yield CapturesDirSetting()
             yield Checkbox("Save .pcap handshakes", value=Config.save_pcap, id="save_pcap",
                            tooltip="[u]Note[/]: [bold].hc22000[/] files [i]always[/] save")
-            yield Checkbox("Save probed SSIDs", value=Config.save_probed_ssids, id="save_probed_ssids",
-                           tooltip="[u]File[/]: [bold]probed_ssids.txt[/]\n"
-                                "[dim]SSID per line, for wordlists.[/]")
+            yield Checkbox("Save probed SSIDs & EAP IDs", value=Config.save_probed_ssids, id="save_probed_ssids",
+                           tooltip="[u]Wordlists[/]\n"
+                                " [bold]probed_ssids.txt:[/] Router probes\n"
+                                " [bold]eap_ids.txt:[/] Enterprise usernames\n"
+                                "[dim italic](Sometimes contain typed passwords)[/]")
             yield AutoCrackSetting()
             yield SaveFooter()
 

@@ -24,7 +24,7 @@ from wifit3.chips import log_trace
 from wifit3.models.jobs import JobState, ToolStatus
 from wifit3.persist.ap_state import PasswordStatus
 from wifit3.persist.config import Config, ConfigError
-from wifit3.persist.probed_ssids import ProbedSsidFile
+from wifit3.persist.append_only_wordlist import EAP_IDS_FILE_NAME, PROBED_SSIDS_FILE_NAME, AppendOnlyWordlist
 from wifit3.persist.vault import Vault
 from wifit3.errors import WifiteDeviceLostError, WifiteFatalError
 from wifit3.device.manager import DeviceManager, Status
@@ -207,10 +207,11 @@ class WifiteApp(App):
         self.vault.set_probed_ssids_source(self._probed_ssids)
         self.vault.set_eap_identities_source(self._eap_identities)
 
-        def _on_probe_write_error(path: Path, error: OSError) -> None:
-            self.notify(str(error), title=f"Can't save probed SSIDs to {path}", severity="error")
+        def _on_wordlist_write_error(path: Path, error: OSError) -> None:
+            self.notify(str(error), title=f"Can't save to {path}", severity="error")
 
-        self.probed_ssid_file = ProbedSsidFile(on_error=_on_probe_write_error)
+        self.probed_ssids_file = AppendOnlyWordlist(PROBED_SSIDS_FILE_NAME, on_error=_on_wordlist_write_error)
+        self.eap_ids_file = AppendOnlyWordlist(EAP_IDS_FILE_NAME, on_error=_on_wordlist_write_error)
         self.ap_watcher = ApWatcher(self.vault)
         self._device_timer: Optional[Timer] = None
         self._handlers_before_mount: dict[signal.Signals, Any] = {}
@@ -323,7 +324,8 @@ class WifiteApp(App):
     def _poll_ap_events(self) -> None:
         if self.array is None:
             return
-        self.probed_ssid_file.sync(self.array.probed_ssids)
+        self.probed_ssids_file.sync(self.array.probed_ssids)
+        self.eap_ids_file.sync(self.array.eap_identities)
         for event in self.ap_watcher.poll(self.array):
             if isinstance(event, ApDecloaked):
                 if Config.remember_decloak(event.bssid, event.ssid or ""):

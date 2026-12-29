@@ -1,4 +1,4 @@
-"""Append-only wordlist of every SSID probed for, across sessions."""
+"""Append-only wordlists of every probed SSID and EAP identity, across sessions."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -6,28 +6,30 @@ from typing import Callable, Iterable, Optional, Set
 
 from wifit3.persist.config import Config
 
-FILE_NAME = "probed_ssids.txt"
+PROBED_SSIDS_FILE_NAME = "probed_ssids.txt"
+EAP_IDS_FILE_NAME = "eap_ids.txt"
 
 
-class ProbedSsidFile:
-    """Appends each newly probed SSID to ``{captures_dir}/probed_ssids.txt`` while the pref is on."""
+class AppendOnlyWordlist:
+    """Appends each new word to ``{captures_dir}/{file_name}`` while the pref is on."""
 
-    def __init__(self, on_error: Callable[[Path, OSError], None]) -> None:
+    def __init__(self, file_name: str, on_error: Callable[[Path, OSError], None]) -> None:
+        self._file_name = file_name
         self._on_error = on_error
         self._loaded_path: Optional[Path] = None
         self._failed_path: Optional[Path] = None
         self._saved: Set[str] = set()
         self._last_count = 0
 
-    def sync(self, probed_ssids: Set[str]) -> None:
-        """Follow the pref and captures_dir; append every probed SSID not yet in the file."""
+    def sync(self, words: Set[str]) -> None:
+        """Follow the pref and captures_dir; append every word not yet in the file."""
         if not Config.save_probed_ssids:
             self._loaded_path = None
             self._failed_path = None
             self._saved = set()
             self._last_count = 0
             return
-        path = Path(Config.captures_dir) / FILE_NAME
+        path = Path(Config.captures_dir) / self._file_name
         if path == self._failed_path:
             return
         if path != self._loaded_path:
@@ -42,19 +44,19 @@ class ProbedSsidFile:
                 return
             self._loaded_path = path
             self._last_count = 0
-        if len(probed_ssids) == self._last_count:
+        if len(words) == self._last_count:
             return
-        self._last_count = len(probed_ssids)
-        self._write(path, sorted(probed_ssids - self._saved))
+        self._last_count = len(words)
+        self._write(path, sorted(words - self._saved))
 
-    def _write(self, path: Path, ssids: Iterable[str]) -> None:
-        unsaved = [s for s in ssids if "\n" not in s and "\r" not in s]
+    def _write(self, path: Path, words: Iterable[str]) -> None:
+        unsaved = [word for word in words if "\n" not in word and "\r" not in word]
         if not unsaved:
             return
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
             with path.open("a", encoding="utf-8", newline="\n") as f:
-                f.writelines(s + "\n" for s in unsaved)
+                f.writelines(word + "\n" for word in unsaved)
         except OSError as e:
             self._fail(path, e)
             return
