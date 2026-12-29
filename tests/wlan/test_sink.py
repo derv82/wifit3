@@ -10,6 +10,7 @@ from typing import Optional
 
 import pytest
 
+from wifit3.dot11.eap import EAP_TYPE_IDENTITY
 from wifit3.dot11.mac import str_to_mac
 from wifit3.dot11.wsc import messages as WSC
 from wifit3.models import AccessPoint, IdKey, IdSource
@@ -176,7 +177,7 @@ def test_eap_method_recorded_on_ap_without_identity():
     s.update(WlanFrameParser.parse_80211_frame(frame, -40), W0)
 
     ap = s.access_points[BSSID]
-    assert ap.observed_eap_methods == {1}                     # EAP-Identity (Type 1)
+    assert ap.observed_eap_methods == {EAP_TYPE_IDENTITY}
     # Privacy: no handshake is minted from EAP, and the username reaches no model.
     assert ap.handshakes == {}
     assert "alice" not in repr(ap) and "alice" not in repr(s.clients["de:ad:be:ef:00:01"])

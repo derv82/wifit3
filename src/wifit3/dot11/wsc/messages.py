@@ -25,6 +25,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass, field
 from typing import Dict, Optional
 
+from ..eap import EAP_FAILURE, EAP_REQUEST, EAP_RESPONSE, EAP_SUCCESS, EAP_TYPE_EXPANDED, EAP_TYPE_IDENTITY
 from ..eapol import LLC_SNAP_EAPOL
 from ..mac import mac_header
 from . import crypto as wc
@@ -106,13 +107,7 @@ DEV_PW_DEFAULT = 0x0000
 DEV_PW_PUSHBUTTON = 0x0004     # PBC; the device password is the fixed "00000000"
 PBC_PASSWORD = "00000000"      # hostapd eap_wsc: os_memset(dev_password,'0',8)
 
-# ---- EAP / 802.1X constants -----------------------------------------------
-EAP_REQUEST = 1
-EAP_RESPONSE = 2
-EAP_SUCCESS = 3
-EAP_FAILURE = 4
-EAP_TYPE_IDENTITY = 0x01
-EAP_TYPE_EXPANDED = 0xFE
+# ---- 802.1X constants -----------------------------------------------------
 DOT1X_VERSION = 0x01
 DOT1X_TYPE_EAP_PACKET = 0x00
 DOT1X_TYPE_EAPOL_START = 0x01

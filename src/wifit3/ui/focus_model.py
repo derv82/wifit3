@@ -19,7 +19,7 @@ from ..campaigns.wep import WepCampaign
 from wifit3.crack.wep import CRACK_READY_THRESHOLD
 from wifit3.crack.handshake import pmkid_crackable
 from wifit3.dot11.chan import is_dfs_channel
-from wifit3.dot11.eap import method_name
+from wifit3.dot11.eap import EAP_SPECIAL_CASE_TYPES, method_name
 from wifit3.dot11.pmf import PmfPosture
 from wifit3.dot11.rsn import SAE_AKM_SUITES
 from wifit3.models import CaptureType, IdKey, IdSource
@@ -180,13 +180,9 @@ def wep_status_lines(ap, array, campaign, now: float) -> list[str]:
     return lines
 
 
-# Identity, Notification, Nak: EAP framing, not the authentication method.
-_EAP_FRAMING_TYPES = frozenset({1, 2, 3})
-
-
 def eap_methods_markup(ap: AccessPoint) -> str | None:
     """Observed EAP methods for the Focus footer, or None before any is seen."""
-    types = sorted(ap.observed_eap_methods - _EAP_FRAMING_TYPES)
+    types = sorted(ap.observed_eap_methods - EAP_SPECIAL_CASE_TYPES)
     if not types:
         return None
     labels = [method_name(t) or f"type {t}" for t in types]

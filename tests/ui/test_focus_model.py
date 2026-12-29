@@ -26,6 +26,7 @@ from wifit3.campaigns.verify.psk import VerifyPskCampaign
 from wifit3.campaigns.wep import WepCampaign
 from wifit3.chips.driver import FakeMacSupport
 from wifit3.crack.wep import CRACK_READY_THRESHOLD
+from wifit3.dot11.eap import EAP_TYPE_IDENTITY, EAP_TYPE_PEAP
 from wifit3.models import AccessPoint, CaptureType, Handshake, HandshakeMessage, IdKey, IdSource, PersistedCapture
 from wifit3.persist.ap_state import Key
 from wifit3.dot11.ie import SaePwe
@@ -264,7 +265,7 @@ def test_headline_enterprise_partial_eapol_does_not_ask_for_deauth():
 
 def test_status_footer_names_observed_eap_method():
     ap = build_ap(akms=["EAP"], akm_suites=[1], pmf_capable=True, pmf_required=True)
-    ap.observed_eap_methods.update({1, 25})
+    ap.observed_eap_methods.update({EAP_TYPE_IDENTITY, EAP_TYPE_PEAP})
     lines = fm.status_under_dash(ap, None, 0)
     assert "PEAP" in lines[1]
     assert "Identity" not in lines[1]
@@ -272,7 +273,7 @@ def test_status_footer_names_observed_eap_method():
 
 def test_status_footer_hides_eap_when_only_identity_was_seen():
     ap = build_ap(akms=["PSK"], akm_suites=[2])     # a WPS exchange starts with an EAP Identity
-    ap.observed_eap_methods.add(1)
+    ap.observed_eap_methods.add(EAP_TYPE_IDENTITY)
     assert "EAP:" not in " ".join(fm.status_under_dash(ap, None, 0))
 
 
