@@ -3,10 +3,14 @@
 Hooks ``iface.register_rx_callback`` and inspects the parsed output of
 every frame the other probes are already producing. Two signals:
 
-1. **OUI sanity**: BSSID's first three bytes shouldn't be multicast,
+1. **OUI sanity**: on beacons and probe responses (whose addr3 is
+   always the AP's own unicast MAC), the BSSID shouldn't be multicast,
    all-zero, all-FF, or all-same-byte. Catches bit-flip BSSIDs from
    split-MPDU bugs (the descriptor decoder cut the wrong byte
-   boundary) and from RX-DMA underruns. Cheap, deterministic.
+   boundary) and from RX-DMA underruns. Cheap, deterministic. Other
+   frame types (probe/assoc requests, broadcast data) legitimately
+   carry a group addr3, so they are not scored — otherwise the metric
+   would track probe-request volume in the air, not decode quality.
 
 2. **Beacon channel consistency**: a beacon's DS Param IE primary
    channel should match the chip's currently-tuned channel. Mismatches
@@ -38,8 +42,16 @@ from typing import Any
 from .base import Probe
 
 
+# Frame types whose addr3 (``pkt.bssid``) is always the AP's own unicast MAC, so a
+# broadcast/multicast/all-same value there is genuine decode corruption. Every other
+# type (probe/assoc requests, broadcast data, …) can legitimately carry a group addr3,
+# so scoring those would measure the air, not the decoder.
+_AP_IDENTITY_TYPES = frozenset({"beacon", "probe_resp"})
+
+
 def _bssid_sane(bssid: str | None) -> bool:
-    """True if BSSID looks like a plausible AP MAC.
+    """True if BSSID looks like a plausible AP MAC. Only meaningful for an
+    ``_AP_IDENTITY_TYPES`` frame, whose addr3 must be the AP's unicast MAC.
 
     Rejects: None, malformed, multicast (LSB of first byte set),
     all-zero, all-FF, all-same-byte. These cover the bit-flip /
@@ -72,6 +84,7 @@ class ParseQualityProbe(Probe):
     def __init__(self) -> None:
         self._iface = None
         self._total = 0
+        self._oui_checked = 0   # AP-identity frames the OUI check scored
         self._oui_sane = 0
         self._oui_garbage = 0
         self._beacons = 0
@@ -101,6 +114,7 @@ class ParseQualityProbe(Probe):
     def finalize(self) -> Any:
         return dict(
             total=self._total,
+            oui_checked=self._oui_checked,
             oui_sane=self._oui_sane,
             oui_garbage=self._oui_garbage,
             beacons=self._beacons,
@@ -117,13 +131,15 @@ class ParseQualityProbe(Probe):
             return
 
         self._total += 1
-        bssid = pkt.bssid
-        if _bssid_sane(bssid):
-            self._oui_sane += 1
-        else:
-            self._oui_garbage += 1
-            if len(self._examples) < 5 and bssid:
-                self._examples.append(bssid)
+        if pkt.type in _AP_IDENTITY_TYPES:
+            self._oui_checked += 1
+            bssid = pkt.bssid
+            if _bssid_sane(bssid):
+                self._oui_sane += 1
+            else:
+                self._oui_garbage += 1
+                if len(self._examples) < 5 and bssid:
+                    self._examples.append(bssid)
 
         if pkt.type == "beacon":
             self._beacons += 1
@@ -143,15 +159,18 @@ class ParseQualityProbe(Probe):
     def verdict_lines(self, result, args) -> list[str]:
         if not result or result["total"] == 0:
             return ["- Parse-quality probe: no frames observed."]
-        total = result["total"]
+        checked = result["oui_checked"]
         garbage = result["oui_garbage"]
-        garbage_pct = 100.0 * garbage / total
         lines: list[str] = []
-        flag = "WARN " if garbage_pct > 1.0 else "OK   "
-        lines.append(
-            f"- {flag} BSSID OUI sanity: {garbage}/{total} garbage "
-            f"({garbage_pct:.2f}%)."
-        )
+        if checked == 0:
+            lines.append("- OK    BSSID OUI sanity: no AP-identity frames (beacon/probe-resp) seen.")
+        else:
+            garbage_pct = 100.0 * garbage / checked
+            flag = "WARN " if garbage_pct > 1.0 else "OK   "
+            lines.append(
+                f"- {flag} BSSID OUI sanity: {garbage}/{checked} garbage "
+                f"({garbage_pct:.2f}%)."
+            )
         beacons = result["beacons"]
         if beacons:
             mism = result["beacon_ch_mismatch"]
@@ -174,6 +193,7 @@ class ParseQualityProbe(Probe):
             "## Section 3 - Parse quality",
             "",
             f"- Frames inspected: {result['total']}",
+            f"- AP-identity frames OUI-checked (beacon/probe-resp): {result['oui_checked']}",
             f"- BSSID OUI sane: {result['oui_sane']}",
             f"- BSSID OUI garbage: {result['oui_garbage']}",
         ]
@@ -206,12 +226,13 @@ class ParseQualityProbe(Probe):
             return
         w.writerow(["# parse-quality"])
         w.writerow([
-            "total", "oui_sane", "oui_garbage",
+            "total", "oui_checked", "oui_sane", "oui_garbage",
             "beacons", "beacons_with_ds",
             "beacon_ch_match", "beacon_ch_mismatch",
         ])
         w.writerow([
-            result["total"], result["oui_sane"], result["oui_garbage"],
+            result["total"], result["oui_checked"], result["oui_sane"],
+            result["oui_garbage"],
             result["beacons"], result["beacons_with_ds"],
             result["beacon_ch_match"], result["beacon_ch_mismatch"],
         ])
