@@ -1,6 +1,10 @@
 """Clients list: List of related client MAC addresses underneath the AP."""
 from __future__ import annotations
 
+from dataclasses import dataclass
+from enum import Enum
+from typing import Optional
+
 from textual import events
 from textual.app import ComposeResult
 from textual.binding import Binding
@@ -10,6 +14,40 @@ from textual.screen import ModalScreen
 from textual.widgets import Button, Label, Tooltip
 
 from wifit3.id import Fingerprint
+
+
+class EapolStatus(Enum):
+    """What the session has captured for a client, worst to best."""
+    NONE = "none"          # no EAPOL seen; a deauth may elicit a handshake
+    PARTIAL = "partial"    # some EAPOL frames, no crackable pair yet
+    PMKID = "pmkid"        # a PMKID (crackable without a client)
+    CAPTURED = "captured"  # a crackable 4-way handshake
+
+
+# A glyph marks only a complete capture (a crackable handshake or a PMKID). Partial EAPOL shows
+# nothing: the bright ✕ deauth already flags that the client still needs one.
+_EAPOL_GLYPH = {
+    EapolStatus.CAPTURED: "[b green]\N{HANDSHAKE}[/]",
+    EapolStatus.PMKID: "[b cyan]\N{KEY}[/]",
+    EapolStatus.PARTIAL: "",
+    EapolStatus.NONE: "",
+}
+_EAPOL_TIP = {
+    EapolStatus.CAPTURED: "EAPOL handshake captured",
+    EapolStatus.PMKID: "PMKID captured",
+    EapolStatus.PARTIAL: "Partial EAPOL \u2014 deauth this client to complete the handshake",
+    EapolStatus.NONE: "No EAPOL yet \u2014 deauth this client to capture a handshake",
+}
+
+
+@dataclass(frozen=True)
+class ClientRow:
+    """One row's data: a Client's live fields plus the EAPOL the session has for it."""
+    mac: str
+    signal: int
+    packets: int
+    fingerprint: Optional[Fingerprint]
+    eapol: EapolStatus = EapolStatus.NONE
 
 
 def _widget_id(mac: str) -> str:
@@ -37,32 +75,49 @@ class ClientWidget(Horizontal):
         self._fp = client.fingerprint
         self._power = client.signal
         self._packets = client.packets
+        self._eapol = getattr(client, "eapol", EapolStatus.NONE)
 
     def compose(self) -> ComposeResult:
         self._fp_label = Label(self._fp.emoji if self._fp else "", classes="cl-fp")
         self._mac_label = Label(self._mac, classes="cl-bssid")
         self._pwr_label = Label(str(self._power), classes="cl-pwr")
         self._pkts_label = Label(str(self._packets), classes="cl-pkts")
+        self._eapol_label = Label(_EAPOL_GLYPH[self._eapol], classes="cl-eapol")
         if self._fp is not None:
             self._fp_label.tooltip = self._fp.label
             self._fp_label.add_class("fp-known")
             self._mac_label.add_class("fp-known")
         self._deauth = Button("✕", classes="cl-deauth", tooltip="Deauthenticate Client")
+        self._apply_eapol(self._eapol)
         yield self._fp_label
         yield self._mac_label
         yield self._pwr_label
         yield self._pkts_label
+        yield self._eapol_label
         yield self._deauth
 
-    def update_stats(self, power: int, packets: int) -> None:
-        """Repaint power/packets in place, only on a real change (a blind ``Label.update`` at 10 Hz
-        wipes text selection and burns CPU)."""
+    def _apply_eapol(self, status: "EapolStatus") -> None:
+        """Paint the EAPOL glyph and dim the deauth control once a handshake/PMKID is captured,
+        so the clients that still need a deauth stand out."""
+        self._eapol_label.update(_EAPOL_GLYPH[status])
+        self._eapol_label.tooltip = _EAPOL_TIP[status]
+        captured = status in (EapolStatus.CAPTURED, EapolStatus.PMKID)
+        self._deauth.set_class(captured, "captured")
+        self._deauth.tooltip = ("Deauthenticate Client" if not captured
+                                 else "Deauthenticate Client (handshake already captured)")
+
+    def update_stats(self, power: int, packets: int, eapol: "EapolStatus") -> None:
+        """Repaint power/packets/EAPOL in place, only on a real change (a blind ``Label.update`` at
+        10 Hz wipes text selection and burns CPU)."""
         if power != self._power:
             self._power = power
             self._pwr_label.update(str(power), layout=False)      # fixed-width column
         if packets != self._packets:
             self._packets = packets
             self._pkts_label.update(str(packets), layout=False)
+        if eapol != self._eapol:
+            self._eapol = eapol
+            self._apply_eapol(eapol)
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         event.stop()
@@ -166,7 +221,8 @@ class ClientsList(Vertical):
     def sync(self, clients) -> None:
         """Reconcile client row information to match ``clients``."""
         clients = list(clients)
-        snapshot = tuple((c.mac, c.signal, c.packets, c.fingerprint) for c in clients)
+        snapshot = tuple((c.mac, c.signal, c.packets, c.fingerprint,
+                          getattr(c, "eapol", EapolStatus.NONE)) for c in clients)
         if snapshot == self._last_snapshot:
             return
         self._last_snapshot = snapshot
@@ -183,7 +239,7 @@ class ClientsList(Vertical):
                 self._rows[c.mac] = widget
                 self._rows_host().mount(widget)
             else:
-                row.update_stats(c.signal, c.packets)
+                row.update_stats(c.signal, c.packets, getattr(c, "eapol", EapolStatus.NONE))
         self._update_title()
 
     def _remove_row(self, mac: str) -> None:

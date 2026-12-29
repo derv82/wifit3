@@ -59,7 +59,8 @@ from wifit3.models import CREDENTIAL_NAMES, AccessPoint, IdSource
 from wifit3.models.access_point import eap_only, is_mediatek_sae, no_passphrase
 from wifit3.persist.ap_state import Key, epoch_sort_key
 from wifit3.persist.config import Config
-from wifit3.persist.save import SaveResult
+from wifit3.persist.live_capture import LiveCapture
+from wifit3.persist.save import SaveResult, fresh_path
 from wifit3.ui import focus_model as fm, pmkid_log
 from wifit3.ui.capture_log import (DECLOAK_METHOD_LABELS, auto_crack_started_markup, job_finished_markup,
                                   saved_psk_badge, short_sta)
@@ -77,7 +78,7 @@ from wifit3.watchers.ap_watcher import (
 
 from .campaign_controls import CampaignControls
 from .card_endpoint import CardEndpoint
-from .clients_list import ClientsList, ClientWidget, FingerprintModal
+from .clients_list import ClientRow, ClientsList, ClientWidget, EapolStatus, FingerprintModal
 from .decloak_modal import DecloakInputModal
 from .log_band import LogBand
 from .router_endpoint import RouterEndpoint
@@ -114,6 +115,7 @@ _ATTACK_BUTTONS = [
     ("btn-pmkid", "PMKID"), ("btn-wps-pin", "WPS PIN"), ("btn-eviltwin", "EvilTwin"),
     ("btn-saenguine", "SAEnguine"),
     ("btn-verify", "Verify"), ("btn-pbc", "Stop PBC"),
+    ("btn-capture", "Capture"),
 ]
 
 # Static button tooltips, keyed by live label so toggled buttons get idle/run-specific tips.
@@ -129,6 +131,8 @@ _BUTTON_TIPS = {
     "Stop EvilTwin": "Tear down the twin and return clients to the AP",
     "Verify": "Connect & verify the stored credential",
     "Verify ▾": "Connect & verify stored credentials",
+    "Capture": "Record all of this AP's traffic to a .pcap (airodump-style)",
+    "Stop Capture": "Stop recording and close the .pcap",
     "SAEnguine": "[bold]Extract SAE Commit[/] [dim](weak PRNG)[/]\n"
                  "[dim]Certain MediaTek routers only.[/]\n\n"
                  "[italic]Thanks MediaTek for the free Wi-Fi![/]"
@@ -175,6 +179,7 @@ class FocusViewV2(Screen):
         Binding("i", "campaign('wps')", "WPS PIN", show=True),
         Binding("w", "wps_pbc_mode", "WPS PBC", show=True),
         Binding("n", "set_nickname", "Nickname", show=True),
+        Binding("k", "toggle_capture", "Capture", show=True),
         Binding("s", "silence", "Silence", show=True),
         Binding("s", "unsilence", "unSilence", show=True),
     ]
@@ -289,8 +294,11 @@ class FocusViewV2(Screen):
     .cl-bssid { width: 17; }
     .cl-pwr { width: 5; text-align: right; }
     .cl-pkts { width: 6; text-align: right; }
+    .cl-eapol { width: 2; text-align: center; }
     .cl-deauth { width: 3; min-width: 3; height: 1; border: none; margin: 0 0 0 1;
                  background: red; color: white; content-align: center middle; }
+    /* A client whose handshake/PMKID is already captured no longer needs a deauth: dim its ✕. */
+    .cl-deauth.captured { background: $surface; color: $text-muted; }
     """ % {
         "stacked_client_rows_max": _STACKED_CLIENT_ROWS_MAX,
         "ew": _ENDPOINT_W,
@@ -312,6 +320,7 @@ class FocusViewV2(Screen):
         self._pbc_retry_after = 0.0   # monotonic time before which we won't re-arm a PBC retry
         self._probe_task: Optional[asyncio.Task] = None
         self._prev_stats = None
+        self._live_capture: Optional[LiveCapture] = None   # airodump-style traffic capture, while recording
         self._campaign_toggles = {
             "wep": self._toggle_generate_ivs, "pmkid": self._toggle_pmkid,
             "wps": self._toggle_wps_pin, "chop": self._toggle_chop,
@@ -474,13 +483,30 @@ class FocusViewV2(Screen):
         return fm.dashboard_rows(ap) if ap is not None else []
 
     def _client_list(self) -> list:
-        """The live target's clients. Forged/own MACs are already excluded by the sink;
-        other APs' clients are filtered here by BSSID. Empty when there's no target."""
+        """The live target's clients as ClientRows (with the EAPOL the session has for each).
+        Forged/own MACs are already excluded by the sink; other APs' clients are filtered here
+        by BSSID. Empty when there's no target."""
         ap = self.app.target_ap
         array = self.app.array
         if ap is None or array is None:
             return []
-        return [c for c in array.clients.values() if c.bssid == ap.bssid]
+        return [ClientRow(c.mac, c.signal, c.packets, c.fingerprint, self._eapol_status(ap, c.mac))
+                for c in array.clients.values() if c.bssid == ap.bssid]
+
+    @staticmethod
+    def _eapol_status(ap: AccessPoint, mac: str) -> EapolStatus:
+        """What the session has captured for this client: a crackable 4-way, a PMKID, partial
+        EAPOL, or nothing yet (a hint that a deauth may help)."""
+        hs = ap.handshakes.get(mac)
+        if hs is None:
+            return EapolStatus.NONE
+        if hs.complete_instances > 0:
+            return EapolStatus.CAPTURED
+        if hs.pmkid is not None:
+            return EapolStatus.PMKID
+        if hs.total_messages > 0:
+            return EapolStatus.PARTIAL
+        return EapolStatus.NONE
 
     @staticmethod
     def _render_status(status) -> Text:
@@ -540,6 +566,22 @@ class FocusViewV2(Screen):
         self._refresh_chop_button(ap, active, probing)
         self._refresh_pbc_button(ap, probing)
         self._refresh_verify_button(ap, probing)
+        self._refresh_capture_button()
+
+    def _refresh_capture_button(self) -> None:
+        """Capture: toggle an airodump-style .pcap of this AP's traffic. While recording the
+        button is red and shows the live frame count."""
+        btn = self.query_one("#btn-capture", Button)
+        btn.display = True
+        btn.disabled = False
+        if self._live_capture is not None:
+            btn.label = f"◉ Stop Capture ({self._live_capture.frame_count})"
+            btn.variant = "error"
+            btn.tooltip = _BUTTON_TIPS.get("Stop Capture")
+        else:
+            btn.label = "Capture"
+            btn.variant = "primary"
+            btn.tooltip = _BUTTON_TIPS.get("Capture")
 
     def _refresh_chop_button(self, ap, active, probing: bool) -> None:
         """ChopChop: a WEP sub-action, enabled only while the WEP campaign runs."""
@@ -605,6 +647,7 @@ class FocusViewV2(Screen):
         if campaign is not None:
             await campaign.stop()      # let its teardown finish before we retune for the new target
         self._stop_probe()
+        self._stop_capture()           # a capture is bound to one AP; switching targets ends it
         self._pbc_user_stopped = False
         self._pbc_retry_after = 0.0
 
@@ -999,6 +1042,50 @@ class FocusViewV2(Screen):
             self._toggle_pbc()
         elif bid == "btn-verify":
             self._verify_pressed(event.button)
+        elif bid == "btn-capture":
+            self._toggle_capture()
+
+    # ----- traffic capture ---------------------------------------------------
+
+    def _toggle_capture(self) -> None:
+        if self._live_capture is not None:
+            self._stop_capture()
+        else:
+            self._start_capture()
+        self.refresh_buttons()
+
+    def _start_capture(self) -> None:
+        """Record every frame of the focused AP to a fresh .pcap in captures/."""
+        ap = self._target_ap
+        array = self.app.array
+        if ap is None or array is None or self._live_capture is not None:
+            return
+        path = fresh_path(Path(Config.captures_dir), ap.ssid, ap.bssid, "_traffic.pcap")
+        try:
+            capture = LiveCapture(path, ap.bssid)
+        except OSError as e:
+            self._log(treelog.leaf_fail(f"capture: could not open {escape(str(path))}: {escape(str(e))}"))
+            return
+        self._live_capture = capture
+        array.set_capture(capture.feed)
+        self._log(f"[bold green]◉ Recording[/bold green] all traffic \u2192 [dim]{escape(str(path))}[/dim]")
+
+    def _stop_capture(self) -> None:
+        """Stop recording (on toggle, target switch, or leaving to Scanner) and close the .pcap."""
+        capture = self._live_capture
+        if capture is None:
+            return
+        self._live_capture = None
+        if self.app.array is not None:
+            self.app.array.set_capture(None)
+        frames = capture.close()
+        self._log(f"[bold]Capture stopped[/bold] [dim]\u00b7[/dim] {frames} frames \u2192 "
+                  f"[dim]{escape(str(capture.path))}[/dim]")
+
+    def action_toggle_capture(self) -> None:
+        """'k': toggle the airodump-style traffic capture."""
+        if self._target_ap is not None:
+            self._toggle_capture()
 
     def on_client_widget_deauth_requested(self, event: ClientWidget.DeauthRequested) -> None:
         self.run_worker(DeauthClientOnce(self.app.array, self._target_ap, event.mac, log=self._log).run(),
@@ -1628,6 +1715,7 @@ class FocusViewV2(Screen):
         if campaign is not None:
             await campaign.stop()      # teardown finishes before Scanner resumes hopping
         self._stop_probe()
+        self._stop_capture()           # Scanner resumes hopping: a per-AP capture can't follow
         ap = self._target_ap
         logger.info("[FOCUS] leave: ssid=%r bssid=%s",
                     getattr(ap, "ssid", None), getattr(ap, "bssid", None))

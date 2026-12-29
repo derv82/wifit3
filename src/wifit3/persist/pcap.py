@@ -49,6 +49,30 @@ RADIOTAP_FLAGS_BAD_FCS = 0x40
 ANONCE_FRAME_LEAD_S = 10.0     # hcxpcapngtool and wifit3 pair EAPOL frames up to 5 s apart
 
 
+def pcap_global_header() -> bytes:
+    """The libpcap file header for a raw 802.11 (LINKTYPE_IEEE802_11) capture."""
+    return struct.pack(
+        "<IHHiIII",
+        PCAP_MAGIC,
+        PCAP_VERSION[0], PCAP_VERSION[1],
+        0,                      # GMT thiszone
+        0,                      # sigfigs
+        SNAPLEN,
+        LINKTYPE_IEEE802_11,
+    )
+
+
+def pcap_record(frame: bytes, timestamp: float, fallback: Optional[float] = None) -> bytes:
+    """One libpcap record for ``frame`` at ``timestamp`` (epoch seconds). A timestamp <= 0
+    (unset) falls back to ``fallback`` or the current wall-clock time, so the frame still
+    lands with a sane epoch that ``hcxpcapngtool`` can pair EAPOL frames by."""
+    t = timestamp if timestamp and timestamp > 0 else (fallback if fallback is not None else time.time())
+    ts_sec = int(t)
+    ts_usec = int((t - ts_sec) * 1_000_000)
+    length = len(frame)
+    return struct.pack("<IIII", ts_sec, ts_usec, length, length) + frame
+
+
 def write_pcap(path: Path, records: Iterable[tuple[bytes, float]]) -> int:
     """Write *records*, ``(raw 802.11 frame, capture timestamp)`` pairs, to a
     pcap at *path*. The timestamp is epoch seconds (float).
@@ -56,8 +80,7 @@ def write_pcap(path: Path, records: Iterable[tuple[bytes, float]]) -> int:
     Per-frame timing is preserved so the file is forensically accurate AND
     re-extractable by ``hcxpcapngtool``, which pairs EAPOL frames by their
     timestamps (an EAPOL timeout window). Identical stamps would make it
-    mis-pair. A timestamp <= 0 (unset) falls back to the current wall-clock
-    time so the frame still lands with a sane epoch.
+    mis-pair.
 
     Returns the number of frames written.
     """
@@ -65,24 +88,11 @@ def write_pcap(path: Path, records: Iterable[tuple[bytes, float]]) -> int:
     count = 0
     fallback = time.time()
     with path.open("wb") as f:
-        f.write(struct.pack(
-            "<IHHiIII",
-            PCAP_MAGIC,
-            PCAP_VERSION[0], PCAP_VERSION[1],
-            0,                      # GMT thiszone
-            0,                      # sigfigs
-            SNAPLEN,
-            LINKTYPE_IEEE802_11,
-        ))
+        f.write(pcap_global_header())
         for frame, ts in records:
             if not frame:
                 continue
-            t = ts if ts and ts > 0 else fallback
-            ts_sec = int(t)
-            ts_usec = int((t - ts_sec) * 1_000_000)
-            length = len(frame)
-            f.write(struct.pack("<IIII", ts_sec, ts_usec, length, length))
-            f.write(frame)
+            f.write(pcap_record(frame, ts, fallback))
             count += 1
     return count
 

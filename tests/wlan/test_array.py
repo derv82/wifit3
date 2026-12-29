@@ -182,6 +182,24 @@ def test_ingest_dedupes_same_air_across_cards():
     assert folds["n"] == 1                    # sink.update folds the novel copy only
 
 
+def test_set_capture_gets_every_novel_frame_once_until_cleared():
+    a_card = FakeIface("wlan0", [6])
+    b_card = FakeIface("wlan1", [6])
+    a = _pool(a_card, b_card)
+    seen = []
+    a.set_capture(lambda pkt, ts: seen.append((pkt.bssid, ts)))
+
+    raw = _raw()
+    a_card.emit(_beacon(raw))                 # novel: captured
+    b_card.emit(_beacon(raw))                 # cross-card duplicate: not captured again
+    assert len(seen) == 1
+    assert seen[0][0] == "aa:bb:cc:dd:ee:ff" and seen[0][1] > 0
+
+    a.set_capture(None)                       # cleared: a new frame is not captured
+    a_card.emit(_beacon(_raw(seq=b"\x10\x00")))
+    assert len(seen) == 1
+
+
 def test_ingest_drops_frames_while_the_cards_channel_is_unknown():
     card = FakeIface("wlan0", [6])
     a = _pool(card)

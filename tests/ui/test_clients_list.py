@@ -6,15 +6,18 @@ from textual import events
 from textual.app import App, ComposeResult
 from textual.widgets import Label
 
-from wifit3.ui.screens.focus_v2.clients_list import ClientsList, ClientWidget, FingerprintModal
+from wifit3.ui.screens.focus_v2.clients_list import (
+    ClientsList, ClientWidget, EapolStatus, FingerprintModal,
+)
 from wifit3.id import Fingerprint
 
 _MAC = "18:7f:88:aa:bb:cc"
 _RING = Fingerprint("🔔", "Ring device")
 
 
-def _client(mac=_MAC, power=-50, packets=3, fingerprint=None):
-    return SimpleNamespace(mac=mac, signal=power, packets=packets, fingerprint=fingerprint)
+def _client(mac=_MAC, power=-50, packets=3, fingerprint=None, eapol=EapolStatus.NONE):
+    return SimpleNamespace(mac=mac, signal=power, packets=packets, fingerprint=fingerprint,
+                           eapol=eapol)
 
 
 def _composed(client) -> ClientWidget:
@@ -53,6 +56,33 @@ def test_unfingerprinted_row_blank_badge_no_marker():
     assert str(w._fp_label.content) == "" and w._fp_label.tooltip is None
     assert str(w._mac_label.content) == _MAC
     assert not w._fp_label.has_class("fp-known") and not w._mac_label.has_class("fp-known")
+
+
+# ----- EAPOL status column --------------------------------------------------
+
+def test_captured_client_shows_handshake_glyph_and_dims_its_deauth():
+    w = _composed(_client(eapol=EapolStatus.CAPTURED))
+    assert str(w._eapol_label.content) != ""            # a glyph is shown
+    assert w._deauth.has_class("captured")              # already captured: deauth dimmed
+
+
+def test_client_without_eapol_shows_no_glyph_and_an_undimmed_deauth():
+    w = _composed(_client(eapol=EapolStatus.NONE))
+    assert str(w._eapol_label.content) == ""
+    assert not w._deauth.has_class("captured")          # still needs a deauth: bright
+
+
+def test_partial_eapol_shows_no_glyph_and_keeps_the_deauth_bright():
+    w = _composed(_client(eapol=EapolStatus.PARTIAL))
+    assert str(w._eapol_label.content) == ""             # only a complete capture gets a glyph
+    assert not w._deauth.has_class("captured")           # incomplete: a deauth may still help
+
+
+def test_update_stats_repaints_the_eapol_status_in_place():
+    w = _composed(_client(eapol=EapolStatus.NONE))
+    w.update_stats(-50, 3, EapolStatus.CAPTURED)
+    assert w._deauth.has_class("captured")
+    assert str(w._eapol_label.content) != ""
 
 
 # ----- messages -------------------------------------------------------------

@@ -16,8 +16,28 @@ from wifit3.campaigns.campaign import Campaign
 from wifit3.campaigns.pbc import WpsPbcCampaign
 from wifit3.campaigns.pin import WpsCampaign
 from wifit3.models import AccessPoint
+from wifit3.ui.screens.focus_v2.clients_list import EapolStatus
 from wifit3.ui.screens.focus_v2.screen import FocusViewV2
 from wifit3.watchers.ap_watcher import ChannelSwitchAnnounced
+
+
+def _ap_with_handshake(mac, hs):
+    return SimpleNamespace(handshakes={mac: hs} if hs is not None else {})
+
+
+def test_eapol_status_reads_what_the_session_captured_for_a_client():
+    mac = "aa:bb:cc:00:00:01"
+    # No handshake at all -> the client still needs a deauth.
+    assert FocusViewV2._eapol_status(_ap_with_handshake(mac, None), mac) is EapolStatus.NONE
+    # A crackable 4-way outranks everything.
+    captured = SimpleNamespace(complete_instances=1, pmkid=b"\x00" * 16, total_messages=4)
+    assert FocusViewV2._eapol_status(_ap_with_handshake(mac, captured), mac) is EapolStatus.CAPTURED
+    # A PMKID (no full 4-way) is crackable on its own.
+    pmkid = SimpleNamespace(complete_instances=0, pmkid=b"\x01" * 16, total_messages=1)
+    assert FocusViewV2._eapol_status(_ap_with_handshake(mac, pmkid), mac) is EapolStatus.PMKID
+    # Some EAPOL frames but no crackable pair yet -> a deauth may complete it.
+    partial = SimpleNamespace(complete_instances=0, pmkid=None, total_messages=2)
+    assert FocusViewV2._eapol_status(_ap_with_handshake(mac, partial), mac) is EapolStatus.PARTIAL
 
 
 def test_recovered_wps_psk_shows_in_status():
@@ -106,6 +126,7 @@ async def test_retarget_clears_the_previous_targets_pbc_stop_and_retry_wait():
         app=SimpleNamespace(target_ap=None),
         _controls=SimpleNamespace(current=None, stop=MagicMock()),
         _stop_probe=MagicMock(),
+        _stop_capture=MagicMock(),
         _pbc_user_stopped=True,
         _pbc_retry_after=1e12,
     )

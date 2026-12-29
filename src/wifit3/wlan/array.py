@@ -49,6 +49,7 @@ class WlanArray:
         self._dedupe = StreamMerger(window=window)
         self._stray_beacon_channels: Dict[str, int] = {}  # bssid -> decoy channel; its beacons are ours
         self._stray_beacon_releases: Dict[str, asyncio.TimerHandle] = {}
+        self._capture_cb: Optional[Callable[[Packet, float], None]] = None  # live traffic-capture sink
         self._evil_twin_bssids: Set[str] = set()          # our own twin APs; hidden from the scanner
         self._leased: Set[WlanInterface] = set()
         self._disconnect_callbacks: List[Callable[[Optional[Exception], int], None]] = []
@@ -178,8 +179,15 @@ class WlanArray:
         if novel_globally:
             self._sink.update(pkt, card_id, channel_hint=channel)
             self._sink.dispatch_rx(pkt)
+            if self._capture_cb is not None:
+                self._capture_cb(pkt, time.time())
         elif is_first_for_card:
             self._sink.record_signal(card_id, pkt.bssid, pkt.rssi)
+
+    def set_capture(self, cb: Optional[Callable[[Packet, float], None]]) -> None:
+        """Install (or clear with None) a sink for every deduplicated RX frame, called
+        ``cb(pkt, epoch_seconds)``. Used by the focus view's live traffic capture."""
+        self._capture_cb = cb
 
     def ignore_stray_beacons(self, bssid: str, channel: int) -> None:
         """Drop this BSSID's beacons/probe-resps on ``channel``."""
