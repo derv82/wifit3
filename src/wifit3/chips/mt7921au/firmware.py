@@ -10,6 +10,7 @@ See src/wifit3/chips/mt7921au/MT7921AU.md for wire-format details.
 import logging
 import struct
 import asyncio
+import sys
 import time
 import usb.core
 import usb.util
@@ -41,7 +42,12 @@ class MT7921AUFirmwareLoader:
         warm re-attach passes clear_halts=False for its pre-reset claim so the
         freshly-enumerated pipes are clear-halted exactly ONCE — by the subsequent
         load_firmware. A second clear_halt on the re-enumerated pipes desyncs them
-        on WinUSB and wedges the device (see MT7921AU.md "Warm re-attach")."""
+        on WinUSB and wedges the device (see MT7921AU.md "Warm re-attach").
+
+        The clear-halts are skipped on Linux: there each CLEAR_FEATURE blocks ~5 s
+        then fails (the failure is swallowed anyway), stalling cold boot by ~10 s
+        for no effect — a cold-enumerated card (kernel module blocklisted, replug)
+        has unhalted pipes. WinUSB does need them (see constants EP_RST_OPT note)."""
         dev = self.transport.dev
         try:
             for intf in dev.get_active_configuration():
@@ -54,7 +60,7 @@ class MT7921AUFirmwareLoader:
                     except (NotImplementedError, usb.core.USBError) as e:
                         logger.debug("kernel-driver detach skipped: %s", e)
                     usb.util.claim_interface(dev, intf.bInterfaceNumber)
-                    if clear_halts:
+                    if clear_halts and not sys.platform.startswith("linux"):
                         for ep in (EP_OUT_FW, EP_OUT_MCU, EP_IN_BULK, EP_IN_MCU):
                             self.transport.clear_halt(ep)
                     return intf.bInterfaceNumber
@@ -65,6 +71,16 @@ class MT7921AUFirmwareLoader:
                 raise
             logger.debug(f"vendor-interface claim: {e}")
         return None
+
+    @staticmethod
+    def _cold_boot_unresponsive_cause() -> str:
+        """Platform-correct reason the chip-id liveness read failed, for the replug guidance.
+        On Linux the usual cause is the kernel mt7921u still owning the card (setup not yet
+        applied / no replug since); on Windows a prior boot left the chip warm or wedged."""
+        if sys.platform.startswith("linux"):
+            return ("the kernel driver may still own the card, or the chip is wedged from a "
+                    "prior boot. Make sure wifit3 setup is installed for this card, then")
+        return "the chip is warm or wedged from a prior boot, which userland cannot reset."
 
     def wfsys_reset(self) -> None:
         """mt792xu_wfsys_reset (mt792x_usb.c:264-301): reset the WiFi subsystem, stopping firmware
@@ -111,10 +127,10 @@ class MT7921AUFirmwareLoader:
         # Chip-id read doubles as a control-endpoint liveness check. A COLD chip
         # answers it (0x7961); once firmware is running, EP0 control transfers can
         # stop being serviced and this times out. A USB reset does NOT re-cold-boot
-        # the chip in userland on Windows (verified — it re-acquires at the same
-        # address, still unresponsive), so a timeout here means a physical replug is
-        # the only path to a fresh boot. Fail fast with that guidance instead of
-        # hammering a warm/wedged chip (which only makes it worse).
+        # the chip in userland (verified on Windows — it re-acquires at the same
+        # address, still unresponsive), so a failure here means a physical replug is
+        # the only path to a fresh boot. Fail fast with platform-correct guidance
+        # instead of hammering a warm/wedged chip (which only makes it worse).
         try:
             chip_id = self.transport.read_reg32(MT_CHIP_ID_ADDR)
         except usb.core.USBError as e:
@@ -123,8 +139,8 @@ class MT7921AUFirmwareLoader:
                 raise BringUpError("permissions", str(e)) from e
             logger.error(
                 f"Chip-id read failed ({e}). The control endpoint is unresponsive — "
-                "the chip is warm or wedged from a prior boot, which userland cannot "
-                "reset on Windows. PLEASE PHYSICALLY REPLUG the card for a cold boot."
+                f"{self._cold_boot_unresponsive_cause()} "
+                "PLEASE PHYSICALLY REPLUG the card for a cold boot."
             )
             return False
         if (chip_id & 0xFFFF) != MT_CHIP_ID_EXPECTED:
