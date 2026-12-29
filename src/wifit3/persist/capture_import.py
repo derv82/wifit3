@@ -265,7 +265,7 @@ class CaptureImport(Hc22000Import):
                     else:
                         self.add_hashline(hashline, entry, int(pair.mic_frame.timestamp))
                     handshake = FourWayHandshake.from_pair(hs, pair, ap.ssid or "", ap.ssid_bytes,
-                                                           ap.decloak_reveal_frame)
+                                                           ap.decloak_reveal_frame, ap.anonce_frames)
                     key = (ap.bssid, hs.client_mac, anonce)
                     if key not in self.four_ways or len(handshake.messages) > len(self.four_ways[key].messages):
                         self.four_ways[key] = handshake

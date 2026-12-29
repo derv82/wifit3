@@ -439,7 +439,7 @@ class WlanSink:
             hs.rsn_ie_seen = True
 
         if ap.anonce_pattern is ANoncePattern.UNKNOWN:
-            self._detect_anonce_pattern(ap, pkt)
+            self._detect_anonce_pattern(ap, pkt, timestamp)
         else:
             hs.anonce_pattern = ap.anonce_pattern
 
@@ -475,16 +475,18 @@ class WlanSink:
         return True
 
     @staticmethod
-    def _detect_anonce_pattern(ap: AccessPoint, pkt: EapolPacket) -> None:
+    def _detect_anonce_pattern(ap: AccessPoint, pkt: EapolPacket, timestamp: float) -> None:
         """Set the pattern on the AP and all its Handshakes when this M1/M3's ANonce differs from an earlier one,
         sent to any client."""
         if pkt.msg_num not in (1, 3) or not pkt.nonce or not any(pkt.nonce):
             return
-        for hs in ap.handshakes.values():
+        # This client's messages first: hcxpcapngtool only compares ANonces sent to the same client.
+        for hs in sorted(ap.handshakes.values(), key=lambda hs: hs.client_mac != pkt.client_mac):
             for message in hs.messages:
                 if message.msg_num not in (1, 3) or not any(message.nonce) or message.nonce == pkt.nonce:
                     continue
                 ap.anonce_pattern = ANoncePattern.from_anonces(message.nonce, pkt.nonce)
+                ap.anonce_frames = [message, HandshakeMessage.from_packet(pkt, pkt.akm, timestamp)]
                 for ap_handshake in ap.handshakes.values():
                     ap_handshake.anonce_pattern = ap.anonce_pattern
                 logger.info(f"[ANonce] {ap.bssid} {ap.anonce_pattern.name}")

@@ -46,6 +46,7 @@ RADIOTAP_PRESENT_FLAGS = 1 << 1
 RADIOTAP_PRESENT_EXT = 1 << 31
 RADIOTAP_FLAGS_FCS = 0x10
 RADIOTAP_FLAGS_BAD_FCS = 0x40
+ANONCE_FRAME_LEAD_S = 10.0     # hcxpcapngtool and wifit3 pair EAPOL frames up to 5 s apart
 
 
 def write_pcap(path: Path, records: Iterable[tuple[bytes, float]]) -> int:
@@ -256,14 +257,16 @@ class FourWayHandshake:
     messages: tuple[HandshakeMessage, ...]
     authorized: bool                # the crackable pair is M2+M3 / M3+M4 / M1+M4: the AP accepted the M2
     hashline: Optional[Hc22000Line] # the pair's WPA*02/04 line; None without an SSID
+    anonce_frames: tuple[HandshakeMessage, ...] = ()    # AccessPoint.anonce_frames
 
     @classmethod
     def from_pair(cls, hs: Handshake, pair: CrackablePair, ssid: str, ssid_bytes: bytes,
-                  decloak_reveal_frame: Optional[bytes]) -> FourWayHandshake:
+                  decloak_reveal_frame: Optional[bytes],
+                  anonce_frames: Iterable[HandshakeMessage] = ()) -> FourWayHandshake:
         first, second = sorted((pair.anonce_frame.msg_num, pair.mic_frame.msg_num))
         hashline = parse_hc22000(hc22000_line(ssid_bytes, hs, pair)) if ssid_bytes else None
         return cls(hs.bssid, hs.client_mac, ssid, hs.beacon_frame or b"", decloak_reveal_frame,
-                   tuple(handshake_messages(hs, pair)), second > 2, hashline)
+                   tuple(handshake_messages(hs, pair)), second > 2, hashline, tuple(anonce_frames))
 
     @property
     def first_seen(self) -> float:
@@ -278,14 +281,20 @@ class FourWayHandshake:
         return self.hashline is not None and psk_matches(psk, self.hashline)
 
     def write(self, path: Path) -> int:
-        """The beacon, the client's Auth and Assoc/Reassoc frames if heard, then the 4-way, as a pcap at
-        ``path``; returns the frame count."""
+        """The beacon, the anonce_frames of other associations, the client's Auth and Assoc/Reassoc frames if
+        heard, then the 4-way, as a pcap at ``path``; returns the frame count."""
         records: list[tuple[bytes, float]] = []
         for message in self.messages:
             for frame in message.auth_assoc_frames:
                 if frame.raw != self.decloak_reveal_frame:
                     records.append((frame.raw, frame.timestamp))
             records.append((message.raw, message.timestamp))
+        anonce_records: list[tuple[bytes, float]] = []
+        for message in self.anonce_frames:
+            if message.nonce not in {m.nonce for m in self.messages}:
+                timestamp = min(message.timestamp, self.first_seen - ANONCE_FRAME_LEAD_S)
+                anonce_records.append((message.raw, timestamp))
+        records = sorted(anonce_records, key=lambda record: record[1]) + records
         first_timestamp = records[0][1]
         if self.decloak_reveal_frame is not None:
             records.insert(0, (self.decloak_reveal_frame, first_timestamp))
@@ -308,7 +317,8 @@ class HandshakePcaps:
             return []
         written: list[Path] = []
         for anonce, pair in hs.valid_pairs_by_instance().items():
-            handshake = FourWayHandshake.from_pair(hs, pair, ap.ssid or "", ap.ssid_bytes or b"", ap.decloak_reveal_frame)
+            handshake = FourWayHandshake.from_pair(hs, pair, ap.ssid or "", ap.ssid_bytes or b"", ap.decloak_reveal_frame,
+                                                   ap.anonce_frames)
             key = (ap.bssid, client_mac, anonce)
             if key in self._written:
                 path, frame_count = self._written[key]
@@ -328,7 +338,7 @@ def read_handshakes(bssid: str, ssid: Optional[str], paths: Iterable[Path]) -> l
     timestamps: dict[bytes, float] = {}
     for path in paths:
         for frame, timestamp in read_pcap(path):
-            timestamps.setdefault(frame, timestamp)
+            timestamps[frame] = max(timestamp, timestamps.get(frame, timestamp))    # anonce_frames may be dated earlier
     beacon: Optional[BeaconPacket] = None
     reveal_packet: Optional[ProbeResponsePacket | AssocRequestPacket] = None
     by_client: dict[str, Handshake] = {}

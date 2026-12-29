@@ -13,7 +13,7 @@ from wifit3.dot11.rsn import AKM_OWE, ENTERPRISE_AKM_SUITES, SAE_AKM_SUITES
 from wifit3.dot11.sae import SaeCommit, SaeCommitStatus
 from wifit3.text import displayable_ssid
 
-from .handshake import ANoncePattern, Handshake
+from .handshake import ANoncePattern, Handshake, HandshakeMessage
 from .identity import ApIdentity, IdKey, IdSource
 
 _NO_PASSPHRASE_AKM_SUITES = ENTERPRISE_AKM_SUITES | {AKM_OWE}
@@ -124,6 +124,7 @@ class AccessPoint:
     # Per-client handshake captures, keyed by client MAC (clients can capture simultaneously).
     handshakes: Dict[str, Handshake] = field(default_factory=dict)
     anonce_pattern: ANoncePattern = ANoncePattern.UNKNOWN   # until two different ANonces are heard
+    anonce_frames: List[HandshakeMessage] = field(default_factory=list)   # the two M1/M3s that showed the pattern
 
     # The AP's own SAE Commits, keyed by scalar hex so retransmits collapse into one.
     sae_commits: Dict[str, SaeCommit] = field(default_factory=dict)

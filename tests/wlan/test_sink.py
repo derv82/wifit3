@@ -486,6 +486,25 @@ def test_anonce_pattern_needs_two_different_anonces(second_client, second_msg_nu
     assert s.access_points[BSSID].anonce_pattern is expected
 
 
+@pytest.mark.parametrize("third_client, expected_clients", [
+    (_CLIENT_A, [_CLIENT_A, _CLIENT_A]),
+    (_CLIENT_B, [_CLIENT_B, _CLIENT_B]),
+    ("12:22:33:44:55:88", [_CLIENT_A, "12:22:33:44:55:88"]),
+])
+def test_anonce_frames_are_two_of_one_client_when_there_are(third_client, expected_clients):
+    s = WlanSink()
+    s.update(_beacon(), W0)
+    for client, nonce in ((_CLIENT_A, _ANONCE), (_CLIENT_B, _ANONCE), (third_client, _NEXT_ANONCE_LE)):
+        assert s.access_points[BSSID].anonce_frames == []
+        s.update(pkt({
+            "type": "eapol", "bssid": BSSID, "source": BSSID, "dest": client, "rssi": -45,
+            "raw": client.encode(), "eapol_msg_num": 1, "eapol_replay_counter": bytes(8), "eapol_nonce": nonce,
+        }), W0)
+    ap = s.access_points[BSSID]
+    assert [frame.raw.decode() for frame in ap.anonce_frames] == expected_clients
+    assert [frame.nonce for frame in ap.anonce_frames] == [_ANONCE, _NEXT_ANONCE_LE]
+
+
 def test_every_handshake_of_an_ap_gets_its_anonce_pattern():
     s = WlanSink()
     s.update(_beacon(), W0)
