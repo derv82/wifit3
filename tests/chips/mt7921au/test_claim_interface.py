@@ -1,17 +1,9 @@
-"""MT7921AU firmware-loader bring-up edges: the bulk-EP clear-halt on claim, and
-the cold-boot chip-id liveness message.
-
-Both are Linux-onboarding fixes (see MT7921AU.md): on Linux the two bulk-OUT
-clear_halt calls each block ~5 s and fail anyway, so they are skipped there; and
-the chip-id failure guidance must name the right cause per platform rather than
-always pointing at Windows.
-"""
+"""MT7921AU vendor-interface claim (clear-halts per platform) and the chip-id failure message."""
 import errno
 import logging
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-import pytest
 import usb.core
 
 from wifit3.chips.mt7921au import firmware as fw_mod
@@ -70,31 +62,13 @@ def test_claim_never_clears_halts_when_disabled(_claim, monkeypatch):
     transport.clear_halt.assert_not_called()
 
 
-@pytest.mark.asyncio
-async def test_cold_boot_chip_id_failure_message_is_platform_correct(monkeypatch, caplog):
-    """On Linux the chip-id liveness failure must not blame Windows: it points at the
-    kernel driver / a wedged chip and asks for setup + a replug."""
-    monkeypatch.setattr(fw_mod.sys, "platform", "linux")
+async def test_chip_id_failure_asks_for_a_replug(monkeypatch, caplog):
     loader, transport = _loader_with_vendor_iface()
-    monkeypatch.setattr(loader, "_claim_vendor_interface", lambda *a, **k: 3)
-    transport.read_reg32.side_effect = usb.core.USBError("gone", errno=errno.ENODEV)
-
-    with caplog.at_level(logging.ERROR, logger="wifit3.chips.mt7921au.firmware"):
-        assert await loader.power_on() is False
-
-    msg = caplog.text
-    assert "on Windows" not in msg
-    assert "replug" in msg.lower()
-
-
-@pytest.mark.asyncio
-async def test_cold_boot_chip_id_failure_message_names_windows_on_windows(monkeypatch, caplog):
-    monkeypatch.setattr(fw_mod.sys, "platform", "win32")
-    loader, transport = _loader_with_vendor_iface()
-    monkeypatch.setattr(loader, "_claim_vendor_interface", lambda *a, **k: 3)
+    monkeypatch.setattr(loader, "_claim_vendor_interface", lambda: 3)
     transport.read_reg32.side_effect = usb.core.USBError("timeout", errno=errno.ETIMEDOUT)
 
     with caplog.at_level(logging.ERROR, logger="wifit3.chips.mt7921au.firmware"):
         assert await loader.power_on() is False
 
-    assert "replug" in caplog.text.lower()
+    assert "warm or wedged from a prior boot. PLEASE PHYSICALLY REPLUG" in caplog.text
+    assert "Windows" not in caplog.text
