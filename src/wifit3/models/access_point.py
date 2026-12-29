@@ -4,7 +4,7 @@ previously-saved capture artifacts).
 import time
 from collections import deque
 from dataclasses import dataclass, field
-from enum import StrEnum
+from enum import IntEnum, StrEnum
 from typing import Dict, List, Optional, Set
 
 from wifit3.dot11.ie import ChannelSwitchAnnouncement, SaePwe
@@ -17,6 +17,14 @@ from .handshake import Handshake
 from .identity import ApIdentity, IdKey, IdSource
 
 _NO_PASSPHRASE_AKM_SUITES = ENTERPRISE_AKM_SUITES | {AKM_OWE}
+
+
+class ANoncePattern(IntEnum):
+    """How an AP picks the ANonce of each new association, as the bits it sets in a hashline's message pair."""
+    RANDOM = 0x00
+    UNKNOWN = 0x80          # nonce correction, both byte orders
+    INCREMENTAL_LE = 0xA0   # hashcat's detected_le: the ANonce's last byte goes up
+    INCREMENTAL_BE = 0xC0   # hashcat's detected_be: the ANonce's 4th byte from the end goes up
 
 
 @dataclass
@@ -123,6 +131,7 @@ class AccessPoint:
 
     # Per-client handshake captures, keyed by client MAC (clients can capture simultaneously).
     handshakes: Dict[str, Handshake] = field(default_factory=dict)
+    anonce_pattern: ANoncePattern = ANoncePattern.UNKNOWN   # until two different ANonces are heard
 
     # The AP's own SAE Commits, keyed by scalar hex so retransmits collapse into one.
     sae_commits: Dict[str, SaeCommit] = field(default_factory=dict)

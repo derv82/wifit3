@@ -15,7 +15,7 @@ import time
 from typing import Dict, List, Optional, Set
 
 from wifit3.chips.log_trace import TRACE   # registers the level name
-from wifit3.models import AccessPoint, Client, Handshake, HandshakeMessage, IdSource
+from wifit3.models import AccessPoint, ANoncePattern, Client, Handshake, HandshakeMessage, IdSource
 from wifit3.text import displayable_ssid
 from wifit3.dot11.eapol import AES_128_CMAC, HMAC_SHA1_AES, KEY_DESCRIPTOR_VERSION_MASK
 from wifit3.dot11.ie import SaePwe
@@ -438,6 +438,9 @@ class WlanSink:
             hs.vendor_akm_offered = ap.vendor_akm_offered
             hs.rsn_ie_seen = True
 
+        if ap.anonce_pattern is ANoncePattern.UNKNOWN:
+            self._detect_anonce_pattern(ap, pkt)
+
         # AKM this association negotiated, snapshotted now: this frame's own RSN IE
         # (M2/M3), else the client's assoc-time selection.
         akm = pkt.akm
@@ -468,6 +471,24 @@ class WlanSink:
             logger.info(f"[PMKID] {bssid} <-> {client_mac} captured {pmkid.hex()}")
         self._confirm_pmkid_akm(hs, pkt)
         return True
+
+    @staticmethod
+    def _detect_anonce_pattern(ap: AccessPoint, pkt: EapolPacket) -> None:
+        """Set ``ap.anonce_pattern`` when this M1/M3's ANonce differs from one heard before, from any client."""
+        if pkt.msg_num not in (1, 3) or not pkt.nonce or not any(pkt.nonce):
+            return
+        for hs in ap.handshakes.values():
+            for message in hs.messages:
+                if message.msg_num not in (1, 3) or not any(message.nonce) or message.nonce == pkt.nonce:
+                    continue
+                if message.nonce[:-4] != pkt.nonce[:-4]:
+                    ap.anonce_pattern = ANoncePattern.RANDOM
+                elif message.nonce[-2:] != pkt.nonce[-2:]:
+                    ap.anonce_pattern = ANoncePattern.INCREMENTAL_LE
+                else:
+                    ap.anonce_pattern = ANoncePattern.INCREMENTAL_BE
+                logger.info(f"[ANonce] {ap.bssid} {ap.anonce_pattern.name}")
+                return
 
     @staticmethod
     def _pairwise_key_frame(pkt: EapolPacket, key_info_flags: int) -> bool:

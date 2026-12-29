@@ -13,7 +13,7 @@ import pytest
 from wifit3.dot11.eap import EAP_TYPE_IDENTITY
 from wifit3.dot11.mac import str_to_mac
 from wifit3.dot11.wsc import messages as WSC
-from wifit3.models import AccessPoint, IdKey, IdSource
+from wifit3.models import AccessPoint, ANoncePattern, IdKey, IdSource
 from wifit3.wlan import sink as sink_module
 from wifit3.wlan.sink import WlanSink
 from wifit3.wlan.packet_stats import PACKET_CLASSES
@@ -450,6 +450,40 @@ def _four_way(client: str, replay: int) -> list:
             "eapol_payload": bytes(99),
         }))
     return frames
+
+
+_CLIENT_A, _CLIENT_B = "12:22:33:44:55:66", "12:22:33:44:55:77"
+_ANONCE = bytes(range(1, 33))
+_NEXT_ANONCE_LE = _ANONCE[:-1] + bytes([_ANONCE[-1] + 1])
+_NEXT_ANONCE_BE = _ANONCE[:-4] + bytes([_ANONCE[-4] + 1]) + _ANONCE[-3:]
+_UNRELATED_ANONCE = bytes(range(101, 133))
+
+
+@pytest.mark.parametrize("second_client", [_CLIENT_A, _CLIENT_B])
+@pytest.mark.parametrize("second_msg_num, second_nonce, expected", [
+    (1, _NEXT_ANONCE_LE, ANoncePattern.INCREMENTAL_LE),
+    (3, _NEXT_ANONCE_LE, ANoncePattern.INCREMENTAL_LE),
+    (1, _NEXT_ANONCE_BE, ANoncePattern.INCREMENTAL_BE),
+    (3, _NEXT_ANONCE_BE, ANoncePattern.INCREMENTAL_BE),
+    (1, _UNRELATED_ANONCE, ANoncePattern.RANDOM),
+    (3, _UNRELATED_ANONCE, ANoncePattern.RANDOM),
+    (3, _ANONCE, ANoncePattern.UNKNOWN),                  # the same association's M3, or a resent M1
+    (1, bytes(32), ANoncePattern.UNKNOWN),
+    (2, _UNRELATED_ANONCE, ANoncePattern.UNKNOWN),        # an SNonce
+    (4, _UNRELATED_ANONCE, ANoncePattern.UNKNOWN),
+])
+def test_anonce_pattern_needs_two_different_anonces(second_client, second_msg_num, second_nonce, expected):
+    s = WlanSink()
+    s.update(_beacon(), W0)
+    for client, msg_num, nonce in ((_CLIENT_A, 1, _ANONCE), (second_client, second_msg_num, second_nonce)):
+        assert s.access_points[BSSID].anonce_pattern is ANoncePattern.UNKNOWN
+        from_ap = msg_num in (1, 3)
+        s.update(pkt({
+            "type": "eapol", "bssid": BSSID, "source": BSSID if from_ap else client,
+            "dest": client if from_ap else BSSID, "rssi": -45, "raw": bytes([msg_num]) + nonce,
+            "eapol_msg_num": msg_num, "eapol_replay_counter": bytes(8), "eapol_nonce": nonce,
+        }), W0)
+    assert s.access_points[BSSID].anonce_pattern is expected
 
 
 def test_m1_after_ten_seconds_of_beacons_keeps_assoc_akm():
