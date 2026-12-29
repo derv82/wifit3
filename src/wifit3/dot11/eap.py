@@ -1,6 +1,7 @@
 """EAP (802.1X EAPOL-Type-0) codes, method names, and a passive method lookup.
 
 Spec only (RFC 3748, IANA's EAP registry): classify an EAP header's Code and Type, never the credential body.
+Methods with known problems: EAP.md.
 """
 from typing import Optional
 
