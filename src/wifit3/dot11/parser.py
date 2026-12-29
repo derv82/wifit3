@@ -21,7 +21,7 @@ from wifit3.dot11.wsc.messages import (
 )
 from wifit3.dot11.packet import (
     Packet, BeaconPacket, ProbeResponsePacket, EapolPacket, EapPacket, WepDataPacket, AssocRequestPacket,
-    AuthPacket, AssocRespPacket, DeauthPacket, ProbeReqPacket,
+    AuthPacket, AssocRespPacket, DeauthPacket, NeighborReportRequestPacket, ProbeReqPacket,
 )
 from wifit3.dot11.rsn import (
     RSN_OUI,
@@ -46,6 +46,10 @@ class WlanFrameParser:
     SUBTYPE_DISASSOC = 0x0a
     SUBTYPE_AUTH = 0x0b
     SUBTYPE_DEAUTH = 0x0c
+    SUBTYPE_ACTION = 0x0d
+
+    CATEGORY_RADIO_MEASUREMENT = 0x05
+    ACTION_NEIGHBOR_REPORT_REQUEST = 0x04
 
     @classmethod
     def parse_80211_frame(cls, frame: bytes, rssi: int) -> Optional["Packet"]:
@@ -153,6 +157,17 @@ class WlanFrameParser:
             reason = struct.unpack("<H", frame[24:26])[0] if len(frame) >= 26 else None
             label = "deauth" if subtype == cls.SUBTYPE_DEAUTH else "disassoc"
             return DeauthPacket(**base, type=label, reason=reason)
+        if (subtype == cls.SUBTYPE_ACTION and len(frame) >= 27
+                and frame[24] == cls.CATEGORY_RADIO_MEASUREMENT
+                and frame[25] == cls.ACTION_NEIGHBOR_REPORT_REQUEST
+                and not frame[1] & 0x40                     # Protected: the body is ciphertext
+                and base["dest"] == base["bssid"]):
+            # Body: Category(1) + Action(1) + Dialog Token(1), then the SSID element if there is one.
+            ssid, ssid_bytes = None, None
+            if frame[27:28] == b"\x00":
+                elements = parse_elements(frame[27:], privacy=False)
+                ssid, ssid_bytes = elements.ssid, elements.ssid_bytes
+            return NeighborReportRequestPacket(**base, type="neighbor_report_req", ssid=ssid, ssid_bytes=ssid_bytes)
         return Packet(**base, type=f"mgmt_{subtype}")
 
     @classmethod

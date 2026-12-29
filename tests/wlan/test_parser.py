@@ -6,7 +6,8 @@ from wifit3.dot11.parser import WlanFrameParser
 from wifit3.dot11.rsn import parse_rsn_element
 from wifit3.dot11.eapol import LLC_SNAP_EAPOL, data_header, eapol_key
 from wifit3.dot11.packet import (
-    WepDataPacket, BeaconPacket, ProbeResponsePacket, AuthPacket, AssocRespPacket, DeauthPacket, ProbeReqPacket,
+    WepDataPacket, BeaconPacket, ProbeResponsePacket, AuthPacket, AssocRespPacket, DeauthPacket, NeighborReportRequestPacket,
+    ProbeReqPacket,
     EapolPacket,
 )
 
@@ -964,6 +965,31 @@ def test_reassoc_resp_labeled():
 def test_unknown_mgmt_subtype_labeled_generic():
     parsed = WlanFrameParser.parse_80211_frame(_minimal_mgmt(0xD0), -50)  # subtype 0x0D (action)
     assert parsed.type == "mgmt_13"
+
+
+def _neighbor_report_request(elements: bytes, *, fc1: int = 0x00, action: int = 0x04,
+                             dest: bytes = b"\x33" * 6) -> bytes:
+    return (bytes([0xD0, fc1]) + b"\x00\x00" + dest + b"\x22" * 6 + b"\x33" * 6 + b"\x00\x00"
+            + bytes([0x05, action, 63]) + elements)
+
+
+def test_neighbor_report_request_extracts_ssid():
+    parsed = WlanFrameParser.parse_80211_frame(_neighbor_report_request(b"\x00\x09HiddenNet"), -50)
+    assert isinstance(parsed, NeighborReportRequestPacket)
+    assert (parsed.type, parsed.ssid, parsed.ssid_bytes) == ("neighbor_report_req", "HiddenNet", b"HiddenNet")
+
+
+@pytest.mark.parametrize("elements", [b"", b"\x00", b"\x00\x09Hidd", b"\x27\x03\x01\x00\x08\x00\x03Net"])
+def test_neighbor_report_request_without_a_whole_ssid_element_first(elements):
+    parsed = WlanFrameParser.parse_80211_frame(_neighbor_report_request(elements), -50)
+    assert isinstance(parsed, NeighborReportRequestPacket)
+    assert parsed.ssid is None
+
+
+@pytest.mark.parametrize("fields", [{"fc1": 0x40}, {"action": 0x05}, {"dest": b"\x44" * 6}])
+def test_protected_or_other_action_frames_are_not_neighbor_report_requests(fields):
+    parsed = WlanFrameParser.parse_80211_frame(_neighbor_report_request(b"\x00\x09HiddenNet", **fields), -50)
+    assert (parsed.type, parsed.ssid) == ("mgmt_13", None)
 
 
 def test_beacon_with_control_char_ssid_escapes_them():

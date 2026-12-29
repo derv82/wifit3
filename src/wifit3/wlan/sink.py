@@ -27,7 +27,7 @@ from wifit3.dot11.wsc import messages as WSC
 from wifit3.dot11.wsc.identity import apply_wsc_identity
 from wifit3.dot11.packet import (
     Packet, BeaconPacket, ProbeResponsePacket, EapolPacket, EapPacket, WepDataPacket, AssocRequestPacket,
-    AssocRespPacket, AuthPacket, ProbeReqPacket, is_group_mac,
+    AssocRespPacket, AuthPacket, NeighborReportRequestPacket, ProbeReqPacket, is_group_mac,
 )
 from wifit3.wlan.packet_stats import PacketStats
 from wifit3.wlan.wep_store import WepCaptureStore
@@ -121,12 +121,12 @@ class WlanSink:
 
         if (
             frame_type in ("data", "eap", "eapol", "wep_data", "assoc_resp", "reassoc_resp",
-                           "deauth", "disassoc")
+                           "deauth", "disassoc", "neighbor_report_req")
             or frame_type.startswith("mgmt_")
         ) and logger.isEnabledFor(TRACE):
             logger.log(TRACE, "%s", _fmt_frame("RXFRAME", frame_type, pkt.source, pkt.dest, bssid))
 
-        if isinstance(pkt, ProbeReqPacket) and pkt.ssid:
+        if isinstance(pkt, (ProbeReqPacket, NeighborReportRequestPacket)) and pkt.ssid:
             self.probed_ssids.add(pkt.ssid)
 
         if not bssid or bssid == "Unknown" or bssid == "ff:ff:ff:ff:ff:ff":

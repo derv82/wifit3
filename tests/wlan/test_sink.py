@@ -760,6 +760,16 @@ def test_a_broadcast_probe_request_records_its_ssid():
     assert s.probed_ssids == {"Home_SSID", "Cafe_SSID"}
 
 
+def test_a_neighbor_report_request_records_its_ssid_without_naming_the_ap():
+    header = bytes.fromhex("d0000000") + str_to_mac(BSSID) + str_to_mac(_STA_MAC) + str_to_mac(BSSID)
+    request = header + b"\x00\x00" + bytes.fromhex("05043f") + b"\x00\x09Some_SSID"
+    s = WlanSink()
+    s.update(pkt({"type": "beacon", "bssid": BSSID, "rssi": -60, "ssid_bytes": b""}), W0)
+    s.update(WlanFrameParser.parse_80211_frame(request, -50), W0)
+    assert s.probed_ssids == {"Some_SSID"}
+    assert s.access_points[BSSID].ssid is None
+
+
 def test_probed_ssids_ignore_empty_and_hidden():
     s = WlanSink()
     s.update(_broadcast_probe(""), W0)

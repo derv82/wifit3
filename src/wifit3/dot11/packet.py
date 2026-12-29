@@ -31,7 +31,7 @@ class Packet:
     from_ds: bool
     rssi: int
     raw: bytes
-    ssid: Optional[str] = None   # a real SSID on beacon/probe_resp/probe_req/assoc_req; None when hidden or absent
+    ssid: Optional[str] = None   # a real SSID on beacon/probe_resp/probe_req/assoc_req/neighbor_report_req; None when hidden or absent
     ssid_bytes: Optional[bytes] = None   # the SSID element as sent, also when hidden (b"" or NULs)
     timestamp: float = 0.0               # epoch seconds it was received; 0.0 = unset
 
@@ -135,3 +135,8 @@ class DeauthPacket(Packet):
 @dataclass(slots=True, kw_only=True)
 class ProbeReqPacket(Packet):
     """A Probe Request; the requested SSID is the base ``ssid`` field."""
+
+
+@dataclass(slots=True, kw_only=True)
+class NeighborReportRequestPacket(Packet):
+    """A client's Neighbor Report Request to its AP; the SSID element is optional."""
