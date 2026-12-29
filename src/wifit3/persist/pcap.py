@@ -16,7 +16,7 @@ from wifit3.dot11.packet import (
     AssocRequestPacket, AssocRespPacket, AuthPacket, BeaconPacket, EapolPacket, Packet, ProbeResponsePacket,
 )
 from wifit3.dot11.parser import WlanFrameParser
-from wifit3.models import AccessPoint, Handshake, HandshakeMessage
+from wifit3.models import AccessPoint, ANoncePattern, Handshake, HandshakeMessage
 from wifit3.persist.config import Config
 from wifit3.persist.save import fresh_path
 from wifit3.wlan.sink import WlanSink
@@ -363,8 +363,12 @@ def read_handshakes(bssid: str, ssid: Optional[str], paths: Iterable[Path]) -> l
     else:                                # hidden, nothing names it: the caller's SSID
         ssid = ssid or ""
         ssid_bytes = ssid.encode("utf-8")
+    anonces = list(dict.fromkeys(message.nonce for hs in by_client.values() for message in hs.messages
+                                 if message.msg_num in (1, 3) and any(message.nonce)))
     handshakes: list[FourWayHandshake] = []
     for hs in by_client.values():
+        if len(anonces) > 1:
+            hs.anonce_pattern = ANoncePattern.from_anonces(anonces[0], anonces[1])
         hs.beacon_frame = beacon.raw
         hs.akm_offered = list(beacon.elements.akm_suites)
         hs.vendor_akm_offered = beacon.elements.vendor_akm_offered

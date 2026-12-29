@@ -440,6 +440,8 @@ class WlanSink:
 
         if ap.anonce_pattern is ANoncePattern.UNKNOWN:
             self._detect_anonce_pattern(ap, pkt)
+        else:
+            hs.anonce_pattern = ap.anonce_pattern
 
         # AKM this association negotiated, snapshotted now: this frame's own RSN IE
         # (M2/M3), else the client's assoc-time selection.
@@ -474,19 +476,17 @@ class WlanSink:
 
     @staticmethod
     def _detect_anonce_pattern(ap: AccessPoint, pkt: EapolPacket) -> None:
-        """Set ``ap.anonce_pattern`` when this M1/M3's ANonce differs from one heard before, from any client."""
+        """Set the pattern on the AP and all its Handshakes when this M1/M3's ANonce differs from an earlier one,
+        sent to any client."""
         if pkt.msg_num not in (1, 3) or not pkt.nonce or not any(pkt.nonce):
             return
         for hs in ap.handshakes.values():
             for message in hs.messages:
                 if message.msg_num not in (1, 3) or not any(message.nonce) or message.nonce == pkt.nonce:
                     continue
-                if message.nonce[:-4] != pkt.nonce[:-4]:
-                    ap.anonce_pattern = ANoncePattern.RANDOM
-                elif message.nonce[-2:] != pkt.nonce[-2:]:
-                    ap.anonce_pattern = ANoncePattern.INCREMENTAL_LE
-                else:
-                    ap.anonce_pattern = ANoncePattern.INCREMENTAL_BE
+                ap.anonce_pattern = ANoncePattern.from_anonces(message.nonce, pkt.nonce)
+                for ap_handshake in ap.handshakes.values():
+                    ap_handshake.anonce_pattern = ap.anonce_pattern
                 logger.info(f"[ANonce] {ap.bssid} {ap.anonce_pattern.name}")
                 return
 

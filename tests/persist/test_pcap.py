@@ -368,6 +368,14 @@ def test_read_handshakes_pairs_frames_out_of_order_across_files_by_time(tmp_path
     assert [message.raw for message in handshake.messages] == [m1[0], m2[0]]
 
 
+def test_read_handshakes_learns_the_anonce_pattern_from_all_the_aps_pcaps(tmp_path):
+    [(next_m2, _)], [(m1, _)], [(other_m1, _)] = _m1_m2(1, 0.0)[1:], _m1_m2(2, 0.0)[:1], _m1_m2(3, 0.0)[:1]
+    write_pcap(tmp_path / "a.pcap", [(_beacon(), 899.0), (other_m1, 900.0)])
+    write_pcap(tmp_path / "b.pcap", [(_beacon(), 999.0), (m1, 1000.0), (next_m2, 1002.0)])
+    [handshake] = read_handshakes(_BSSID, None, [tmp_path / "a.pcap", tmp_path / "b.pcap"])
+    assert handshake.matches_psk(_PSK)
+
+
 def test_read_handshakes_keeps_every_4way_of_300_eapol_frames(tmp_path):
     records = [(_beacon(), 999.0)]
     for index in range(1, 151):

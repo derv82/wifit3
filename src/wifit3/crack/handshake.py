@@ -44,7 +44,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Iterable, List, Optional
 
-from wifit3.models import AccessPoint, HandshakeMessage, Handshake
+from wifit3.models import AccessPoint, ANoncePattern, HandshakeMessage, Handshake
 from wifit3.dot11.eapol import AES_128_CMAC, HMAC_SHA1_AES, KEY_DESCRIPTOR_VERSION_MASK
 from wifit3.dot11.rsn import (
     AKM_FT_PSK,
@@ -368,17 +368,6 @@ def handshake_akm_is_sae(hs: Handshake) -> bool:
     return handshake_uncrackable_label(hs) == _SAE_LABEL
 
 
-def _anonce_byte_order(message: HandshakeMessage, ap_messages: List[HandshakeMessage]) -> int:
-    """LE_ROUTER_BIT or BE_ROUTER_BIT, as hcxpcapngtool picks it, when the AP sent another ANonce that
-    differs only in the last 4 bytes, the ones that nonce-error-correction corrects; else 0."""
-    for other in ap_messages:
-        if other.nonce[:-4] == message.nonce[:-4] and other.nonce != message.nonce:
-            if other.nonce[-2:] != message.nonce[-2:]:
-                return LE_ROUTER_BIT
-            return BE_ROUTER_BIT
-    return 0
-
-
 def _pairs_ignoring_akm(hs: Handshake) -> List[CrackablePair]:
     """Every M1/M3 + M2/M4 pair that fits, best first, each message and ANonce used once.
     Includes pairs whose AKM can't be cracked: use ``crackable_pairs`` for the ones that can."""
@@ -422,7 +411,7 @@ def _pairs_ignoring_akm(hs: Handshake) -> List[CrackablePair]:
                     continue
                 if ((rcgap == 0 or counter_went_down)
                         and not _within_window(anonce_frame, mic_frame, _EAPOL_ANSWER_WINDOW_S)
-                        and not _anonce_byte_order(anonce_frame, by_msg[1] + by_msg[3])):
+                        and hs.anonce_pattern not in (ANoncePattern.INCREMENTAL_LE, ANoncePattern.INCREMENTAL_BE)):
                     continue          # the counter restarts with each attempt: this ANonce is from another one
                 dist = abs(pos[id(anonce_frame)] - pos[id(mic_frame)])
                 if anonce_frame.timestamp > 0 and mic_frame.timestamp > 0:
@@ -461,17 +450,11 @@ def mac_compact(mac: str) -> str:
 
 def hc22000_line(ssid_bytes: bytes, hs: Handshake, pair: CrackablePair) -> str:
     """The ``WPA*02*…`` hashline for a crackable pair (``WPA*04*…`` plus MDID, R0KH-ID
-    and R1KH-ID for FT-PSK), MIC field zeroed.
-
-    The message-pair byte carries the NC bit (0x80), so hashcat applies
-    nonce-error-correction by default (it's off unless this bit is set) and
-    fixes the small ANonce/replay drift the pairing tolerated, matching how
-    hcxpcapngtool flags its output."""
+    and R1KH-ID for FT-PSK), MIC field zeroed."""
     payload = bytearray(pair.mic_frame.eapol_payload)
     payload[_MIC_OFFSET: _MIC_OFFSET + _MIC_LEN] = _ZERO_MIC
     f = pair.mic_frame
     is_ft = f.akm == AKM_FT_PSK
-    byte_order_bit = _anonce_byte_order(pair.anonce_frame, [m for m in hs.messages if m.msg_num in (1, 3)])
     line = (
         f"WPA*{'04' if is_ft else '02'}"
         f"*{f.mic.hex()}"
@@ -480,7 +463,7 @@ def hc22000_line(ssid_bytes: bytes, hs: Handshake, pair: CrackablePair) -> str:
         f"*{ssid_bytes.hex()}"
         f"*{pair.anonce_frame.nonce.hex()}"
         f"*{bytes(payload).hex()}"
-        f"*{pair.pair_byte | NONCE_CORRECTION_BIT | byte_order_bit:02x}"
+        f"*{pair.pair_byte | hs.anonce_pattern:02x}"
     )
     if is_ft:
         line += f"*{f.mdid.hex()}*{f.r0khid.hex()}*{f.r1khid.hex()}"

@@ -2,7 +2,7 @@
 WPA 4-way crackability + hc22000 emission."""
 import pytest
 
-from wifit3.models import HandshakeMessage, Handshake
+from wifit3.models import ANoncePattern, HandshakeMessage, Handshake
 from wifit3.crack import handshake as wpa
 from wifit3.crack import hc22000_format as hc
 from wifit3.crack.wpa_psk import mic_for, psk_matches
@@ -174,13 +174,17 @@ def test_m2_is_not_paired_with_the_previous_attempts_m1():
     assert _cracks(hs, pair)
 
 
-def test_previous_attempts_m1_cracks_when_the_ap_counts_its_anonce_up():
-    anonces = [b"\xaa" * 28 + counter.to_bytes(4, "big") for counter in (0x2683CCF2, 0x2683CCF3, 0x2683CCF4)]
-    hs = _hs(_frame(1, 6, nonce=anonces[0], mic=False, ts=90.0),
-             _frame(1, 6, nonce=anonces[1], mic=False, ts=100.0),
-             _signed_m2(1, answered_anonce=anonces[2], ts=104.8))
+@pytest.mark.parametrize("m1_replay", [1, 6])
+@pytest.mark.parametrize("m2_delay_s", [2.0, 4.8])
+def test_only_an_incremental_aps_m1_is_paired_with_the_next_associations_m2(m1_replay, m2_delay_s):
+    anonce, next_anonce = [b"\xaa" * 28 + counter.to_bytes(4, "big") for counter in (0x2683CCF3, 0x2683CCF4)]
+    hs = _hs(_frame(1, m1_replay, nonce=anonce, mic=False, ts=100.0),
+             _signed_m2(1, answered_anonce=next_anonce, ts=100.0 + m2_delay_s))
+    for anonce_pattern in (ANoncePattern.UNKNOWN, ANoncePattern.RANDOM):
+        hs.anonce_pattern = anonce_pattern
+        assert wpa.crackable_pairs(hs) == []
+    hs.anonce_pattern = ANoncePattern.INCREMENTAL_LE
     [pair] = wpa.crackable_pairs(hs)
-    assert pair.anonce_frame.nonce == anonces[1]
     assert _cracks(hs, pair)
 
 
@@ -668,19 +672,21 @@ def test_hc22000_line_shape():
     assert parts[8] == "80"                      # M1+M2 (0x00) | NC bit (0x80)
 
 
-@pytest.mark.parametrize("other_anonce, message_pair", [
-    (b"\xaa" * 28 + bytes.fromhex("2683ccf4"), "a0"),      # the last bytes count up
-    (b"\xaa" * 28 + bytes.fromhex("2783ccf3"), "c0"),      # the first of the last 4 bytes counts up
-    (b"\xbb" * 32, "80"),                                   # a random ANonce
+@pytest.mark.parametrize("anonce_pattern, m1_m2, m2_m3", [
+    (ANoncePattern.RANDOM, "00", "02"),
+    (ANoncePattern.UNKNOWN, "80", "82"),
+    (ANoncePattern.INCREMENTAL_LE, "a0", "a2"),
+    (ANoncePattern.INCREMENTAL_BE, "c0", "c2"),
 ])
-def test_hc22000_line_has_the_byte_order_of_an_ap_that_counts_its_anonce_up(other_anonce, message_pair):
-    anonce = b"\xaa" * 28 + bytes.fromhex("2683ccf3")
-    hs = _hs(_frame(1, 1, nonce=other_anonce, mic=False, ts=100.0),
-             _frame(1, 1, nonce=anonce, mic=False, ts=200.0),
-             _signed_m2(1, answered_anonce=anonce, ts=200.01))
-    [pair] = wpa.crackable_pairs(hs)
-    assert wpa.hc22000_line(_SSID, hs, pair).endswith(f"*{message_pair}")
-    assert _cracks(hs, pair)
+def test_hc22000_line_has_the_bits_of_the_anonce_pattern(anonce_pattern, m1_m2, m2_m3):
+    for msg_num, replay, message_pair in ((1, 1, m1_m2), (3, 2, m2_m3)):
+        ts = 200.0 if msg_num == 1 else 200.02
+        hs = _hs(*sorted([_frame(msg_num, replay, nonce=ANONCE, ts=ts), _signed_m2(1, answered_anonce=ANONCE, ts=200.01)],
+                         key=lambda message: message.timestamp))
+        hs.anonce_pattern = anonce_pattern
+        [pair] = wpa.crackable_pairs(hs)
+        assert wpa.hc22000_line(_SSID, hs, pair).endswith(f"*{message_pair}")
+        assert _cracks(hs, pair)
 
 
 def test_reserved_akm_is_not_crackable_and_never_misnamed_sae():

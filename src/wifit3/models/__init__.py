@@ -1,7 +1,7 @@
 """Engine data contracts: the AP / client / handshake / capture dataclasses shared
 across the parser, attacks, persistence, and UI.
 """
-from .handshake import HandshakeMessage, Handshake
+from .handshake import ANoncePattern, HandshakeMessage, Handshake
 from .access_point import (
     AP_RECOVERED_CAPTURE_TYPES,
     CREDENTIAL_NAMES,
@@ -9,7 +9,6 @@ from .access_point import (
     HASHLINE_CAPTURE_TYPES,
     WPS_CAPTURE_TYPES,
     AccessPoint,
-    ANoncePattern,
     CaptureType,
     PersistedCapture,
     WepStats,

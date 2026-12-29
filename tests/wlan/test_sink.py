@@ -486,6 +486,20 @@ def test_anonce_pattern_needs_two_different_anonces(second_client, second_msg_nu
     assert s.access_points[BSSID].anonce_pattern is expected
 
 
+def test_every_handshake_of_an_ap_gets_its_anonce_pattern():
+    s = WlanSink()
+    s.update(_beacon(), W0)
+    client_c = "12:22:33:44:55:88"
+    patterns = []
+    for client, nonce in ((_CLIENT_A, _ANONCE), (_CLIENT_B, _NEXT_ANONCE_LE), (client_c, _ANONCE)):
+        s.update(pkt({
+            "type": "eapol", "bssid": BSSID, "source": BSSID, "dest": client, "rssi": -45,
+            "raw": client.encode(), "eapol_msg_num": 1, "eapol_replay_counter": bytes(8), "eapol_nonce": nonce,
+        }), W0)
+        patterns.append([hs.anonce_pattern for hs in s.access_points[BSSID].handshakes.values()])
+    assert patterns == [[ANoncePattern.UNKNOWN], [ANoncePattern.INCREMENTAL_LE] * 2, [ANoncePattern.INCREMENTAL_LE] * 3]
+
+
 def test_m1_after_ten_seconds_of_beacons_keeps_assoc_akm():
     s = WlanSink()
     client = "12:22:33:44:55:66"

@@ -4,7 +4,7 @@ previously-saved capture artifacts).
 import time
 from collections import deque
 from dataclasses import dataclass, field
-from enum import IntEnum, StrEnum
+from enum import StrEnum
 from typing import Dict, List, Optional, Set
 
 from wifit3.dot11.ie import ChannelSwitchAnnouncement, SaePwe
@@ -13,18 +13,10 @@ from wifit3.dot11.rsn import AKM_OWE, ENTERPRISE_AKM_SUITES, SAE_AKM_SUITES
 from wifit3.dot11.sae import SaeCommit, SaeCommitStatus
 from wifit3.text import displayable_ssid
 
-from .handshake import Handshake
+from .handshake import ANoncePattern, Handshake
 from .identity import ApIdentity, IdKey, IdSource
 
 _NO_PASSPHRASE_AKM_SUITES = ENTERPRISE_AKM_SUITES | {AKM_OWE}
-
-
-class ANoncePattern(IntEnum):
-    """How an AP picks the ANonce of each new association, as the bits it sets in a hashline's message pair."""
-    RANDOM = 0x00
-    UNKNOWN = 0x80          # nonce correction, both byte orders
-    INCREMENTAL_LE = 0xA0   # hashcat's detected_le: the ANonce's last byte goes up
-    INCREMENTAL_BE = 0xC0   # hashcat's detected_be: the ANonce's 4th byte from the end goes up
 
 
 @dataclass

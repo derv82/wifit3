@@ -2,6 +2,7 @@
 4-way handshake (or PMKID) they assemble into.
 """
 from dataclasses import dataclass, field
+from enum import IntEnum
 from typing import TYPE_CHECKING, ClassVar, Optional, List, Set, Dict
 
 from wifit3.dot11.mac import clear_retry_flag
@@ -9,6 +10,24 @@ from wifit3.dot11.packet import EapolPacket, Packet
 
 if TYPE_CHECKING:
     from wifit3.crack.handshake import CrackablePair
+
+
+class ANoncePattern(IntEnum):
+    """Whether an AP's ANonces are random or incremental.
+    Each value is the ANonce correction bits of the hashline's message pair."""
+    RANDOM = 0x00
+    UNKNOWN = 0x80          # nonce correction, both byte orders
+    INCREMENTAL_LE = 0xA0   # hashcat's detected_le: the ANonce's last byte goes up
+    INCREMENTAL_BE = 0xC0   # hashcat's detected_be: the ANonce's 4th byte from the end goes up
+
+    @classmethod
+    def from_anonces(cls, first: bytes, second: bytes) -> "ANoncePattern":
+        """The pattern that two different ANonces of one AP show."""
+        if first[:-4] != second[:-4]:
+            return cls.RANDOM
+        if first[-2:] != second[-2:]:
+            return cls.INCREMENTAL_LE
+        return cls.INCREMENTAL_BE
 
 
 @dataclass
@@ -93,6 +112,7 @@ class Handshake:
     akm_offered: List[int] = field(default_factory=list)
     vendor_akm_offered: bool = False
     rsn_ie_seen: bool = False      # the AP sent an RSN IE, parseable or not
+    anonce_pattern: ANoncePattern = ANoncePattern.UNKNOWN   # the AP's
 
     # -- Crack-validity --------------------------------------------------------
     # Delegated to crack.handshake, the single source of truth shared with
