@@ -185,11 +185,10 @@ _EAP_FRAMING_TYPES = frozenset({1, 2, 3})
 
 
 def eap_methods_markup(ap: AccessPoint) -> str | None:
-    """Observed EAP methods for the Focus footer, or None before any EAPOL-Type-0."""
-    seen = ap.observed_eap_methods
-    if not seen:
+    """Observed EAP methods for the Focus footer, or None before any is seen."""
+    types = sorted(ap.observed_eap_methods - _EAP_FRAMING_TYPES)
+    if not types:
         return None
-    types = sorted(t for t in seen if t not in _EAP_FRAMING_TYPES) or sorted(seen)
     labels = [method_name(t) or f"type {t}" for t in types]
     return "[dim]EAP:[/dim] " + " · ".join(labels)
 

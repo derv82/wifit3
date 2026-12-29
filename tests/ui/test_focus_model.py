@@ -270,10 +270,10 @@ def test_status_footer_names_observed_eap_method():
     assert "Identity" not in lines[1]
 
 
-def test_status_footer_shows_identity_until_a_method_arrives():
-    ap = build_ap(akms=["EAP"], akm_suites=[1])
+def test_status_footer_hides_eap_when_only_identity_was_seen():
+    ap = build_ap(akms=["PSK"], akm_suites=[2])     # a WPS exchange starts with an EAP Identity
     ap.observed_eap_methods.add(1)
-    assert "Identity" in " ".join(fm.status_under_dash(ap, None, 0))
+    assert "EAP:" not in " ".join(fm.status_under_dash(ap, None, 0))
 
 
 def test_headline_chop_and_crack_states():
