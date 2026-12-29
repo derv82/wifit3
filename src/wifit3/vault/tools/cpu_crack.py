@@ -7,7 +7,8 @@ from typing import Any, Dict, Iterator, Optional
 
 from wifit3.crack import wpa_psk
 from wifit3.crack.hc22000_format import Hc22000Line
-from wifit3.crack.passwords import DEFAULT_PASSWORDS_PATH, expand_wordlists, read_passwords, ssid_passwords
+from wifit3.crack.passwords import (DEFAULT_PASSWORDS_PATH, eap_identity_passwords, expand_wordlists,
+                                    read_passwords, ssid_passwords)
 from wifit3.dot11 import wpa
 from wifit3.models import HASHLINE_CAPTURE_TYPES, PersistedCapture, ToolCapability, ToolResult, ToolStatus
 from wifit3.models.jobs import JobAction, JobState, ToolName
@@ -63,7 +64,8 @@ def _ap_ssid_variants(job: JobState) -> list[str]:
 
 def _ssid_passwords(job: JobState, ap_ssid_variants: list[str]) -> list[str]:
     probed_ssid_passwords = ssid_passwords(job.config.get("extra_passwords", []))
-    return list(dict.fromkeys(ap_ssid_variants + probed_ssid_passwords))
+    eap_passwords = eap_identity_passwords(job.config.get("eap_identities", []))
+    return list(dict.fromkeys(ap_ssid_variants + eap_passwords + probed_ssid_passwords))
 
 
 class CpuCrackTool(CrackerTool[CpuCrackQueue]):

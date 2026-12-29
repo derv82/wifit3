@@ -12,7 +12,8 @@ from typing import Any, Dict, Optional
 
 from wifit3.crack.hc22000_format import read_hc22000
 from wifit3.crack.wpa_psk import hashcat_plain
-from wifit3.crack.passwords import DEFAULT_PASSWORDS_PATH, expand_wordlists, ssid_passwords
+from wifit3.crack.passwords import (DEFAULT_PASSWORDS_PATH, eap_identity_passwords, expand_wordlists,
+                                    ssid_passwords)
 from wifit3.models import HASHLINE_CAPTURE_TYPES, PersistedCapture, ToolCapability, ToolResult, ToolStatus
 from wifit3.models.jobs import JobAction, JobState, ToolName
 from wifit3.persist.config import Config
@@ -121,8 +122,9 @@ class HashcatTool(CrackerTool[HashcatQueue]):
         wordlists = list(dict.fromkeys(wordlists))
         essid_passwords = (capture_ssid_variants(job.hashlines_path)
                            if job.config.get("ap_ssid_passwords") else [])
+        eap_passwords = eap_identity_passwords(job.config.get("eap_identities", []))
         ssid_based_passwords = list(dict.fromkeys(
-            essid_passwords + ssid_passwords(job.config.get("extra_passwords", []))))
+            essid_passwords + eap_passwords + ssid_passwords(job.config.get("extra_passwords", []))))
         if not (ssid_based_passwords or wordlists):
             raise ValueError("No passwords to try: choose a wordlist or a password source")
         require_hashlines(job.hashlines_path)

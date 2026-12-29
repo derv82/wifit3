@@ -144,7 +144,8 @@ class AutoCrackSetting(VerticalGroup):
         if modal is None:
             return
         self.app.push_screen(modal(confirm_label="Save",
-                                   probed_ssids=self.app.vault.probed_ssids()), on_dismiss)
+                                   probed_ssids=self.app.vault.probed_ssids(),
+                                   eap_identities=self.app.vault.eap_identities()), on_dismiss)
 
     @property
     def tool(self) -> ToolName | None:

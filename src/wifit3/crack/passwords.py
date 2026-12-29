@@ -106,6 +106,17 @@ def ssid_passwords(ssids: Iterable[str]) -> list[str]:
     return list(passwords)
 
 
+def eap_identity_passwords(identities: Iterable[str]) -> list[str]:
+    """Every EAP identity as sent, followed by the part before the ``@`` of an email address; no variants."""
+    candidates: list[str] = []
+    for identity in identities:
+        candidates.append(identity)
+        username, at, _domain = identity.rpartition("@")
+        if at:
+            candidates.append(username)
+    return [psk for psk in dict.fromkeys(candidates) if is_valid_psk(psk)]
+
+
 def read_passwords(path: Path) -> Iterator[str]:
     with path.open(encoding="utf-8", errors="ignore") as wordlist:
         for line in wordlist:

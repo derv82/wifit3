@@ -185,6 +185,12 @@ def test_cpu_crack_tries_probed_ssid_variants_before_the_wordlist(tool, tmp_path
     assert tried == expected[:expected.index(psk) + 1]
 
 
+def test_an_eap_identity_cracks_the_hashline(tool, tmp_path):
+    job = _launch_with(tool, tmp_path, [_HASHCAT_PMKID_LINE], eap_identities=["hashcat!@corp.example"],
+                       ap_ssid_passwords=False)
+    assert _poll_finished(tool, job).value == "Cracked! Keys: hashcat!"
+
+
 def test_cpu_crack_derives_one_pmk_per_password_and_essid(tool, tmp_path, mocker):
     pmk_spy = mocker.patch("wifit3.dot11.wpa.derive_pmk", wraps=wpa.derive_pmk)
 

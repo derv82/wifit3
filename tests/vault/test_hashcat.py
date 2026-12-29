@@ -363,6 +363,16 @@ def test_launch_runs_the_default_passwords_then_the_ssid_passwords_first(tmp_pat
     assert not ssid_passwords_path.exists()
 
 
+def test_launch_writes_the_eap_identities_with_the_ssid_passwords(tmp_path, mocker):
+    _fake_spawn(mocker)
+    job = _sources_job(tmp_path, [], extra_passwords=["CafeGuest"], eap_identities=["alice.smith@corp.example"])
+
+    HashcatTool().launch(job, _cap(tmp_path))
+
+    passwords = Path(job.tool_state["ssid_passwords_path"]).read_text(encoding="utf-8").splitlines()
+    assert passwords == ["alice.smith@corp.example", "alice.smith"] + ssid_passwords(["CafeGuest"])
+
+
 def test_launch_with_only_the_ssid_passwords_and_a_failed_spawn_removes_them(tmp_path, mocker):
     mocker.patch("wifit3.vault.tools.hashcat_keypress.spawn", side_effect=OSError("no hashcat"))
     mkstemp = mocker.spy(tempfile, "mkstemp")

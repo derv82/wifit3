@@ -67,8 +67,8 @@ class HashtopolisConfigModal(ModalScreen[dict]):
     """
 
     def __init__(self, confirm_label: str = "Launch", bssid: Optional[str] = None,
-                 probed_ssids: Sequence[str] = (), hashlines: Sequence[DatedHashline] = (),
-                 capture_ids: Sequence[str] = ()) -> None:
+                 probed_ssids: Sequence[str] = (), eap_identities: Sequence[str] = (),
+                 hashlines: Sequence[DatedHashline] = (), capture_ids: Sequence[str] = ()) -> None:
         """``confirm_label`` "Save" configures the tool without the caller launching a job; the
         other arguments (LaunchModalConstructor's) are unused: the server holds the wordlists."""
         super().__init__()

@@ -619,7 +619,7 @@ def _submitted(call) -> tuple:
 def _auto_crack_call(capture, extra_passwords: list[str] | None = None) -> tuple:
     return (("cpu_crack", capture, {"wordlists": [], "default_passwords": True,
                                     "ap_ssid_passwords": True, "probed_ssid_passwords": True,
-                                    "extra_passwords": extra_passwords or []}),
+                                    "extra_passwords": extra_passwords or [], "eap_identities": []}),
             {"auto_crack": True, "hashlines": _uncracked(capture)})
 
 
@@ -655,12 +655,16 @@ def test_auto_crack_snapshots_probed_ssids_sorted(tmp_path, mocker):
 
 
 @pytest.mark.parametrize("ticked", [True, False])
-def test_add_probed_ssids_only_when_the_job_asks_for_them(tmp_path, ticked):
+def test_add_extra_passwords_only_when_the_job_asks_for_them(tmp_path, ticked):
     v = Vault()
     v.set_probed_ssids_source(lambda: {"Zeta_SSID", "Alpha_SSID"})
+    v.set_eap_identities_source(lambda: {"zoe@corp.example", "alice"})
     config = {"wordlists": [], "probed_ssid_passwords": ticked}
-    expected = {**config, "extra_passwords": ["Alpha_SSID", "Zeta_SSID"]} if ticked else config
-    assert v.add_probed_ssids(config) == expected
+    expected = config
+    if ticked:
+        expected = {**config, "extra_passwords": ["Alpha_SSID", "Zeta_SSID"],
+                    "eap_identities": ["alice", "zoe@corp.example"]}
+    assert v.add_extra_passwords(config) == expected
 
 
 def test_save_does_not_submit_when_auto_crack_is_off(tmp_path, mocker, monkeypatch):
@@ -803,7 +807,7 @@ def test_save_submits_to_the_chosen_tool_with_its_saved_settings(tmp_path, mocke
         ("hashcat", capture, {"hashcat_exe": "/usr/bin/hashcat", "wordlists": ["/lists/a.txt"],
                               "hashcat_args": "-w 3", "default_passwords": True,
                               "ap_ssid_passwords": True, "probed_ssid_passwords": True,
-                              "extra_passwords": []}),
+                              "extra_passwords": [], "eap_identities": []}),
         {"auto_crack": True, "hashlines": _uncracked(capture)})
 
 

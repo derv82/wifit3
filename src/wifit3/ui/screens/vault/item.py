@@ -447,10 +447,11 @@ class _ApStatePanel(VerticalGroup):
             if not config:
                 return
             job_id = self.app.vault.manager.submit_job(
-                tool.name, capture, self.app.vault.add_probed_ssids(config), hashlines=[h.raw for h in selected])
+                tool.name, capture, self.app.vault.add_extra_passwords(config), hashlines=[h.raw for h in selected])
             self.notify(f"Queued job: {job_id}")
 
         self.app.push_screen(UI_TOOLS[tool.name](bssid=state.bssid, probed_ssids=self.app.vault.probed_ssids(),
+                                                 eap_identities=self.app.vault.eap_identities(),
                                                  hashlines=selected,
                                                  capture_ids=[h.id for h in selected]), _on_config)
 
@@ -478,11 +479,12 @@ class _ApStatePanel(VerticalGroup):
             if not config:
                 return
             job_id = self.app.vault.manager.submit_job(
-                tool.name, commit.capture, self.app.vault.add_probed_ssids(config), hashlines=[])
+                tool.name, commit.capture, self.app.vault.add_extra_passwords(config), hashlines=[])
             self.notify(f"Queued job: {job_id}")
 
         self.app.push_screen(UI_TOOLS[tool.name](bssid=state.bssid,
                                                  probed_ssids=self.app.vault.probed_ssids(),
+                                                 eap_identities=self.app.vault.eap_identities(),
                                                  capture_ids=[commit.capture_id]), _on_config)
 
 

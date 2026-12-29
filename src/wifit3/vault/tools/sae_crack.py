@@ -8,8 +8,8 @@ from pathlib import Path
 from typing import Any, Dict, Iterator, Optional, Sequence
 
 from wifit3.crack.hc22000_format import Hc22000Line
-from wifit3.crack.passwords import (DEFAULT_PASSWORDS_PATH, all_ssid_variants, expand_wordlists,
-                                    read_passwords, ssid_passwords)
+from wifit3.crack.passwords import (DEFAULT_PASSWORDS_PATH, all_ssid_variants, eap_identity_passwords,
+                                    expand_wordlists, read_passwords, ssid_passwords)
 from wifit3.crack.sae_recovery import passphrase_matches, sae_target
 from wifit3.dot11.wpa import psk_bytes
 from wifit3.models import CaptureType, PersistedCapture, ToolCapability, ToolResult, ToolStatus
@@ -57,7 +57,8 @@ def _ap_ssid_variants(job: JobState, capture: SaeCapture) -> list[str]:
 
 def _ssid_passwords(job: JobState, ap_ssid_variants: list[str]) -> list[str]:
     probed = ssid_passwords(job.config.get("extra_passwords", []))
-    return list(dict.fromkeys(ap_ssid_variants + probed))
+    eap_passwords = eap_identity_passwords(job.config.get("eap_identities", []))
+    return list(dict.fromkeys(ap_ssid_variants + eap_passwords + probed))
 
 
 class SaeCpuCrackTool(CrackerTool[SaeCrackQueue]):

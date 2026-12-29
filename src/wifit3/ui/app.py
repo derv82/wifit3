@@ -205,6 +205,7 @@ class WifiteApp(App):
         self._vault_last_notice = 0.0
         self.vault.subscribe(self._vault_changed)
         self.vault.set_probed_ssids_source(self._probed_ssids)
+        self.vault.set_eap_identities_source(self._eap_identities)
 
         def _on_probe_write_error(path: Path, error: OSError) -> None:
             self.notify(str(error), title=f"Can't save probed SSIDs to {path}", severity="error")
@@ -221,6 +222,9 @@ class WifiteApp(App):
 
     def _probed_ssids(self) -> Set[str]:
         return self.array.probed_ssids if self.array is not None else set()
+
+    def _eap_identities(self) -> Set[str]:
+        return self.array.eap_identities if self.array is not None else set()
 
     def copy_to_clipboard(self, text: str) -> None:
         """Copy through native or terminal APIs and mirror to CopyQ when available."""

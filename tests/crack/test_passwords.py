@@ -65,6 +65,19 @@ def test_ssid_passwords_stops_at_the_cap():
     assert result == ssids[:passwords._MAX_SSID_PASSWORDS]
 
 
+def test_eap_identity_passwords_are_tried_as_sent_without_variants():
+    assert passwords.eap_identity_passwords(["3A94D2B4FC"]) == ["3A94D2B4FC"]
+
+
+def test_an_email_identity_also_gives_the_part_before_the_at():
+    assert passwords.eap_identity_passwords(["alice.smith@corp.example", "P@ssword1@corp.example"]) == [
+        "alice.smith@corp.example", "alice.smith", "P@ssword1@corp.example", "P@ssword1"]
+
+
+def test_eap_identity_passwords_skip_what_cannot_be_a_psk():
+    assert passwords.eap_identity_passwords(["bob", "bob@corp.example", "x" * 64]) == ["bob@corp.example"]
+
+
 # ----- wordlist expansion ---------------------------------------------------
 
 def test_expand_wordlists_lists_the_files_inside_a_directory(tmp_path):

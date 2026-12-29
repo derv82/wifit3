@@ -119,6 +119,7 @@ class Vault:
         self._pcap_handshakes: Dict[str, tuple[FourWayHandshake, ...]] = {}
         self._change_listeners: list[Callable[[Optional[str]], None]] = []
         self._probed_ssids_source: Callable[[], Iterable[str]] = lambda: ()
+        self._eap_identities_source: Callable[[], Iterable[str]] = lambda: ()
         self._refresh_count = 0
         self._change_counts: Dict[str, int] = {}
         self.errors: list[str] = []                       # surfaced as toasts by the app on mount
@@ -151,15 +152,23 @@ class Vault:
         """Where cracking jobs read this session's probed SSIDs, tried before the wordlists."""
         self._probed_ssids_source = source
 
-    def add_probed_ssids(self, config: dict) -> dict:
-        """``config`` plus this session's probed SSIDs as ``extra_passwords``, when it asks for them."""
+    def set_eap_identities_source(self, source: Callable[[], Iterable[str]]) -> None:
+        """Where cracking jobs read this session's EAP identities, tried with the probed SSIDs."""
+        self._eap_identities_source = source
+
+    def add_extra_passwords(self, config: dict) -> dict:
+        """``config`` plus this session's probed SSIDs and EAP identities, when it asks for them."""
         if not config.get("probed_ssid_passwords"):
             return config
-        return {**config, "extra_passwords": self.probed_ssids()}
+        return {**config, "extra_passwords": self.probed_ssids(), "eap_identities": self.eap_identities()}
 
     def probed_ssids(self) -> list[str]:
         """This session's probed SSIDs, sorted."""
         return sorted(self._probed_ssids_source())
+
+    def eap_identities(self) -> list[str]:
+        """This session's EAP identities, sorted."""
+        return sorted(self._eap_identities_source())
 
     def revision(self, bssid: str) -> tuple[int, int]:
         """Changes whenever the AP's captures or state may have; a cache key for readers."""
@@ -418,7 +427,7 @@ class Vault:
             return      # don't auto-crack known networks
         if not crosses_sae_auto_crack_threshold(state.sae_commits):
             return
-        self.manager.submit_job(tool.name, capture, self.add_probed_ssids(config),
+        self.manager.submit_job(tool.name, capture, self.add_extra_passwords(config),
                                 hashlines=[], auto_crack=True)
 
     def _save_hashlines(self, ap: "AccessPoint", kind: CaptureType,
@@ -472,7 +481,7 @@ class Vault:
             return
         uncracked = [h.line for h in after.uncracked]
         if after.hashline_capture is not None and tool.can_crack(uncracked):
-            self.manager.submit_job(tool.name, after.hashline_capture, self.add_probed_ssids(config),
+            self.manager.submit_job(tool.name, after.hashline_capture, self.add_extra_passwords(config),
                                     auto_crack=True, hashlines=[h.raw for h in after.uncracked])
 
     def record_live_verification(self, key: Key, correct: bool) -> None:

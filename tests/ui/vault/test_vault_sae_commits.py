@@ -225,7 +225,8 @@ def test_launching_files_the_job_under_the_commit_and_sends_no_hashlines():
         app=SimpleNamespace(
             vault=SimpleNamespace(manager=SimpleNamespace(submit_job=submit_job),
                                   probed_ssids=lambda: ("Probed1",),
-                                  add_probed_ssids=lambda config: config),
+                                  eap_identities=lambda: ("alice",),
+                                  add_extra_passwords=lambda config: config),
             push_screen=lambda screen, callback: callback({"wordlists": ["w"]})))
     tool = SimpleNamespace(name="sae_cpu_crack")
     _ApStatePanel._launch_sae_tool(panel, tool)
@@ -251,6 +252,21 @@ async def test_the_modal_composes_every_checkbox_its_launch_config_reads():
         config = modal._launch_config()
         assert set(config) == {"wordlists", "default_passwords", "ap_ssid_passwords",
                                "probed_ssid_passwords"}
+
+
+async def test_eap_identities_alone_enable_the_probed_ssids_checkbox():
+    class _ModalApp(App):
+        def compose(self):
+            yield Label("host")
+
+    app = _ModalApp()
+    async with app.run_test() as pilot:
+        modal = SaeCrackConfigModal(bssid=_BSSID, eap_identities=("alice.smith@corp.example",))
+        await app.push_screen(modal)
+        await pilot.pause()
+        checkbox = modal.query_one("#probed-ssid-passwords", Checkbox)
+        assert checkbox.label.plain == "Probed SSIDs & EAP IDs (2)"
+        assert not checkbox.disabled and checkbox.value
 
 
 async def test_the_launch_modal_marks_a_wordlist_exhausted_on_this_commit(tmp_path: Path):

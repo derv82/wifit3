@@ -17,8 +17,8 @@ from textual.screen import ModalScreen
 from textual.widget import Widget
 from textual.widgets import Button, Checkbox, Label
 
-from wifit3.crack.passwords import (DEFAULT_PASSWORDS_PATH, all_ssid_variants, read_passwords,
-                                    ssid_passwords, ssid_variants)
+from wifit3.crack.passwords import (DEFAULT_PASSWORDS_PATH, all_ssid_variants, eap_identity_passwords,
+                                    read_passwords, ssid_passwords, ssid_variants)
 from wifit3.persist.ap_state import DatedHashline
 from wifit3.persist.config import Config, ConfigError, CpuCrackSettings, HashcatSettings
 from wifit3.ui.path_picker import BROWSE_GLYPH, PathPickerModal
@@ -86,8 +86,8 @@ class WordlistConfigModal(ModalScreen[dict]):
     BINDINGS = [Binding("escape", "cancel", "Cancel")]
 
     def __init__(self, confirm_label: str = "Launch", bssid: Optional[str] = None,
-                 probed_ssids: Sequence[str] = (), hashlines: Sequence[DatedHashline] = (),
-                 capture_ids: Sequence[str] = ()) -> None:
+                 probed_ssids: Sequence[str] = (), eap_identities: Sequence[str] = (),
+                 hashlines: Sequence[DatedHashline] = (), capture_ids: Sequence[str] = ()) -> None:
         """``confirm_label`` "Save" configures the tool without the caller launching a job;
         ``hashlines``, of AP ``bssid``, are what a launch cracks, and ``capture_ids`` are what its
         exhaustion is recorded under: their ids, or an SAE Commit's."""
@@ -96,7 +96,7 @@ class WordlistConfigModal(ModalScreen[dict]):
         self._bssid = bssid
         self._hashlines = list(hashlines)
         self._capture_ids = list(capture_ids)
-        self._probed_ssid_passwords = len(ssid_passwords(probed_ssids))
+        self._extra_passwords = len({*ssid_passwords(probed_ssids), *eap_identity_passwords(eap_identities)})
         self._exhaustion: dict[str, Exhaustion] = {}
         self._wordlists: list[str] = list(self._settings().wordlists)
         self._deselected: set[str] = set()      # chosen but left out of this launch
@@ -194,11 +194,11 @@ class WordlistConfigModal(ModalScreen[dict]):
                                "BSSID as PSK, SSID as PSK,\n"
                                "leetspeak, common suffixes, 0-9999",
                        compact=True, id="ap-ssid-passwords")
-        yield Checkbox(f"Probed SSIDs [dim]({self._probed_ssid_passwords:,})[/dim]",
-                       value=settings.probed_ssid_passwords and self._probed_ssid_passwords > 0,
-                       disabled=not self._probed_ssid_passwords,
-                       tooltip="Passwords based on SSIDs probed this session (clients may "
-                               "mistype the PSK into the SSID field)",
+        yield Checkbox(f"Probed SSIDs & EAP IDs [dim]({self._extra_passwords:,})[/dim]",
+                       value=settings.probed_ssid_passwords and self._extra_passwords > 0,
+                       disabled=not self._extra_passwords,
+                       tooltip="Router probes & EAP usernames seen during this session\n"
+                               "(people sometimes type the PSK into the wrong field)",
                        compact=True, id="probed-ssid-passwords")
 
     async def on_mount(self) -> None:
@@ -349,5 +349,5 @@ class WordlistConfigModal(ModalScreen[dict]):
         settings.wordlists = list(self._wordlists)
         settings.default_passwords = config["default_passwords"]
         settings.ap_ssid_passwords = config["ap_ssid_passwords"]
-        if self._probed_ssid_passwords:     # disabled: keep the choice for when there are probes
+        if self._extra_passwords:     # disabled: keep the choice for when there are some
             settings.probed_ssid_passwords = config["probed_ssid_passwords"]

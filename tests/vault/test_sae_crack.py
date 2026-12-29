@@ -153,6 +153,14 @@ def test_the_aps_own_ssid_variants_are_tried_without_any_wordlist(tmp_path: Path
     assert result.keys == (variant,)
 
 
+def test_an_eap_identity_cracks_the_commit(tmp_path: Path):
+    tool = SaeCpuCrackTool()
+    job, capture = _job_for(tmp_path, 0, [], passphrase="3A94D2B4FC")
+    job.config = {"wordlists": [], "processes": 1, "ap_ssid_passwords": False, "eap_identities": ["3A94D2B4FC"]}
+    tool.launch(job, capture)
+    assert _run_to_completion(tool, job).keys == ("3A94D2B4FC",)
+
+
 def test_no_wordlist_and_no_password_source_is_refused(tmp_path: Path):
     tool = SaeCpuCrackTool()
     job, capture = _job_for(tmp_path, 126, ["password"])
