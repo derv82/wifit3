@@ -169,7 +169,7 @@ def _eap_identity_frame(bssid: bytes, client: bytes, username: bytes) -> bytes:
     return b"\x08\x01\x00\x00" + bssid + client + bssid + b"\x00\x00" + _LLC_SNAP_EAPOL + eapol
 
 
-def test_eap_method_recorded_on_ap_without_identity():
+def test_eap_identity_is_kept_for_the_session_but_not_on_the_ap_or_client():
     s = WlanSink()
     s.update(_beacon(), W0)                                   # the AP must exist first
     frame = _eap_identity_frame(str_to_mac(BSSID), str_to_mac("de:ad:be:ef:00:01"),
@@ -178,9 +178,24 @@ def test_eap_method_recorded_on_ap_without_identity():
 
     ap = s.access_points[BSSID]
     assert ap.observed_eap_methods == {EAP_TYPE_IDENTITY}
-    # Privacy: no handshake is minted from EAP, and the username reaches no model.
     assert ap.handshakes == {}
+    assert s.eap_identities == {"alice@corp.example"}
     assert "alice" not in repr(ap) and "alice" not in repr(s.clients["de:ad:be:ef:00:01"])
+
+
+def test_eap_identity_is_kept_without_a_beacon_from_its_ap():
+    s = WlanSink()
+    frame = _eap_identity_frame(str_to_mac(BSSID), str_to_mac("de:ad:be:ef:00:01"), b"3A94D2B4FC")
+    s.update(WlanFrameParser.parse_80211_frame(frame, -40), W0)
+    assert s.eap_identities == {"3A94D2B4FC"}
+
+
+@pytest.mark.parametrize("identity", [WSC.REGISTRAR_IDENTITY, WSC.ENROLLEE_IDENTITY, b""])
+def test_wps_and_empty_eap_identities_are_not_kept(identity):
+    s = WlanSink()
+    frame = _eap_identity_frame(str_to_mac(BSSID), str_to_mac("de:ad:be:ef:00:01"), identity)
+    s.update(WlanFrameParser.parse_80211_frame(frame, -40), W0)
+    assert s.eap_identities == set()
 
 
 def test_wps_m1_via_parser_still_sets_wps_and_records_no_eap_method():

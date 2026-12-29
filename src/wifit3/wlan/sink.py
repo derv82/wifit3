@@ -79,6 +79,7 @@ class WlanSink:
         self.own_macs: Set[str] = set()     # MACs we transmit as; dropped at ingest, never a client
         self._own_mac_releases: Dict[str, asyncio.TimerHandle] = {}
         self.probed_ssids: Set[str] = set()  # every SSID probed for this session, by any client
+        self.eap_identities: Set[str] = set()  # every EAP identity sent this session, by any client
         # (bssid, client) -> the PMKID-carrying M1 whose AKM the next M2 may confirm
         self._pmkid_m1_awaiting_m2: Dict[tuple[str, str], EapolPacket] = {}
         self._assoc_request_by_client: Dict[tuple[str, str], tuple[AssocRequestPacket, float]] = {}
@@ -502,9 +503,11 @@ class WlanSink:
             hs.pmkid_akm = pkt.akm
 
     def _on_eap_frame(self, pkt: Packet) -> bool:
-        """Record the passively observed EAP method on the AP; never the identity."""
+        """Record the passively observed EAP method on the AP, and the client's identity for the session."""
         if not isinstance(pkt, EapPacket) or pkt.eap_type is None:
             return False
+        if pkt.eap_identity and pkt.eap_identity not in (WSC.REGISTRAR_IDENTITY, WSC.ENROLLEE_IDENTITY):
+            self.eap_identities.add(pkt.eap_identity.decode("utf-8", errors="ignore"))
         ap = self.access_points.get(pkt.bssid)
         if ap is not None:
             ap.observed_eap_methods.add(pkt.eap_type)

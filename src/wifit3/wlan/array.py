@@ -219,6 +219,10 @@ class WlanArray:
         return self._sink.probed_ssids
 
     @property
+    def eap_identities(self) -> Set[str]:
+        return self._sink.eap_identities
+
+    @property
     def wep_store(self) -> WepCaptureStore:
         return self._sink.wep_store
 
