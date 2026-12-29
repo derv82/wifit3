@@ -26,6 +26,7 @@ from rich.text import Text
 from scripts.dev import select_device
 from wifit3.device.manager import wlan_close, wlan_ifaces
 from wifit3.dot11 import mac_to_str, str_to_mac
+from wifit3.dot11.auth_assoc import status_description
 from wifit3.dot11.chan import is_dfs_channel
 from wifit3.dot11.deauth import reason_description
 from wifit3.dot11.ie import GENERIC_RSN_IE, force_psk_akm
@@ -53,8 +54,10 @@ class AttemptResult:
     deauth_reasons: list[str] = field(default_factory=list)
 
 
-async def scan(array: WlanArray, console: Console, bssid: Optional[str] = None) -> list[AccessPoint]:
-    """One sweep of every non-DFS channel, or until ``bssid`` is heard; every AP heard, most beacons first."""
+async def scan(array: WlanArray, console: Console, bssid: Optional[str] = None,
+               ssid: Optional[str] = None) -> list[AccessPoint]:
+    """One sweep of every non-DFS channel, or until ``bssid`` or ``ssid`` is heard; every AP heard, most
+    beacons first."""
     channels = [channel for channel in array.supported_channels if not is_dfs_channel(channel)]
     hopped = 0
     with Live(console=console) as live:
@@ -64,6 +67,8 @@ async def scan(array: WlanArray, console: Console, bssid: Optional[str] = None) 
             await asyncio.sleep(HOP_INTERVAL_SEC)
             hopped += 1
             if bssid is not None and bssid in array.access_points:
+                break
+            if ssid is not None and ssid in [ap.ssid for ap in array.get_access_points()]:
                 break
         live.update(f" ● ({len(array.access_points)} APs) Hopped {hopped} channels")
     return sorted(array.get_access_points(), key=lambda ap: ap.beacons, reverse=True)
@@ -88,9 +93,9 @@ def ap_label(ap: AccessPoint) -> str:
     return f"[bold]{escape(f'{ap.ssid[:24]:<24}')}[/] [dim]ch {ap.channel:<3}[/] {encryption}{padding}"
 
 
-def received_markup(text: str, received: int) -> str:
-    """Green when the AP answered at all, red when it never did."""
-    if received:
+def received_markup(text: str, received: int, status: Optional[int] = None) -> str:
+    """Green when the AP answered, red when it never did or refused us."""
+    if received and not status:
         return f"[green]{text}[/]"
     return f"[red]{text}[/]"
 
@@ -99,14 +104,19 @@ def results_line(ap: AccessPoint, result: AttemptResult) -> str:
     association = result.association
     # Widths fit two-digit counts: "auth(→13 ←31)", "assoc(→39 ←15)", "M1(←12)".
     auth = received_markup(f"auth(→{association.auth_reqs_sent:<2} ←{association.auth_resps_received})".ljust(13),
-                           association.auth_resps_received)
+                           association.auth_resps_received, association.auth_status)
     assoc = received_markup(f"assoc(→{association.assoc_reqs_sent:<2} ←{association.assoc_resps_received})".ljust(14),
-                            association.assoc_resps_received)
+                            association.assoc_resps_received, association.assoc_status)
     m1 = received_markup(f"M1(←{result.m1s_received})".ljust(7), result.m1s_received)
     line = f"{ap_label(ap)} {auth}  {assoc}  {m1}"
-    if result.deauth_reasons:
-        counts = ", ".join(f"{n} {reason}" for reason, n in Counter(result.deauth_reasons).most_common())
-        line += f" [italic red]({escape(counts)})[/]"
+    errors = []
+    if association.auth_status:
+        errors.append(f"auth status {association.auth_status}: {status_description(association.auth_status)}")
+    if association.assoc_status:
+        errors.append(f"assoc status {association.assoc_status}: {status_description(association.assoc_status)}")
+    errors += [f"{n} {reason}" for reason, n in Counter(result.deauth_reasons).most_common()]
+    if errors:
+        line += f" [italic red]({escape(', '.join(errors))})[/]"
     return line
 
 
@@ -181,7 +191,7 @@ async def run(array: WlanArray, args: argparse.Namespace, console: Console) -> i
                 candidates.append((ssid, bssid, array.access_points.get(bssid)))
     else:
         console.print(" ● Scanning APs")
-        aps = await scan(array, console, args.bssid.lower() if args.bssid else None)
+        aps = await scan(array, console, args.bssid.lower() if args.bssid else None, args.ssid)
         if args.bssid:
             ap = array.access_points.get(args.bssid.lower())
             ssid = ""
@@ -217,7 +227,7 @@ async def main() -> int:
     target = parser.add_mutually_exclusive_group(required=True)
     target.add_argument("--scan", metavar="CSV", help="write the APs heard to this file and exit")
     target.add_argument("--aps", metavar="CSV", help="auth/assoc every AP in this file (from --scan)")
-    target.add_argument("--ssid", help="auth/assoc every AP with this SSID")
+    target.add_argument("--ssid", help="auth/assoc the APs with this SSID, on the first channel it is heard on")
     target.add_argument("--bssid", help="auth/assoc this AP")
     parser.add_argument("--encryption", default="",
                         help="only APs whose encryption contains this, e.g. wpa2, psk, open, wep")
