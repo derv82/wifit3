@@ -7,6 +7,8 @@ import pytest
 from wifit3.models import HandshakeMessage, Handshake
 from wifit3.crack.handshake import crackable_pairs
 from wifit3.crack.hc22000_format import eapol_hashlines
+from wifit3.dot11.eap import EAP_REQUEST, EAP_RESPONSE, EAP_TYPE_IDENTITY, EAP_TYPE_PEAP
+from wifit3.dot11.packet import EapPacket
 from wifit3.dot11.parser import WlanFrameParser
 
 
@@ -158,13 +160,24 @@ def test_non_wsc_expanded_eap_is_classified_as_eap():
     assert WlanFrameParser.parse_80211_frame(frame, -50).type == "eap"
 
 
-def test_eap_identity_username_is_never_parsed_into_a_field():
-    frame = _build_eap_frame(_EAP_BSSID, _EAP_CLIENT, code=2, identifier=1, eap_type=1,
+def test_eap_identity_comes_from_the_clients_response():
+    frame = _build_eap_frame(_EAP_BSSID, _EAP_CLIENT, code=EAP_RESPONSE, eap_type=EAP_TYPE_IDENTITY,
                              data=b"alice@corp.example", from_ds=False)
+    parsed = WlanFrameParser.parse_80211_frame(frame + b"\x00" * 6, -50)     # link-layer padding isn't identity
+    assert isinstance(parsed, EapPacket)
+    assert parsed.eap_type == EAP_TYPE_IDENTITY
+    assert parsed.eap_identity == b"alice@corp.example"
+
+
+@pytest.mark.parametrize("code, eap_type", [
+    (EAP_REQUEST, EAP_TYPE_IDENTITY),       # the AP's prompt, not an identity
+    (EAP_RESPONSE, EAP_TYPE_PEAP),
+])
+def test_only_an_identity_response_has_an_eap_identity(code, eap_type):
+    frame = _build_eap_frame(_EAP_BSSID, _EAP_CLIENT, code=code, eap_type=eap_type, data=b"Enter your name")
     parsed = WlanFrameParser.parse_80211_frame(frame, -50)
-    assert parsed.type == "eap" and parsed.eap_type == 1
-    assert not hasattr(parsed, "identity") and not hasattr(parsed, "username")
-    assert b"alice@corp.example" in parsed.raw    # only in the transient raw frame
+    assert isinstance(parsed, EapPacket)
+    assert parsed.eap_identity is None
 
 
 def test_eap_repr_does_not_leak_identity_bytes():

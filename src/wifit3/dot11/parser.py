@@ -10,6 +10,7 @@ from wifit3.dot11.eap import (
     EAP_RESPONSE,
     EAP_SUCCESS,
     EAP_TYPE_EXPANDED,
+    EAP_TYPE_IDENTITY,
 )
 from wifit3.dot11.eapol import EAPOL_TYPE_EAP, EAPOL_TYPE_KEY, LLC_SNAP_EAPOL
 from wifit3.dot11.ie import Elements, iter_information_elements, parse_elements, rsn_akm_selection
@@ -250,7 +251,7 @@ class WlanFrameParser:
     @classmethod
     def _parse_eap(cls, eapol_body: bytes,
                    base: Dict[str, Any]) -> Optional["Packet"]:
-        """Classify a length-bounded EAP body without retaining identity or credential data.
+        """Classify a length-bounded EAP body, keeping the client's identity but no credential data.
         WSC returns its legacy EapolPacket; malformed EAP returns None."""
         if len(eapol_body) < 4:
             return None
@@ -279,7 +280,10 @@ class WlanFrameParser:
                 if eap_len < 14:
                     return None
                 return EapolPacket(**base, type="eapol")
-        return EapPacket(**base, type="eap", eap_type=eap_type)
+        eap_identity = None
+        if code == EAP_RESPONSE and eap_type == EAP_TYPE_IDENTITY:
+            eap_identity = eap[5:]
+        return EapPacket(**base, type="eap", eap_type=eap_type, eap_identity=eap_identity)
 
     @staticmethod
     def _classify_eapol_msg(key_info: int, key_data_len: int) -> int:

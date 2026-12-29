@@ -96,6 +96,7 @@ class EapolPacket(Packet):
 class EapPacket(Packet):
     raw: bytes = field(repr=False)
     eap_type: Optional[int] = None
+    eap_identity: Optional[bytes] = field(default=None, repr=False)   # from a client's Identity response, as sent
 
 
 @dataclass(slots=True, kw_only=True)
