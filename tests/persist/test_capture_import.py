@@ -6,15 +6,17 @@ from pathlib import Path
 
 import pytest
 
-from wifit3.crack.wpa_psk import pmkid
-from wifit3.dot11.eapol import LLC_SNAP_EAPOL, data_header, eapol_key
-from wifit3.dot11.wpa import derive_pmk
+from wifit3.crack.hc22000_format import read_hc22000
+from wifit3.crack.wpa_psk import pmkid, psk_matches
+from wifit3.dot11.eapol import LLC_SNAP_EAPOL, data_header, eapol_key, set_mic
+from wifit3.dot11.wpa import KCK_LEN, derive_pmk, derive_ptk, eapol_mic
 from wifit3.persist.capture_import import CaptureImport
 from wifit3.persist.config import Config
 from wifit3.persist.meta import meta_path, read_meta
-from wifit3.persist.pcap import write_pcap
+from wifit3.persist.pcap import HandshakePcaps, read_access_points, read_pcap, write_pcap
+from wifit3.persist.save import save_handshake
 from wifit3.persist.vault import Vault
-from tests.persist.test_pcap import _AA, _BSSID, _SPA, _SSID, _beacon, _m1_m2
+from tests.persist.test_pcap import _AA, _BSSID, _PMK, _PSK, _RSN_IE_PSK, _SPA, _SSID, _beacon, _m1_m2
 
 PMKID = f"WPA*01*{'33' * 16}*aabbccddeeff*112233445566*5465737431***"
 OTHER_PMKID = f"WPA*01*{'44' * 16}*aabbccddeeff*112233445566*5465737431***"
@@ -125,6 +127,46 @@ def test_reimporting_a_pcap_writes_no_second_pcap(selected_dir: Path):
     result = _imported([selected_dir / "a.pcap"])
     assert (result.handshakes, result.duplicates) == (0, 1)
     assert len(_handshake_pcaps()) == 1
+
+
+def _m1(anonce: bytes) -> bytes:
+    return data_header(to_ds=False, bssid=_AA, client=_SPA) + LLC_SNAP_EAPOL + eapol_key(
+        key_info=0x008a, key_len=16, replay=1, nonce=anonce)
+
+
+def _m2(anonce: bytes) -> bytes:
+    """An M2 of the association that got ``anonce``."""
+    snonce = b"\x5b" * 32
+    m2 = eapol_key(key_info=0x010a, key_len=0, replay=1, nonce=snonce, key_data=_RSN_IE_PSK)
+    mic = eapol_mic(derive_ptk(_PMK, _AA, _SPA, anonce, snonce, KCK_LEN), m2)
+    return data_header(to_ds=True, bssid=_AA, client=_SPA) + LLC_SNAP_EAPOL + set_mic(m2, mic)
+
+
+_ANONCES = [b"\xa0" * 31 + bytes([last]) for last in range(3)]
+
+
+@pytest.mark.parametrize("earlier_anonce, m2_anonce, m2_delay_s", [
+    pytest.param(_ANONCES[0], _ANONCES[2], 2.0, id="incremental, M2 of the next association 2 s later"),
+    pytest.param(_ANONCES[0], _ANONCES[1], 0.005, id="incremental"),
+    pytest.param(b"\x77" * 32, _ANONCES[1], 0.005, id="random"),
+])
+def test_importing_a_saved_pcap_gives_the_hashline_saved_during_capture(
+        selected_dir: Path, monkeypatch: pytest.MonkeyPatch, earlier_anonce: bytes, m2_anonce: bytes,
+        m2_delay_s: float):
+    m1, m2 = _m1(_ANONCES[1]), _m2(m2_anonce)
+    [ap] = read_access_points("capture", [(_beacon(), 899.0), (_m1(earlier_anonce), 900.0),
+                                          (m1, 1000.0), (m2, 1000.0 + m2_delay_s)])
+    [client_mac] = ap.handshakes
+    saved_during_capture = read_hc22000(save_handshake(ap, client_mac).path)
+    [pcap_path] = HandshakePcaps().save(ap, client_mac)
+    assert [frame for frame, _ in read_pcap(pcap_path)] == [_beacon(), m1, m2]
+    assert [psk_matches(_PSK, line) for _, line in saved_during_capture] == [True]
+
+    monkeypatch.setattr(Config, "captures_dir", str(selected_dir / "imported"))
+    result = _imported([pcap_path])
+    assert result.problems == []
+    [imported_path] = Path(Config.captures_dir).glob("*.hc22000")
+    assert read_hc22000(imported_path) == saved_during_capture
 
 
 def test_an_ap_with_no_ssid_and_a_pcap_with_nothing_crackable_are_problems(selected_dir: Path):
