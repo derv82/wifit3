@@ -161,8 +161,9 @@ def find_m2_first(packets: list[EapolPacket]) -> list[Handshake]:
         elif packet.msg_num in (1, 3) and m2:
             counter_diff = _be_int(packet.replay_counter) - _be_int(m2.replay_counter)
             seconds_apart = packet.timestamp - m2.timestamp
-            is_own_m1 = counter_diff == 0 and seconds_apart <= 0.05     # we only heard the M1's Wi-Fi retry
-            if is_own_m1 or 1 <= counter_diff <= 8 and seconds_apart <= 5:
+            if packet.msg_num == 1 and counter_diff == 0 and seconds_apart <= 0.05:
+                continue        # the M2's own M1, heard late, or already the next connection's: only an M3 can tell
+            if 1 <= counter_diff <= 8 and seconds_apart <= 5:
                 found.append(Handshake(m2, packet, ANonceHeard.AFTER))
             m2 = None
     return found

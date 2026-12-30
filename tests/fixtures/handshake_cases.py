@@ -14,6 +14,7 @@ INCREMENTAL_BE = ANoncePattern.INCREMENTAL_BE
 OTHER_CONNECTION = "It also writes the ANonce of another connection, which can't crack: the replay counter doesn't fit the M2."
 FURTHER_AWAY = "It also writes the ANonce of another connection. Ours is closer in time."
 ONE_IS_ENOUGH = "It writes both ANonces. Nonce correction reaches one from the other."
+M1_AFTER_THE_M2 = "It writes the ANonce of the M1 just after the M2. That M1 can be the next connection's, so we wait for an M3."
 AKM_NOT_REPORTED = "It writes nothing. We report the handshake as not crackable, and write nothing either."
 
 CASES = [
@@ -282,7 +283,20 @@ CASES = [
         0.000 (M1 c1 A)
         0.002  M2 c1 A
         0.007  M1 c1 A
-        """, (might_not_crack("A"),)),
+        """, (),
+        hcx_difference=M1_AFTER_THE_M2, only_hcx_cracks=True),
+    HandshakeCase("random_m1_m2_and_seven_ms_later_the_next_connections_m1", RANDOM, """
+        0.000  M1 c1 A
+        0.070  M2 c1 A
+        0.077  M1 c1 B
+        """, (might_not_crack("A"),),
+        hcx_difference=FURTHER_AWAY),
+    HandshakeCase("random_missed_m1_m2_and_seven_ms_later_the_next_connections_m1", RANDOM, """
+        0.000 (M1 c1 A)
+        0.070  M2 c1 A
+        0.077  M1 c1 B
+        """, (),
+        hcx_difference=M1_AFTER_THE_M2),
     HandshakeCase("random_m1_and_m3_heard_after_m2_and_m4", RANDOM, """
         0.000 (M1 c1 A)
         0.002  M2 c1 A
@@ -290,7 +304,7 @@ CASES = [
         0.006  M4 c2 A
         0.008  M1 c1 A
         0.010  M3 c2 A
-        """, (might_not_crack("A"),)),
+        """, (might_not_crack("A", accepted=True),)),
     HandshakeCase("random_m3_heard_after_its_m4", RANDOM, """
         0.000 (M1 c0 A)
         0.002  M2 c0 A
