@@ -42,10 +42,12 @@ References:
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Iterable, List, Optional
+from typing import Iterable, List, Optional, cast
 
-from wifit3.models import AccessPoint, ANoncePattern, HandshakeMessage, Handshake
+from wifit3.crack.four_way_handshake import find_handshakes
+from wifit3.models import AccessPoint, HandshakeMessage, Handshake
 from wifit3.dot11.eapol import AES_128_CMAC, HMAC_SHA1_AES, KEY_DESCRIPTOR_VERSION_MASK
+from wifit3.dot11.packet import EapolPacket
 from wifit3.dot11.rsn import (
     AKM_FT_PSK,
     AKM_FT_PSK_SHA384,
@@ -58,10 +60,7 @@ from wifit3.dot11.rsn import (
 )
 
 # hashcat module_22000 MESSAGEPAIR bytes (EAPOL-source encoded in the low bits).
-_PAIR_M1M2_E2 = 0x00
-_PAIR_M1M4_E4 = 0x01
-_PAIR_M2M3_E2 = 0x02
-_PAIR_M3M4_E4 = 0x05
+_PAIR_BYTES = {(1, 2): 0x00, (1, 4): 0x01, (3, 2): 0x02, (3, 4): 0x05}      # (the ANonce's message, the MIC's message)
 
 _KEY_INFO_OFFSET = 5
 
@@ -79,8 +78,6 @@ _ZERO_MIC = b"\x00" * _MIC_LEN
 # aren't paired. The precise binding is arrival order in crackable_pairs; this is
 # skipped when timestamps are unset (fixtures / round-tripped pcaps).
 _EAPOL_PAIR_WINDOW_S = 5.0
-# How far apart an M2 and its M1 or M3 may be when their replay counters match exactly.
-_EAPOL_ANSWER_WINDOW_S = 0.5
 
 # hcxpcapngtool/hashcat --nonce-error-corrections default and MESSAGEPAIR bit 7.
 NONCE_ERROR_CORRECTIONS = 8
@@ -248,14 +245,6 @@ def _within_window(a: HandshakeMessage, b: HandshakeMessage, seconds: float = _E
     return abs(a.timestamp - b.timestamp) <= seconds
 
 
-def _mic_frame_usable(f: HandshakeMessage) -> bool:
-    """Can this frame be the hashline's MIC/EAPOL source? It must carry a real
-    MIC, a complete 802.1X payload, AND its embedded nonce (the SNonce hashcat
-    reads back), which is why a zero-nonce M4 is rejected here."""
-    i = describe(f)
-    return i.has_mic and i.eapol_complete and i.has_nonce
-
-
 def _ft_identifiers_complete(f: HandshakeMessage) -> bool:
     return (len(f.mdid) == 2 and 0 < len(f.r0khid) <= _FT_KEY_HOLDER_ID_MAX_LEN
             and 0 < len(f.r1khid) <= _FT_KEY_HOLDER_ID_MAX_LEN)
@@ -369,76 +358,18 @@ def handshake_akm_is_sae(hs: Handshake) -> bool:
 
 
 def _pairs_ignoring_akm(hs: Handshake) -> List[CrackablePair]:
-    """Every M1/M3 + M2/M4 pair that fits, best first, each message and ANonce used once.
-    Includes pairs whose AKM can't be cracked: use ``crackable_pairs`` for the ones that can."""
-    pos = {id(f): i for i, f in enumerate(hs.messages)}
-    by_msg: dict[int, List[HandshakeMessage]] = {1: [], 2: [], 3: [], 4: []}
-    for f in hs.messages:
-        if f.msg_num in by_msg:
-            by_msg[f.msg_num].append(f)
-
-    # confidence: 0/2 = AP-confirmed pairs, 1/3 = challenge, lower sorts first.
-    cands: list = []                  # (sort_order, anonce_frame, mic_frame, pair_byte)
-    for mic_frame in by_msg[2] + by_msg[4]:
-        if not _mic_frame_usable(mic_frame):
-            continue
-        rc = _replay(mic_frame)
-        if mic_frame.msg_num == 2:    # M3 (authorized) or M1 (challenge)
-            options = ((by_msg[3], rc + 1, _PAIR_M2M3_E2, 0),
-                       (by_msg[1], rc,     _PAIR_M1M2_E2, 1))
-        else:                         # M4: M3 (authorized) or M1 (challenge)
-            options = ((by_msg[3], rc,     _PAIR_M3M4_E4, 2),
-                       (by_msg[1], rc - 1, _PAIR_M1M4_E4, 3))
-        matching_anonce_frames: list = []
-        for anonce_frames, exp_rc, pair_byte, confidence in options:
-            for anonce_frame in anonce_frames:
-                if len(anonce_frame.nonce) != _NONCE_LEN or anonce_frame.nonce == _ZERO_NONCE:
-                    continue
-                if anonce_frame.msg_num < mic_frame.msg_num:
-                    lo, hi = anonce_frame, mic_frame
-                else:
-                    lo, hi = mic_frame, anonce_frame
-                if pos[id(lo)] > pos[id(hi)]:
-                    continue          # lower-numbered message must arrive first
-                if not _within_window(anonce_frame, mic_frame):
-                    continue
-                if anonce_frame.msg_num < mic_frame.msg_num:
-                    counter_went_down = _replay(anonce_frame) > exp_rc
-                else:
-                    counter_went_down = _replay(anonce_frame) < exp_rc
-                rcgap = abs(_replay(anonce_frame) - exp_rc)
-                if rcgap > NONCE_ERROR_CORRECTIONS:
-                    continue
-                if ((rcgap == 0 or counter_went_down)
-                        and not _within_window(anonce_frame, mic_frame, _EAPOL_ANSWER_WINDOW_S)
-                        and hs.anonce_pattern not in (ANoncePattern.INCREMENTAL_LE, ANoncePattern.INCREMENTAL_BE)):
-                    continue          # the counter restarts with each attempt: this ANonce is from another one
-                dist = abs(pos[id(anonce_frame)] - pos[id(mic_frame)])
-                if anonce_frame.timestamp > 0 and mic_frame.timestamp > 0:
-                    time_apart = abs(anonce_frame.timestamp - mic_frame.timestamp)
-                else:
-                    time_apart = dist
-                matching_anonce_frames.append((rcgap, time_apart, confidence, dist, anonce_frame, pair_byte))
-        if not matching_anonce_frames:
-            continue
-        # Of the M1/M3s with the smallest replay gap, the one heard closest to this M2/M4.
-        anonce_closest_in_time = min(matching_anonce_frames, key=lambda m: m[:2])[4].nonce
-        for rcgap, _time_apart, confidence, dist, anonce_frame, pair_byte in matching_anonce_frames:
-            sort_order = (mic_frame.akm_selection_rejected, rcgap, anonce_frame.nonce != anonce_closest_in_time,
-                          confidence, dist)
-            cands.append((sort_order, anonce_frame, mic_frame, pair_byte))
-
-    cands.sort(key=lambda c: c[0])
-    out: List[CrackablePair] = []
-    used_snonces: set[bytes] = set()        # a client's resent M2s all have the same one
-    seen_anonce: set[bytes] = set()
-    for _sort_order, anonce_frame, mic_frame, pair_byte in cands:
-        if mic_frame.nonce in used_snonces or anonce_frame.nonce in seen_anonce:
-            continue
-        used_snonces.add(mic_frame.nonce)
-        seen_anonce.add(anonce_frame.nonce)
-        out.append(CrackablePair(anonce_frame, mic_frame, pair_byte))
-    return out
+    """The pairs find_handshakes() finds, best first, including pairs whose AKM can't be cracked: use ``crackable_pairs``
+    for the ones that can. An M2 that names no single AKM only counts when there's no other."""
+    # HandshakeMessage has every EapolPacket field that find_handshakes() reads.
+    messages = cast(List[EapolPacket], hs.messages)
+    handshakes = find_handshakes([m for m in messages if not m.akm_selection_rejected], hs.anonce_pattern)
+    if not handshakes:
+        handshakes = find_handshakes(messages, hs.anonce_pattern)
+    pairs: List[CrackablePair] = []
+    for handshake in handshakes:
+        pair_byte = _PAIR_BYTES[handshake.anonce_message.msg_num, handshake.m2.msg_num]
+        pairs.append(CrackablePair(cast(HandshakeMessage, handshake.anonce_message), cast(HandshakeMessage, handshake.m2), pair_byte))
+    return pairs
 
 
 # ----- hc22000 emission ------------------------------------------------------

@@ -20,8 +20,8 @@ def _rc(n: int) -> str:
 def _frame(msg, replay, *, nonce=None, mic=True, complete=True, ts=0.0, akm=None,
            keyver=0, mdid=b"", r0khid=b"", r1khid=b""):
     """An HandshakeMessage with the fields crackability cares about. `complete=False`
-    simulates a clipped 802.1X payload; `mic=False` an M1-style no-MIC frame."""
-    payload = bytearray(120 if complete else 50)
+    is a clipped frame, which the parser gives no payload; `mic=False` an M1-style no-MIC frame."""
+    payload = bytearray(120)
     payload[5:7] = keyver.to_bytes(2, "big")
     return HandshakeMessage(
         raw=b"",
@@ -29,7 +29,7 @@ def _frame(msg, replay, *, nonce=None, mic=True, complete=True, ts=0.0, akm=None
         replay_hex=_rc(replay),
         nonce=(nonce if nonce is not None else bytes([msg]) * 32),
         mic=(b"\x11" * 16 if mic else b"\x00" * 16),
-        eapol_payload=bytes(payload),
+        eapol_payload=bytes(payload) if complete else b"",
         timestamp=ts,
         akm=akm,
         mdid=mdid,
@@ -94,6 +94,7 @@ def test_replay_gap_within_nc_pairs():
 def test_replay_gap_beyond_nc_not_paired():
     """Past the NC tolerance (8) a replay mismatch is treated as unrelated."""
     hs = _hs(_frame(2, 5, nonce=SNONCE), _frame(3, 20, nonce=ANONCE))  # gap 14 > 8
+    hs.anonce_pattern = ANoncePattern.RANDOM
     assert wpa.crackable_pairs(hs) == []
 
 
@@ -166,6 +167,7 @@ def test_m2_is_not_paired_with_the_previous_attempts_m1():
     hs = _hs(_frame(1, 3, nonce=previous_anonce, mic=False, ts=100.0),
              _frame(1, 4, nonce=previous_anonce, mic=False, ts=101.0),
              _signed_m2(1, answered_anonce=anonce, ts=104.2))
+    hs.anonce_pattern = ANoncePattern.RANDOM
     assert wpa.crackable_pairs(hs) == []
 
     hs.messages.append(_frame(1, 2, nonce=anonce, mic=False, ts=105.2))
@@ -180,12 +182,12 @@ def test_only_an_incremental_aps_m1_is_paired_with_the_next_associations_m2(m1_r
     anonce, next_anonce = [b"\xaa" * 28 + counter.to_bytes(4, "big") for counter in (0x2683CCF3, 0x2683CCF4)]
     hs = _hs(_frame(1, m1_replay, nonce=anonce, mic=False, ts=100.0),
              _signed_m2(1, answered_anonce=next_anonce, ts=100.0 + m2_delay_s))
-    for anonce_pattern in (ANoncePattern.UNKNOWN, ANoncePattern.RANDOM):
+    hs.anonce_pattern = ANoncePattern.RANDOM
+    assert wpa.crackable_pairs(hs) == []
+    for anonce_pattern in (ANoncePattern.UNKNOWN, ANoncePattern.INCREMENTAL_LE):     # UNKNOWN: it can be incremental
         hs.anonce_pattern = anonce_pattern
-        assert wpa.crackable_pairs(hs) == []
-    hs.anonce_pattern = ANoncePattern.INCREMENTAL_LE
-    [pair] = wpa.crackable_pairs(hs)
-    assert _cracks(hs, pair)
+        [pair] = wpa.crackable_pairs(hs)
+        assert _cracks(hs, pair)
 
 
 def test_a_resent_m2_is_not_a_second_handshake():

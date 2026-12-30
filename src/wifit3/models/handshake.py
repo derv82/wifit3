@@ -58,6 +58,14 @@ class HandshakeMessage:
     # Empty except on the first message heard after the client's Auth and Assoc/Reassoc.
     auth_assoc_frames: List[Packet] = field(default_factory=list)
 
+    @property
+    def replay_counter(self) -> bytes:
+        return bytes.fromhex(self.replay_hex)
+
+    @property
+    def payload(self) -> bytes:
+        return self.eapol_payload
+
     @classmethod
     def from_packet(cls, packet: EapolPacket, akm: Optional[int], timestamp: float) -> "HandshakeMessage":
         """``packet`` as a stored message; ``akm`` is the negotiated AKM (the frame's own RSN IE, else
