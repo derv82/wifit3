@@ -44,7 +44,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Iterable, List, Optional, cast
 
-from wifit3.crack.four_way_handshake import find_handshakes
+from wifit3.crack.four_way_handshake import ANonceHeard, find_handshakes
 from wifit3.models import AccessPoint, HandshakeMessage, Handshake
 from wifit3.dot11.eapol import AES_128_CMAC, HMAC_SHA1_AES, KEY_DESCRIPTOR_VERSION_MASK
 from wifit3.dot11.packet import EapolPacket
@@ -225,6 +225,7 @@ class CrackablePair:
     anonce_frame: HandshakeMessage
     mic_frame: HandshakeMessage
     pair_byte: int
+    anonce_heard: ANonceHeard
 
     @property
     def instance_key(self) -> bytes:
@@ -368,7 +369,8 @@ def _pairs_ignoring_akm(hs: Handshake) -> List[CrackablePair]:
     pairs: List[CrackablePair] = []
     for handshake in handshakes:
         pair_byte = _PAIR_BYTES[handshake.anonce_message.msg_num, handshake.m2.msg_num]
-        pairs.append(CrackablePair(cast(HandshakeMessage, handshake.anonce_message), cast(HandshakeMessage, handshake.m2), pair_byte))
+        pairs.append(CrackablePair(cast(HandshakeMessage, handshake.anonce_message), cast(HandshakeMessage, handshake.m2), pair_byte,
+                                   handshake.anonce_heard))
     return pairs
 
 

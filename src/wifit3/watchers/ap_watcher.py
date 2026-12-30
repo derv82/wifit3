@@ -3,10 +3,12 @@ credentials) by diffing AP state across polls."""
 from __future__ import annotations
 
 import logging
+import time
 from dataclasses import dataclass, replace
 from typing import AbstractSet, Dict, Iterable, List, NamedTuple, Optional, Set
 
 from wifit3.crack import handshake as wpa
+from wifit3.crack.four_way_handshake import ANonceHeard
 from wifit3.crack.sae_recovery import recover_sae_capture
 from wifit3.models import AccessPoint, Handshake, HandshakeMessage
 from wifit3.persist.config import Config
@@ -222,8 +224,10 @@ class EapolFrameDetector:
 
 
 class HandshakeDetector:
-    """Each crackable handshake instance (ANonce), again when it becomes authorized, and
-    again when it gains an M4."""
+    """Each crackable handshake instance (ANonce), again when it becomes authorized, and again when it gains an M4.
+    One whose ANonce was only heard before or after its M2 waits: an M3 or a resent M1 usually follows within a second."""
+
+    WAIT_FOR_ANONCE_S = 2.0     # shorter than EapolAggregator's settle_s
 
     def __init__(self) -> None:
         self._reported_instances: Set[HandshakeInstance] = set()
@@ -237,6 +241,10 @@ class HandshakeDetector:
         self._polled_pairing_inputs[key] = pairing_inputs
         events = []
         for anonce, pair in handshake.valid_pairs_by_instance().items():
+            is_waiting = time.time() - pair.mic_frame.timestamp < self.WAIT_FOR_ANONCE_S
+            if is_waiting and pair.anonce_heard is not ANonceHeard.BEFORE_AND_AFTER:
+                self._polled_pairing_inputs.pop(key, None)      # look again on the next poll
+                continue
             first, second = sorted((pair.anonce_frame.msg_num, pair.mic_frame.msg_num))
             messages = wpa.handshake_messages(handshake, pair)
             msg_nums = {m.msg_num for m in messages}

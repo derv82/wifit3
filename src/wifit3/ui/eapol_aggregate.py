@@ -12,8 +12,8 @@ tidy tree instead::
 
 Flush policy (chosen with the user):
 
-* **First crackable pair → flush immediately.** The win shows the instant the
-  handshake is crackable, usually at M2, *before* M4; we don't even keep M4.
+* **First handshake → flush immediately.** ApWatcher reports it at its M3 or resent M1,
+  or 2 s after its M2 when neither comes, *before* M4; we don't even keep M4.
 * **Then suppress that client until a new ANonce instance completes.** The
   detector fires one HANDSHAKE event per instance, so retransmitted M3/M4 of the
   captured exchange are swallowed; a genuine re-handshake re-announces (``×2``).

@@ -1,6 +1,8 @@
 """ApWatcher and its detectors."""
 from __future__ import annotations
 
+import time
+
 from wifit3.dot11.ie import ChannelSwitchAnnouncement
 from wifit3.models import AccessPoint, Handshake, HandshakeMessage
 from wifit3.persist.config import Config
@@ -77,6 +79,30 @@ def test_handshake_reported_once_more_when_an_authorized_instance_gains_its_m4()
     events = det.poll(ap, _CLIENT, hs)
     assert [e.messages_label for e in events] == ["M2+M3+M4"]
     assert events[0].authorized
+
+
+def test_m1_m2_waits_for_its_m3():
+    det = HandshakeDetector()
+    ap = AccessPoint(bssid="aa:bb:cc:dd:ee:ff", ssid="X", channel=6)
+    hs = _hs_with(ap)
+    now = time.time()
+    hs.messages += [_ef(1, 5, b"\xaa" * 32, now), _ef(2, 5, b"\x11" * 32, now)]
+    assert det.poll(ap, _CLIENT, hs) == []
+    hs.messages.append(_ef(3, 6, b"\xaa" * 32, now))
+    assert [e.messages_label for e in det.poll(ap, _CLIENT, hs)] == ["M1+M2+M3"]
+
+
+def test_m1_m2_reported_after_two_seconds_without_an_m3():
+    det = HandshakeDetector()
+    ap = AccessPoint(bssid="aa:bb:cc:dd:ee:ff", ssid="X", channel=6)
+    hs = _hs_with(ap)
+    now = time.time()
+    hs.messages += [_ef(1, 5, b"\xaa" * 32, now), _ef(2, 5, b"\x11" * 32, now)]
+    assert det.poll(ap, _CLIENT, hs) == []
+    for message in hs.messages:
+        message.timestamp -= 2.1
+    assert [e.messages_label for e in det.poll(ap, _CLIENT, hs)] == ["M1+M2"]
+    assert det.poll(ap, _CLIENT, hs) == []
 
 
 def test_handshake_reported_when_the_beacon_arrives_after_the_frames():
