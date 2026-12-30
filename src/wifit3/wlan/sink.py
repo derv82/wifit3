@@ -438,10 +438,9 @@ class WlanSink:
             hs.vendor_akm_offered = ap.vendor_akm_offered
             hs.rsn_ie_seen = True
 
-        if ap.anonce_pattern is ANoncePattern.UNKNOWN:
+        hs.anonce_pattern = ap.anonce_pattern
+        if ap.anonce_pattern in (ANoncePattern.UNKNOWN, ANoncePattern.RANDOM):      # incremental is final
             self._detect_anonce_pattern(ap, pkt, timestamp)
-        else:
-            hs.anonce_pattern = ap.anonce_pattern
 
         # AKM this association negotiated, snapshotted now: this frame's own RSN IE
         # (M2/M3), else the client's assoc-time selection.
@@ -476,21 +475,25 @@ class WlanSink:
 
     @staticmethod
     def _detect_anonce_pattern(ap: AccessPoint, pkt: EapolPacket, timestamp: float) -> None:
-        """Set the pattern on the AP and all its Handshakes when this M1/M3's ANonce differs from an earlier one,
-        sent to any client."""
+        """Set the pattern on the AP and all its Handshakes, from this M1/M3's ANonce and the earlier ones, sent to any client.
+        Two close ones make it incremental, also when it was random: a restarted AP counts on from an unrelated ANonce."""
         if pkt.msg_num not in (1, 3) or not pkt.nonce or not any(pkt.nonce):
             return
         # This client's messages first: hcxpcapngtool only compares ANonces sent to the same client.
+        pattern = ap.anonce_pattern
         for hs in sorted(ap.handshakes.values(), key=lambda hs: hs.client_mac != pkt.client_mac):
             for message in hs.messages:
                 if message.msg_num not in (1, 3) or not any(message.nonce) or message.nonce == pkt.nonce:
                     continue
-                ap.anonce_pattern = ANoncePattern.from_anonces(message.nonce, pkt.nonce)
-                ap.anonce_frames = [message, HandshakeMessage.from_packet(pkt, pkt.akm, timestamp)]
-                for ap_handshake in ap.handshakes.values():
-                    ap_handshake.anonce_pattern = ap.anonce_pattern
-                logger.info(f"[ANonce] {ap.bssid} {ap.anonce_pattern.name}")
-                return
+                new_pattern = ANoncePattern.from_anonces(message.nonce, pkt.nonce)
+                if pattern is ANoncePattern.UNKNOWN or pattern is ANoncePattern.RANDOM and new_pattern is not ANoncePattern.RANDOM:
+                    pattern = new_pattern
+                    ap.anonce_frames = [message, HandshakeMessage.from_packet(pkt, pkt.akm, timestamp)]
+        if pattern is not ap.anonce_pattern:
+            ap.anonce_pattern = pattern
+            for ap_handshake in ap.handshakes.values():
+                ap_handshake.anonce_pattern = pattern
+            logger.info(f"[ANonce] {ap.bssid} {pattern.name}")
 
     @staticmethod
     def _pairwise_key_frame(pkt: EapolPacket, key_info_flags: int) -> bool:

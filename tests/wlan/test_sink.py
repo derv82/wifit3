@@ -505,6 +505,22 @@ def test_anonce_frames_are_two_of_one_client_when_there_are(third_client, expect
     assert [frame.nonce for frame in ap.anonce_frames] == [_ANONCE, _NEXT_ANONCE_LE]
 
 
+def test_random_becomes_incremental_and_incremental_stays():
+    s = WlanSink()
+    s.update(_beacon(), W0)
+    patterns = []
+    for replay, nonce in enumerate((_UNRELATED_ANONCE, _ANONCE, _NEXT_ANONCE_LE, bytes(range(51, 83)))):
+        s.update(pkt({
+            "type": "eapol", "bssid": BSSID, "source": BSSID, "dest": _CLIENT_A, "rssi": -45, "raw": nonce,
+            "eapol_msg_num": 1, "eapol_replay_counter": replay.to_bytes(8, "big"), "eapol_nonce": nonce,
+        }), W0)
+        ap = s.access_points[BSSID]
+        assert ap.handshakes[_CLIENT_A].anonce_pattern is ap.anonce_pattern
+        patterns.append(ap.anonce_pattern)
+    assert patterns == [ANoncePattern.UNKNOWN, ANoncePattern.RANDOM, ANoncePattern.INCREMENTAL_LE, ANoncePattern.INCREMENTAL_LE]
+    assert [frame.nonce for frame in ap.anonce_frames] == [_ANONCE, _NEXT_ANONCE_LE]
+
+
 def test_every_handshake_of_an_ap_gets_its_anonce_pattern():
     s = WlanSink()
     s.update(_beacon(), W0)

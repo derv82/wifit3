@@ -373,12 +373,19 @@ def read_handshakes(bssid: str, ssid: Optional[str], paths: Iterable[Path]) -> l
     else:                                # hidden, nothing names it: the caller's SSID
         ssid = ssid or ""
         ssid_bytes = ssid.encode("utf-8")
-    anonces = list(dict.fromkeys(message.nonce for hs in by_client.values() for message in hs.messages
-                                 if message.msg_num in (1, 3) and any(message.nonce)))
+    anonce_pattern = ANoncePattern.UNKNOWN
+    anonces_by_prefix: dict[bytes, bytes] = {}      # two that share all but the last 4 bytes: incremental, as in WlanSink
+    for hs in by_client.values():
+        for message in hs.messages:
+            if message.msg_num in (1, 3) and any(message.nonce) and anonce_pattern is ANoncePattern.UNKNOWN:
+                close_anonce = anonces_by_prefix.setdefault(message.nonce[:-4], message.nonce)
+                if close_anonce != message.nonce:
+                    anonce_pattern = ANoncePattern.from_anonces(close_anonce, message.nonce)
+    if anonce_pattern is ANoncePattern.UNKNOWN and len(anonces_by_prefix) > 1:
+        anonce_pattern = ANoncePattern.RANDOM
     handshakes: list[FourWayHandshake] = []
     for hs in by_client.values():
-        if len(anonces) > 1:
-            hs.anonce_pattern = ANoncePattern.from_anonces(anonces[0], anonces[1])
+        hs.anonce_pattern = anonce_pattern
         hs.beacon_frame = beacon.raw
         hs.akm_offered = list(beacon.elements.akm_suites)
         hs.vendor_akm_offered = beacon.elements.vendor_akm_offered
