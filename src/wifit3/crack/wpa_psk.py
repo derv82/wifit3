@@ -3,7 +3,7 @@ import functools
 import hashlib
 import hmac
 import re
-from typing import Iterable, Optional
+from typing import Iterable, Optional, Sequence
 
 from wifit3.crack.hc22000_format import PMKID_SHA256_MESSAGE_PAIR_BIT, Hc22000Line
 from wifit3.crack.handshake import BE_ROUTER_BIT, LE_ROUTER_BIT, NONCE_CORRECTION_BIT, NONCE_ERROR_CORRECTIONS
@@ -155,11 +155,11 @@ def psk_matches(psk: str, line: Hc22000Line) -> bool:
     return pmk_matches(_derive_pmk_cached(psk, bytes.fromhex(line.essid)), line)
 
 
-def psk_verdict(psks: Iterable[str], lines: Iterable[Hc22000Line]) -> Optional[bool]:
-    """Whether any PSK cracks the lines, judged on the authorized lines when there are any (an M1+M2
+def psk_verdict(psks: Iterable[str], accepted_lines: Sequence[Hc22000Line],
+                other_lines: Sequence[Hc22000Line]) -> Optional[bool]:
+    """Whether any PSK cracks the lines, judged on the lines the AP accepted when there are any (another
     line may hold a client's wrong password); None when that can't be told."""
-    psks, lines = list(psks), list(lines)
-    authorized = [line for line in lines if line.authorized]
-    if any(psk_matches(psk, line) for psk in psks for line in authorized or lines):
+    psks = list(psks)
+    if any(psk_matches(psk, line) for psk in psks for line in accepted_lines or other_lines):
         return True
-    return False if psks and authorized else None
+    return False if psks and accepted_lines else None

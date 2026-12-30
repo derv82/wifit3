@@ -139,9 +139,12 @@ class CaptureImport(Hc22000Import):
 
     @staticmethod
     def _merged(existing: Any, imported: Any) -> Any:
-        """``imported`` added to ``existing``: dicts merged by key, lists unioned; any other existing value is kept."""
+        """``imported`` added to ``existing``: dicts merged by key, lists unioned, a bool true when either is;
+        any other existing value is kept."""
         if existing is None:
             return imported
+        if isinstance(existing, bool) and isinstance(imported, bool):
+            return existing or imported
         if isinstance(existing, dict) and isinstance(imported, dict):
             merged = dict(existing)
             for key, value in imported.items():
@@ -263,7 +266,7 @@ class CaptureImport(Hc22000Import):
                     if entry is None:
                         self.problems.append((name, f"unparseable hashline {hashline}"))
                     else:
-                        self.add_hashline(hashline, entry, int(pair.mic_frame.timestamp))
+                        self.add_hashline(hashline, entry, int(pair.mic_frame.timestamp), pair.ap_accepted_password)
                     handshake = FourWayHandshake.from_pair(hs, pair, ap.ssid or "", ap.ssid_bytes,
                                                            ap.decloak_reveal_frame, ap.anonce_frames)
                     key = (ap.bssid, hs.client_mac, anonce)

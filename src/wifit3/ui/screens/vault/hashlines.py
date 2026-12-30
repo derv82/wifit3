@@ -29,7 +29,7 @@ def hashline_groups(hashlines: tuple[DatedHashline, ...]) -> list[HashlineGroup]
     """Runs of hashlines from the same minute, message pair, client and SSID."""
     def same(h: DatedHashline) -> tuple:
         minute = None if h.first_captured is None else h.first_captured // 60
-        return minute, h.line.pair_label, h.line.mac_sta, h.line.ssid, h.line.authorized
+        return minute, h.line.pair_label, h.line.mac_sta, h.line.ssid, h.accepted
     return [tuple(group) for _, group in groupby(hashlines, same)]
 
 
@@ -73,7 +73,7 @@ def exhausted_tooltip(verdict: str, capture_ids: Sequence[str],
 def hashline_prompt(group: HashlineGroup, show_client: bool, show_ssid: bool,
                     exhausted_count: str, exhausted_width: int) -> Content:
     first = group[0]
-    verdict = verdict_column(first.line.authorized)
+    verdict = verdict_column(first.accepted)
     trailing = [((f"×{len(group)}" if len(group) > 1 else "").ljust(3), "$foreground-muted")]
     if exhausted_width:
         trailing.append((exhausted_count.ljust(exhausted_width), "italic $text-accent"))
@@ -114,7 +114,7 @@ class UncrackedHashlineList(SelectionList[HashlineGroup]):
             tooltip = None
         else:
             group = self.get_option_at_index(index).value
-            tooltip = exhausted_tooltip(verdict_tooltip(group[0].line.authorized), [h.id for h in group],
+            tooltip = exhausted_tooltip(verdict_tooltip(group[0].accepted), [h.id for h in group],
                                         self._exhausted)
         if tooltip != self.tooltip:
             self.tooltip = tooltip

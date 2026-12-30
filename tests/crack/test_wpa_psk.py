@@ -282,27 +282,25 @@ def test_psk_matches_ft_eapol_corrects_frame_anonce_for_message_pairs_three_and_
         _FT_EAPOL_PAIR3_DRIFT_LINE, "93"))
 
 
-_CHALLENGE_LINE = _HASHCAT_EAPOL_LINE[:-2] + "80"                                   # M1+M2
-_UNMATCHED_AUTHORIZED_LINE = _HASHCAT_EAPOL_LINE.replace("024022795224bffca545276c3762686f", "f" * 32)
+_UNMATCHED_LINE = _HASHCAT_EAPOL_LINE.replace("024022795224bffca545276c3762686f", "f" * 32)
 
 
-def _verdict(psks: list[str], *lines: str) -> bool | None:
-    return wpa_psk.psk_verdict(psks, [parse_hc22000(line) for line in lines])
+def _verdict(psks: list[str], accepted_lines: list[str], other_lines: list[str]) -> bool | None:
+    return wpa_psk.psk_verdict(psks, [parse_hc22000(line) for line in accepted_lines], [parse_hc22000(line) for line in other_lines])
 
 
-def test_psk_verdict_judges_on_authorized_lines_when_there_are_any():
-    assert _verdict(["hashcat!"], _HASHCAT_EAPOL_LINE) is True
-    assert _verdict(["hashcat?"], _HASHCAT_EAPOL_LINE) is False
-    assert _verdict(["hashcat!"], _CHALLENGE_LINE, _UNMATCHED_AUTHORIZED_LINE) is False
-    unmatched_challenge_line = _UNMATCHED_AUTHORIZED_LINE[:-2] + "80"
-    assert _verdict(["hashcat!"], unmatched_challenge_line, _HASHCAT_EAPOL_LINE) is True
+def test_psk_verdict_judges_on_accepted_lines_when_there_are_any():
+    assert _verdict(["hashcat!"], [_HASHCAT_EAPOL_LINE], []) is True
+    assert _verdict(["hashcat?"], [_HASHCAT_EAPOL_LINE], []) is False
+    assert _verdict(["hashcat!"], [_UNMATCHED_LINE], [_HASHCAT_EAPOL_LINE]) is False
+    assert _verdict(["hashcat!"], [_HASHCAT_EAPOL_LINE], [_UNMATCHED_LINE]) is True
 
 
-def test_psk_verdict_on_only_m1m2_lines_matches_or_cannot_tell():
-    assert _verdict(["hashcat!"], _CHALLENGE_LINE) is True
-    assert _verdict(["hashcat?"], _CHALLENGE_LINE) is None
+def test_psk_verdict_without_accepted_lines_matches_or_cannot_tell():
+    assert _verdict(["hashcat!"], [], [_HASHCAT_EAPOL_LINE]) is True
+    assert _verdict(["hashcat?"], [], [_HASHCAT_EAPOL_LINE]) is None
 
 
 def test_psk_verdict_without_lines_or_psks_cannot_tell():
-    assert _verdict(["hashcat!"]) is None
-    assert _verdict([], _HASHCAT_EAPOL_LINE) is None
+    assert _verdict(["hashcat!"], [], []) is None
+    assert _verdict([], [_HASHCAT_EAPOL_LINE], []) is None

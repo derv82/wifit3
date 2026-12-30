@@ -92,6 +92,20 @@ def test_a_pcaps_4way_becomes_a_hashline_and_a_pcap_dated_by_its_frames(selected
     assert [record["captured"] for record in dates.values()] == [[1000]]
 
 
+def test_an_import_notes_whether_the_ap_accepted_a_pcaps_4way_but_not_an_hc22000s(selected_dir: Path):
+    m4 = data_header(to_ds=True, bssid=_AA, client=_SPA) + LLC_SNAP_EAPOL + eapol_key(key_info=0x030a, key_len=0, replay=2, nonce=bytes(32))
+    write_pcap(selected_dir / "a.pcap", [(_beacon(), 999.0), *_m1_m2(1, 1000.0), (m4, 1000.02), *_m1_m2(2, 1060.0)])
+    _imported([selected_dir / "a.pcap"])
+    hashlines = read_meta(meta_path(_SSID, _BSSID))["hashlines"]
+    assert {record["captured"][0]: record["accepted"] for record in hashlines.values()} == {1000: True, 1060: False}
+
+    [hc22000_path] = Path(Config.captures_dir).glob("*.hc22000")
+    (selected_dir / "b.hc22000").write_text(hc22000_path.read_text().replace(_BSSID.replace(":", ""), "020000000002"))
+    _imported([selected_dir / "b.hc22000"])
+    hashlines = read_meta(meta_path(_SSID, "02:00:00:00:00:02"))["hashlines"]
+    assert len(hashlines) == 2 and not any("accepted" in record for record in hashlines.values())
+
+
 def test_a_pcaps_pmkid_becomes_a_hashline_dated_by_its_m1(selected_dir: Path):
     m1 = eapol_key(key_info=0x008a, key_len=16, replay=1, nonce=b"\xa0" * 32,
                    key_data=bytes.fromhex("dd14000fac04") + bytes(range(16)))
@@ -265,10 +279,10 @@ META_FILE = "Test1_aa-bb-cc-dd-ee-ff.meta"
 
 
 def test_a_meta_is_merged_into_the_aps_meta_keeping_existing_values(selected_dir: Path):
-    existing = {"bssid": "aa:bb:cc:dd:ee:ff", "ssid": "Test1", "hashlines": {"h1": {"captured": [1]}},
+    existing = {"bssid": "aa:bb:cc:dd:ee:ff", "ssid": "Test1", "hashlines": {"h1": {"captured": [1], "accepted": False}},
                 "manual_captures": ["a.txt"], "exhausted": {"w": {"h1": 5}}}
     imported = {"bssid": "aa:bb:cc:dd:ee:ff", "ssid": "Other",
-                "hashlines": {"h1": {"captured": [2]}, "h2": {"captured": [3]}},
+                "hashlines": {"h1": {"captured": [2], "accepted": True}, "h2": {"captured": [3], "accepted": False}},
                 "manual_captures": ["b.txt"], "exhausted": {"w": {"h1": 9, "h2": 7}}, "unknown": 1}
     Path(Config.captures_dir).mkdir()
     (Path(Config.captures_dir) / META_FILE).write_text(json.dumps(existing))
@@ -276,7 +290,7 @@ def test_a_meta_is_merged_into_the_aps_meta_keeping_existing_values(selected_dir
     _imported([selected_dir])
     assert read_meta(Path(Config.captures_dir) / META_FILE) == {
         "bssid": "aa:bb:cc:dd:ee:ff", "ssid": "Test1",
-        "hashlines": {"h1": {"captured": [1, 2]}, "h2": {"captured": [3]}},
+        "hashlines": {"h1": {"captured": [1, 2], "accepted": True}, "h2": {"captured": [3], "accepted": False}},
         "manual_captures": ["a.txt", "b.txt"], "exhausted": {"w": {"h1": 5, "h2": 7}}}
 
 

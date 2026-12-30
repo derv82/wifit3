@@ -12,7 +12,8 @@ _LINE = "WPA*02*{mic}*aabbccddeeff*{sta}*486f6d65*" + "a" * 64 + "*" + "00" * 99
 
 def _hashline(captured: int, sta: str = "112233445566", pair: str = "02") -> DatedHashline:
     raw = _LINE.format(mic=f"{captured:032x}", sta=sta, pair=pair)
-    return DatedHashline(hashline_id(raw), raw, parse_hc22000(raw), (captured,))
+    line = parse_hc22000(raw)
+    return DatedHashline(hashline_id(raw), raw, line, (captured,), accepted=line.authorized)
 
 
 def _key(capture_type: CaptureType, value: str) -> Key:

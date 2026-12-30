@@ -46,6 +46,7 @@ class DatedHashline:
     raw: str
     line: Hc22000Line
     captured: tuple[int, ...]       # epoch seconds; empty when no record or pcap dates it
+    accepted: bool                  # we saw the AP accept its password, or it's a PMKID
     dated_from_pcaps: bool = field(default=False, compare=False)    # no .meta record: dated from the pcaps
 
     @property
@@ -173,6 +174,20 @@ def _stored_dates(metas: list[dict]) -> dict[str, set[int]]:
     return found
 
 
+def _stored_accepted(metas: list[dict]) -> dict[str, bool]:
+    """Whether the AP accepted each hashline's password, by hashline id; without the ones no .meta says it of."""
+    found: dict[str, bool] = {}
+    for meta in metas:
+        stored = meta.get(HASHLINES_KEY)
+        if not isinstance(stored, dict):
+            continue
+        for hash_id, record in stored.items():
+            accepted = record.get("accepted") if isinstance(record, dict) else None
+            if isinstance(accepted, bool):
+                found[hash_id] = accepted or found.get(hash_id, False)
+    return found
+
+
 def _capture_type(value: object) -> Optional[CaptureType]:
     try:
         return CaptureType(value)
@@ -237,9 +252,9 @@ def _key_captures(captures: list[PersistedCapture]) -> dict[tuple[CaptureType, s
 
 def _confirmations(key: Key, hashlines: Iterable[DatedHashline],
                    sae_commits: Iterable[SaeCommitFile]) -> list[Optional[int]]:
-    """Dates of the authorized hashlines (None when undated), SAE Commits, correct live checks and AP
-    recoveries that confirm the key. An M1+M2 match doesn't: it may be a client's wrong password."""
-    dates = [h.first_captured for h in hashlines if h.id in key.hashline_ids and h.line.authorized]
+    """Dates of the accepted hashlines (None when undated), SAE Commits, correct live checks and AP
+    recoveries that confirm the key. Another hashline doesn't: it may be a client's wrong password."""
+    dates = [h.first_captured for h in hashlines if h.id in key.hashline_ids and h.accepted]
     dates += [c.capture.timestamp for c in sae_commits if c.capture_id in key.sae_commit_ids]
     dates += [v.at for v in key.live_verifications if v.correct]
     if key.ap_recovered_at is not None:
@@ -264,8 +279,8 @@ def _matching_key(hashline: DatedHashline, keys: list[Key]) -> Optional[Key]:
 def password_status(hashlines: Iterable[DatedHashline], keys: Iterable[Key],
                     sae_commits: Sequence[SaeCommitFile] = ()
                     ) -> tuple[PasswordStatus, Optional[Key]]:
-    """Judged on the newest authorized hashline, SAE Commit with a PWE, correct live check, or AP
-    recovery of a PSK or WEP key, else the newest M1+M2 hashline. Newest first, keys by confirmation."""
+    """Judged on the newest accepted hashline, SAE Commit with a PWE, correct live check, or AP
+    recovery of a PSK or WEP key, else the newest other hashline. Newest first, keys by confirmation."""
     hashlines = list(hashlines)
     keys = [k for k in keys if k.is_password]
     if not keys:
@@ -273,7 +288,7 @@ def password_status(hashlines: Iterable[DatedHashline], keys: Iterable[Key],
 
     proofs: list[tuple[Optional[int], Optional[Key]]] = []
     for h in hashlines:
-        if h.line.authorized:
+        if h.accepted:
             proofs.append((h.first_captured, _matching_key(h, keys)))
     for commit in sae_commits:
         if commit.target is not None:
@@ -326,17 +341,19 @@ def key_statuses(keys: Iterable[Key], hashlines: Iterable[DatedHashline], sae_co
 
 def load_ap_state(bssid: str, captures: list[PersistedCapture]) -> ApState:
     """``captures``: the AP's indexed captures (every SSID). Hashlines with no .meta record are
-    dated from the AP's pcaps."""
+    dated from the AP's pcaps, and without ``accepted`` there, their message pair decides it."""
     metas = read_bssid_metas(bssid)
     lines = read_hashlines(bssid, captures)
     dates = _stored_dates(metas)
+    accepted = _stored_accepted(metas)
     unrecorded = {hid: line for hid, (_, line) in lines.items() if hid not in dates}
     if unrecorded:
         pcaps = [Path(c.path) for c in captures if c.path.endswith(".pcap")]
         dates.update({hid: set() for hid in unrecorded} | _pcap_dates(unrecorded, pcaps))
 
     hashlines = sorted(
-        (DatedHashline(hid, raw, line, tuple(sorted(dates[hid])), dated_from_pcaps=hid in unrecorded)
+        (DatedHashline(hid, raw, line, tuple(sorted(dates[hid])), accepted.get(hid, line.authorized),
+                       dated_from_pcaps=hid in unrecorded)
          for hid, (raw, line) in lines.items()),
         key=lambda h: epoch_sort_key(h.first_captured), reverse=True)
     verifications = _stored_verifications(metas)
@@ -443,6 +460,17 @@ def record_hashline_dates(ssid: Optional[str], bssid: str, dates: Mapping[str, I
             stored[hid]["captured"] = []
         captured = stored[hid]["captured"]
         captured.extend(e for e in epochs if e not in captured)
+    update_meta(ssid, bssid, **{HASHLINES_KEY: stored})
+
+
+def record_accepted(ssid: Optional[str], bssid: str, accepted: Mapping[str, bool]) -> None:
+    """Note in the SSID's .meta whether the AP accepted each hashline's password, by hashline id. True stays true."""
+    stored = read_meta(meta_path(ssid, bssid)).get(HASHLINES_KEY)
+    stored = stored if isinstance(stored, dict) else {}
+    for hid, is_accepted in accepted.items():
+        if not isinstance(stored.get(hid), dict):
+            stored[hid] = {}
+        stored[hid]["accepted"] = is_accepted or stored[hid].get("accepted") is True
     update_meta(ssid, bssid, **{HASHLINES_KEY: stored})
 
 

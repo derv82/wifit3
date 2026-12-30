@@ -121,8 +121,8 @@ class Hc22000Line:
 
     @property
     def authorized(self) -> bool:
-        """A PMKID, or an EAPOL pair the AP answered (M3/M4): either holds the AP's password.
-        An M1+M2 pair may hold a client's wrong password."""
+        """What the message pair says: a PMKID, or a pair with an M3 or M4, holds the AP's password.
+        It can't say that the AP accepted an M1+M2: see ``DatedHashline.accepted``."""
         return self.is_pmkid or self.eapol_message_pair != 0
 
 

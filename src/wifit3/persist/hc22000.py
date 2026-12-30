@@ -8,7 +8,7 @@ from typing import Optional
 
 from wifit3.crack.hc22000_format import Hc22000Line, hashline_id, parse_hc22000, read_hc22000
 from wifit3.dot11.ie import ssid_text
-from wifit3.persist.ap_state import record_hashline_dates
+from wifit3.persist.ap_state import record_accepted, record_hashline_dates
 from wifit3.persist.common import bssid_to_dashed
 from wifit3.persist.config import Config
 from wifit3.persist.meta import update_meta
@@ -26,6 +26,7 @@ class Hc22000Import:
     bssids: set[str] = field(default_factory=set)
     problems: list[tuple[str, str]] = field(default_factory=list)
     new_hashlines_by_ap: dict[tuple[str, str], list[tuple[str, int]]] = field(default_factory=dict)  # (ESSID hex, BSSID)
+    accepted_by_ap: dict[tuple[str, str], dict[str, bool]] = field(default_factory=dict)     # by hashline id
     saved_by_path: dict[Path, tuple[dict[str, bool], set[str]]] = field(default_factory=dict)  # ANonces, PMKIDs
     paths_by_bssid: Optional[dict[str, list[Path]]] = None     # the captures dir, listed once, by dashed BSSID
 
@@ -57,9 +58,10 @@ class Hc22000Import:
         return [path for path in self.paths_by_bssid.get(bssid_to_dashed(bssid), [])
                 if path.name.lower().endswith(suffix)]
 
-    def add_hashline(self, hashline: str, entry: Hc22000Line, date: int) -> None:
+    def add_hashline(self, hashline: str, entry: Hc22000Line, date: int, accepted: Optional[bool] = None) -> None:
         """Queue the hashline for its SSID's .hc22000 unless that file, the AP's split files or this import
-        already has its PMKID, or its ANonce at least as strong (an M1+M2 doesn't count against an M2+M3)."""
+        already has its PMKID, or its ANonce at least as strong (an M1+M2 doesn't count against an M2+M3).
+        ``accepted``: whether the AP accepted its password, None when only the message pair says."""
         agg_path = HcFiles(Path(Config.captures_dir), entry.ssid, entry.bssid).agg_path
         if agg_path not in self.saved_by_path:
             saved_anonces: dict[str, bool] = {}
@@ -88,9 +90,12 @@ class Hc22000Import:
             self.handshakes += 1
         self.bssids.add(entry.bssid)
         self.new_hashlines_by_ap.setdefault((entry.essid, entry.bssid), []).append((hashline, date))
+        if accepted is not None:
+            self.accepted_by_ap.setdefault((entry.essid, entry.bssid), {})[hashline_id(hashline)] = accepted
 
     def write_files(self) -> None:
-        """Append each AP's new hashlines to its .hc22000, and record their dates and its SSID bytes in its .meta."""
+        """Append each AP's new hashlines to its .hc22000, and record in its .meta their dates, whether the AP
+        accepted them, and its SSID bytes."""
         captures_dir = Path(Config.captures_dir)
         captures_dir.mkdir(parents=True, exist_ok=True)
         for (essid, bssid), new_hashlines in self.new_hashlines_by_ap.items():
@@ -100,3 +105,5 @@ class Hc22000Import:
                 f.write("\n".join(hashline for hashline, _ in new_hashlines) + "\n")
             update_meta(ssid, bssid, ssid_bytes)
             record_hashline_dates(ssid, bssid, {hashline_id(hashline): [date] for hashline, date in new_hashlines})
+            if (essid, bssid) in self.accepted_by_ap:
+                record_accepted(ssid, bssid, self.accepted_by_ap[essid, bssid])

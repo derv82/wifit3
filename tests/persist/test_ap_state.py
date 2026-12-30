@@ -21,6 +21,7 @@ from wifit3.persist.ap_state import (
     key_statuses,
     load_ap_state,
     password_status,
+    record_accepted,
     record_hashlines_captured,
     record_live_verification,
 )
@@ -46,7 +47,8 @@ _OLD_SSID_LINE = _OTHER_LINE.replace("54502d4c494e4b5f484153484341545f54455354",
 
 
 def _hashline(raw: str, *captured: int) -> DatedHashline:
-    return DatedHashline(hashline_id(raw), raw, parse_hc22000(raw), captured)
+    line = parse_hc22000(raw)
+    return DatedHashline(hashline_id(raw), raw, line, captured, accepted=line.authorized)
 
 
 def _capture(capture_type: CaptureType, saved_at: int, value: str = "hashcat!", ssid: str = _SSID) -> PersistedCapture:
@@ -305,6 +307,30 @@ def test_record_hashlines_captured_dates_them_now_and_replaces_a_bad_record(tmp_
     before = int(time.time())
     record_hashlines_captured(_SSID, _BSSID, [_EAPOL_LINE, _OTHER_LINE])
     assert all(before <= h.first_captured <= int(time.time()) for h in _state().hashlines)
+
+
+def test_accepted_comes_from_the_meta_and_from_the_message_pair_when_the_meta_lacks_it(tmp_path):
+    other_challenge = _OTHER_LINE[:-2] + "80"
+    _write_aggregate(_SSID, _EAPOL_LINE, _CHALLENGE_LINE, _OTHER_LINE, other_challenge)
+    record_accepted(_SSID, _BSSID, {hashline_id(_EAPOL_LINE): False, hashline_id(_CHALLENGE_LINE): True})
+    assert {h.raw: h.accepted for h in _state().hashlines} == {
+        _EAPOL_LINE: False, _CHALLENGE_LINE: True, _OTHER_LINE: True, other_challenge: False}
+
+
+def test_an_accepted_m1m2_hashline_a_key_matches_makes_it_current(tmp_path):
+    _write_aggregate(_SSID, _CHALLENGE_LINE)
+    _write_psk(_SSID, 1700000000, "hashcat!")
+    assert _state().status is PasswordStatus.NOT_VERIFIED
+    record_accepted(_SSID, _BSSID, {hashline_id(_CHALLENGE_LINE): True})
+    assert _state().status is PasswordStatus.CURRENT
+
+
+def test_record_accepted_keeps_the_dates_and_never_takes_accepted_back(tmp_path):
+    write_hashline_dates(_SSID, _BSSID, {_EAPOL_LINE: 1700000000})
+    for accepted in (False, True, False):
+        record_accepted(_SSID, _BSSID, {hashline_id(_EAPOL_LINE): accepted})
+    assert read_meta(meta_path(_SSID, _BSSID))["hashlines"] == {
+        hashline_id(_EAPOL_LINE): {"captured": [1700000000], "accepted": True}}
 
 
 def test_a_recorded_live_verification_is_read_back(tmp_path):

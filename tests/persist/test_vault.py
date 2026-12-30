@@ -22,7 +22,7 @@ from wifit3.dot11.sae import SaeCommitStatus
 from wifit3.dot11.wpa import KCK_LEN, derive_pmk, derive_ptk, eapol_mic_hmac_md5
 from wifit3.models import AccessPoint, CaptureType, Handshake, HandshakeMessage, ToolName
 from wifit3.persist.config import Config, ConfigError
-from wifit3.persist.ap_state import PasswordStatus
+from wifit3.persist.ap_state import DatedHashline, PasswordStatus
 from wifit3.persist.meta import meta_path, read_meta, update_meta
 from wifit3.persist.pcap import write_pcap
 from wifit3.persist.sae_capture import SaeCapture
@@ -564,16 +564,18 @@ def test_open_directory_raises_file_not_found_before_the_first_capture(tmp_path,
 
 # ---- auto-crack threshold ----------------------------------------------------
 
-def _line(kind: str, message_pair: str = "") -> Hc22000Line:
-    return Hc22000Line(kind=kind, pmkid_or_mic="00", mac_ap="aabbccddeeff",
+def _hashline(kind: str, message_pair: str, accepted: bool) -> DatedHashline:
+    line = Hc22000Line(kind=kind, pmkid_or_mic="00", mac_ap="aabbccddeeff",
                        mac_sta="112233445566", essid="4e6574", message_pair=message_pair)
+    return DatedHashline(f"{kind}{message_pair}", "", line, (), accepted)
 
 
-_M1M2 = _line("02", "00")
-_M1M2_FLAGGED = _line("02", "80")
-_M2M3 = _line("02", "02")
-_M3M4 = _line("02", "05")
-_PMKID = _line("01")
+_M1M2 = _hashline("02", "00", accepted=False)
+_M1M2_FLAGGED = _hashline("02", "80", accepted=False)
+_M1M2_WITH_M4 = _hashline("02", "00", accepted=True)
+_M2M3 = _hashline("02", "02", accepted=True)
+_M3M4 = _hashline("02", "05", accepted=True)
+_PMKID = _hashline("01", "", accepted=True)
 
 
 def test_threshold_first_line_for_an_ap():
@@ -582,8 +584,9 @@ def test_threshold_first_line_for_an_ap():
     assert not crosses_auto_crack_threshold([], [])
 
 
-def test_threshold_first_authorized_eapol_after_m1m2():
+def test_threshold_first_accepted_eapol_after_m1m2():
     assert crosses_auto_crack_threshold([_M1M2], [_M1M2, _M2M3])
+    assert crosses_auto_crack_threshold([_M1M2], [_M1M2, _M1M2_WITH_M4])
     assert crosses_auto_crack_threshold([_M1M2_FLAGGED], [_M1M2_FLAGGED, _M3M4])
 
 
@@ -596,7 +599,7 @@ def test_threshold_repeated_handshakes_do_not_cross():
     assert not crosses_auto_crack_threshold([_M1M2, _M2M3], [_M1M2, _M2M3, _M3M4])
 
 
-def test_threshold_prior_authorized_line_never_crosses():
+def test_threshold_prior_accepted_line_never_crosses():
     assert not crosses_auto_crack_threshold([_M2M3], [_M2M3, _PMKID])
     assert not crosses_auto_crack_threshold([_PMKID], [_PMKID, _M2M3])
 
@@ -678,7 +681,7 @@ def test_save_does_not_submit_when_auto_crack_is_off(tmp_path, mocker, monkeypat
 
 
 def _ap_with_pmkid_for(psk: str, client_mac: str = _CLIENT) -> AccessPoint:
-    """An AP holding a PMKID that ``psk`` cracks (authorized evidence)."""
+    """An AP holding a PMKID that ``psk`` cracks (the AP's own password)."""
     pmk = derive_pmk(psk, b"HomeNet")
     pmkid = wpa_psk.pmkid(pmk, bytes.fromhex("aabbccddeeff"), bytes.fromhex(client_mac.replace(":", "")))
     return _ap_with_hs(client_mac=client_mac, pmkid=pmkid)
@@ -729,6 +732,54 @@ def test_an_unmatched_m1m2_capture_is_neither_a_match_nor_a_mismatch(tmp_path, m
     assert v.save_handshake(ap, _CLIENT).matches_saved_psk is None
 
 
+def _add_m4(ap: AccessPoint) -> None:
+    """The client's M4 right after the M2, as when we missed the M3."""
+    m1, m2 = ap.handshakes[_CLIENT].messages
+    m1.timestamp, m2.timestamp = 1000.0, 1000.01
+    m4 = _ef(4, nonce=bytes(32))
+    m4.replay_hex, m4.timestamp = (6).to_bytes(8, "big").hex(), 1000.03
+    ap.handshakes[_CLIENT].messages.append(m4)
+
+
+def test_an_m1m2_with_an_m4_is_accepted_and_still_labelled_m1m2(tmp_path, mocker):
+    v = Vault()
+    mocker.patch.object(v.manager, "submit_job")
+    ap = _ap_with_hs()
+    ap.wps_pbc_psk = "oldpsk"
+    _add_m4(ap)
+
+    assert v.save_handshake(ap, _CLIENT).matches_saved_psk is False
+
+    assert [(h.line.pair_label, h.accepted) for h in v.ap_state(ap.bssid).hashlines] == [("M1+M2", True)]
+
+
+def test_an_m2m3_guess_is_labelled_m2m3_and_not_accepted(tmp_path, mocker):
+    v = Vault()
+    mocker.patch.object(v.manager, "submit_job")
+    ap = _ap_with_hs()
+    m1, m2 = ap.handshakes[_CLIENT].messages
+    m3 = _ef(3, nonce=m1.nonce)
+    m2.timestamp, m3.replay_hex, m3.timestamp = 1000.0, (6).to_bytes(8, "big").hex(), 1003.0
+    ap.handshakes[_CLIENT].messages[:] = [m2, m3]
+
+    v.save_handshake(ap, _CLIENT)
+
+    assert [(h.line.pair_label, h.accepted) for h in v.ap_state(ap.bssid).hashlines] == [("M2+M3", False)]
+
+
+def test_an_m4_after_the_save_makes_the_saved_hashline_accepted(tmp_path, mocker):
+    v = Vault()
+    mocker.patch.object(v.manager, "submit_job")
+    ap = _ap_with_hs()
+    v.save_handshake(ap, _CLIENT)
+    assert [h.accepted for h in v.ap_state(ap.bssid).hashlines] == [False]
+    _add_m4(ap)
+
+    assert v.save_handshake(ap, _CLIENT).was_new is False
+
+    assert [h.accepted for h in v.ap_state(ap.bssid).hashlines] == [True]
+
+
 def test_an_m1m2_capture_a_saved_pbc_psk_does_not_crack_changes_nothing(tmp_path):
     v = Vault()
     v.save_wps_pbc(AccessPoint(bssid="aa:bb:cc:dd:ee:ff", ssid="HomeNet"), "pbcpsk")
@@ -736,7 +787,7 @@ def test_an_m1m2_capture_a_saved_pbc_psk_does_not_crack_changes_nothing(tmp_path
     assert v.save_handshake(_ap_with_hs(), _CLIENT).matches_saved_psk is None
 
     state = v.ap_state("aa:bb:cc:dd:ee:ff")
-    assert [h.line.authorized for h in state.hashlines] == [False]
+    assert [h.accepted for h in state.hashlines] == [False]
     assert (state.status, state.status_key.value) == (PasswordStatus.CURRENT, "pbcpsk")
     assert v.manager.jobs == {}
 

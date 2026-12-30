@@ -66,6 +66,12 @@ def test_m2_m3_crackable_uses_the_m2_mic():
     assert pairs[0].mic_frame.msg_num == 2          # the MIC is M2's, never M3's
 
 
+def test_an_m3_seconds_after_the_m2_is_a_guess_that_still_says_m2_m3():
+    hs = _hs(_frame(2, 5, nonce=SNONCE, ts=100.0), _frame(3, 6, nonce=ANONCE, ts=103.0))
+    [pair] = wpa.crackable_pairs(hs)
+    assert (pair.pair_byte, pair.ap_accepted_password) == (0x02, False)
+
+
 def test_clipped_m2_is_not_crackable():
     # The exact failure that lost a capture: M2's 802.1X payload was truncated,
     # so it can't be the MIC frame -> no crackable pair -> nothing to save.

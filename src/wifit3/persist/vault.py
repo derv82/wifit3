@@ -12,8 +12,9 @@ import zipfile
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Callable, Dict, Iterable, List, Optional
+from typing import TYPE_CHECKING, Callable, Dict, Iterable, List, Mapping, Optional, Sequence
 
+from wifit3.crack.handshake import crackable_pairs
 from wifit3.crack.hc22000_format import Hc22000Line
 from wifit3.crack.sae_recovery import passphrase_matches, sae_target, store_recovered_state
 from wifit3.crack.state_search import recover_state
@@ -23,7 +24,7 @@ from wifit3.dot11.wpa import psk_bytes
 from wifit3.id.ssid import strip_suffix
 from wifit3.models import WPS_CAPTURE_TYPES, CaptureType, PersistedCapture, ToolName
 from wifit3.persist import ap_state, save
-from wifit3.persist.ap_state import (ApState, Key, PasswordStatus, SaeCommitFile,
+from wifit3.persist.ap_state import (ApState, DatedHashline, Key, PasswordStatus, SaeCommitFile,
                                      read_hashlines)
 from wifit3.persist.capture_history import load_capture_index, summarize
 from wifit3.persist.common import LEGACY_CAPTURE_RE, bssid_to_dashed, safe_ssid, wps_run_state_name
@@ -82,13 +83,13 @@ class HashlineSaveResult(SaveResult):
     matches_saved_psk: Optional[bool] = None    # the new hashlines vs the saved PSKs (psk_verdict)
 
 
-def crosses_auto_crack_threshold(before: List[Hc22000Line], after: List[Hc22000Line]) -> bool:
-    """True when a save gives an AP (all its SSIDs) its first line, or its first PMKID / authorized
-    EAPOL line after only M1+M2 lines; at most twice per AP."""
+def crosses_auto_crack_threshold(before: Sequence[DatedHashline], after: Sequence[DatedHashline]) -> bool:
+    """True when a save gives an AP (all its SSIDs) its first hashline, or the first one it accepted;
+    at most twice per AP."""
     if not before:
         return bool(after)
-    return (not any(line.authorized for line in before)
-            and any(line.authorized for line in after))
+    return (not any(h.accepted for h in before)
+            and any(h.accepted for h in after))
 
 
 def crosses_sae_auto_crack_threshold(sae_commits: Iterable[SaeCommitFile]) -> bool:
@@ -365,7 +366,11 @@ class Vault:
     # ----- writes (persist to disk, then fold into the cache) -----
 
     def save_handshake(self, ap: "AccessPoint", client_mac: str) -> Optional[HashlineSaveResult]:
-        result = self._save_hashlines(ap, CaptureType.HS, lambda: save.save_handshake(ap, client_mac))
+        accepted: dict[tuple[str, str], bool] = {}
+        if client_mac in ap.handshakes:
+            for pair in crackable_pairs(ap.handshakes[client_mac]):
+                accepted[pair.mic_frame.mic.hex(), pair.anonce_frame.nonce.hex()] = pair.ap_accepted_password
+        result = self._save_hashlines(ap, CaptureType.HS, lambda: save.save_handshake(ap, client_mac), accepted)
         if result is not None and Config.save_pcap:
             written = self._handshake_pcaps.save(ap, client_mac)
             indexed = {c.path for c in self.persisted(ap.bssid)}
@@ -383,7 +388,7 @@ class Vault:
         return result
 
     def save_pmkid(self, ap: "AccessPoint", client_mac: str) -> Optional[HashlineSaveResult]:
-        return self._save_hashlines(ap, CaptureType.PMKID, lambda: save.save_pmkid(ap, client_mac))
+        return self._save_hashlines(ap, CaptureType.PMKID, lambda: save.save_pmkid(ap, client_mac), {})
 
     def save_sae_commit(self, capture: SaeCapture) -> SaveResult:
         """Write ``capture`` and its PWE to captures/."""
@@ -431,14 +436,20 @@ class Vault:
                                 hashlines=[], auto_crack=True)
 
     def _save_hashlines(self, ap: "AccessPoint", kind: CaptureType,
-                        write: Callable[[], Optional[SaveResult]]) -> Optional[HashlineSaveResult]:
-        """Run ``write``; date its new hashlines in the .meta and check them against the saved PSKs.
-        Unless one matches, auto-crack the AP's uncracked hashlines (every SSID's)."""
+                        write: Callable[[], Optional[SaveResult]],
+                        accepted: Mapping[tuple[str, str], bool]) -> Optional[HashlineSaveResult]:
+        """Run ``write``; note in the .meta when its new hashlines were captured and whether the AP ``accepted`` them,
+        by MIC and ANonce. Unless a saved PSK matches one, auto-crack the AP's uncracked hashlines (every SSID's)."""
         state = self.ap_state(ap.bssid)
         result = write()
         if not result:
             return None
         update_meta(ap.ssid, ap.bssid, ap.ssid_bytes)
+        accepted_since = {h.id: True for h in state.hashlines
+                          if not h.accepted and accepted.get((h.line.pmkid_or_mic, h.line.anonce))}
+        if accepted_since:
+            ap_state.record_accepted(ap.ssid, ap.bssid, accepted_since)
+            self.notify_changed(ap.bssid)
         if not result.was_new:
             return HashlineSaveResult(result.path, was_new=False)
         capture = PersistedCapture(type=kind, timestamp=int(time.time()), path=str(result.path),
@@ -446,22 +457,33 @@ class Vault:
         after = read_hashlines(ap.bssid, [*self.persisted(ap.bssid), capture])
         before = {h.id: h.line for h in state.hashlines}
         new_lines = {hid: raw_and_line for hid, raw_and_line in after.items() if hid not in before}
+        accepted_lines: list[Hc22000Line] = []
+        other_lines: list[Hc22000Line] = []
         matches_saved_psk = None
         if new_lines:
             ap_state.record_hashlines_captured(ap.ssid, ap.bssid, [raw for raw, _ in new_lines.values()])
+            new_accepted: dict[str, bool] = {}
+            for hid, (_, line) in new_lines.items():
+                if (line.pmkid_or_mic, line.anonce) in accepted:
+                    new_accepted[hid] = accepted[line.pmkid_or_mic, line.anonce]
+                if new_accepted.get(hid, line.authorized):
+                    accepted_lines.append(line)
+                else:
+                    other_lines.append(line)
+            if new_accepted:
+                ap_state.record_accepted(ap.ssid, ap.bssid, new_accepted)
             psks = {k.value for k in state.keys if k.type == CaptureType.WPA_PSK}
             psks |= {psk for psk in (ap.wps_pbc_psk, ap.wps_pin_psk) if psk}
-            matches_saved_psk = psk_verdict(psks, [line for _, line in new_lines.values()])
+            matches_saved_psk = psk_verdict(psks, accepted_lines, other_lines)
         self._insert_capture(capture)
         if new_lines and not matches_saved_psk:
-            lines = [line for _, line in new_lines.values()]
             related_psks = {key.value for other, _ in self._related_aps(ap.bssid, ap.ssid)
                             for key in self.ap_state(other).keys if key.type == CaptureType.WPA_PSK}
             for psk in related_psks - psks:
-                if any(psk_matches(psk, line) for line in lines):
+                if any(psk_matches(psk, line) for line in accepted_lines + other_lines):
                     self.save_wpa_psk(ap.ssid, ap.bssid, psk)
                     psks.add(psk)
-            matches_saved_psk = psk_verdict(psks, lines)
+            matches_saved_psk = psk_verdict(psks, accepted_lines, other_lines)
         if not matches_saved_psk:
             self._auto_crack(ap, state)
         return HashlineSaveResult(result.path, was_new=True, matches_saved_psk=matches_saved_psk)
@@ -476,8 +498,7 @@ class Vault:
         if after.status is PasswordStatus.CURRENT:  # Don't auto-crack known networks
             return
         became_stale = before.status is PasswordStatus.CURRENT and after.status is PasswordStatus.STALE
-        if not (crosses_auto_crack_threshold([h.line for h in before.hashlines],
-                                             [h.line for h in after.hashlines]) or became_stale):
+        if not (crosses_auto_crack_threshold(before.hashlines, after.hashlines) or became_stale):
             return
         uncracked = [h.line for h in after.uncracked]
         if after.hashline_capture is not None and tool.can_crack(uncracked):

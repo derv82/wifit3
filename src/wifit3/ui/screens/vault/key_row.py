@@ -157,7 +157,7 @@ class KeyRow(VerticalGroup):
         matched = tuple(h for h in self._state.hashlines if h.id in self.key.hashline_ids)
         for group in hashline_groups(matched):
             row = Static(hashline_prompt(group, self._show_client, self._show_ssid, "", 0), classes="history-row")
-            row.tooltip = verdict_tooltip(group[0].line.authorized)
+            row.tooltip = verdict_tooltip(group[0].accepted)
             rows.append((group[0].first_captured, row))
         show_commit_client = len({c.client_mac for c in self._state.sae_commits}) > 1
         for commit in self._state.sae_commits:

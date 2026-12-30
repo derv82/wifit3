@@ -61,7 +61,6 @@ from wifit3.dot11.rsn import (
 
 # hashcat module_22000 MESSAGEPAIR bytes (EAPOL-source encoded in the low bits).
 _PAIR_BYTES = {(1, 2): 0x00, (1, 4): 0x01, (3, 2): 0x02, (3, 4): 0x05}      # (the ANonce's message, the MIC's message)
-_PAIR_NOT_ACCEPTED = 0x00     # an M2 and an M3 that can be from another connection: hashcat cracks 0x00 and 0x02 the same
 
 _KEY_INFO_OFFSET = 5
 
@@ -371,9 +370,7 @@ def _pairs_ignoring_akm(hs: Handshake) -> List[CrackablePair]:
         handshakes = find_handshakes(messages, hs.anonce_pattern)
     pairs: List[CrackablePair] = []
     for handshake in handshakes:
-        pair_byte = _PAIR_NOT_ACCEPTED
-        if handshake.ap_accepted_password:
-            pair_byte = _PAIR_BYTES[handshake.anonce_message.msg_num, handshake.m2.msg_num]
+        pair_byte = _PAIR_BYTES[handshake.anonce_message.msg_num, handshake.m2.msg_num]
         pairs.append(CrackablePair(cast(HandshakeMessage, handshake.anonce_message), cast(HandshakeMessage, handshake.m2), pair_byte,
                                    handshake.anonce_heard, handshake.ap_accepted_password))
     return pairs

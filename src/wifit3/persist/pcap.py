@@ -255,7 +255,7 @@ class FourWayHandshake:
     beacon: bytes
     decloak_reveal_frame: Optional[bytes]
     messages: tuple[HandshakeMessage, ...]
-    authorized: bool                # the crackable pair is M2+M3 / M3+M4 / M1+M4: the AP accepted the M2
+    authorized: bool                # CrackablePair.ap_accepted_password
     hashline: Optional[Hc22000Line] # the pair's WPA*02/04 line; None without an SSID
     anonce_frames: tuple[HandshakeMessage, ...] = ()    # AccessPoint.anonce_frames
 
