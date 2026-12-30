@@ -265,7 +265,7 @@ class FocusViewV2(Screen):
     #log { width: 1fr; height: 100%%; border: round %(border)s;
            border-title-color: %(border)s; border-title-style: bold; padding: 0 1; }
     #log-rich { width: 100%%; height: 1fr; background: transparent; border: none; padding: 0; }
-    #clients { dock: right; width: 40; height: 100%%; border: round %(border)s;
+    #clients { dock: right; width: 44; height: 100%%; border: round %(border)s;
                border-title-color: %(border)s; border-title-style: bold; padding: 0 1; }
     FocusViewV2.-tiny #bottom, FocusViewV2.-narrow #bottom { layout: vertical; }
     FocusViewV2.-tiny #clients, FocusViewV2.-narrow #clients {
@@ -289,6 +289,7 @@ class FocusViewV2(Screen):
     .cl-bssid { width: 17; }
     .cl-pwr { width: 5; text-align: right; }
     .cl-pkts { width: 6; text-align: right; }
+    .cl-handshake { width: 4; text-align: right; }
     .cl-deauth { width: 3; min-width: 3; height: 1; border: none; margin: 0 0 0 1;
                  background: red; color: white; content-align: center middle; }
     """ % {
@@ -370,6 +371,10 @@ class FocusViewV2(Screen):
             await self._enter_target()
         elif target is not None and self.app.array is not None:
             self.run_worker(self._repin_to_target(self.app.array, target), group="tune", exclusive=True)
+        if target is not None:
+            # HandshakeCaptured events don't reach this screen while Scanner is showing.
+            macs = {mac for mac, handshake in target.handshakes.items() if handshake.is_complete}
+            self.query_one("#clients", ClientsList).set_handshake_macs(macs)
 
     async def _tune_to_target(self, array, ap: AccessPoint) -> None:
         await array.stop_hopping()
@@ -882,6 +887,7 @@ class FocusViewV2(Screen):
         if isinstance(ev, EapolFrameSeen):
             self._eapol_agg.on_eapol(ev, time.time())
         elif isinstance(ev, HandshakeCaptured):
+            self.query_one("#clients", ClientsList).add_handshake_mac(ev.client_mac)
             result = ev.save_result
             hint = _save_line(result) if result is not None else None
             badge = saved_psk_badge(result.matches_saved_psk) if result is not None else None

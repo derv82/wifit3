@@ -31,12 +31,15 @@ class ClientWidget(Horizontal):
             self.fingerprint = fingerprint
             self.offset = offset
 
-    def __init__(self, client, **kwargs) -> None:
+    def __init__(self, client, has_handshake: bool = False, **kwargs) -> None:
         super().__init__(id=_widget_id(client.mac), classes="client-row", **kwargs)
         self._mac = client.mac
         self._fp = client.fingerprint
         self._power = client.signal
         self._packets = client.packets
+        self._handshake_label = Label("[ansi_green]✓HS[/]", classes="cl-handshake")
+        self._handshake_label.tooltip = "Handshake Captured"
+        self._handshake_label.visible = has_handshake     # not display: the column keeps its width
 
     def compose(self) -> ComposeResult:
         self._fp_label = Label(self._fp.emoji if self._fp else "", classes="cl-fp")
@@ -52,6 +55,7 @@ class ClientWidget(Horizontal):
         yield self._mac_label
         yield self._pwr_label
         yield self._pkts_label
+        yield self._handshake_label
         yield self._deauth
 
     def update_stats(self, power: int, packets: int) -> None:
@@ -63,6 +67,9 @@ class ClientWidget(Horizontal):
         if packets != self._packets:
             self._packets = packets
             self._pkts_label.update(str(packets), layout=False)
+
+    def show_handshake(self, has_handshake: bool) -> None:
+        self._handshake_label.visible = has_handshake
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         event.stop()
@@ -142,6 +149,7 @@ class ClientsList(Vertical):
         super().__init__(**kwargs)
         self._clients = clients
         self._rows: dict[str, ClientWidget] = {}
+        self._handshake_macs: set[str] = set()  # Clients that provided handshakes
         self._deauth_enabled: bool | None = None
         self._last_snapshot: tuple | None = None
 
@@ -179,7 +187,7 @@ class ClientsList(Vertical):
             if row is None:
                 if self.query(f"#{_widget_id(c.mac)}"):
                     continue
-                widget = ClientWidget(c)
+                widget = ClientWidget(c, c.mac in self._handshake_macs)
                 self._rows[c.mac] = widget
                 self._rows_host().mount(widget)
             else:
@@ -190,6 +198,17 @@ class ClientsList(Vertical):
         row = self._rows.pop(mac, None)
         if row is not None:
             row.remove()
+
+    def set_handshake_macs(self, macs: set[str]) -> None:
+        self._handshake_macs = set(macs)
+        for mac, row in self._rows.items():
+            row.show_handshake(mac in macs)
+
+    def add_handshake_mac(self, mac: str) -> None:
+        self._handshake_macs.add(mac)
+        row = self._rows.get(mac)
+        if row is not None:
+            row.show_handshake(True)
 
     def set_deauth_enabled(self, enabled: bool) -> None:
         """Enable/disable every deauth control (✕)."""

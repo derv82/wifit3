@@ -132,6 +132,41 @@ async def test_sync_skips_an_unchanged_client_snapshot():
         clients._update_title.assert_not_called()
 
 
+# ----- handshake badge -------------------------------------------------------
+
+def _has_badge(clients: ClientsList, mac: str) -> bool:
+    return clients._rows[mac]._handshake_label.visible
+
+
+async def test_handshake_badge_marks_only_the_captured_client():
+    a_mac, b_mac = "aa:aa:aa:00:00:01", "bb:bb:bb:00:00:02"
+    app = _DemoApp([_client(a_mac), _client(b_mac)])
+    async with app.run_test():
+        clients = app.query_one("#clients", ClientsList)
+        clients.add_handshake_mac(a_mac)
+        assert _has_badge(clients, a_mac)
+        assert not _has_badge(clients, b_mac)
+
+
+async def test_handshake_badge_shows_on_a_client_listed_after_its_handshake():
+    app = _DemoApp([])
+    async with app.run_test() as pilot:
+        clients = app.query_one("#clients", ClientsList)
+        clients.add_handshake_mac(_MAC)
+        clients.sync([_client()])
+        await pilot.pause()
+        assert _has_badge(clients, _MAC)
+
+
+async def test_set_handshake_macs_clears_the_previous_targets_badges():
+    app = _DemoApp([_client()])
+    async with app.run_test():
+        clients = app.query_one("#clients", ClientsList)
+        clients.add_handshake_mac(_MAC)
+        clients.set_handshake_macs(set())
+        assert not _has_badge(clients, _MAC)
+
+
 # ----- deauth state ---------------------------------------------------------
 
 def test_repeated_deauth_state_does_not_rewrite_buttons():

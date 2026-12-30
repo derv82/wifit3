@@ -17,7 +17,7 @@ from wifit3.campaigns.pbc import WpsPbcCampaign
 from wifit3.campaigns.pin import WpsCampaign
 from wifit3.models import AccessPoint
 from wifit3.ui.screens.focus_v2.screen import FocusViewV2
-from wifit3.watchers.ap_watcher import ChannelSwitchAnnounced
+from wifit3.watchers.ap_watcher import ChannelSwitchAnnounced, HandshakeCaptured
 
 
 def test_recovered_wps_psk_shows_in_status():
@@ -174,3 +174,26 @@ def test_focus_ignores_a_channel_switch_while_a_csa_spoofing_campaign_runs(campa
 
     host.run_worker.assert_not_called()
     host.notify.assert_not_called()
+
+
+@pytest.mark.parametrize("bssid, expected_calls", [("aa:bb:cc:dd:ee:01", 1), ("aa:bb:cc:dd:ee:02", 0)])
+def test_a_captured_handshake_marks_its_client_only_on_the_focused_ap(bssid, expected_calls):
+    host = MagicMock()
+    host._target_ap = SimpleNamespace(bssid="aa:bb:cc:dd:ee:01")
+    captured = HandshakeCaptured(bssid=bssid, ssid="X", channel=6, client_mac="02:00:00:00:00:01",
+                                 messages_label="M1+M2", authorized=False)
+
+    FocusViewV2.on_wifite_app_ap_event_detected(host, SimpleNamespace(event=captured))
+
+    assert host.query_one.return_value.add_handshake_mac.call_count == expected_calls
+
+
+async def test_returning_to_the_same_target_marks_handshakes_captured_meanwhile():
+    target = SimpleNamespace(handshakes={"02:00:00:00:00:01": SimpleNamespace(is_complete=True),
+                                         "02:00:00:00:00:02": SimpleNamespace(is_complete=False)})
+    host = MagicMock()
+    host._target_ap = host.app.target_ap = target
+
+    await FocusViewV2.on_screen_resume(host)
+
+    host.query_one.return_value.set_handshake_macs.assert_called_once_with({"02:00:00:00:00:01"})
