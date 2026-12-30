@@ -1,80 +1,57 @@
-"""parse-quality probe: BSSID OUI sanity must be scored only on frames whose
-addr3 is a real AP identity (beacons, probe responses).
-
-A probe request / assoc request / broadcast data frame legitimately carries a
-broadcast or multicast addr3, so scoring those as "garbage" measured the air
-(how many such frames were around), not decode corruption — the regression this
-guards against.
-"""
+"""parse-quality probe: only beacons and probe responses count towards BSSID sanity."""
+import argparse
 import sys
 from pathlib import Path
-from types import SimpleNamespace
 
-_ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(_ROOT / "src"))
-sys.path.insert(0, str(_ROOT / "scripts" / "rx"))
+import pytest
 
-from probes.parse_quality import ParseQualityProbe, _bssid_sane  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts" / "rx"))
 
+from probes.parse_quality import ParseQualityProbe  # noqa: E402
+from wifit3.dot11.ap import BssConfig, Encryption, build_beacon, build_probe_response  # noqa: E402
+from wifit3.dot11.mac import BROADCAST_MAC, mac_header  # noqa: E402
+from wifit3.dot11.parser import WlanFrameParser  # noqa: E402
 
-def _pkt(type_, bssid, channel=None):
-    return SimpleNamespace(type=type_, bssid=bssid,
-                           elements=SimpleNamespace(channel=channel))
-
-
-def _probe(tuned=1):
-    p = ParseQualityProbe()
-    p._iface = SimpleNamespace(current_channel=tuned)
-    return p
+AP = bytes.fromhex("021122334455")
+CLIENT = bytes.fromhex("02aabbccddee")
+PROBE_REQUEST = mac_header(b"\x40\x00", BROADCAST_MAC, CLIENT, BROADCAST_MAC) + b"\x00\x00\x01\x01\x82"
 
 
-def test_bssid_sane_rejects_broadcast_and_accepts_unicast():
-    assert _bssid_sane("ff:ff:ff:ff:ff:ff") is False
-    assert _bssid_sane("01:00:5e:00:00:16") is False      # multicast
-    assert _bssid_sane("aa:bb:cc:11:22:33") is True
+def beacon(bssid: bytes) -> bytes:
+    return build_beacon(BssConfig(bssid, b"TestNet", 1, Encryption.OPEN), tsf=0)
 
 
-def test_broadcast_probe_request_is_not_scored_as_garbage():
-    p = _probe()
-    p._on_raw(_pkt("probe_req", "ff:ff:ff:ff:ff:ff"))
-    r = p.finalize()
-    assert r["total"] == 1
-    assert r["oui_checked"] == 0
-    assert r["oui_garbage"] == 0
+def probe_response(bssid: bytes) -> bytes:
+    return build_probe_response(BssConfig(bssid, b"TestNet", 1, Encryption.OPEN), CLIENT, tsf=0)
 
 
-def test_broadcast_data_frame_is_not_scored_as_garbage():
-    p = _probe()
-    p._on_raw(_pkt("data", "ff:ff:ff:ff:ff:ff"))
-    assert p.finalize()["oui_garbage"] == 0
+def probe_after(*frames: bytes) -> ParseQualityProbe:
+    probe = ParseQualityProbe()
+    for frame in frames:
+        packet = WlanFrameParser.parse_80211_frame(frame, -40)
+        assert packet is not None
+        probe._on_raw(packet)
+    return probe
 
 
-def test_beacon_with_unicast_bssid_is_sane():
-    p = _probe()
-    p._on_raw(_pkt("beacon", "aa:bb:cc:11:22:33"))
-    r = p.finalize()
-    assert r["oui_checked"] == 1 and r["oui_sane"] == 1 and r["oui_garbage"] == 0
+def verdict(probe: ParseQualityProbe) -> str:
+    return probe.verdict_lines(probe.finalize(), argparse.Namespace())[0]
 
 
-def test_beacon_with_broadcast_bssid_is_garbage():
-    p = _probe()
-    p._on_raw(_pkt("beacon", "ff:ff:ff:ff:ff:ff"))
-    r = p.finalize()
-    assert r["oui_checked"] == 1 and r["oui_garbage"] == 1
+def test_broadcast_probe_requests_do_not_count():
+    probe = probe_after(*[PROBE_REQUEST] * 50, beacon(AP))
+    assert "OK" in verdict(probe)
+    assert "0/1 " in verdict(probe)
 
 
-def test_probe_response_bssid_is_scored():
-    p = _probe()
-    p._on_raw(_pkt("probe_resp", "00:00:00:00:00:00"))
-    assert p.finalize()["oui_garbage"] == 1
+@pytest.mark.parametrize("build", [beacon, probe_response])
+@pytest.mark.parametrize("bssid", [BROADCAST_MAC, bytes.fromhex("adf4a4000001"), bytes(6)])
+def test_an_impossible_ap_bssid_is_garbage(build, bssid):
+    probe = probe_after(build(bssid), build(AP))
+    assert "WARN" in verdict(probe)
+    assert "1/2 " in verdict(probe)
+    assert probe.finalize()["garbage_examples"] == [bssid.hex(":")]
 
 
-def test_verdict_denominator_is_ap_identity_frames_not_total():
-    p = _probe()
-    for _ in range(50):
-        p._on_raw(_pkt("probe_req", "ff:ff:ff:ff:ff:ff"))   # all legitimate broadcast
-    p._on_raw(_pkt("beacon", "aa:bb:cc:11:22:33"))           # one clean AP-identity frame
-    r = p.finalize()
-    line = p.verdict_lines(r, SimpleNamespace())[0]
-    assert "0/1 garbage" in line
-    assert "OK" in line
+def test_nothing_to_check_is_not_ok():
+    assert "OK" not in verdict(probe_after(PROBE_REQUEST))
