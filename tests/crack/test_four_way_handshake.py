@@ -19,7 +19,6 @@ from wifit3.persist.pcap import read_pcap, write_pcap
 # These fail. Take a case out once it passes.
 NOT_HANDLED = {
     # A late M2: the AP already sent its next message
-    "random_m2_answers_the_missed_m1_before_the_last_one",
     "random_older_m1_of_another_connection_with_the_m2s_counter",
     "random_new_anonce_for_every_m1_late_m2",
     "random_m2_resent_after_the_m3",
@@ -31,8 +30,7 @@ NOT_HANDLED = {
     "random_m2_without_key_data",
     # A repeater
     "random_repeater",
-    # hcxpcapngtool cracks a connection more: a very late M2, an M2 that needs an ANonce another M2 has
-    "simulated_random_slow_m2",
+    # hcxpcapngtool cracks a connection more: an M2 that needs an ANonce another M2 has
     "simulated_incremental_le_deauth_attack",
 }
 HANDLED = [case for case in CASES if case.name not in NOT_HANDLED]
@@ -121,8 +119,9 @@ def test_pcap_has_the_frames_of_its_case(case, tmp_path):
 
 @pytest.mark.parametrize("case", params(CASES))
 def test_finds_the_expected_handshakes(case):
-    found = {(label(handshake), handshake.anonce_message.nonce, handshake_cracks(case, handshake)) for handshake in handshakes_in(case)}
-    assert found == {(expected.label, case.anonce(expected.anonce), expected.cracks) for expected in case.expected}
+    found = {(label(handshake), handshake.anonce_message.nonce, handshake.ap_accepted_password, handshake_cracks(case, handshake))
+             for handshake in handshakes_in(case)}
+    assert found == {(expected.label, case.anonce(expected.anonce), expected.ap_accepted_password, expected.cracks) for expected in case.expected}
 
 
 @pytest.mark.parametrize("case", CASES + SIMULATED_CASES, ids=lambda case: case.name)

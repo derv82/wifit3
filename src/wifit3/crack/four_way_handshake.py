@@ -18,7 +18,7 @@ both sides of the M2, and only then go by the counter.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum, auto
 from typing import Optional
 
@@ -31,8 +31,8 @@ class ANonceHeard(Enum):
     """When we heard the ANonce, compared to its M2. If it's another connection's and the AP counts its ANonces up, the
     right one is higher than an ANonce heard before the M2, and lower than one heard after it."""
     BEFORE_AND_AFTER = auto()       # certain: the same ANonce both times
-    BEFORE = auto()                 # in an M1 with the same or a lower replay counter
-    AFTER = auto()                  # in an M1 or M3 with a higher replay counter, or in its own M1 that we heard late
+    BEFORE = auto()
+    AFTER = auto()
 
 
 @dataclass(frozen=True)
@@ -40,6 +40,7 @@ class Handshake:
     m2: EapolPacket                 # or an M4 with the client's nonce, when we missed the M2
     anonce_message: EapolPacket     # the M1 or M3 with the M2's ANonce
     anonce_heard: ANonceHeard
+    m4: Optional[EapolPacket] = None    # when we missed the M3
 
     @property
     def is_exact(self) -> bool:
@@ -52,6 +53,16 @@ class Handshake:
         return abs(self.anonce_message.timestamp - self.m2.timestamp)
 
     @property
+    def ap_accepted_password(self) -> bool:
+        """The AP only sends an M3 when the M2's password was right, and a client only sends an M4 after an M3.
+        False when that M3 can be from another connection."""
+        if self.m2.msg_num == 4 or self.m4:
+            return True
+        if self.anonce_message.msg_num != 3 or self.anonce_heard is ANonceHeard.BEFORE:
+            return False
+        return self.anonce_heard is ANonceHeard.BEFORE_AND_AFTER or self.is_exact and self.seconds_apart <= 0.5
+
+    @property
     def is_akm_crackable(self) -> bool:
         """Whether hashcat and CpuCrackTool can crack the AKM the M2 names. True when it doesn't name one."""
         if self.m2.akm == AKM_FT_PSK:
@@ -61,12 +72,12 @@ class Handshake:
 
 def find_handshakes(packets: list[EapolPacket], anonce_pattern: ANoncePattern = ANoncePattern.UNKNOWN) -> list[Handshake]:
     """The handshakes in one client's EAPOL messages. ``packets`` are in the order we heard them."""
-    packets = [packet for packet in packets if is_usable(packet)]
+    packets = [packet for packet in packets if is_usable(packet) or packet.msg_num == 4]
     candidates = find_same_anonce(packets) + find_m1_m2(packets) + find_m2_first(packets)
     candidates.sort(key=lambda handshake: (
         handshake.anonce_heard is not ANonceHeard.BEFORE_AND_AFTER, not handshake.is_exact, handshake.seconds_apart))
     candidates += find_m4(packets)
-    if anonce_pattern is not ANoncePattern.RANDOM:
+    if anonce_pattern in (ANoncePattern.INCREMENTAL_LE, ANoncePattern.INCREMENTAL_BE):
         candidates += find_nearby_anonce(packets)
 
     # The best match first. A connection has one ANonce and one SNonce, so each is used once.
@@ -106,22 +117,36 @@ def find_same_anonce(packets: list[EapolPacket]) -> list[Handshake]:
 
 
 def find_m1_m2(packets: list[EapolPacket]) -> list[Handshake]:
-    """Each M2 with the last M1 that has its replay counter. If there's none, with the last M1, when that has a lower one
-    because we missed resends. A guess: that M1 can be from an earlier connection."""
+    """Each M2 with the last M1 that has its replay counter. If there's none, with the last M1: we missed a resend, or the AP
+    just resent it before the client answered. A guess: that M1 can be from an earlier connection."""
     found = []
     last_m1 = None
     m1_by_counter = {}      # the last M1 with each replay counter
+    last_m3_time = float("-inf")
     for packet in packets:
         if packet.msg_num == 1:
             last_m1 = packet
             m1_by_counter[packet.replay_counter] = packet
+        elif packet.msg_num == 3:
+            last_m3_time = packet.timestamp
         elif packet.msg_num == 2 and last_m1:
             for m1 in (m1_by_counter.get(packet.replay_counter, last_m1), last_m1):
                 counter_diff = _be_int(packet.replay_counter) - _be_int(m1.replay_counter)
                 seconds_apart = packet.timestamp - m1.timestamp
-                if 0 <= counter_diff <= 8 and seconds_apart <= min(counter_diff + 1.5, 5):      # a resend takes about a second
+                is_own_m1 = 0 <= counter_diff <= 8 and seconds_apart <= min(counter_diff + 1.5, 5)     # a resend takes about a second
+                is_just_resent = -2 <= counter_diff < 0 and seconds_apart <= 0.5
+                # An M3 after that M1 ended its connection, unless this M2 is a Wi-Fi retry.
+                is_finished = m1.timestamp < last_m3_time < packet.timestamp - 0.05
+                if (is_own_m1 or is_just_resent) and not is_finished:
                     found.append(Handshake(packet, m1, ANonceHeard.BEFORE))
                     break
+        elif packet.msg_num == 4 and found and last_m1:
+            handshake = found[-1]
+            is_next_message = max(last_m1.timestamp, last_m3_time) < handshake.m2.timestamp
+            counter_diff = _be_int(packet.replay_counter) - _be_int(handshake.m2.replay_counter)
+            seconds_apart = packet.timestamp - handshake.m2.timestamp
+            if is_next_message and counter_diff == 1 and seconds_apart <= 0.5 and handshake.is_exact and handshake.seconds_apart <= 0.5:
+                found[-1] = replace(handshake, m4=packet)
     return found
 
 
@@ -150,7 +175,7 @@ def find_m4(packets: list[EapolPacket]) -> list[Handshake]:
     for packet in packets:
         if packet.msg_num in (1, 3):
             ap_message = packet
-        elif packet.msg_num == 4 and ap_message:
+        elif packet.msg_num == 4 and ap_message and is_usable(packet):
             counter_diff = _be_int(packet.replay_counter) - _be_int(ap_message.replay_counter)
             seconds_apart = packet.timestamp - ap_message.timestamp
             if counter_diff == (0 if ap_message.msg_num == 3 else 1) and seconds_apart <= 5:

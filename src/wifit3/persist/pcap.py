@@ -263,10 +263,9 @@ class FourWayHandshake:
     def from_pair(cls, hs: Handshake, pair: CrackablePair, ssid: str, ssid_bytes: bytes,
                   decloak_reveal_frame: Optional[bytes],
                   anonce_frames: Iterable[HandshakeMessage] = ()) -> FourWayHandshake:
-        first, second = sorted((pair.anonce_frame.msg_num, pair.mic_frame.msg_num))
         hashline = parse_hc22000(hc22000_line(ssid_bytes, hs, pair)) if ssid_bytes else None
         return cls(hs.bssid, hs.client_mac, ssid, hs.beacon_frame or b"", decloak_reveal_frame,
-                   tuple(handshake_messages(hs, pair)), second > 2, hashline, tuple(anonce_frames))
+                   tuple(handshake_messages(hs, pair)), pair.ap_accepted_password, hashline, tuple(anonce_frames))
 
     @property
     def first_seen(self) -> float:

@@ -94,7 +94,6 @@ def test_replay_gap_within_nc_pairs():
 def test_replay_gap_beyond_nc_not_paired():
     """Past the NC tolerance (8) a replay mismatch is treated as unrelated."""
     hs = _hs(_frame(2, 5, nonce=SNONCE), _frame(3, 20, nonce=ANONCE))  # gap 14 > 8
-    hs.anonce_pattern = ANoncePattern.RANDOM
     assert wpa.crackable_pairs(hs) == []
 
 
@@ -167,7 +166,6 @@ def test_m2_is_not_paired_with_the_previous_attempts_m1():
     hs = _hs(_frame(1, 3, nonce=previous_anonce, mic=False, ts=100.0),
              _frame(1, 4, nonce=previous_anonce, mic=False, ts=101.0),
              _signed_m2(1, answered_anonce=anonce, ts=104.2))
-    hs.anonce_pattern = ANoncePattern.RANDOM
     assert wpa.crackable_pairs(hs) == []
 
     hs.messages.append(_frame(1, 2, nonce=anonce, mic=False, ts=105.2))
@@ -182,12 +180,12 @@ def test_only_an_incremental_aps_m1_is_paired_with_the_next_associations_m2(m1_r
     anonce, next_anonce = [b"\xaa" * 28 + counter.to_bytes(4, "big") for counter in (0x2683CCF3, 0x2683CCF4)]
     hs = _hs(_frame(1, m1_replay, nonce=anonce, mic=False, ts=100.0),
              _signed_m2(1, answered_anonce=next_anonce, ts=100.0 + m2_delay_s))
-    hs.anonce_pattern = ANoncePattern.RANDOM
-    assert wpa.crackable_pairs(hs) == []
-    for anonce_pattern in (ANoncePattern.UNKNOWN, ANoncePattern.INCREMENTAL_LE):     # UNKNOWN: it can be incremental
+    for anonce_pattern in (ANoncePattern.UNKNOWN, ANoncePattern.RANDOM):
         hs.anonce_pattern = anonce_pattern
-        [pair] = wpa.crackable_pairs(hs)
-        assert _cracks(hs, pair)
+        assert wpa.crackable_pairs(hs) == []
+    hs.anonce_pattern = ANoncePattern.INCREMENTAL_LE
+    [pair] = wpa.crackable_pairs(hs)
+    assert _cracks(hs, pair)
 
 
 def test_a_resent_m2_is_not_a_second_handshake():
@@ -322,6 +320,15 @@ def test_handshake_messages_excludes_the_m4_of_a_reconnect_within_the_window():
     by_anonce = {p.anonce_frame.nonce: p for p in wpa.crackable_pairs(hs)}
     assert wpa.handshake_messages(hs, by_anonce[ANONCE]) == [m1, m2, m3, m4]
     assert wpa.handshake_messages(hs, by_anonce[next_anonce]) == [next_m1, next_m2, next_m3, next_m4]
+
+
+def test_handshake_messages_has_the_m4_when_we_missed_the_m3():
+    m1 = _frame(1, 1, nonce=ANONCE, mic=False, ts=100.0)
+    m2 = _frame(2, 1, nonce=SNONCE, ts=100.01)
+    m4 = _frame(4, 2, nonce=b"\x00" * 32, ts=100.03)
+    hs = _hs(m1, m2, m4)
+    [pair] = wpa.crackable_pairs(hs)
+    assert wpa.handshake_messages(hs, pair) == [m1, m2, m4]
 
 
 def test_describe_flags():

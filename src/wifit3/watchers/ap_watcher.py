@@ -245,11 +245,10 @@ class HandshakeDetector:
             if is_waiting and pair.anonce_heard is not ANonceHeard.BEFORE_AND_AFTER:
                 self._polled_pairing_inputs.pop(key, None)      # look again on the next poll
                 continue
-            first, second = sorted((pair.anonce_frame.msg_num, pair.mic_frame.msg_num))
             messages = wpa.handshake_messages(handshake, pair)
             msg_nums = {m.msg_num for m in messages}
             instance = HandshakeInstance(ap.bssid, client_mac, anonce,
-                                         authorized=second > 2, has_m4=4 in msg_nums)
+                                         authorized=pair.ap_accepted_password, has_m4=4 in msg_nums)
             if instance in self._reported_instances:
                 continue
             self._reported_instances.add(instance)

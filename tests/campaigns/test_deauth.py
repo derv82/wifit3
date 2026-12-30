@@ -5,10 +5,12 @@ No hardware: a real ``WlanArray`` over a ``wlan_interface()``, whose driver mock
 A crackable capture is modelled as a plain-PSK PMKID (AKM 2), which ``pmkid_crackable``
 counts, so the loop's stop condition fires without building a real 4-way.
 """
+import pytest
+
 from wifit3.campaigns.deauth import (BCAST_COUNT, CSA_COUNT, DeauthCampaign, deauth_broadcast,
                                      deauth_client)
 from wifit3.dot11.mac import mac_to_str
-from wifit3.models import AccessPoint, Client, Handshake
+from wifit3.models import AccessPoint, Client, Handshake, HandshakeMessage
 from wifit3.wlan.array import WlanArray
 from wifit3.wlan.interface import WlanInterface
 
@@ -132,6 +134,32 @@ async def test_pre_existing_handshake_does_not_stop_instantly():
     assert frames.client_calls == [_CLIENT_1]                       # it DID deauth, not short-circuit
     assert frames.bcast_frames == []                                # stopped before the broadcast
     assert camp.captured is False                                  # no NEW capture beyond baseline
+
+
+@pytest.mark.parametrize("last_msg_num, last_nonce", [(3, b"\xaa" * 32), (4, bytes(32))])
+async def test_an_m1_m2_does_not_stop_it_but_its_m3_or_m4_does(last_msg_num, last_nonce):
+    ap = _target()
+    array, frames = _array(ap, [_CLIENT_1])
+    camp = DeauthCampaign(array, ap)
+    hs = Handshake(bssid=_BSSID, client_mac=_CLIENT_1, akm_offered=[2])
+    ap.handshakes[_CLIENT_1] = hs
+    m1, m2, m3_or_m4 = (HandshakeMessage(raw=bytes([msg_num]), msg_num=msg_num, replay_hex=f"{counter:016x}", nonce=nonce, mic=b"\x11" * 16,
+                                         eapol_payload=bytes(120), timestamp=100.0 + msg_num / 100)
+                        for msg_num, counter, nonce in ((1, 1, b"\xaa" * 32), (2, 1, b"\x55" * 32), (last_msg_num, 2, last_nonce)))
+    rounds = []
+
+    def on_bcast():
+        rounds.append(1)
+        for message in (m1, m2) if len(rounds) <= BCAST_COUNT else (m3_or_m4,):
+            hs.add_message(message)
+        camp.stopped = len(rounds) > 2 * BCAST_COUNT    # fails instead of running forever
+
+    frames.on_bcast = on_bcast
+
+    await camp._loop()
+
+    assert len(rounds) == 2 * BCAST_COUNT
+    assert camp.captured is True
 
 
 async def test_no_clients_broadcasts_each_round():

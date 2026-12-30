@@ -77,12 +77,27 @@ CASES = [
         0.00  M1 c1 A
         0.01  M2 c1 A
         """, (might_not_crack("A"),)),
+    HandshakeCase("random_m1_m2_missed_m3_m4", RANDOM, """
+        0.00  M1 c1 A
+        0.01  M2 c1 A
+        0.02 (M3 c2 A)
+        0.03  M4 c2 A
+        """, (might_not_crack("A", accepted=True),)),
+    HandshakeCase("random_wrong_password_then_m1_and_m4_of_a_new_connection", RANDOM, """
+        0.00  M1 c1 A
+        0.01  M2 c1 A password=wrong
+        0.30  M1 c1 B
+        0.31 (M2 c1 B)
+        0.32 (M3 c2 B)
+        0.33  M4 c2 B
+        """, (might_not_crack("A"),),
+        hcx_difference=FURTHER_AWAY),
     HandshakeCase("random_missed_m1_m2_m3_m4", RANDOM, """
         0.00 (M1 c1 A)
         0.01  M2 c1 A
         0.02  M3 c2 A
         0.03  M4 c2 A
-        """, (might_not_crack("A"),)),
+        """, (might_not_crack("A", accepted=True),)),
     HandshakeCase("random_missed_m1_m2_m1_resent", RANDOM, """
         0.00 (M1 c1 A)
         0.01  M2 c1 A
@@ -132,7 +147,7 @@ CASES = [
         0.30 (M1 c1 B)
         0.31  M2 c1 B
         0.32  M3 c2 B
-        """, (might_not_crack("B"),),
+        """, (might_not_crack("B", accepted=True),),
         hcx_difference=FURTHER_AWAY),
     HandshakeCase("random_m1_m2_missed_m3_then_new_connection", RANDOM, """
         0.00  M1 c1 A
@@ -155,7 +170,7 @@ CASES = [
         0.40 (M1 c1 B)
         0.41  M2 c1 B
         0.42  M3 c2 B
-        """, (might_not_crack("B"),),
+        """, (might_not_crack("B", accepted=True),),
         hcx_difference=OTHER_CONNECTION),
     HandshakeCase("random_m3_missed_m1_m2", RANDOM, """
         0.00  M3 c2 A
@@ -168,7 +183,7 @@ CASES = [
         1.00 (M1 c2 B)
         1.01  M2 c2 B
         1.02  M3 c3 B
-        """, (might_not_crack("B"),),    # https://github.com/ZerBea/hcxtools/issues/281
+        """, (might_not_crack("B", accepted=True),),    # https://github.com/ZerBea/hcxtools/issues/281
         hcx_difference="It also writes A. The M3 fits the M2 exactly, so A isn't needed."),
     HandshakeCase("random_new_anonce_for_every_m1", RANDOM, """
         0.00  M1 c1 A
@@ -282,7 +297,7 @@ CASES = [
         0.004 (M3 c1 A)
         0.006  M4 c1 A
         0.011  M3 c1 A
-        """, (might_not_crack("A"),)),
+        """, (might_not_crack("A", accepted=True),)),
     HandshakeCase("random_m1_m4_with_the_clients_nonce_m3_resent", RANDOM, """
         0.00  M1 c1 A
         0.01 (M2 c1 A)
@@ -306,7 +321,7 @@ CASES = [
         0.82  M2 c4 B
         0.83  M3 c5 B
         0.84  M4 c5 B
-        """, (crackable("A", accepted=True), might_not_crack("B"))),
+        """, (crackable("A", accepted=True), might_not_crack("B", accepted=True))),
     HandshakeCase("random_reconnect_after_unanswered_m1s", RANDOM, """
         0.00  M1 c6 A
         0.54  M1 c0 B
@@ -452,7 +467,7 @@ CASES = [
         2.000 (M1 c0 B)
         2.010  M2 c0 B
         2.020  M3 c1 B
-        """, (might_not_crack("A"), might_not_crack("B"))),
+        """, (might_not_crack("A"), might_not_crack("B", accepted=True))),
     HandshakeCase("random_m2_m1_resent_then_a_quick_reconnect", RANDOM, """
         0.000 (M1 c1 A)
         0.010  M2 c1 A password=wrong
@@ -468,6 +483,29 @@ CASES = [
         1.310  M2 c0 B
         """, (might_not_crack("B"),),
         hcx_difference=OTHER_CONNECTION),
+    HandshakeCase("random_m2_of_the_next_connection_after_an_m1_and_m3", RANDOM, """
+        0.000  M1 c1 A
+        0.140 (M2 c1 A)
+        0.150  M3 c2 A
+        1.020 (M1 c1 B)
+        1.030  M2 c1 B
+        1.850  M1 c2 B
+        """, (might_not_crack("B"),),
+        hcx_difference=OTHER_CONNECTION),
+    HandshakeCase("random_missed_m2_then_its_wifi_retry_after_the_m3", RANDOM, """
+        0.000  M1 c1 A
+        0.010 (M2 c1 A)
+        0.015  M3 c2 A
+        0.020  M2 c1 A
+        """, (might_not_crack("A"),)),
+    HandshakeCase("random_m2_then_the_next_connections_m3_three_seconds_later", RANDOM, """
+        0.000 (M1 c1 A)
+        0.010  M2 c1 A
+        0.020 (M3 c2 A)
+        3.000 (M1 c1 B)
+        3.010 (M2 c1 B)
+        3.020  M3 c2 B
+        """, (might_not_crack("B", cracks=False),)),
     HandshakeCase("random_m3_heard_before_its_m2", RANDOM, """
         0.000 (M1 c0 A)
         0.100 (M1 c1 A)
@@ -479,7 +517,7 @@ CASES = [
         0  M2 c1 A
         0  M2 c1 B
         0  M3 c2 B
-        """, (might_not_crack("B"),)),
+        """, (might_not_crack("B", accepted=True),)),
     HandshakeCase("random_m2_four_counters_below_the_last_m1", RANDOM, """
         0.000  M1 c5 A
         0.900 (M1 c1 B)
@@ -585,15 +623,15 @@ CASES = [
         0.00  M1 c1 A
         0.40 (M1 c1 A+1)
         0.41  M2 c1 A+1
-        0.80  M3 c2 A+2
-        """, (might_not_crack("A+2"),),
+        0.80  M3 c2 A+2     # the next connection's, but 0.39 s is close enough to count as accepted
+        """, (might_not_crack("A+2", accepted=True),),
         hcx_difference=ONE_IS_ENOUGH),
     HandshakeCase("incremental_le_anonces_far_apart_around_the_m2", INCREMENTAL_LE, """
         0.00  M1 c1 A
         0.40 (M1 c1 A+30)
         0.41  M2 c1 A+30
         0.42  M3 c2 A+30
-        """, (might_not_crack("A+30"),),
+        """, (might_not_crack("A+30", accepted=True),),
         hcx_difference=FURTHER_AWAY),
 
     # ----- The AP's ANonce pattern isn't known -----
@@ -610,7 +648,8 @@ CASES = [
         0.00  M3 c2 A
         0.40 (M1 c1 B)
         0.41  M2 c1 B
-        """, (might_not_crack("A", cracks=False),)),
+        """, (),
+        hcx_difference=OTHER_CONNECTION),
     HandshakeCase("unknown_until_the_last_frame_shows_random_anonces", UNKNOWN, """
         0.00  M1 c1 A
         0.01  M2 c1 A

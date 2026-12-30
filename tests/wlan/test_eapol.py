@@ -4,7 +4,7 @@ import struct
 
 import pytest
 
-from wifit3.models import ANoncePattern, HandshakeMessage, Handshake
+from wifit3.models import HandshakeMessage, Handshake
 from wifit3.crack.handshake import crackable_pairs
 from wifit3.crack.hc22000_format import eapol_hashlines
 from wifit3.dot11.eap import EAP_REQUEST, EAP_RESPONSE, EAP_TYPE_IDENTITY, EAP_TYPE_PEAP
@@ -617,7 +617,6 @@ def test_m2_plus_m3_within_nc_tolerance_is_complete():
 def test_m2_plus_m3_replay_gap_beyond_nc_NOT_complete():
     """Past the NC tolerance (8), the replay mismatch is treated as unrelated."""
     hs = _make_hs(_ef(2, 5), _ef(3, 20))   # expected 6, got 20 → gap 14 > 8
-    hs.anonce_pattern = ANoncePattern.RANDOM
     assert not hs.is_complete
 
 

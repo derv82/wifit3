@@ -200,10 +200,10 @@ class DeauthCampaign(Campaign):
         ap = self.array.access_points.get(self.ap.bssid.lower())
         if ap is None:
             return set()
-        return crackable_captures(ap)
+        return crackable_captures(ap, accepted_only=True)
 
     def _new_capture(self) -> bool:
-        """A crackable capture landed since we started; one held before the start doesn't count."""
+        """A PMKID, or a handshake whose password the AP accepted, landed since we started."""
         return bool(self._crackable_captures() - self._captures_before_start)
 
     def _target_clients(self) -> list[str]:
