@@ -9,7 +9,7 @@ scripts/rx/
 ├─ soak.py                Main run: hop channels, count frames/BSSIDs per channel, then an N-min
 │                          soak; writes a report .md + .csv to reports/. Drives probes/.
 ├─ probes/                 Soak's measurements: baseline (per-channel yield), longrun (soak trend),
-│                          parse_quality (OUI + beacon-channel sanity on delivered frames).
+│                          parse_quality (beacons / probe responses with a corrupt BSSID).
 ├─ report.py               Renders soak's probe results into the .md + .csv.
 ├─ reports/                Soak output, gitignored. Filename: <chip>_<YYYYmmdd>-<HHMMSS>.{md,csv}.
 ├─ soak_all.py             Runs soak across several cards, one cold-boot at a time.
