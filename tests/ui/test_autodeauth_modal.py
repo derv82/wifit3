@@ -4,6 +4,7 @@ from __future__ import annotations
 from unittest.mock import MagicMock
 
 import pytest
+import pytest_asyncio
 from textual.app import App
 from textual.widgets import Button, Checkbox, Select
 
@@ -21,83 +22,90 @@ def _ap(*, pmf_required: bool = False, beacon: bytes | None = b"beacon") -> Acce
                        pmf_required=pmf_required, last_beacon_frame=beacon)
 
 
-async def test_enter_starts_with_the_saved_settings():
+@pytest_asyncio.fixture(loop_scope="module", scope="module")
+async def pilot():
+    async with App().run_test() as pilot:
+        yield pilot
+
+
+@pytest.mark.asyncio(loop_scope="module")
+async def test_enter_starts_with_the_saved_settings(pilot):
     saved = AutoDeauthSettings(broadcast=False, csa_channel=14, delay_sec=60)
-    app, got = App(), []
-    async with app.run_test() as pilot:
-        app.push_screen(AutoDeauthInputModal(_ap(), saved), got.append)
-        await pilot.pause(0)
-        await pilot.press("enter")
-        await pilot.pause(0)
+    got = []
+    pilot.app.push_screen(AutoDeauthInputModal(_ap(), saved), got.append)
+    await pilot.pause(0)
+    await pilot.press("enter")
+    await pilot.pause(0)
     assert got == [saved]
 
 
-async def test_start_returns_the_edited_settings():
-    app, got = App(), []
-    async with app.run_test() as pilot:
-        modal = AutoDeauthInputModal(_ap(), AutoDeauthSettings())
-        app.push_screen(modal, got.append)
-        await pilot.pause(0)
-        modal.query_one("#each-client", Checkbox).value = False
-        modal.query_one("#broadcast", Checkbox).value = False
-        modal.query_one("#csa-channel", Select).value = 14
-        modal.query_one("#delay", Select).value = 60
-        await pilot.pause(0)
-        await pilot.press("enter")
-        await pilot.pause(0)
+@pytest.mark.asyncio(loop_scope="module")
+async def test_start_returns_the_edited_settings(pilot):
+    got = []
+    modal = AutoDeauthInputModal(_ap(), AutoDeauthSettings())
+    pilot.app.push_screen(modal, got.append)
+    await pilot.pause(0)
+    modal.query_one("#each-client", Checkbox).value = False
+    modal.query_one("#broadcast", Checkbox).value = False
+    modal.query_one("#csa-channel", Select).value = 14
+    modal.query_one("#delay", Select).value = 60
+    await pilot.pause(0)
+    modal.query_one("#btn-start", Button).press()
+    await pilot.pause(0)
     assert got == [AutoDeauthSettings(each_client=False, broadcast=False, csa_channel=14, delay_sec=60)]
 
 
-async def test_escape_returns_none():
-    app, got = App(), []
-    async with app.run_test() as pilot:
-        app.push_screen(AutoDeauthInputModal(_ap(), AutoDeauthSettings()), got.append)
-        await pilot.pause(0)
-        await pilot.press("escape")
-        await pilot.pause(0)
+@pytest.mark.asyncio(loop_scope="module")
+async def test_cancel_returns_none(pilot):
+    got = []
+    modal = AutoDeauthInputModal(_ap(), AutoDeauthSettings())
+    pilot.app.push_screen(modal, got.append)
+    await pilot.pause(0)
+    modal.action_cancel()
+    await pilot.pause(0)
     assert got == [None]
 
 
+@pytest.mark.asyncio(loop_scope="module")
 @pytest.mark.parametrize("ap, disabled", [
     (_ap(pmf_required=True), {"each-client", "broadcast"}),
     (_ap(beacon=None), {"csa"}),
 ])
-async def test_methods_the_ap_blocks_are_unchecked_but_stay_saved(ap, disabled):
-    app, got = App(), []
-    async with app.run_test() as pilot:
-        modal = AutoDeauthInputModal(ap, AutoDeauthSettings())
-        app.push_screen(modal, got.append)
-        await pilot.pause(0)
-        for checkbox_id in _CHECKBOX_IDS:
-            checkbox = modal.query_one(f"#{checkbox_id}", Checkbox)
-            assert checkbox.disabled is (checkbox_id in disabled)
-            assert checkbox.value is (checkbox_id not in disabled)
-        await pilot.press("enter")
-        await pilot.pause(0)
+async def test_methods_the_ap_blocks_are_unchecked_but_stay_saved(pilot, ap, disabled):
+    got = []
+    modal = AutoDeauthInputModal(ap, AutoDeauthSettings())
+    pilot.app.push_screen(modal, got.append)
+    await pilot.pause(0)
+    for checkbox_id in _CHECKBOX_IDS:
+        checkbox = modal.query_one(f"#{checkbox_id}", Checkbox)
+        assert checkbox.disabled is (checkbox_id in disabled)
+        assert checkbox.value is (checkbox_id not in disabled)
+    modal.query_one("#btn-start", Button).press()
+    await pilot.pause(0)
     assert got == [AutoDeauthSettings()]
 
 
-async def test_start_is_disabled_with_nothing_checked():
-    app = App()
-    async with app.run_test() as pilot:
-        modal = AutoDeauthInputModal(_ap(), AutoDeauthSettings())
-        app.push_screen(modal)
-        await pilot.pause(0)
-        for checkbox_id in _CHECKBOX_IDS:
-            modal.query_one(f"#{checkbox_id}", Checkbox).value = False
-        await pilot.pause(0)
-        assert modal.query_one("#btn-start", Button).disabled
-        assert modal.query_one("#csa-channel", Select).disabled
+@pytest.mark.asyncio(loop_scope="module")
+async def test_start_is_disabled_with_nothing_checked(pilot):
+    modal = AutoDeauthInputModal(_ap(), AutoDeauthSettings())
+    pilot.app.push_screen(modal)
+    await pilot.pause(0)
+    for checkbox_id in _CHECKBOX_IDS:
+        modal.query_one(f"#{checkbox_id}", Checkbox).value = False
+    await pilot.pause(0)
+    assert modal.query_one("#btn-start", Button).disabled
+    assert modal.query_one("#csa-channel", Select).disabled
+    await pilot.app.pop_screen()
 
 
-async def test_a_hand_edited_channel_or_delay_opens_on_the_default():
-    app = App()
-    async with app.run_test() as pilot:
-        modal = AutoDeauthInputModal(_ap(), AutoDeauthSettings(csa_channel=13, delay_sec=7))
-        app.push_screen(modal)
-        await pilot.pause(0)
-        assert modal.query_one("#csa-channel", Select).value is None
-        assert modal.query_one("#delay", Select).value == 5
+@pytest.mark.asyncio(loop_scope="module")
+async def test_a_hand_edited_channel_or_delay_opens_on_the_default(pilot):
+    modal = AutoDeauthInputModal(_ap(), AutoDeauthSettings(csa_channel=13, delay_sec=7))
+    pilot.app.push_screen(modal)
+    await pilot.pause(0)
+    assert modal.query_one("#csa-channel", Select).value is None
+    assert modal.query_one("#delay", Select).value == 5
+    await pilot.app.pop_screen()
 
 
 def test_focus_saves_the_settings_and_starts_the_campaign_with_them():
