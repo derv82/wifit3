@@ -167,7 +167,9 @@ class FocusViewV2(Screen):
 
     BINDINGS = [
         Binding("escape", "go_back", "Back", show=True),
-        Binding("r", "campaign('wep')", "Replay", show=True),
+        Binding("r", "app.start_recording", "Record", show=True),
+        Binding("r", "app.stop_recording", "⬤ Stop Recording", show=True),
+        Binding("a", "campaign('wep')", "Replay", show=True),
         Binding("c", "campaign('chop')", "ChopChop", show=True),
         Binding("h", "campaign('decloak')", "Decloak", show=True),
         Binding("p", "campaign('pmkid')", "PMKID", show=True),

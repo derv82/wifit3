@@ -162,6 +162,8 @@ class ScannerView(Screen):
     """
 
     BINDINGS = [
+        Binding("r", "app.start_recording", "Record", show=True),
+        Binding("r", "app.stop_recording", "⬤ Stop Recording", show=True),
         Binding("c", "change_channel", "Channels", show=True),
         Binding("e", "focus_encryption", "Encryption", show=True),
         Binding("f", "focus_filter", "Filter", show=True),

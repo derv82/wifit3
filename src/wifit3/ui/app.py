@@ -41,6 +41,7 @@ from .screens.new_device import NewDeviceDialog
 from .screens.vault.drawer import VaultDrawer
 from .clipboard import copy_copyq_text, copy_macos_text, copy_windows_text
 from .pref import PreferencesModal
+from .recording import Recording
 from .themes import register_app_themes
 from .toasts import Toasts
 
@@ -185,6 +186,7 @@ class WifiteApp(App):
             self._config_error = str(e)
         _configure_file_logging(cli_log_level)
         self.array: Optional[WlanArray] = None
+        self.recording: Optional[Recording] = None
         self.device_manager = DeviceManager(self)
         self.device_watch = DeviceWatch(device_manager=self.device_manager,
                                         on_change=self._on_devices_changed,
@@ -309,6 +311,11 @@ class WifiteApp(App):
         for sig, handler in self._handlers_before_mount.items():
             signal.signal(sig, handler)
         self.vault.manager.kill_all_running()
+        if self.recording is not None:
+            try:
+                self.recording.stop()
+            except OSError as error:
+                logger.error("Recording stopped: %s", error)
         if self.array:
             await self.array.close()
 
@@ -524,6 +531,7 @@ class WifiteApp(App):
 
     async def recover_to_splash(self) -> None:
         """Return to the splash screen after the last card was lost."""
+        self.action_stop_recording()
         array = self.array
         # Unwind to the base default screen (kept by `> 1`), then re-push splash onto it.
         while len(self.screen_stack) > 1:
@@ -540,6 +548,39 @@ class WifiteApp(App):
                 logger.debug("Closing the lost pool failed (already gone)", exc_info=True)
         self.array = None
         self.target_ap = None
+
+    def check_action(self, action: str, parameters: tuple) -> Optional[bool]:
+        if action == "start_recording":
+            return self.recording is None
+        if action == "stop_recording":
+            return self.recording is not None
+        return True
+
+    def action_start_recording(self) -> None:
+        if self.array is None:
+            return
+        try:
+            self.recording = Recording(self.array, on_error=lambda error: self.call_later(self._recording_failed, error))
+        except OSError as error:
+            self._recording_failed(error)
+        self.screen.refresh_bindings()
+
+    def action_stop_recording(self) -> None:
+        if self.recording is None:
+            return
+        recording = self.recording
+        self.recording = None
+        try:
+            recording.stop()
+        except OSError as error:
+            self._recording_failed(error)
+        self.screen.refresh_bindings()
+
+    def _recording_failed(self, error: OSError) -> None:
+        self.recording = None
+        logger.error("Recording stopped: %s", error)
+        self.notify(str(error), title="Recording stopped", severity="error")
+        self.screen.refresh_bindings()
 
     def action_preferences(self) -> None:
         self.push_screen(PreferencesModal())
