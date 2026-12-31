@@ -13,7 +13,7 @@ _DEFAULTS = {n: copy.deepcopy(getattr(Config, n))
                  "silenced_bssids", "hide_silenced", "log_level", "captures_dir", "save_pcap",
                  "save_probed_ssids",
                  "decloaked_ssids", "nicknames", "wps_auto_pbc", "enable_dfs_channels", "auto_crack", "cpu_crack", "hashcat",
-                 "hashtopolis", "auto_deauth")}
+                 "remove_rules_on_exit", "hashtopolis", "auto_deauth")}
 
 
 @pytest.fixture(autouse=True)
@@ -154,6 +154,15 @@ def test_enable_dfs_channels_save_load_roundtrip(config_path):
     Config.enable_dfs_channels = False
     Config.load()
     assert Config.enable_dfs_channels is True
+
+
+def test_remove_rules_on_exit_save_load_roundtrip(config_path):
+    assert Config.remove_rules_on_exit is False
+    Config.remove_rules_on_exit = True
+    Config.save()
+    Config.remove_rules_on_exit = False
+    Config.load()
+    assert Config.remove_rules_on_exit is True
 
 
 def test_save_probed_ssids_save_load_roundtrip(config_path):

@@ -5,8 +5,9 @@ from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
 from textual.screen import ModalScreen
-from textual.widgets import Button, Label
+from textual.widgets import Button, Checkbox, Label
 
+from wifit3.persist.config import Config
 from wifit3.ui.setup.install_diagram import InstallDiagram
 
 
@@ -15,7 +16,7 @@ class LinuxInstallModal(ModalScreen[bool]):
     ("group sudo", "user kali"), or None as root, which needs no udev rules and no password."""
 
     BINDINGS = [
-        Binding("y", "dismiss(True)", "Install"),
+        Binding("y", "install", "Install"),
         Binding("n,escape", "dismiss(False)", "Cancel"),
     ]
 
@@ -27,7 +28,8 @@ class LinuxInstallModal(ModalScreen[bool]):
     }
     LinuxInstallModal #title { width: 1fr; text-align: center; text-style: bold; color: $text-accent; margin-bottom: 1; }
     LinuxInstallModal #body { width: 1fr; margin-bottom: 1; }
-    LinuxInstallModal #button-row { height: auto; align: center middle; }
+    LinuxInstallModal #password-on-exit { padding-left: 4; }
+    LinuxInstallModal #button-row { height: auto; align: center middle; margin-top: 1; }
     LinuxInstallModal #button-row Button { margin: 0 2; }
     """
 
@@ -40,7 +42,7 @@ class LinuxInstallModal(ModalScreen[bool]):
     def _body(self) -> str:
         steps = []
         if self.grantee:
-            steps.append("Ask for one-time sudo access (password prompt)")
+            steps.append("Ask for sudo access (password prompt)")
             steps.append(f"Grant [b]{self.grantee}[/b] access to {self._chipset} devices ([$text-primary]udev[/] rules)")
         if self._kernel_modules:
             modules = f"[b]{', '.join(self._kernel_modules)}[/b]"
@@ -62,6 +64,10 @@ class LinuxInstallModal(ModalScreen[bool]):
             yield Label("wifit3 needs permissions to use this device", id="title")
             yield InstallDiagram(" + ".join(rule_types), self._chipset)
             yield Label(self._body(), id="body")
+            yield Checkbox("Remove all related rules on exit", Config.remove_rules_on_exit, compact=True,
+                           id="remove-rules-on-exit")
+            if self.grantee:
+                yield Label("[dim](Asks for your password while exiting)[/dim]", id="password-on-exit")
             with Horizontal(id="button-row"):
                 yield Button("Install", variant="success", id="install")
                 yield Button("Cancel", id="cancel")
@@ -70,4 +76,12 @@ class LinuxInstallModal(ModalScreen[bool]):
         self.query_one("#install", Button).focus()
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
-        self.dismiss(event.button.id == "install")
+        if event.button.id == "install":
+            self.action_install()
+        else:
+            self.dismiss(False)
+
+    def action_install(self) -> None:
+        Config.remove_rules_on_exit = self.query_one("#remove-rules-on-exit", Checkbox).value
+        self.app.persist_config()
+        self.dismiss(True)
