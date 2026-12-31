@@ -95,6 +95,10 @@ class Setup(ABC):
         """Reverse a prior install (the splash's Uninstall button). Returns a result for the caller to report."""
         ...
 
+    def remove_rules_on_exit(self, device_ids: list[DeviceID]) -> SetupResult | None:
+        """Remove the rules of every chipset in ``device_ids``. None if there are none to remove."""
+        return None
+
 
 class NoSetup(Setup):
     """No privileged setup exists on this OS: nothing to install, nothing to reverse."""

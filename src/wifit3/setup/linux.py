@@ -595,9 +595,8 @@ def remove_rule(target: SetupTarget, *, run_with_terminal: RunWithTerminal,
             detail=f"sudo rm -f {rmpaths} && sudo udevadm control --reload-rules",
             message="pkexec or sudo is required to remove the udev and modprobe rules.")
 
-    rc = _elevate(cmd, escalation,
-                  f"removing wifit3's rules for {', '.join(target.chipsets)}",
-                  run_with_terminal)
+    chipsets = [*target.chipsets, *(key.upper() for key in keys[1:])]
+    rc = _elevate(cmd, escalation, f"removing wifit3's rules for {', '.join(chipsets)}", run_with_terminal)
     if rc is None:
         return SetupResult(ok=False, detail=rpath,
                            message="Couldn't hand the terminal over for the password prompt.")
@@ -727,6 +726,25 @@ class SetupLinux(Setup):
                 ok=True, detail=result.detail,
                 message="Rules removed. Replug the device to fully revoke access.")
         return SetupResult(ok=True, message=result.message, detail=result.detail)
+
+    def remove_rules_on_exit(self, device_ids: list[DeviceID]) -> SetupResult | None:
+        targets: list[SetupTarget] = []
+        keys: list[str] = []
+        for device_id in device_ids:
+            target = target_for_vidpid(device_id.vid, device_id.pid)
+            if target is None:
+                continue
+            plan = plan_uninstall(target)
+            if plan.removable:
+                targets.append(target)
+                keys += [target.key, *plan.siblings]
+        if not targets:
+            return None
+
+        def run_with_terminal(run: Callable[[], int]) -> int | None:
+            return run() if sys.stdin.isatty() else None     # the terminal may be closed by now
+
+        return remove_rule(targets[0], also_keys=tuple(keys), run_with_terminal=run_with_terminal)
 
     async def _wait_for_access(self, device_id: DeviceID, *, writable: bool,
                                timeout: float = 5.0, interval: float = 0.1) -> bool:

@@ -631,6 +631,51 @@ def test_remove_rule_wide_clears_the_family(monkeypatch, tmp_path):
     assert "wifit3-rt5372.conf" in seen["cmd"] and "wifit3-rt2800usb.conf" in seen["cmd"]
 
 
+_RT5372_DEVICE = DeviceID(0x148F, 0x5372, "RT5372")
+_AR9271_DEVICE = DeviceID(*AR9271, "AR9271")
+
+
+def _rules_installed_on_exit(monkeypatch, tmp_path):
+    """rt5372 and rt3070 share a kernel module, ar9271 has its own; mt7601u isn't used this session."""
+    monkeypatch.setattr(lin.sys, "platform", "linux")
+    monkeypatch.setattr(lin.os, "geteuid", lambda: 1000, raising=False)
+    _point_paths_at_tmp(monkeypatch, tmp_path)
+    _write_blacklist("rt5372", "rt2800usb")
+    _write_blacklist("rt3070", "rt2800usb")
+    _write_blacklist("ar9271", "ath9k_htc")
+    _write_blacklist("mt7601u", "mt7601u")
+
+
+def test_remove_rules_on_exit_asks_once_for_every_used_chipset(monkeypatch, tmp_path, capsys):
+    _rules_installed_on_exit(monkeypatch, tmp_path)
+    elevated = _headless_sudo_host(monkeypatch, sudo_n_rc=1)
+    monkeypatch.setattr(lin.sys.stdin, "isatty", lambda: True, raising=False)
+    r = lin.SetupLinux().remove_rules_on_exit([_RT5372_DEVICE, _AR9271_DEVICE, _RT5372_DEVICE])
+    assert r.ok and "still blacklisted" not in r.message
+    assert len(elevated) == 1
+    removed = elevated[0][-1]
+    assert all(f"wifit3-{key}.conf" in removed for key in ("rt5372", "rt3070", "ar9271"))
+    assert "mt7601u" not in removed
+    assert "removing wifit3's rules for RT5372, RT3070, AR9271." in capsys.readouterr().out
+
+
+def test_remove_rules_on_exit_keeps_the_rules_when_the_terminal_is_closed(monkeypatch, tmp_path):
+    _rules_installed_on_exit(monkeypatch, tmp_path)
+    elevated = _headless_sudo_host(monkeypatch, sudo_n_rc=1)
+    monkeypatch.setattr(lin.sys.stdin, "isatty", lambda: False, raising=False)
+    r = lin.SetupLinux().remove_rules_on_exit([_RT5372_DEVICE])
+    assert not r.ok and not elevated
+
+
+def test_remove_rules_on_exit_does_nothing_without_installed_rules(monkeypatch, tmp_path):
+    monkeypatch.setattr(lin.sys, "platform", "linux")
+    _point_paths_at_tmp(monkeypatch, tmp_path)
+    elevated = _headless_sudo_host(monkeypatch, sudo_n_rc=1)
+    assert lin.SetupLinux().remove_rules_on_exit([_RT5372_DEVICE]) is None
+    assert lin.SetupLinux().remove_rules_on_exit([]) is None
+    assert not elevated
+
+
 def test_linux_setup_result_defaults():
     r = SetupResult(ok=True, message="x")
     assert r.ok and not r.cancelled and r.detail is None

@@ -379,6 +379,7 @@ class DeviceManager:
             from wifit3.ui.setup.bringup_prompter import BringupPrompter
             prompter = BringupPrompter(app)
         self.prompter = prompter
+        self.used_devices: list[DeviceID] = []
         self._name_counter = 0
         self._ejector = ZeroCdEjector(zerocd_ids, raw_devices)
 
@@ -403,6 +404,7 @@ class DeviceManager:
     async def _bringup(self, device_id, *, bail_at_permissions: bool) -> BringupResult:
         if self.setup.in_use(device_id):
             return BringupResult.failed(f"{device_id.chipset}: already in use by another program")
+        self.used_devices.append(device_id)
         if self.setup.requires_setup(device_id):
             if bail_at_permissions:
                 return BringupResult.failed("Installation required. START it from the main menu.")

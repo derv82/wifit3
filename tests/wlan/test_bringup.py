@@ -127,15 +127,18 @@ async def test_run_success_pools_card(monkeypatch):
     assert res.status is Status.READY
     assert app.array is not None and len(app.array.members) == 1
     assert bm.prompter.opened and bm.prompter.closed
+    assert bm.used_devices == [_DEV]
 
 
 async def test_card_in_use_fails_without_offering_the_install(monkeypatch):
     _queue_builds(monkeypatch, FakeInterface(ok=True))
     setup = FakeSetup(in_use=True)
     app = FakeApp()
-    res = await _mgr(app, setup=setup).bringup(_DEV)
+    bm = _mgr(app, setup=setup)
+    res = await bm.bringup(_DEV)
     assert res.status is Status.FAILED
     assert "already in use by another program" in res.message
+    assert bm.used_devices == []
     assert setup.installed == 0
     assert app.array is None
 

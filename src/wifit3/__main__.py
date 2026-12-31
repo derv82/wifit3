@@ -66,6 +66,7 @@ def main() -> None:
         return
 
     # Lazy import for WEP cracker ProcessPoolExecutor case
+    from wifit3.persist.config import Config
     from wifit3.ui.app import WifiteApp
 
     cli_log_level = None
@@ -95,7 +96,13 @@ def main() -> None:
             sys.stderr.write("wifit3: stdin is not a terminal; run wifit3 from a TTY\n")
             raise SystemExit(2)
 
-    WifiteApp(cli_log_level=cli_log_level).run()
+    app = WifiteApp(cli_log_level=cli_log_level)
+    app.run()
+
+    if Config.remove_rules_on_exit:
+        result = app.device_manager.setup.remove_rules_on_exit(app.device_manager.used_devices)
+        if result is not None and sys.stdin.isatty():
+            print(result.message)
 
     # Closing a `textual serve` tab leaves Textual's Windows input thread blocked on stdin.
     if sys.platform == "win32" and os.environ.get("TEXTUAL_DRIVER"):
