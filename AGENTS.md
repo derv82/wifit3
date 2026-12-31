@@ -84,6 +84,7 @@ chips/   driver.py is the Driver ABC; one dir per chip subclasses it
 
 ```
 ui/      Textual screens (Splash → Scanner → Focus); WifiteApp holds the DeviceManager + active interface
+ui/setup/ install, uninstall and replug dialogs
 models/  project-wide dataclasses: AccessPoint, Client, DeviceID (DeviceID is also used by the core engine)
 campaigns/ AutoDeauth, PMKID harvest, WPS PIN, WEP/Replay, EvilTwin
 vault/   cracking-tool jobs: VaultManager + tools/ (hashcat)

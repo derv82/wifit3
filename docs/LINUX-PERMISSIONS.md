@@ -1,7 +1,7 @@
 # Linux device permissions: current model, the problem, and a per-module rebuild
 
 **Status:** design notes for a future build-out. The "Current model" section describes shipped code
-(cited by file:line); everything from "The problem" onward is a proposal, not implemented.
+(cited by function name); everything from "The problem" onward is a proposal, not implemented.
 
 **Audience:** assumes little Linux driver knowledge. The Background section starts from scratch.
 
@@ -71,33 +71,31 @@ without a userland access rule (so wifit3 still cannot open it). That half-state
 
 Code: `src/wifit3/setup/linux.py`, `src/wifit3/setup/__init__.py`.
 
-**The opt-in unit is one wifit3 driver.** `SetupTarget` (`setup/__init__.py:13`) is built by
-`target_for_vidpid` (`setup/__init__.py:28`) from a single driver class: `key` is the registry name
+**The opt-in unit is one wifit3 driver.** `SetupTarget` is built by
+`target_for_vidpid` from a single driver class: `key` is the registry name
 (e.g. `"rt5372"`), `ids` is that one driver's `SUPPORTED_IDS`.
 
-**Each target writes one file pair, named by the driver key** (`setup/linux.py:72`, `:77`):
+**Each target writes one file pair, named by the driver key** (`rule_path`, `blacklist_path`):
 
 - `/etc/udev/rules.d/60-wifit3-<key>.rules` : one `SUBSYSTEM=="usb"...` line per VID:PID in
-  `target.ids` (`emit_udev_text`, `setup/linux.py:199`).
+  `target.ids` (`emit_udev_text`).
 - `/etc/modprobe.d/wifit3-<key>.conf` : `blacklist`/`install` for the modules discovered for the card
-  (`emit_blacklist_text`, `setup/linux.py:214`).
+  (`emit_blacklist_text`).
 
 **The blacklisted module list is discovered live** at install time from the plugged-in card:
 sysfs bound driver, plus `modprobe -R` on the card's modaliases, plus the driver's
-`CONFLICTING_LINUX_MODULES` as a fallback hint (`discover_kernel_modules`, `setup/linux.py:188`).
+`CONFLICTING_LINUX_MODULES` as a fallback hint (`discover_kernel_modules`).
 Live discovery is deliberate: it reflects what is actually installed (mainline vs DKMS) instead of a
 static list that rots.
 
-**Install and uninstall each run under one elevation** (`pkexec`/`sudo`): `install_rule`
-(`setup/linux.py:452`) stages the two files and `install`s them in one `sh -c`; `remove_rule`
-(`setup/linux.py:505`) `rm`s them.
+**Install and uninstall each run under one elevation** (`pkexec`/`sudo`): `install_rule` stages
+the two files and `install`s them in one `sh -c`; `remove_rule` `rm`s them.
 
 **Uninstall already reference-counts shared modules.** Because several driver keys can each blacklist
-the same module, `plan_uninstall` (`setup/linux.py:416`) scans wifit3's own `*.conf` files, finds the
-**sibling** targets that share a module (`SiblingConf`, `setup/linux.py:337`), and the splash offers a
+the same module, `plan_uninstall` scans wifit3's own `*.conf` files, finds the
+**sibling** targets that share a module, and the splash offers a
 "narrow" (this key only) or "wide" (this key plus siblings) removal. A narrow removal that leaves the
-module still blocked by a sibling reports which chipset is still blocking it (`_residual_blocked`,
-`setup/linux.py:435`).
+module still blocked by a sibling reports which chipset is still blocking it (`_residual_blocked`).
 
 ---
 
@@ -160,7 +158,7 @@ VID:PIDs granted) or not.
 
 ### 6a. What this simplifies
 
-The reference-counting machinery (`SiblingConf`, `plan_uninstall`, `_residual_blocked`)
+The reference-counting machinery (`plan_uninstall`, `_residual_blocked`)
 exists only because two files could blacklist the same module. With one file per
 module that cannot happen, so that whole subsystem can be deleted. Uninstall becomes: remove this
 module's pair.

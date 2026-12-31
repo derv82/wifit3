@@ -445,7 +445,7 @@ class DeviceManager:
             return BringupResult.failed(f"{device_id.chipset}: bring-up failed: {e}")
 
     async def uninstall(self, device_id) -> SetupResult:
-        """Reverse a prior setup for ``device_id`` (the splash's ✕ button). Shows the progress modal
+        """Reverse a prior setup for ``device_id`` (the splash's Uninstall button). Shows the progress modal
         so the setup's status lines (removing rules, revoking access) are visible."""
         await self.prompter.open(f"Uninstalling {device_id.description}…")
         try:

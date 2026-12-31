@@ -1,6 +1,6 @@
 """Cross-platform device-setup *actions*: the privileged step that makes a card openable.
 
-This package is the privileged action layer behind the splash's Install / Restore (✕) buttons and
+This package is the privileged action layer behind the splash's START and Uninstall buttons and
 the bring-up engine, dispatched by :class:`wifit3.setup.base.Setup`: WinUSB bind/unbind on Windows,
 kernel detach + udev on Linux, no privileged step on macOS (nothing binds the supported
 RTL/MT/RT/AR cards there). The per-chipset VID:PID list each step needs comes from the driver

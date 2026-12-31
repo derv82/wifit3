@@ -92,7 +92,7 @@ class Setup(ABC):
 
     @abstractmethod
     async def uninstall(self, device_id: DeviceID, ui: Prompter) -> SetupResult:
-        """Reverse a prior install (the splash's ✕ button). Returns a result for the caller to report."""
+        """Reverse a prior install (the splash's Uninstall button). Returns a result for the caller to report."""
         ...
 
 

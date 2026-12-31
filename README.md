@@ -37,6 +37,7 @@
   - **PushButton (PBC):** Detects physical WPS button presses and immediately extracts the plaintext WPA PSK.
   - **PIN Brute-Force:** Resumable WPS PIN cracking with known-PIN database and AP lock monitoring.
 - **WEP Suite:** Pure Python ARP replay, ChopChop, Fake Authentication, and PTW key recovery.
+- **Recording:** Press `r` to save live traffic to a `.pcap` file.
 
 ### Vault & Cracking
 - **Vault:** Shows every capture per AP, its PSK status (current, stale or uncracked); search, add credentials by hand; `Show AP` and `Verify` against the live AP.
@@ -123,7 +124,7 @@ Binary executable is written to `dist/` subdirectory.
 
 wifit3 automatically handles hardware configuration within the app, after clicking the `START` button:
 
-- **Linux:** Prompts once via `pkexec`/`sudo` to write udev permissions and blocklists in `/etc/modprobe.d/`.
+- **Linux:** Prompts once via `pkexec`/`sudo` to write rules in `/etc/udev/rules.d/` and `/etc/modprobe.d/`.
 - **macOS:** No installation required; plug in the device and select *Allow* in the authorization dialog.
 - **Windows:** Prompts once via UAC to install WinUSB for the device.
 - **VirtualBox:** Add your device(s) to VirtualBox's `USB Filters` *before* plugging in.
@@ -133,8 +134,8 @@ Return the previously-installed device to your operating system's Wi-Fi stack:
 
 1. Select the card on the wifit3 splash screen.
 2. Click the `Uninstall` button and confirm.
-3. Accept the elevation prompt (UAC on Windows or `pkexec` on Linux).
-4. Unplug and re-plug the adapter.
+3. Accept the elevation prompt (UAC on Windows or `pkexec`/`sudo` on Linux).
+4. On Linux, unplug and replug the device.
 
 On Linux, this deletes wifit3's `udev` and `modprobe` rules.
 On Windows, this uninstalls the WinUSB binding, and triggers a PnP device rescan (old driver reattaches).
