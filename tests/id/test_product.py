@@ -4,7 +4,7 @@ import pytest
 from wifit3.chips.products import ALFA, EDUP, Edimax, Elecom, Fenvi, LBLINK, Mercusys, OnNetworks, Panda, ProductName, TPLink
 from wifit3.device import manager
 from wifit3.id.common import VENDOR_BY_OUI
-from wifit3.id.product import NAME_MAX, display_name, resolve_product
+from wifit3.id.product import NAME_MAX, display_name, display_names, resolve_product
 from tests.wlan_interface import wlan_interface
 
 _AR9271 = (TPLink.TL_WN722N_V1, ALFA.AWUS036NHA)
@@ -76,6 +76,15 @@ def test_display_name_drops_the_brand_when_too_long():
 
 def test_display_name_is_the_chipset_when_nothing_resolves():
     assert display_name(wlan_interface("AR9271", products=_AR9271, mac_address="02:00:00:00:00:01")) == "AR9271"
+
+
+def test_display_names_adds_mac_octets_only_to_devices_that_share_a_name():
+    first = wlan_interface("AR9271", products=(TPLink.TL_WN722N_V1,), mac_address="02:00:00:00:00:01")
+    second = wlan_interface("AR9271", products=(TPLink.TL_WN722N_V1,), mac_address="02:00:00:00:00:02")
+    other = wlan_interface("AR9271", products=(ALFA.AWUS036NHA,), mac_address="02:00:00:00:00:03")
+    names = display_names([first, second, other])
+    assert {iface: name.plain for iface, name in names.items()} == {
+        first: "TL-WN722N:00:00:01", second: "TL-WN722N:00:00:02", other: "ALFA AWUS036NHA"}
 
 
 def _supported_entries():

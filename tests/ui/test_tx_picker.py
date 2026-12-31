@@ -61,7 +61,7 @@ async def test_picker_single_card_is_a_plain_label():
         p = pilot.app.query_one(TxDevicePicker)
         p.sync([solo], 6, solo, locked=False)
         await pilot.pause(0)
-        assert p._text == "ALFA AWUS036ACM"     # no caret
+        assert p._text.plain == "ALFA AWUS036ACM"     # no caret
         assert p.can_focus is False             # nothing to open
 
 
@@ -77,7 +77,7 @@ async def test_picker_locked_during_campaign_wont_open():
         p = pilot.app.query_one(TxDevicePicker)
         p.sync([a, b], 6, a, locked=True)
         await pilot.pause(0)
-        assert p.can_focus is False and not p._text.endswith("▼")
+        assert p.can_focus is False and not p._text.plain.endswith("▼")
         p.action_open()
         await pilot.pause(0)
         assert p.query_one("#tx-overlay").display is False

@@ -18,7 +18,7 @@ from textual.widgets.option_list import Option
 from wifit3.wlan.array import fake_mac_rank
 from wifit3.wlan.channels import band_label
 from wifit3.wlan.interface import WlanInterface
-from wifit3.id.product import display_name
+from wifit3.id.product import display_names
 
 
 @dataclass
@@ -30,11 +30,11 @@ class DeviceRow:
     current: bool       # the card that will actually TX for this target
 
 
-def _prompt(iface: WlanInterface, *, disabled: bool, warn: bool, current: bool) -> Text:
+def _prompt(iface: WlanInterface, name: Text, *, disabled: bool, warn: bool, current: bool) -> Text:
     text = Text(no_wrap=True)
     if warn:
         text.append("! ", style="orange1 bold")   # plain ASCII: ⚠ is emoji-width and skews the row
-    text.append(display_name(iface))
+    text.append_text(name)
     if current:
         text.append("  ✓", style="green")
     elif disabled:
@@ -51,12 +51,13 @@ def build_rows(members: List[WlanInterface], channel: Optional[int],
     MAC-capable; marked current when it is the elected TX card (``current``)."""
     reachable = [m for m in members if channel is None or channel in m.supported_channels]
     best = min((fake_mac_rank(m) for m in reachable), default=None)
+    names = display_names(members)
     rows: List[DeviceRow] = []
     for m in members:
         disabled = channel is not None and channel not in m.supported_channels
         warn = (not disabled) and best is not None and fake_mac_rank(m) > best
         current_row = m is current
-        rows.append(DeviceRow(m, _prompt(m, disabled=disabled, warn=warn, current=current_row),
+        rows.append(DeviceRow(m, _prompt(m, names[m], disabled=disabled, warn=warn, current=current_row),
                               disabled, current_row))
     return rows
 
@@ -78,7 +79,7 @@ class TxDevicePicker(Widget):
     DEFAULT_CSS = """
     TxDevicePicker { width: 20; height: 1; }
     TxDevicePicker #tx-overlay {
-        display: none; width: 30; max-height: 8;
+        display: none; width: 32; max-height: 8;
         overlay: screen; constrain: none inside;
         background: $surface; border: round $primary; padding: 0;
     }
@@ -98,7 +99,7 @@ class TxDevicePicker(Widget):
 
     def __init__(self, initial: str = "", **kwargs) -> None:
         super().__init__(**kwargs)
-        self._text = initial
+        self._text = Text(initial)
         self._members: list = []
         self._channel: Optional[int] = None
         self._current = None
@@ -118,8 +119,8 @@ class TxDevicePicker(Widget):
         self._current = current
         self._can_open = len(self._members) > 1 and not locked
         self.can_focus = self._can_open
-        name = display_name(current) if current is not None else "no card"
-        text = f"{name} ▼" if self._can_open else name
+        name = display_names(self._members)[current] if current is not None else Text("no card")
+        text = Text.assemble(name, " ▼") if self._can_open else name
         if self.is_mounted:
             if text != self._text:
                 self.query_one("#card-chipset", Static).update(text)

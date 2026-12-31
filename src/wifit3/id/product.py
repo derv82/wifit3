@@ -1,6 +1,10 @@
 """Which retail product a card is, and the name the app shows for it."""
 import functools
+from collections import Counter
+from collections.abc import Sequence
 from typing import Optional
+
+from rich.text import Text
 
 from wifit3.chips.products import ProductName
 from wifit3.id.common import lookup_oui
@@ -40,3 +44,18 @@ def display_name(iface: WlanInterface) -> str:
     if len(branded) <= NAME_MAX:
         return branded
     return product.model
+
+
+def display_names(ifaces: Sequence[WlanInterface]) -> dict[WlanInterface, Text]:
+    """Each device's ``display_name``; devices that share one get ``model:dd:ee:ff`` instead."""
+    name_counts = Counter(display_name(iface) for iface in ifaces)
+    names = {}
+    for iface in ifaces:
+        name = display_name(iface)
+        if name_counts[name] > 1 and iface.mac_address:
+            product = resolve_product(iface.products, iface.vid, iface.mac_address)
+            model = product.model if product else name
+            names[iface] = Text.assemble(model[:9], (iface.mac_address[-9:], "bold dim"))
+        else:
+            names[iface] = Text(name)
+    return names

@@ -11,7 +11,7 @@ from textual.widgets import Button, Checkbox, Input, Label, Select
 from wifit3.chips.driver import FakeMacSupport
 from wifit3.wlan.array import fake_mac_rank
 from wifit3.wlan.interface import WlanInterface
-from wifit3.id.product import display_name
+from wifit3.id.product import display_names
 from wifit3.campaigns.eviltwin import (
     EvilTwinInput, PuntMode, default_punt_modes, csa_target_channel,
 )
@@ -88,6 +88,7 @@ class EvilTwinInputModal(ModalScreen[Optional[EvilTwinInput]]):
     def compose(self) -> ComposeResult:
         twin = self._hosts[0] if self._hosts else None
         punter = next((m for m in self._punters if m is not twin), twin)
+        names = display_names(self._punters)
         d_modes = default_punt_modes(self.target)
         robust_frames_blocked = self.target.pmf_posture in (PmfPosture.REQUIRED, PmfPosture.INVALID)
         ssid_bytes = self.target.ssid_bytes or b""
@@ -100,7 +101,7 @@ class EvilTwinInputModal(ModalScreen[Optional[EvilTwinInput]]):
 
             with Horizontal(classes="row"):
                 yield Label("EvilTwin interface", classes="row-label")
-                yield Select([(display_name(m), m.name) for m in self._hosts],
+                yield Select([(names[m], m.name) for m in self._hosts],
                              value=twin.name if twin else Select.BLANK,
                              allow_blank=False, id="twin-iface")
 
@@ -124,7 +125,7 @@ class EvilTwinInputModal(ModalScreen[Optional[EvilTwinInput]]):
 
             with Horizontal(classes="row"):
                 yield Label("Punter interface", classes="row-label")
-                yield Select([(display_name(m), m.name) for m in self._punters],
+                yield Select([(names[m], m.name) for m in self._punters],
                              value=punter.name if punter else Select.BLANK,
                              allow_blank=False, id="punt-iface")
 
