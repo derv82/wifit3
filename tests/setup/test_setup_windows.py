@@ -149,14 +149,14 @@ async def test_install_cancelled_shows_no_error(monkeypatch):
 
 async def test_uninstall_cancelled(monkeypatch):
     monkeypatch.setattr(win, "restore_driver", lambda v, p, **kw: _Restore(ok=True))
-    res = await win.SetupWindows().uninstall(_DEV, FakePrompter(ask=None))
+    res = await win.SetupWindows().uninstall(_DEV, FakePrompter(ask=False))
     assert res.cancelled and not res.ok
 
 
 async def test_uninstall_success(monkeypatch):
     monkeypatch.setattr(win, "restore_driver",
                         lambda v, p, **kw: _Restore(ok=True, message="removed"))
-    res = await win.SetupWindows().uninstall(_DEV, FakePrompter(ask="narrow"))
+    res = await win.SetupWindows().uninstall(_DEV, FakePrompter(ask=True))
     assert isinstance(res, SetupResult) and res.ok and res.message == "removed"
 
 

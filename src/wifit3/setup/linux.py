@@ -411,6 +411,25 @@ def modules_in_conf(path) -> set[str]:
     return mods
 
 
+@dataclass(frozen=True)
+class ChipsetRules:
+    """The rules files wifit3 installed for one chipset. A file that isn't installed is None."""
+    chipset: str
+    udev_file: str | None
+    modprobe_file: str | None
+    kernel_modules: list[str]
+
+
+def installed_rules(key: str, chipset: str) -> ChipsetRules:
+    """Which of ``key``'s two rules files exist, and the kernel modules they blacklist."""
+    udev_file, modprobe_file = rule_path(key), blacklist_path(key)
+    return ChipsetRules(
+        chipset=chipset,
+        udev_file=udev_file if Path(udev_file).exists() else None,
+        modprobe_file=modprobe_file if Path(modprobe_file).exists() else None,
+        kernel_modules=sorted(modules_in_conf(modprobe_file)))
+
+
 def _installed_blacklist_confs() -> dict[str, Path]:
     """Every installed wifit3 blacklist conf, keyed by its (filename-safe) chipset key."""
     base = Path(BLACKLIST_DIR)
@@ -715,10 +734,10 @@ class SetupLinux(Setup):
         if not plan.removable:
             return SetupResult(ok=True, message=f"No wifit3 rules installed for {name}.")
 
-        from wifit3.ui.setup.uninstall_modal import ConfirmUninstallDialog
-        choice = await ui.ask(ConfirmUninstallDialog(
-            name, "linux", siblings=[s.description for s in plan.siblings],
-            has_own_files=plan.has_own_files))
+        from wifit3.ui.setup.linux_uninstall_modal import LinuxUninstallModal
+        choice = await ui.ask(LinuxUninstallModal(
+            installed_rules(target.key, name),
+            [installed_rules(sibling.key, sibling.key.upper()) for sibling in plan.siblings]))
         if choice is None:
             return SetupResult(ok=False, cancelled=True, message="Uninstall cancelled.")
 

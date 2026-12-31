@@ -639,9 +639,8 @@ class SetupWindows(Setup):
         return await asyncio.to_thread(find_device, device_id) or device_id
 
     async def uninstall(self, device_id: DeviceID, ui: Prompter) -> SetupResult:
-        from wifit3.ui.setup.uninstall_modal import ConfirmUninstallDialog
-        name = device_id.chipset
-        if await ui.ask(ConfirmUninstallDialog(name, "win")) is None:
+        from wifit3.ui.setup.windows_uninstall_modal import WindowsUninstallModal
+        if not await ui.ask(WindowsUninstallModal(device_id.chipset)):
             return SetupResult(ok=False, cancelled=True, message="Uninstall cancelled.")
         from wifit3.ui.wiffy import UNINSTALL_LINES
         ui.status(f"Removing wifit3 driver for {device_id.description}…")
