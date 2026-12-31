@@ -20,7 +20,7 @@ class SetupTarget:
     every card that driver claims. ``key`` names the per-chipset rule/blacklist file pair.
     """
     key: str                              # registry/chipset name, e.g. "ar9271", names the files
-    description: str                      # human label of the card the user selected
+    chipsets: tuple[str, ...]             # every chipset this driver claims
     ids: tuple[tuple[int, int], ...]      # every VID:PID this driver claims
     module_hints: tuple[str, ...]         # fallback names (driver's CONFLICTING_LINUX_MODULES)
     replug_after_modprobe: bool = False   # warm card can't recover → make the user replug (cold)
@@ -42,7 +42,8 @@ def target_for_vidpid(vid: int, pid: int) -> SetupTarget | None:
         return None
     driver_cls, _ = driver_for(vid, pid)
     ids = tuple(sorted(vp for vp, c in vidpids.items() if c.key == claim.key))
+    chipsets = tuple(sorted({vidpids[vp].entry.chipset for vp in ids}))
     return SetupTarget(
-        key=claim.key, description=claim.entry.description, ids=ids,
+        key=claim.key, chipsets=chipsets, ids=ids,
         module_hints=tuple(driver_cls.CONFLICTING_LINUX_MODULES),
         replug_after_modprobe=driver_cls.LINUX_REPLUG_AFTER_MODPROBE)

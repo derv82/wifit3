@@ -16,7 +16,7 @@ _DEV = DeviceID(0x0BDA, 0x8813, "RTL8814AU (Alfa AWUS1900)", bus=1, address=5)
 
 
 def _target(*, replug=False):
-    return SetupTarget(key="rtl8814au", description="RTL8814AU", ids=((0x0BDA, 0x8813),),
+    return SetupTarget(key="rtl8814au", chipsets=("RTL8814AU",), ids=((0x0BDA, 0x8813),),
                        module_hints=("8814au",), replug_after_modprobe=replug)
 
 
@@ -27,6 +27,7 @@ class FakePrompter:
         self.terminal_runs = 0
 
     async def ask(self, dialog):
+        self.dialog = dialog
         return self._ask
 
     async def wait_replug(self, device_id):
@@ -51,16 +52,11 @@ class _Result:
 
 class _Plan:
     def __init__(self, removable=True, siblings=(), has_own=True):
-        self._removable, self.siblings, self.has_own_files = removable, list(siblings), has_own
+        self._removable, self.siblings, self.has_own_files = removable, tuple(siblings), has_own
 
     @property
     def removable(self):
         return self._removable
-
-
-class _Sib:
-    def __init__(self, key, description):
-        self.key, self.description = key, description
 
 
 async def _access_ok(self, device_id, *, writable, timeout=5.0, interval=0.1):
@@ -76,6 +72,8 @@ def _stub_platform_bits(monkeypatch):
     # current_user() does `import pwd` (Unix-only); usb_node_path enumerates the bus. Stub both so
     # the orchestration runs on any host.
     monkeypatch.setattr(lin, "current_user", lambda: "tester")
+    monkeypatch.setattr(lin, "_access_group", lambda: None)
+    monkeypatch.setattr(lin.os, "geteuid", lambda: 1000, raising=False)
     monkeypatch.setattr(lin, "usb_node_path", lambda dev: "/dev/bus/usb/001/005")
 
 
@@ -87,6 +85,17 @@ async def test_install_declined_writes_nothing(monkeypatch):
     monkeypatch.setattr(lin, "install_rule", lambda *a, **k: called.append(1) or _Result())
     assert await lin.SetupLinux().install(_DEV, FakePrompter(ask=False)) is None
     assert called == []
+
+
+@pytest.mark.parametrize("uid, group, grantee", [
+    (0, "sudo", None), (1000, "wheel", "group wheel"), (1000, None, "user tester")])
+async def test_install_dialog_names_who_gets_access(monkeypatch, uid, group, grantee):
+    monkeypatch.setattr(lin, "target_for_vidpid", lambda v, p: _target())
+    monkeypatch.setattr(lin.os, "geteuid", lambda: uid, raising=False)
+    monkeypatch.setattr(lin, "_access_group", lambda: group)
+    ui = FakePrompter(ask=False)
+    await lin.SetupLinux().install(_DEV, ui)
+    assert ui.dialog.grantee == grantee
 
 
 async def test_install_happy_no_replug(monkeypatch):
@@ -115,7 +124,7 @@ async def test_install_rule_failure_reports_error(monkeypatch):
     monkeypatch.setattr(lin, "install_rule", lambda *a, **k: _Result(ok=False, message="boom"))
     ui = FakePrompter()
     assert await lin.SetupLinux().install(_DEV, ui) is None
-    assert ui.errors and ui.errors[0][0] == "Couldn't install the device rules"
+    assert ui.errors and ui.errors[0][0] == "Couldn't install wifit3's rules"
 
 
 async def test_install_cancelled_elevation_shows_no_error(monkeypatch):
@@ -171,7 +180,7 @@ async def test_uninstall_cancelled(monkeypatch):
 async def test_uninstall_narrow_removes_only_self(monkeypatch):
     seen = {}
     monkeypatch.setattr(lin, "target_for_vidpid", lambda v, p: _target())
-    monkeypatch.setattr(lin, "plan_uninstall", lambda t: _Plan(siblings=[_Sib("rt3070", "RT3070")]))
+    monkeypatch.setattr(lin, "plan_uninstall", lambda t: _Plan(siblings=["rt3070"]))
     monkeypatch.setattr(lin, "remove_rule",
                         lambda t, *, node, also_keys, run_with_terminal: seen.update(also=also_keys) or _Result(ok=True, message="removed"))
     monkeypatch.setattr(lin.SetupLinux, "_wait_for_access", _access_ok)
@@ -182,7 +191,7 @@ async def test_uninstall_narrow_removes_only_self(monkeypatch):
 async def test_uninstall_wide_passes_sibling_keys(monkeypatch):
     seen = {}
     monkeypatch.setattr(lin, "target_for_vidpid", lambda v, p: _target())
-    monkeypatch.setattr(lin, "plan_uninstall", lambda t: _Plan(siblings=[_Sib("rt3070", "RT3070")]))
+    monkeypatch.setattr(lin, "plan_uninstall", lambda t: _Plan(siblings=["rt3070"]))
     monkeypatch.setattr(lin, "remove_rule",
                         lambda t, *, node, also_keys, run_with_terminal: seen.update(also=also_keys) or _Result(ok=True, message="removed"))
     monkeypatch.setattr(lin.SetupLinux, "_wait_for_access", _access_ok)

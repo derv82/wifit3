@@ -34,9 +34,9 @@ class WindowsInstallModal(ModalScreen[bool]):
     WindowsInstallModal { align: center middle; }
     WindowsInstallModal #dialog {
         width: 72; max-width: 96%; height: auto;
-        border: thick $primary; background: $surface; padding: 1 2;
+        border: thick $accent; background: $surface; padding: 1 2;
     }
-    WindowsInstallModal #title { width: 1fr; text-align: center; text-style: bold; margin-bottom: 1; }
+    WindowsInstallModal #title { width: 1fr; text-align: center; text-style: bold; color: $text-accent; margin-bottom: 1; }
     WindowsInstallModal #body { width: 1fr; }
     WindowsInstallModal #zadig { margin: 0 0 1 3; }
     WindowsInstallModal #button-row { height: auto; align: center middle; }

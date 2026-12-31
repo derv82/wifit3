@@ -44,7 +44,7 @@ def _no_terminal(run):
 
 
 def _target(key="ar9271", ids=(AR9271,), hints=("ath9k_htc",)):
-    return SetupTarget(key=key, description="Atheros AR9271 / ALFA AWUS036NHA",
+    return SetupTarget(key=key, chipsets=("AR9271",),
                        ids=tuple(ids), module_hints=tuple(hints))
 
 
@@ -441,7 +441,7 @@ def test_install_rule_headless_password_sudo_runs_with_terminal(monkeypatch, tmp
     assert r.ok and handed_over
     assert elevated[0][:2] == ["/usr/bin/sudo", "/usr/bin/sh"]
     out = capsys.readouterr().out
-    assert "Atheros AR9271" in out and "sudo is asking for your password" in out
+    assert "AR9271" in out and "sudo is asking for your password" in out
 
 
 def test_install_rule_terminal_unavailable_offers_manual_path(monkeypatch, tmp_path):
@@ -556,10 +556,10 @@ def test_remove_rule_non_linux_raises(monkeypatch):
 
 # --- shared-module reference counting (plan_uninstall + narrow/wide remove) ---------------------
 
-def _write_blacklist(key, desc, *modules):
+def _write_blacklist(key, *modules):
     """Write a wifit3 blacklist conf the way emit_blacklist_text would (header + blacklist lines),
-    so modules_in_conf / _desc_from_conf read it back. Needs BLACKLIST_DIR pointed at tmp."""
-    lines = [f"# wifit3 hands {desc} ({key}) to userland.", ""]
+    so modules_in_conf reads it back. Needs BLACKLIST_DIR pointed at tmp."""
+    lines = [f"# wifit3 modprobe rules for {key.upper()}", ""]
     for m in modules:
         lines += [f"blacklist {m}", f"install {m} /bin/true"]
     Path(blacklist_path(key)).write_text("\n".join(lines) + "\n")
@@ -567,36 +567,35 @@ def _write_blacklist(key, desc, *modules):
 
 def test_modules_in_conf_parses_blacklist_lines(monkeypatch, tmp_path):
     _point_paths_at_tmp(monkeypatch, tmp_path)
-    _write_blacklist("rt5372", "Ralink RT5372 (Panda)", "rt2800usb", "rt2800lib")
+    _write_blacklist("rt5372", "rt2800usb", "rt2800lib")
     assert lin.modules_in_conf(blacklist_path("rt5372")) == {"rt2800usb", "rt2800lib"}
 
 
 def test_plan_uninstall_no_siblings(monkeypatch, tmp_path):
     _point_paths_at_tmp(monkeypatch, tmp_path)
-    _write_blacklist("ar9271", "Atheros AR9271", "ath9k_htc")
+    _write_blacklist("ar9271", "ath9k_htc")
     plan = lin.plan_uninstall(_target(key="ar9271"))
     assert plan.siblings == () and plan.has_own_files and plan.removable
 
 
 def test_plan_uninstall_finds_direct_sibling(monkeypatch, tmp_path):
     _point_paths_at_tmp(monkeypatch, tmp_path)
-    _write_blacklist("rt5372", "Ralink RT5372 (Panda PAU05)", "rt2800usb")
-    _write_blacklist("rt2800usb", "Ralink RT5572 (PAU09)", "rt2800usb")
+    _write_blacklist("rt5372", "rt2800usb")
+    _write_blacklist("rt2800usb", "rt2800usb")
     plan = lin.plan_uninstall(_target(key="rt5372"))
     assert plan.has_own_files
-    assert [s.key for s in plan.siblings] == ["rt2800usb"]
-    assert plan.siblings[0].description == "Ralink RT5572 (PAU09)"   # parsed from the conf header
+    assert plan.siblings == ("rt2800usb",)
 
 
 def test_plan_uninstall_false_negative_card_with_no_conf_of_its_own(monkeypatch, tmp_path):
     # PAU09 (rt2800usb) was never explicitly installed: only rt5372's blacklist displaced it. Its
     # module comes from live discovery (mocked), and rt5372 surfaces as the blocker to remove.
     _point_paths_at_tmp(monkeypatch, tmp_path)
-    _write_blacklist("rt5372", "Ralink RT5372 (Panda)", "rt2800usb")
+    _write_blacklist("rt5372", "rt2800usb")
     monkeypatch.setattr(lin, "discover_kernel_modules", lambda t: ["rt2800usb"])
     plan = lin.plan_uninstall(_target(key="rt2800usb"))
     assert not plan.has_own_files                       # no rt2800usb files installed
-    assert [s.key for s in plan.siblings] == ["rt5372"] and plan.removable
+    assert plan.siblings == ("rt5372",) and plan.removable
 
 
 def _stub_elevation(monkeypatch):
@@ -610,25 +609,25 @@ def _stub_elevation(monkeypatch):
 def test_remove_rule_narrow_leaves_sibling_blocked(monkeypatch, tmp_path):
     monkeypatch.setattr(lin.sys, "platform", "linux")
     _point_paths_at_tmp(monkeypatch, tmp_path)
-    _write_blacklist("rt5372", "Ralink RT5372", "rt2800usb")
-    _write_blacklist("rt2800usb", "Ralink RT5572", "rt2800usb")
+    _write_blacklist("rt5372", "rt2800usb")
+    _write_blacklist("rt2800usb", "rt2800usb")
     seen = _stub_elevation(monkeypatch)
     r = remove_rule(_target(key="rt5372"), run_with_terminal=_no_terminal,
                     node="/dev/bus/usb/003/053")
     assert r.ok
-    assert "rt2800usb" in r.message and "blocked" in r.message.lower()   # names the residual module
+    assert "rt2800usb is still blacklisted" in r.message   # names the residual module
     assert "60-wifit3-rt5372.rules" in seen["cmd"] and "wifit3-rt2800usb.conf" not in seen["cmd"]
 
 
 def test_remove_rule_wide_clears_the_family(monkeypatch, tmp_path):
     monkeypatch.setattr(lin.sys, "platform", "linux")
     _point_paths_at_tmp(monkeypatch, tmp_path)
-    _write_blacklist("rt5372", "Ralink RT5372", "rt2800usb")
-    _write_blacklist("rt2800usb", "Ralink RT5572", "rt2800usb")
+    _write_blacklist("rt5372", "rt2800usb")
+    _write_blacklist("rt2800usb", "rt2800usb")
     seen = _stub_elevation(monkeypatch)
     r = remove_rule(_target(key="rt5372"), run_with_terminal=_no_terminal, node="/dev/bus/usb/003/053",
                     also_keys=("rt2800usb",))
-    assert r.ok and "replug" in r.message.lower() and "blocked" not in r.message.lower()
+    assert r.ok and "replug" in r.message.lower() and "still blacklisted" not in r.message
     assert "wifit3-rt5372.conf" in seen["cmd"] and "wifit3-rt2800usb.conf" in seen["cmd"]
 
 

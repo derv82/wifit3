@@ -7,10 +7,10 @@ from textual.containers import Center, Horizontal, Vertical
 from textual.screen import ModalScreen
 from textual.widgets import Button, Label, LoadingIndicator
 
-_UNPLUG = ("Permissions are installed for the [bold]{name}[/].\n"
-           "A replug is required to refresh the card's state.\n\n"
-           "Waiting for you to [bold $text-warning]unplug the card now…[/]")
-_REPLUG = ("[bold $text-success]Card removed ✓[/]\n\n"
+_UNPLUG = ("wifit3's rules are installed for the [bold]{name}[/].\n"
+           "Unplug and replug the device to use it.\n\n"
+           "Waiting for you to [bold $text-warning]unplug the device now…[/]")
+_REPLUG = ("[bold $text-success]Device removed ✓[/]\n\n"
            "Waiting for you to [bold $text-warning]plug it back in…[/]")
 
 
@@ -24,7 +24,7 @@ class ReplugModal(ModalScreen[str]):
     ReplugModal { align: center middle; }
     ReplugModal #dialog {
         width: 64; max-width: 90%; height: auto;
-        border: thick $primary; background: $surface; padding: 1 2;
+        border: thick $accent; background: $surface; padding: 1 2;
     }
     ReplugModal #title { width: 1fr; text-align: center; text-style: bold; margin-bottom: 1; }
     ReplugModal #status { width: 1fr; text-align: center; margin-bottom: 1; }
@@ -41,7 +41,7 @@ class ReplugModal(ModalScreen[str]):
 
     def compose(self) -> ComposeResult:
         with Vertical(id="dialog"):
-            yield Label("[bold $text-warning]Replug Required[/]", id="title")
+            yield Label("[bold $text-accent]Replug Required[/]", id="title")
             yield Label(_UNPLUG.format(name=self._name), id="status")
             with Center(id="spin"):
                 yield LoadingIndicator()

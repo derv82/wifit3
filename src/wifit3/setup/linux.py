@@ -25,7 +25,6 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
-import re
 import shlex
 import shutil
 import subprocess
@@ -59,9 +58,8 @@ _NEVER_BLACKLIST = frozenset({
     "btusb", "bluetooth", "btrtl", "btintel", "btbcm", "btmtk",
 })
 
-_REMOVED_MSG = ("Removed the udev rule + blocklist for this chipset. Replug the card to restore its "
-                "normal Wi-Fi driver.")
-_REPLUG_MSG = ("udev rule + blocklist installed. Unplug and replug the card, then press START.")
+_REMOVED_MSG = "Removed wifit3's rules. The device returns to normal after unplugging and replugging."
+_REPLUG_MSG = "wifit3's rules are installed. Unplug and replug the device, then press START."
 
 
 def _safe(key: str) -> str:
@@ -194,9 +192,15 @@ def emit_udev_text(target: SetupTarget, *, group: str | None, user: str | None) 
     ``user``. The blacklist displaces *all* of them from the kernel, so all need userland access."""
     if group:
         access = f'GROUP="{group}", MODE="0660"'
+        grantee = f"group {group}"
     else:
         access = f'OWNER="{user}", MODE="0600"'
-    lines = [f"# wifit3 device-access rule: {target.description} ({target.key})", ""]
+        grantee = f"user {user}"
+    lines = [
+        f"# wifit3 udev rules for {', '.join(target.chipsets)}",
+        f"# Grants {grantee} access to these devices.",
+        "",
+    ]
     seen: set[tuple[int, int]] = set()
     for vid, pid in target.ids:
         if (vid, pid) in seen:
@@ -212,9 +216,9 @@ def emit_blacklist_text(target: SetupTarget, modules: list[str]) -> str:
     """The per-chipset modprobe blacklist. ``install … /bin/true`` closes the loads ``blacklist``
     alone misses (by-name / dependency), so nothing pulls the kernel driver back in."""
     lines = [
-        f"# wifit3 hands {target.description} ({target.key}) to userland.",
-        "# Stops the kernel driver binding + uploading firmware (which taints the cold-boot state",
-        "# the wifit3 port replays). Delete this file (uninstall) to return the card to normal.",
+        f"# wifit3 modprobe rules for {', '.join(target.chipsets)}",
+        f"# Stops these kernel modules from loading: {', '.join(modules)}",
+        "# To undo, remove this file, then unplug and replug the device.",
         "",
     ]
     for m in modules:
@@ -372,21 +376,13 @@ def _stage(name: str, text: str | None) -> str | None:
 
 _CONF_PREFIX = "wifit3-"
 _CONF_SUFFIX = ".conf"
-_HANDS_RE = re.compile(r"# wifit3 hands (.+) \(([^)]+)\) to userland")
-
-
-@dataclass(frozen=True)
-class SiblingConf:
-    """Another installed wifit3 chipset whose blacklist shares ≥1 kernel module with the target."""
-    key: str
-    description: str
 
 
 @dataclass(frozen=True)
 class UninstallPlan:
     """What removing a chipset entails, drives the splash's narrow/wide uninstall choice."""
     key: str
-    siblings: tuple[SiblingConf, ...]
+    siblings: tuple[str, ...]             # keys of other installed chipsets sharing a kernel module
     has_own_files: bool
 
     @property
@@ -441,20 +437,6 @@ def _installed_blacklist_confs() -> dict[str, Path]:
     return out
 
 
-def _desc_from_conf(path: Path) -> str | None:
-    """Recover the human chipset label from a conf's header comment (self-contained; no registry
-    import). Greedy match tolerates parentheses in the description: the ``(key)`` before
-    ``to userland`` anchors it."""
-    try:
-        for line in path.read_text().splitlines():
-            m = _HANDS_RE.match(line.strip())
-            if m:
-                return m.group(1).strip()
-    except OSError:
-        pass
-    return None
-
-
 def _target_modules(target: SetupTarget) -> set[str]:
     """The kernel modules ``target`` blocks: its own conf if installed, else live discovery (which
     works even on an unbound card via modalias) so the never-explicitly-installed sibling case still
@@ -471,12 +453,12 @@ def plan_uninstall(target: SetupTarget) -> UninstallPlan:
     Scans only wifit3's files."""
     own_modules = _target_modules(target)
     self_key = _safe(target.key)
-    siblings: list[SiblingConf] = []
+    siblings: list[str] = []
     for key, path in _installed_blacklist_confs().items():
         if key == self_key:
             continue
         if modules_in_conf(path) & own_modules:
-            siblings.append(SiblingConf(key=key, description=_desc_from_conf(path) or key))
+            siblings.append(key)
     has_own = Path(blacklist_path(target.key)).exists() or Path(rule_path(target.key)).exists()
     return UninstallPlan(key=target.key, siblings=tuple(siblings), has_own_files=has_own)
 
@@ -532,9 +514,9 @@ def install_rule(target: SetupTarget, *, run_with_terminal: RunWithTerminal,
             if escalation is None:
                 return SetupResult(
                     ok=False, detail=_manual_hint(target.key),
-                    message="No graphical elevator (pkexec/sudo) found to install the udev rule + blocklist.")
+                    message="pkexec or sudo is required to install the udev and modprobe rules.")
             rc = _elevate(cmd, escalation,
-                          f"installing the udev rule + modprobe blocklist for {target.description}",
+                          f"installing wifit3's rules for {', '.join(target.chipsets)}",
                           run_with_terminal)
             if rc is None:
                 return SetupResult(
@@ -543,15 +525,15 @@ def install_rule(target: SetupTarget, *, run_with_terminal: RunWithTerminal,
 
         if rc == 0:
             detail = blacklist_path(target.key) if modules else (
-                "Couldn't determine the kernel module to blacklist. The card may be re-grabbed on "
+                "Couldn't determine the kernel module to blacklist. The device may be re-grabbed on "
                 "replug. Tell us the chipset so we can add a fallback hint.")
             return SetupResult(ok=True, detail=detail, message=_REPLUG_MSG)
         if rc in (126, 130):
             return SetupResult(
                 ok=False, cancelled=True,
-                message="Authorization dismissed. The udev rule + blocklist were not installed.")
+                message="Authorization dismissed. wifit3's rules were not installed.")
         return SetupResult(ok=False, detail=_manual_hint(target.key),
-                                message=f"Couldn't install the udev rule + blocklist (exit {rc}).")
+                                message=f"Couldn't install wifit3's rules (exit {rc}).")
     finally:
         for tmp in (tmp_rule, tmp_blacklist):
             if tmp:
@@ -591,11 +573,11 @@ def remove_rule(target: SetupTarget, *, run_with_terminal: RunWithTerminal,
         if residual:
             mods = ", ".join(sorted(residual))
             blockers = ", ".join(sorted({k for who in residual.values() for k in who}))
+            verb = "is" if len(residual) == 1 else "are"
             return SetupResult(
                 ok=True, detail=rpath,
-                message=(f"Removed wifit3's rules for this card. Kernel module(s) {mods} stay "
-                         f"blocked by chipset(s) {blockers} still handed to wifit3. Uninstall those "
-                         f"too to fully restore this card. Replug to apply."))
+                message=(f"{mods} {verb} still blacklisted by wifit3's rules for {blockers}. "
+                         f"Remove those too, then replug to return the device to normal."))
         return SetupResult(ok=True, detail=rpath, message=_REMOVED_MSG)
 
     cmd = _remove_cmd(keys, node)
@@ -603,7 +585,7 @@ def remove_rule(target: SetupTarget, *, run_with_terminal: RunWithTerminal,
         rc = _run_as_root(cmd)
         return (_ok() if rc == 0
                 else SetupResult(ok=False, detail=rpath,
-                                      message=f"Couldn't remove the udev rule + blocklist (exit {rc})."))
+                                      message=f"Couldn't remove wifit3's rules (exit {rc})."))
 
     escalation = _choose_escalation()
     if escalation is None:
@@ -611,10 +593,10 @@ def remove_rule(target: SetupTarget, *, run_with_terminal: RunWithTerminal,
         return SetupResult(
             ok=False,
             detail=f"sudo rm -f {rmpaths} && sudo udevadm control --reload-rules",
-            message="No graphical elevator (pkexec/sudo) found to remove the udev rule + blocklist.")
+            message="pkexec or sudo is required to remove the udev and modprobe rules.")
 
     rc = _elevate(cmd, escalation,
-                  f"removing the udev rule + modprobe blocklist for {target.description}",
+                  f"removing wifit3's rules for {', '.join(target.chipsets)}",
                   run_with_terminal)
     if rc is None:
         return SetupResult(ok=False, detail=rpath,
@@ -624,9 +606,9 @@ def remove_rule(target: SetupTarget, *, run_with_terminal: RunWithTerminal,
     if rc in (126, 130):
         return SetupResult(
             ok=False, cancelled=True,
-            message="Authorization dismissed. The udev rule + blocklist are still installed.")
+            message="Authorization dismissed. wifit3's rules are still installed.")
     return SetupResult(ok=False, detail=rpath,
-                            message=f"Couldn't remove the udev rule + blocklist (exit {rc}).")
+                            message=f"Couldn't remove wifit3's rules (exit {rc}).")
 
 
 def _dedupe(keys) -> list[str]:
@@ -673,38 +655,26 @@ class SetupLinux(Setup):
     async def install(self, device_id: DeviceID, ui: Prompter) -> DeviceID | None:
         target = target_for_vidpid(device_id.vid, device_id.pid)
         if target is None:
-            ui.error("Device setup", "This card isn't a supported chipset for setup.")
+            ui.error("Device setup", "This device isn't a supported chipset for setup.")
             return None
 
-        # Copy is the user's exact wording; do not paraphrase it.
-        from wifit3.ui.setup.install_modal import ConfirmInstallDialog
         chip = device_id.chipset
-        confirmed = await ui.ask(ConfirmInstallDialog(
-            chip,
-            title="Wifit3 needs complete control of your wireless card",
-            link_label="udev + modprobe",
-            warning=(
-                f"[bold $text-warning]One-time sudo setup for this card:"
-                f"[/bold $text-warning] (user [cyan]{current_user()}[/cyan]):\n"
-                f"- Creates [bold]udev rules[/bold] giving userland access to this card.\n"
-                f"- Creates [bold]modprobe blocklist[/bold] for this card's drivers.\n"
-                f"- [bold]The card stops working as usual[/bold]: "
-                f"no [$text-warning]airmon[/], no [$text-warning]iw[/], "
-                f"no [$text-warning]wifi[/].\n"
-                f"- [bold cyan]Reversible[/bold cyan]: Press "
-                f"[white bold on red] x [/white bold on red] to [bold]remove the "
-                f"udev + modprobe rules[/bold]."),
-            verb="Install rule + blocklist for",
-            confirm_label="Install"))
-        if not confirmed:
+        if os.geteuid() == 0:
+            grantee = None
+        else:
+            group = _access_group()
+            grantee = f"group {group}" if group else f"user {current_user()}"
+        kernel_modules = await asyncio.to_thread(discover_kernel_modules, target)
+        from wifit3.ui.setup.linux_install_modal import LinuxInstallModal
+        if not await ui.ask(LinuxInstallModal(chip, grantee, kernel_modules)):
             return None
 
-        ui.status(f"Installing udev rule + blocklist for {chip}…")
+        ui.status(f"Installing wifit3's rules for {chip}…")
         result = await asyncio.to_thread(install_rule, target, node=usb_node_path(device_id),
                                          run_with_terminal=_terminal_from_worker(ui))
         if not result.ok:
             if not result.cancelled:
-                ui.error("Couldn't install the device rules", result.message)
+                ui.error("Couldn't install wifit3's rules", result.message)
             return None
 
         if target.replug_after_modprobe:
@@ -720,8 +690,8 @@ class SetupLinux(Setup):
         if not await self._wait_for_access(device_id, writable=True):
             ui.error(
                 "Device access didn't take effect",
-                f"The udev rule + blocklist are installed, but {device_id.description} hasn't picked "
-                f"up access yet. Unplug and replug the card, then press START.")
+                f"wifit3's rules are installed, but {device_id.description} hasn't picked "
+                f"up access yet. Unplug and replug the device, then press START.")
             return None
         return device_id
 
@@ -729,7 +699,7 @@ class SetupLinux(Setup):
         target = target_for_vidpid(device_id.vid, device_id.pid)
         name = device_id.chipset
         if target is None:
-            return SetupResult(ok=False, message="This card isn't a supported chipset.")
+            return SetupResult(ok=False, message="This device isn't a supported chipset.")
         plan = await asyncio.to_thread(plan_uninstall, target)
         if not plan.removable:
             return SetupResult(ok=True, message=f"No wifit3 rules installed for {name}.")
@@ -737,13 +707,13 @@ class SetupLinux(Setup):
         from wifit3.ui.setup.linux_uninstall_modal import LinuxUninstallModal
         choice = await ui.ask(LinuxUninstallModal(
             installed_rules(target.key, name),
-            [installed_rules(sibling.key, sibling.key.upper()) for sibling in plan.siblings]))
+            [installed_rules(key, key.upper()) for key in plan.siblings]))
         if choice is None:
             return SetupResult(ok=False, cancelled=True, message="Uninstall cancelled.")
 
-        ui.status(f"Removing wifit3 rules for {device_id.description}…")
+        ui.status(f"Removing wifit3's rules for {device_id.description}…")
         # Wide radius also removes the sibling chipsets so the shared kernel module is freed.
-        also = tuple(s.key for s in plan.siblings) if choice == "wide" else ()
+        also = plan.siblings if choice == "wide" else ()
         result = await asyncio.to_thread(
             remove_rule, target, node=usb_node_path(device_id), also_keys=also,
             run_with_terminal=_terminal_from_worker(ui))
@@ -755,7 +725,7 @@ class SetupLinux(Setup):
         if not await self._wait_for_access(device_id, writable=False):
             return SetupResult(
                 ok=True, detail=result.detail,
-                message="Rules removed. Replug the card to fully revoke access.")
+                message="Rules removed. Replug the device to fully revoke access.")
         return SetupResult(ok=True, message=result.message, detail=result.detail)
 
     async def _wait_for_access(self, device_id: DeviceID, *, writable: bool,
