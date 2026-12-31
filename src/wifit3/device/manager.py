@@ -376,7 +376,7 @@ class DeviceManager:
         self.app = app
         self.setup = setup or Setup.for_platform()
         if prompter is None:
-            from wifit3.ui.bringup_prompter import BringupPrompter
+            from wifit3.ui.setup.bringup_prompter import BringupPrompter
             prompter = BringupPrompter(app)
         self.prompter = prompter
         self._name_counter = 0

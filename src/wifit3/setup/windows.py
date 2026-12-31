@@ -601,7 +601,7 @@ class SetupWindows(Setup):
         return _find_winusb_inf(device_id.vid, device_id.pid) is None
 
     async def install(self, device_id: DeviceID, ui: Prompter) -> DeviceID | None:
-        from wifit3.ui.screens.confirm_install import ConfirmInstallDialog
+        from wifit3.ui.setup.install_modal import ConfirmInstallDialog
         if not await ui.ask(ConfirmInstallDialog(device_id.description, chipset=device_id.chipset)):
             return None
 
@@ -639,7 +639,7 @@ class SetupWindows(Setup):
         return await asyncio.to_thread(find_device, device_id) or device_id
 
     async def uninstall(self, device_id: DeviceID, ui: Prompter) -> SetupResult:
-        from wifit3.ui.screens.confirm_uninstall import ConfirmUninstallDialog
+        from wifit3.ui.setup.uninstall_modal import ConfirmUninstallDialog
         name = device_id.chipset
         if await ui.ask(ConfirmUninstallDialog(name, "win")) is None:
             return SetupResult(ok=False, cancelled=True, message="Uninstall cancelled.")

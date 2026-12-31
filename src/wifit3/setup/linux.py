@@ -658,7 +658,7 @@ class SetupLinux(Setup):
             return None
 
         # Copy is the user's exact wording; do not paraphrase it.
-        from wifit3.ui.screens.confirm_install import ConfirmInstallDialog
+        from wifit3.ui.setup.install_modal import ConfirmInstallDialog
         chip = device_id.chipset
         confirmed = await ui.ask(ConfirmInstallDialog(
             chip,
@@ -715,7 +715,7 @@ class SetupLinux(Setup):
         if not plan.removable:
             return SetupResult(ok=True, message=f"No wifit3 rules installed for {name}.")
 
-        from wifit3.ui.screens.confirm_uninstall import ConfirmUninstallDialog
+        from wifit3.ui.setup.uninstall_modal import ConfirmUninstallDialog
         choice = await ui.ask(ConfirmUninstallDialog(
             name, "linux", siblings=[s.description for s in plan.siblings],
             has_own_files=plan.has_own_files))

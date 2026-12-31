@@ -32,7 +32,7 @@ class SetupResult:
 class Prompter(Protocol):
     """What a ``Setup`` needs from the UI: show a modal and wait for its answer, drive a replug,
     stream a status line, report an error. The only object that touches Textual; each implementation
-    is a dumb adapter with no decisions of its own (see ``ui.bringup_prompter.BringupPrompter``)."""
+    is a dumb adapter with no decisions of its own (see ``ui.setup.bringup_prompter.BringupPrompter``)."""
 
     async def ask(self, dialog):
         """Show ``dialog`` (a ModalScreen) and return whatever it dismisses with."""

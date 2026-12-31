@@ -9,9 +9,9 @@ from typing import TYPE_CHECKING
 
 from textual.app import SuspendNotSupported
 
-from wifit3.ui.screens.bringup_progress import BringupProgressModal
-from wifit3.ui.screens.replug import ReplugModal
-from wifit3.ui.screens.setup_error import SetupErrorDialog
+from wifit3.ui.setup.bringup_progress_modal import BringupProgressModal
+from wifit3.ui.setup.replug_modal import ReplugModal
+from wifit3.ui.setup.setup_error_modal import SetupErrorDialog
 
 if TYPE_CHECKING:
     from wifit3.models import DeviceID

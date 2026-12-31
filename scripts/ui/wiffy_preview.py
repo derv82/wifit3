@@ -23,7 +23,7 @@ from textual.containers import Center, Vertical
 from textual.screen import Screen
 from textual.widgets import Label, Static
 
-from wifit3.ui.screens.bringup_progress import BringupProgressModal
+from wifit3.ui.setup.bringup_progress_modal import BringupProgressModal
 from wifit3.ui.wiffy import INSTALL_LINES, UNINSTALL_LINES, WiffyAssistant
 
 

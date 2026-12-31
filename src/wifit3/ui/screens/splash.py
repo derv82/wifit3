@@ -13,7 +13,7 @@ from rich.text import Text
 from typing import TYPE_CHECKING
 
 from wifit3.ui.ansi_art import make_black_transparent, recolor_logo
-from wifit3.ui.screens.setup_error import SetupErrorDialog
+from wifit3.ui.setup.setup_error_modal import SetupErrorDialog
 from wifit3.ui.vault.global_tracker import GlobalJobTracker
 from wifit3.device.manager import Status
 
