@@ -22,7 +22,8 @@ from wifit3.persist.config import Config
 from wifit3.persist.exhaustion import EXHAUSTED_KEY, WORDLISTS_KEY
 from wifit3.persist.hc22000 import Hc22000Import
 from wifit3.persist.meta import read_meta, update_meta_file
-from wifit3.persist.pcap import FourWayHandshake, pcap_frames, read_access_points, read_handshakes
+from wifit3.persist.pcap.handshakes import FourWayHandshake, read_access_points, read_handshakes
+from wifit3.persist.pcap.reader import pcap_frames
 from wifit3.persist.save import fresh_path
 from wifit3.persist.vault import Vault
 

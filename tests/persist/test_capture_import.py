@@ -13,10 +13,12 @@ from wifit3.dot11.wpa import KCK_LEN, derive_pmk, derive_ptk, eapol_mic
 from wifit3.persist.capture_import import CaptureImport
 from wifit3.persist.config import Config
 from wifit3.persist.meta import meta_path, read_meta
-from wifit3.persist.pcap import HandshakePcaps, read_access_points, read_handshakes, read_pcap, write_pcap
+from wifit3.persist.pcap.handshakes import HandshakePcaps, read_access_points, read_handshakes
+from wifit3.persist.pcap.reader import read_pcap
+from wifit3.persist.pcap.writer import write_pcap
 from wifit3.persist.save import save_handshake
 from wifit3.persist.vault import Vault
-from tests.persist.test_pcap import _AA, _BSSID, _PMK, _PSK, _RSN_IE_PSK, _SPA, _SSID, _beacon, _m1_m2
+from tests.persist.test_pcap_handshakes import _AA, _BSSID, _PMK, _PSK, _RSN_IE_PSK, _SPA, _SSID, _beacon, _m1_m2
 
 PMKID = f"WPA*01*{'33' * 16}*aabbccddeeff*112233445566*5465737431***"
 OTHER_PMKID = f"WPA*01*{'44' * 16}*aabbccddeeff*112233445566*5465737431***"

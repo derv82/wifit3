@@ -8,7 +8,8 @@ from wifit3.dot11.mac import mac_to_str
 from wifit3.dot11.packet import AuthPacket
 from wifit3.dot11.parser import WlanFrameParser
 from wifit3.dot11.sae import parse_sae_commit
-from wifit3.persist.pcap import read_access_points, read_pcap
+from wifit3.persist.pcap.handshakes import read_access_points
+from wifit3.persist.pcap.reader import read_pcap
 from wifit3.persist.sae_capture import SaeCapture, save_sae_capture
 
 

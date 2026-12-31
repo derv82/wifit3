@@ -33,7 +33,7 @@ from wifit3.dot11 import str_to_mac
 from wifit3.dot11.wsc import messages as M
 from wifit3.dot11.wsc.assoc_ie import WPS_REQ_ENROLLEE, wps_assoc_ie
 from wifit3.models import AccessPoint
-from wifit3.persist.pcap import write_pcap
+from wifit3.persist.pcap.writer import write_pcap
 from wifit3.wlan.array import WlanArray
 
 SCAN_SECONDS = 6.0

@@ -6,7 +6,7 @@ from textual.content import Content
 from textual.events import MouseMove
 from textual.widgets import OptionList
 
-from wifit3.persist.pcap import FourWayHandshake
+from wifit3.persist.pcap.handshakes import FourWayHandshake
 from wifit3.text import displayable_ssid
 from wifit3.ui.screens.vault.rows import row_content, verdict_column, verdict_tooltip
 

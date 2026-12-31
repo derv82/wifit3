@@ -11,7 +11,7 @@ from wifit3.crack.state_search import rand_and_mask, scalar_of
 from wifit3.dot11.ap import BssConfig, Encryption, build_beacon
 from wifit3.dot11.mac import mac_header
 from wifit3.dot11.sae import SaeCommit, SaeCommitStatus, SaeGroup, build_sae_commit
-from wifit3.persist.pcap import write_pcap
+from wifit3.persist.pcap.writer import write_pcap
 
 pytestmark = pytest.mark.slow
 

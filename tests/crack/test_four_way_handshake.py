@@ -14,7 +14,8 @@ from wifit3.crack.wpa_psk import psk_matches
 from wifit3.dot11.eapol import MIC_LEN, set_mic
 from wifit3.dot11.packet import BeaconPacket, EapolPacket
 from wifit3.dot11.parser import WlanFrameParser
-from wifit3.persist.pcap import read_pcap, write_pcap
+from wifit3.persist.pcap.reader import read_pcap
+from wifit3.persist.pcap.writer import write_pcap
 
 # These fail. Take a case out once it passes.
 NOT_HANDLED = {

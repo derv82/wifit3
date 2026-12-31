@@ -24,11 +24,11 @@ from wifit3.models import AccessPoint, CaptureType, Handshake, HandshakeMessage,
 from wifit3.persist.config import Config, ConfigError
 from wifit3.persist.ap_state import DatedHashline, PasswordStatus
 from wifit3.persist.meta import meta_path, read_meta, update_meta
-from wifit3.persist.pcap import write_pcap
+from wifit3.persist.pcap.writer import write_pcap
 from wifit3.persist.sae_capture import SaeCapture
 from wifit3.persist.vault import Vault, crosses_auto_crack_threshold
 from tests.hashline_dates import write_hashline_dates
-from tests.persist.test_pcap import _beacon, _m1_m2
+from tests.persist.test_pcap_handshakes import _beacon, _m1_m2
 
 
 _PMKID_AND_EAPOL_LINES = (f"WPA*01*{'00' * 16}*001122334403*aabbccddeeff*4e6574***\n"

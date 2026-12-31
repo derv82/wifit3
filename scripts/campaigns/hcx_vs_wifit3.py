@@ -29,7 +29,7 @@ from wifit3.crack.wpa_psk import psk_matches
 from wifit3.dot11.packet import EapolPacket
 from wifit3.dot11.parser import WlanFrameParser
 from wifit3.persist.config import Config
-from wifit3.persist.pcap import pcap_frames
+from wifit3.persist.pcap.reader import pcap_frames
 from wifit3.persist.vault import Vault
 from wifit3.watchers.ap_watcher import ApWatcher
 from wifit3.wlan.array import WlanArray

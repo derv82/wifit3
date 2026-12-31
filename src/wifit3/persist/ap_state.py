@@ -21,7 +21,7 @@ from wifit3.persist.exhaustion import (ExhaustedWordlist, read_exhausted_wordlis
                                       state_search_failed)
 from wifit3.persist.meta import (bssid_meta_paths, meta_path, read_bssid_metas, read_meta, update_meta,
                                  update_meta_file)
-from wifit3.persist.pcap import read_pcap
+from wifit3.persist.pcap.reader import read_pcap
 from wifit3.persist.sae_capture import read_sae_capture, sae_capture_id
 from wifit3.text import displayable_ssid
 

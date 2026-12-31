@@ -26,7 +26,7 @@ from wifit3.persist.ap_state import (
     record_live_verification,
 )
 from wifit3.persist.meta import meta_path, read_meta, update_meta
-from wifit3.persist.pcap import write_pcap
+from wifit3.persist.pcap.writer import write_pcap
 from tests.hashline_dates import write_hashline_dates
 
 # hashcat wiki example_hashes, mode 22000 (password "hashcat!"); message pair a2 = M2+M3.

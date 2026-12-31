@@ -20,7 +20,7 @@ from wifit3.campaigns.campaign import Campaign
 from wifit3.crack.hc22000_format import Hc22000Line
 from wifit3.models import HASHLINE_CAPTURE_TYPES, CaptureType, PersistedCapture
 from wifit3.persist.ap_state import ApState, DatedHashline, Key, PasswordStatus
-from wifit3.persist.pcap import FourWayHandshake
+from wifit3.persist.pcap.handshakes import FourWayHandshake
 from wifit3.ui.colors import KEY_CHIP_STYLE, PASSWORD_MISMATCH_COLOR
 from wifit3.ui.encryption_format import sae_commit_status_label
 from wifit3.ui.screens.vault.breakpoints import NARROW, SHORT, TALL, TINY, WIDE

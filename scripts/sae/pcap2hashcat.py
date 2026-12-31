@@ -28,7 +28,8 @@ try:
     from wifit3.dot11.parser import WlanFrameParser
     from wifit3.dot11.sae import SaeCommit, SaeCommitStatus, SaeGroup, parse_sae_commit, sae_commit_group
     from wifit3.models.access_point import MEDIATEK_CHIPSET
-    from wifit3.persist.pcap import PCAP_MAGIC, PCAP_MAGIC_NANOSECONDS, PCAPNG_SECTION_HEADER_BLOCK, pcap_frames
+    from wifit3.persist.pcap.constants import PCAP_MAGIC, PCAP_MAGIC_NANOSECONDS, PCAPNG_SECTION_HEADER_BLOCK
+    from wifit3.persist.pcap.reader import pcap_frames
     from wifit3.persist.sae_capture import hc49800_line, hc51200_line
 except ImportError as error:
     sys.exit(f"{error}\nRun it with uv, from the wifit3 directory:\n"

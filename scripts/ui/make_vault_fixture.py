@@ -15,7 +15,7 @@ from wifit3.persist.common import bssid_to_dashed, safe_ssid
 from wifit3.persist.config import Config
 from wifit3.persist.exhaustion import SSID_VARIANTS_IDENTITY, SSID_VARIANTS_NAME
 from wifit3.persist.meta import update_meta
-from wifit3.persist.pcap import write_pcap
+from wifit3.persist.pcap.writer import write_pcap
 
 FIRST_EPOCH = 1_790_000_000
 UNCRACKED_PSK = "not-in-the-vault"

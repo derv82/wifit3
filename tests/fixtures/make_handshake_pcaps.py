@@ -43,7 +43,7 @@ from wifit3.dot11.wpa import (
     eapol_mic_aes_cmac, eapol_mic_hmac_md5,
 )
 from wifit3.models import ANoncePattern
-from wifit3.persist.pcap import write_pcap
+from wifit3.persist.pcap.writer import write_pcap
 
 FOLDER = Path(__file__).parent / "handshakes"
 SSID = b"handshake-test"

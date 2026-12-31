@@ -30,7 +30,7 @@ from wifit3.persist.capture_history import load_capture_index, summarize
 from wifit3.persist.common import LEGACY_CAPTURE_RE, bssid_to_dashed, safe_ssid, wps_run_state_name
 from wifit3.persist.config import Config
 from wifit3.persist.meta import clear_meta_paths_cache, meta_path, read_meta, update_meta, update_meta_file
-from wifit3.persist.pcap import FourWayHandshake, HandshakePcaps, read_handshakes
+from wifit3.persist.pcap.handshakes import FourWayHandshake, HandshakePcaps, read_handshakes
 from wifit3.persist.exhaustion import STATE_SEARCH_IDENTITY, STATE_SEARCH_NAME, record_exhausted
 from wifit3.persist.sae_capture import (SaeCapture, hc49800_path, read_sae_capture, sae_capture_id,
                                        save_sae_capture, write_hc49800, write_sae_capture)

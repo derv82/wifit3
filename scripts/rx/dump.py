@@ -10,7 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent / "src"))
 
 from wifit3.device.manager import wlan_ifaces
 from wifit3.dot11.mac import str_to_mac
-from wifit3.persist.pcap import write_pcap
+from wifit3.persist.pcap.writer import write_pcap
 
 
 async def main(args) -> None:
