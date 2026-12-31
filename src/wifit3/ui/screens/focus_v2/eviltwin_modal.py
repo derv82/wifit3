@@ -54,13 +54,14 @@ class EvilTwinInputModal(ModalScreen[Optional[EvilTwinInput]]):
     }
     EvilTwinInputModal.-narrow #dialog { padding: 0 1; }
     EvilTwinInputModal.-narrow .row-label { width: 16; }
-    EvilTwinInputModal.-short #title { margin-bottom: 0; }
+    EvilTwinInputModal.-short #about { margin-bottom: 0; }
     EvilTwinInputModal.-short .row-label { height: 1; }
     EvilTwinInputModal.-short .row Select,
     EvilTwinInputModal.-short .row Input { height: 1; border: none; }
     EvilTwinInputModal.-short #button-row { margin-top: 0; }
     EvilTwinInputModal.-short #button-row Button { height: 1; border: none; }
-    EvilTwinInputModal #title { width: 1fr; content-align: center middle; margin-bottom: 1; text-style: bold; }
+    EvilTwinInputModal #title { width: 1fr; content-align: center middle; text-style: bold; color: $accent; }
+    EvilTwinInputModal #about { width: 1fr; text-align: center; color: $text-muted; margin-bottom: 1; }
     EvilTwinInputModal .row { height: auto; margin-bottom: 0; }
     EvilTwinInputModal .row-label { width: 20; height: 3; content-align: left middle; color: $text-muted; }
     EvilTwinInputModal .row Select { width: 1fr; }
@@ -98,6 +99,8 @@ class EvilTwinInputModal(ModalScreen[Optional[EvilTwinInput]]):
             ssid_value, ssid_locked = displayable_ssid(ssid_bytes), True
         with Vertical(id="dialog"):
             yield Label("Evil Twin", id="title")
+            yield Label("Creates a Fake AP to lure a client into a handshake.\n"
+                        "[bold]Usually doesn't work:[/bold] Most clients check for this.", id="about")
 
             with Horizontal(classes="row"):
                 yield Label("EvilTwin interface", classes="row-label")

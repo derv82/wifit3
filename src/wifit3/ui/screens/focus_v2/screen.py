@@ -58,7 +58,7 @@ from wifit3.errors import SetChannelError
 from wifit3.models import CREDENTIAL_NAMES, AccessPoint, IdSource
 from wifit3.models.access_point import eap_only, is_mediatek_sae, no_passphrase
 from wifit3.persist.ap_state import Key, epoch_sort_key
-from wifit3.persist.config import Config
+from wifit3.persist.config import AutoDeauthSettings, Config
 from wifit3.persist.save import SaveResult
 from wifit3.ui import focus_model as fm, pmkid_log
 from wifit3.ui.capture_log import (DECLOAK_METHOD_LABELS, auto_crack_started_markup, job_finished_markup,
@@ -75,6 +75,7 @@ from wifit3.watchers.ap_watcher import (
     SaeCommitCaptured
 )
 
+from .autodeauth_modal import AutoDeauthInputModal
 from .campaign_controls import CampaignControls
 from .card_endpoint import CardEndpoint
 from .clients_list import ClientsList, ClientWidget, FingerprintModal
@@ -122,7 +123,7 @@ _BUTTON_TIPS = {
     "Stop Replay": "Stop the entire WEP campaign.",
     "ChopChop": "Forge a replayable packet",
     "Stop Chop": "Interrupt chopping and return to ARP replay",
-    "AutoDeauth": "De-authenticate clients 1-by-1, then de-authenticates broadcast. Loops.",
+    "AutoDeauth": "Force clients to reconnect\nto capture a 4-way handshake",
     "PMKID": "Associate to extract PMKID\n(some APs not applicable)",
     "WPS PIN": "PIN attacks: PixieDust, default vendor PINs, then brute-force",
     "EvilTwin": "Punt clients onto a WPA2 twin to capture a crackable handshake",
@@ -1375,9 +1376,24 @@ class FocusViewV2(Screen):
         if not ap or not array:
             self._log("[red]✗ No target / interface. Aborting Deauth.[/red]")
             return
+        self.app.push_screen(AutoDeauthInputModal(ap, Config.auto_deauth), self._on_deauth_input)
+
+    def _on_deauth_input(self, settings: Optional[AutoDeauthSettings]) -> None:
+        if settings is None:
+            return
+        Config.auto_deauth = settings
+        self.app.persist_config()
+        ap = self._target_ap
+        array = self.app.array
+        if not ap or not array:
+            self._log("[red]✗ No target / interface. Aborting Deauth.[/red]")
+            return
         self._log(f"Starting [bold]AutoDeauth[/bold] campaign with "
                   f"[bold cyan]{escape(ap.ssid_displayable or ap.bssid)}[/bold cyan]")
-        self._controls.start(DeauthCampaign, array, ap, log=self._log)
+        started = self._controls.start(DeauthCampaign, array, ap, settings, log=self._log)
+        if started is None:
+            self._log(treelog.leaf(treelog.on_red("Device busy") + " [dim](in use by another campaign)[/dim]"))
+        self.refresh_buttons()
 
     def _finish_deauth(self, camp) -> None:
         """A capture ends the run and the capture path logs it; only a stop without one is logged here."""

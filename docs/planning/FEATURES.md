@@ -131,17 +131,6 @@ Untested in the app. To adopt: compare CPU with and without it on the Scanner an
 
 ------------
 
-### AutoDeauth settings modal
-
-AutoDeauth has no options today. Give its button a launch modal, like EvilTwin, with
-its settings persisted in `Config` (not in Preferences).
-
-- Checkboxes to select deauth methods (some disabled when PMF Required).
-- Option to deauth from every card at once, offered only when 2+ cards are plugged in.
-   - Idea proposed by xxcosita3czxx in #114
-
-------------
-
 ### Focus: Deauth dropdown
 
 Replace the `Deauth all` button with a `Deauth` dropdown:
@@ -149,6 +138,7 @@ Replace the `Deauth all` button with a `Deauth` dropdown:
 - `Channel-Switch Announce (CSA)`
 - `BSS Transition Mode (BTM)`
 - `Deauth from all X cards`, only when 2+ cards are plugged in.
+   - Idea proposed by xxcosita3czxx in #114
 
 ------------
 

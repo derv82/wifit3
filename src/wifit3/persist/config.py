@@ -47,7 +47,16 @@ class HashtopolisSettings:
     access_group_name: str | None = None
 
 
-SettingsT = TypeVar("SettingsT", CpuCrackSettings, HashcatSettings, HashtopolisSettings)
+@dataclass
+class AutoDeauthSettings:
+    each_client: bool = True
+    broadcast: bool = True
+    csa: bool = True
+    csa_channel: int | None = None      # None: another channel in the AP's band
+    delay_sec: int = 5
+
+
+SettingsT = TypeVar("SettingsT", CpuCrackSettings, HashcatSettings, HashtopolisSettings, AutoDeauthSettings)
 
 
 class Config:
@@ -69,6 +78,7 @@ class Config:
     cpu_crack: CpuCrackSettings = CpuCrackSettings()
     hashcat: HashcatSettings = HashcatSettings()
     hashtopolis: HashtopolisSettings = HashtopolisSettings()
+    auto_deauth: AutoDeauthSettings = AutoDeauthSettings()
 
     @classmethod
     def is_silenced(cls, bssid: str) -> bool:
@@ -150,6 +160,7 @@ class Config:
                               for name, value in data.items() if name.startswith("hashtopolis_")}
         cls.hashtopolis = _load_table({**legacy_hashtopolis, **_table(data, "hashtopolis")},
                                       cls.hashtopolis)
+        cls.auto_deauth = _load_table(_table(data, "auto_deauth"), cls.auto_deauth)
 
     @classmethod
     def save(cls) -> None:
@@ -171,6 +182,7 @@ class Config:
         text += _table_text("cpu_crack", cls.cpu_crack)
         text += _table_text("hashcat", cls.hashcat)
         text += _table_text("hashtopolis", cls.hashtopolis)
+        text += _table_text("auto_deauth", cls.auto_deauth)
         if cls.decloaked_ssids:
             text += "\n[decloak]\n"
             for bssid, ssid in sorted(cls.decloaked_ssids.items()):

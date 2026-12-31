@@ -4,7 +4,7 @@ import pytest
 
 import wifit3.persist.config as cfg
 from wifit3.models import ToolName
-from wifit3.persist.config import (Config, ConfigError, CpuCrackSettings, HashcatSettings,
+from wifit3.persist.config import (AutoDeauthSettings, Config, ConfigError, CpuCrackSettings, HashcatSettings,
                                    HashtopolisSettings)
 
 _DEFAULTS = {n: copy.deepcopy(getattr(Config, n))
@@ -13,7 +13,7 @@ _DEFAULTS = {n: copy.deepcopy(getattr(Config, n))
                  "silenced_bssids", "hide_silenced", "log_level", "captures_dir", "save_pcap",
                  "save_probed_ssids",
                  "decloaked_ssids", "nicknames", "wps_auto_pbc", "enable_dfs_channels", "auto_crack", "cpu_crack", "hashcat",
-                 "hashtopolis")}
+                 "hashtopolis", "auto_deauth")}
 
 
 @pytest.fixture(autouse=True)
@@ -83,6 +83,15 @@ def test_save_load_round_trips_captures_dir_with_apostrophe(config_path):
     Config.captures_dir = "x"
     Config.load()
     assert Config.captures_dir == r"C:\Users\O'Brien\captures"
+
+
+def test_auto_deauth_round_trips(config_path):
+    chosen = AutoDeauthSettings(each_client=False, csa_channel=14, delay_sec=60)
+    Config.auto_deauth = chosen
+    Config.save()
+    Config.auto_deauth = AutoDeauthSettings()
+    Config.load()
+    assert Config.auto_deauth == chosen
 
 
 def test_save_failure_raises(tmp_path, monkeypatch):

@@ -5,7 +5,8 @@ from pathlib import Path
 import pytest
 
 from wifit3.campaigns.campaign import Campaign
-from wifit3.persist.config import Config, CpuCrackSettings, HashcatSettings, HashtopolisSettings
+from wifit3.persist.config import (AutoDeauthSettings, Config, CpuCrackSettings, HashcatSettings,
+                                   HashtopolisSettings)
 
 _test_dir_numbers = itertools.count()
 
@@ -41,7 +42,8 @@ def _captures_to_tmp(_test_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture(autouse=True)
 def _fresh_tool_settings(monkeypatch):
-    """Each test starts from the default cracking-tool tables, so one test's edits can't leak."""
+    """Each test starts from the default settings tables, so one test's edits can't leak."""
     monkeypatch.setattr(Config, "cpu_crack", CpuCrackSettings())
     monkeypatch.setattr(Config, "hashcat", HashcatSettings())
     monkeypatch.setattr(Config, "hashtopolis", HashtopolisSettings())
+    monkeypatch.setattr(Config, "auto_deauth", AutoDeauthSettings())

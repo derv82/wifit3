@@ -142,9 +142,30 @@ Notes:
   keys, so it can't say what the Windows data frames carry.
 
 Untested: WPA2 PMF Optional (any setup); WPA2 with a decoy-channel twin; WPA3->2 PMF
-Required; same-channel twin on anything but WPA2 PMF Disabled; Linux and Android clients.
+Required; same-channel twin on anything but WPA2 PMF Disabled; Linux and Android clients with a twin.
 WPA3-only (PMF Required) is out of scope: no campaigns run against it.
 
 Inferred, not measured: a same-channel twin has no lever against PMF clients, because the
 real AP answers the client's SA Query. Unconfirmed hunch: the twin's RSN IE differing from
 the target's is what stops clients from starting auth.
+
+### CSA only, no twin (2026-12-30)
+
+Sample: 1 router (WPA2, PMF Disabled, CH157), 1 client each. AutoDeauth with only CSA checked: one
+burst of 16 CSA beacons (count 0) per run, from an MT7921AU. Times are from Start to the new 4-way
+handshake's M1.
+
+| Client | CSA to CH6 (other band, 3 runs) | CSA to CH36 (same band, 1 run) |
+|---|---|---|
+| Windows 11 (Intel BE200) | Under 0.5 s, then 9 to 12 reconnects per run | 2 s, 1 reconnect |
+| macOS | 5 to 9 s | 2 s |
+| iOS | 10 s, 28 s; once it joined another saved network and had to be rejoined by hand | 7 s |
+| Linux (mt76x2u, wpa_supplicant) | 11 s (1 run) | 13 s |
+| Android (OnePlus 6T) | No reaction | No reaction |
+
+- Other band: Linux disconnects at once (kernel log: `switches to different band ..., disconnecting`).
+  Windows reconnects on CH157 and is hit again by the next beacon of the same burst.
+- Same band: Linux really moves to CH36, loses the beacons, and disconnects 3 s later. It misses the
+  rest of the burst.
+- To another band we send only the ECSA element (tag 60); in the same band, CSA (tag 37) too.
+- The Android does reconnect after a client deauth (tested right after these runs).

@@ -5,12 +5,15 @@ No hardware: a real ``WlanArray`` over a ``wlan_interface()``, whose driver mock
 A crackable capture is modelled as a plain-PSK PMKID (AKM 2), which ``pmkid_crackable``
 counts, so the loop's stop condition fires without building a real 4-way.
 """
+import math
+
 import pytest
 
 from wifit3.campaigns.deauth import (BCAST_COUNT, CSA_COUNT, DeauthCampaign, deauth_broadcast,
                                      deauth_client)
 from wifit3.dot11.mac import mac_to_str
 from wifit3.models import AccessPoint, Client, Handshake, HandshakeMessage
+from wifit3.persist.config import AutoDeauthSettings
 from wifit3.wlan.array import WlanArray
 from wifit3.wlan.interface import WlanInterface
 
@@ -108,7 +111,7 @@ async def test_round_robins_clients_then_broadcasts_and_stops_on_capture():
     provokes the handshake, so the campaign stops with captured=True."""
     ap = _target()
     array, frames = _array(ap, [_CLIENT_1, _CLIENT_2])
-    camp = DeauthCampaign(array, ap)
+    camp = DeauthCampaign(array, ap, AutoDeauthSettings())
     frames.on_bcast = lambda: ap.handshakes.__setitem__("c1", _pmkid_hs("c1"))
 
     await camp._loop()
@@ -126,7 +129,7 @@ async def test_pre_existing_handshake_does_not_stop_instantly():
     ap = _target()
     ap.handshakes["old"] = _pmkid_hs("old")
     array, frames = _array(ap, [_CLIENT_1])
-    camp = DeauthCampaign(array, ap)
+    camp = DeauthCampaign(array, ap, AutoDeauthSettings())
     frames.on_client = lambda: setattr(camp, "stopped", True)       # end after one burst
 
     await camp._loop()
@@ -140,7 +143,7 @@ async def test_pre_existing_handshake_does_not_stop_instantly():
 async def test_an_m1_m2_does_not_stop_it_but_its_m3_or_m4_does(last_msg_num, last_nonce):
     ap = _target()
     array, frames = _array(ap, [_CLIENT_1])
-    camp = DeauthCampaign(array, ap)
+    camp = DeauthCampaign(array, ap, AutoDeauthSettings())
     hs = Handshake(bssid=_BSSID, client_mac=_CLIENT_1, akm_offered=[2])
     ap.handshakes[_CLIENT_1] = hs
     m1, m2, m3_or_m4 = (HandshakeMessage(raw=bytes([msg_num]), msg_num=msg_num, replay_hex=f"{counter:016x}", nonce=nonce, mic=b"\x11" * 16,
@@ -167,7 +170,7 @@ async def test_no_clients_broadcasts_each_round():
     capture and it stops."""
     ap = _target()
     array, frames = _array(ap, [])
-    camp = DeauthCampaign(array, ap)
+    camp = DeauthCampaign(array, ap, AutoDeauthSettings())
     frames.on_bcast = lambda: ap.handshakes.__setitem__("c1", _pmkid_hs("c1"))
 
     await camp._loop()
@@ -181,7 +184,7 @@ async def test_a_replaced_capture_is_new_though_the_count_stays_the_same():
     ap = _target()
     ap.handshakes["c1"] = _pmkid_hs("c1")
     array, frames = _array(ap, [_CLIENT_1])
-    camp = DeauthCampaign(array, ap)
+    camp = DeauthCampaign(array, ap, AutoDeauthSettings())
     fresh = Handshake(bssid=_BSSID, client_mac="c1", pmkid=b"\x22" * 16, pmkid_akm=2)
     bursts = []
 
@@ -203,7 +206,7 @@ async def test_mixed_offer_pmkid_is_not_a_campaign_capture():
     ap = _target()
     ap.handshakes["c1"] = _mixed_offer_pmkid_hs("c1")
     array, frames = _array(ap, [_CLIENT_1])
-    camp = DeauthCampaign(array, ap)
+    camp = DeauthCampaign(array, ap, AutoDeauthSettings())
     assert camp._crackable_captures() == set()
     frames.on_client = lambda: setattr(camp, "stopped", True)
     await camp._loop()
@@ -235,7 +238,7 @@ def test_invalid_pmf_without_mfpc_needs_a_beacon_for_csa():
 async def test_csa_burst_follows_the_deauths():
     ap = _target()
     array, frames = _array(ap, [_CLIENT_1])
-    camp = DeauthCampaign(array, ap)
+    camp = DeauthCampaign(array, ap, AutoDeauthSettings())
     frames.on_csa = lambda: ap.handshakes.__setitem__("c1", _pmkid_hs("c1"))
 
     await camp._loop()
@@ -248,7 +251,7 @@ async def test_csa_burst_follows_the_deauths():
 async def test_pmf_required_sends_csa_only():
     ap = _target(pmf_required=True, pmf_capable=True)
     array, frames = _array(ap, [_CLIENT_1])
-    camp = DeauthCampaign(array, ap)
+    camp = DeauthCampaign(array, ap, AutoDeauthSettings())
     frames.on_csa = lambda: setattr(camp, "stopped", True) if len(frames.csa_frames) == 3 else None
 
     await camp._loop()
@@ -260,11 +263,64 @@ async def test_pmf_required_sends_csa_only():
 async def test_invalid_pmf_sends_csa_only():
     ap = _target(pmf_required=True, pmf_capable=False)
     array, frames = _array(ap, [_CLIENT_1])
-    camp = DeauthCampaign(array, ap)
+    camp = DeauthCampaign(array, ap, AutoDeauthSettings())
     frames.on_csa = lambda: setattr(camp, "stopped", True) if len(frames.csa_frames) == 3 else None
     await camp._loop()
     assert frames.client_calls == [] and frames.bcast_frames == []
     assert camp.csa_sent == 3 and set(frames.events) == {"csa"}
+
+
+@pytest.mark.parametrize("settings, expected_events", [
+    (AutoDeauthSettings(broadcast=False, csa=False), {"client"}),
+    (AutoDeauthSettings(each_client=False, csa=False), {"bcast"}),
+    (AutoDeauthSettings(each_client=False, broadcast=False), {"csa"}),
+])
+async def test_only_the_enabled_methods_are_sent(settings, expected_events):
+    ap = _target()
+    array, frames = _array(ap, [_CLIENT_1])
+    camp = DeauthCampaign(array, ap, settings)
+
+    def stop_in_round_two() -> None:
+        camp.stopped = len(frames.events) > BCAST_COUNT
+
+    frames.on_client = frames.on_bcast = frames.on_csa = stop_in_round_two
+
+    await camp._loop()
+
+    assert set(frames.events) == expected_events
+
+
+@pytest.mark.parametrize("csa_channel, sent_channel", [(None, 1), (14, 14), (36, 36), (6, 1)])
+async def test_csa_announces_the_selected_channel_unless_the_ap_is_on_it(csa_channel, sent_channel):
+    ap = _target()                                                  # on channel 6
+    array, frames = _array(ap, [])
+    camp = DeauthCampaign(array, ap, AutoDeauthSettings(each_client=False, broadcast=False,
+                                                        csa_channel=csa_channel))
+    frames.on_csa = lambda: setattr(camp, "stopped", True)
+
+    await camp._loop()
+
+    ecsa = frames.csa_frames[0].index(b"\x3c\x04")
+    assert frames.csa_frames[0][ecsa + 4] == sent_channel
+
+
+async def test_clients_only_waits_for_a_client():
+    ap = _target()
+    array, frames = _array(ap, [])
+    camp = DeauthCampaign(array, ap, AutoDeauthSettings(broadcast=False, csa=False))
+    frames.on_client = lambda: setattr(camp, "stopped", True)
+    timeouts = []
+
+    async def client_arrives(condition, timeout, poll=0.05) -> bool:
+        timeouts.append(timeout)
+        array.clients[_CLIENT_1] = Client(mac=_CLIENT_1, bssid=ap.bssid)
+        return condition()
+
+    array.wait_until = client_arrives
+    await camp._loop()
+
+    assert frames.client_calls == [_CLIENT_1]
+    assert timeouts == [math.inf, camp.settings.delay_sec]
 
 
 async def test_deauth_sets_unicast_ack_nav():
