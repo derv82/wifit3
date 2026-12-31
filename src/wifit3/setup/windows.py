@@ -601,8 +601,8 @@ class SetupWindows(Setup):
         return _find_winusb_inf(device_id.vid, device_id.pid) is None
 
     async def install(self, device_id: DeviceID, ui: Prompter) -> DeviceID | None:
-        from wifit3.ui.setup.install_modal import ConfirmInstallDialog
-        if not await ui.ask(ConfirmInstallDialog(device_id.description, chipset=device_id.chipset)):
+        from wifit3.ui.setup.windows_install_modal import WindowsInstallModal
+        if not await ui.ask(WindowsInstallModal(device_id.chipset)):
             return None
 
         from wifit3.ui.wiffy import INSTALL_LINES
