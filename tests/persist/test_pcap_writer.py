@@ -2,7 +2,11 @@
 FCS-less MPDU bodies (every chip driver strips at RX ingress), so the writer
 no longer second-guesses the frame tail."""
 
-from wifit3.persist.pcap.writer import write_pcap
+import pytest
+
+from wifit3.persist.pcap.constants import LINKTYPE_IEEE802_11_RADIOTAP
+from wifit3.persist.pcap.reader import read_pcap
+from wifit3.persist.pcap.writer import PcapWriter, radiotap_header, write_pcap
 
 
 def _first_packet(path) -> bytes:
@@ -51,3 +55,23 @@ def test_write_pcap_preserves_per_frame_timestamps(tmp_path):
     assert write_pcap(path, recs) == 2
     assert _record_header(path, 0)[:2] == (1000, 500000)
     assert _record_header(path, 1)[:2] == (1002, 250000)
+
+
+# version, pad, length, present | frequency, band | signal
+@pytest.mark.parametrize(("channel", "signal_dbm", "header"), [
+    pytest.param(1, -42, "00000d0028000000" "6c098000" "d6", id="2412 MHz"),
+    pytest.param(14, -42, "00000d0028000000" "b4098000" "d6", id="2484 MHz"),
+    pytest.param(149, -80, "00000d0028000000" "71160001" "b0", id="5745 MHz"),
+    pytest.param(36, None, "00000c0008000000" "3c140001", id="no signal"),
+])
+def test_radiotap_header(channel, signal_dbm, header):
+    assert radiotap_header(channel, signal_dbm) == bytes.fromhex(header)
+
+
+def test_read_pcap_reads_frames_written_with_a_radiotap_header(tmp_path):
+    path = tmp_path / "a.pcap"
+    writer = PcapWriter(path, LINKTYPE_IEEE802_11_RADIOTAP)
+    writer.write(radiotap_header(1, -42) + _beacon_body(), 1000.5)
+    writer.write(radiotap_header(36, None) + _beacon_body(), 1002.25)
+    writer.close()
+    assert list(read_pcap(path)) == [(_beacon_body(), 1000.5), (_beacon_body(), 1002.25)]

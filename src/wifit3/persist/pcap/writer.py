@@ -6,9 +6,12 @@ import struct
 import time
 from contextlib import closing
 from pathlib import Path
-from typing import Iterable
+from typing import Iterable, Optional
 
-from wifit3.persist.pcap.constants import LINKTYPE_IEEE802_11, PCAP_MAGIC, PCAP_VERSION, SNAPLEN
+from wifit3.persist.pcap.constants import (
+    LINKTYPE_IEEE802_11, PCAP_MAGIC, PCAP_VERSION, RADIOTAP_CHANNEL_2GHZ, RADIOTAP_CHANNEL_5GHZ,
+    RADIOTAP_PRESENT_CHANNEL, RADIOTAP_PRESENT_SIGNAL, SNAPLEN,
+)
 
 
 class PcapWriter:
@@ -26,6 +29,21 @@ class PcapWriter:
 
     def close(self) -> None:
         self._file.close()
+
+
+def radiotap_header(channel: int, signal_dbm: Optional[int]) -> bytes:
+    if channel == 14:
+        frequency, band = 2484, RADIOTAP_CHANNEL_2GHZ
+    elif channel < 14:
+        frequency, band = 2407 + 5 * channel, RADIOTAP_CHANNEL_2GHZ
+    else:
+        frequency, band = 5000 + 5 * channel, RADIOTAP_CHANNEL_5GHZ
+    present = RADIOTAP_PRESENT_CHANNEL
+    fields = struct.pack("<HH", frequency, band)
+    if signal_dbm is not None:
+        present |= RADIOTAP_PRESENT_SIGNAL
+        fields += struct.pack("<b", signal_dbm)
+    return struct.pack("<BBHI", 0, 0, 8 + len(fields), present) + fields
 
 
 def write_pcap(path: Path, records: Iterable[tuple[bytes, float]]) -> int:
