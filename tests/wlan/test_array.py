@@ -5,6 +5,7 @@ surface the array touches. Covers card selection (channel + capability), the ded
 into the shared sink, STACK set_channel, SPREAD hop partitioning, and member-loss re-emit."""
 
 import asyncio
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -246,6 +247,56 @@ def test_array_of_one_processes_distinct_frames():
     card.emit(_beacon(_raw(seq=b"\x10\x00")))
     card.emit(_beacon(_raw(seq=b"\x20\x00")))   # different seq = distinct beacon
     assert a.get_access_points()[0].beacons == 2
+
+
+# ----- on_frame --------------------------------------------------------------
+
+def _collect_frames(array):
+    frames = []
+    array.on_frame = lambda *frame: frames.append(frame)
+    return frames
+
+
+def test_on_frame_gets_a_frame_two_cards_heard_once():
+    first_card = FakeIface("wlan0", [6])
+    second_card = FakeIface("wlan1", [6])
+    a = _pool(first_card, second_card)
+    frames = _collect_frames(a)
+    before = time.time()
+    first_card.emit(_beacon(_raw(), rssi=-70))
+    second_card.emit(_beacon(_raw(), rssi=-55))
+    [(frame, timestamp, channel, signal_dbm)] = frames
+    assert (frame, channel, signal_dbm) == (_raw(), 6, -70)
+    assert before <= timestamp <= time.time()
+
+
+def test_on_frame_has_no_signal_when_the_driver_reports_zero():
+    card = FakeIface("wlan0", [6])
+    a = _pool(card)
+    frames = _collect_frames(a)
+    card.emit(_beacon(_raw(), rssi=0))
+    [(_, _, _, signal_dbm)] = frames
+    assert signal_dbm is None
+
+
+def test_on_frame_gets_sent_frames_without_a_signal():
+    card = FakeIface("wlan0", [6])
+    a = _pool(card)
+    frames = _collect_frames(a)
+    before = time.time()
+    card.on_tx(_raw())
+    [(frame, timestamp, channel, signal_dbm)] = frames
+    assert (frame, channel, signal_dbm) == (_raw(), 6, None)
+    assert before <= timestamp <= time.time()
+
+
+def test_on_frame_skips_sent_frames_while_the_cards_channel_is_unknown():
+    card = FakeIface("wlan0", [6])
+    a = _pool(card)
+    frames = _collect_frames(a)
+    card.current_channel = None     # a set_channel failed
+    card.on_tx(_raw())
+    assert frames == []
 
 
 # ----- channel policy --------------------------------------------------------

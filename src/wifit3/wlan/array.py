@@ -61,6 +61,8 @@ class WlanArray:
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._rehop_tasks: Set[asyncio.Task] = set()
         self._close_tasks: Set[asyncio.Task] = set()   # closing vanished cards; never cancelled
+        # (frame, timestamp, channel, signal_dbm) of every received and sent frame, for a recording
+        self.on_frame: Optional[Callable[[bytes, float, int, Optional[int]], None]] = None
 
     # ----- membership --------------------------------------------------------
 
@@ -80,7 +82,7 @@ class WlanArray:
                 self._loop = asyncio.get_running_loop()   # for scheduling re-hop / close from off-loop later
             except RuntimeError:
                 pass
-        iface.on_tx = self._sink.record_tx
+        iface.on_tx = lambda frame, i=iface: self._on_tx(i, frame)
         iface.register_rx_callback(lambda pkt, i=iface: self._ingest(i, pkt))
         iface.register_disconnect_callback(lambda exc, i=iface: self._member_lost(i, exc))
         logger.info("attached %s (%s); %d card(s)", iface.name, iface.description,
@@ -178,8 +180,15 @@ class WlanArray:
         if novel_globally:
             self._sink.update(pkt, card_id, channel_hint=channel)
             self._sink.dispatch_rx(pkt)
+            if self.on_frame is not None:
+                self.on_frame(pkt.raw, pkt.timestamp, channel, pkt.rssi or None)
         elif is_first_for_card:
             self._sink.record_signal(card_id, pkt.bssid, pkt.rssi)
+
+    def _on_tx(self, iface: WlanInterface, frame: bytes) -> None:
+        self._sink.record_tx(frame)
+        if self.on_frame is not None and iface.current_channel is not None:
+            self.on_frame(frame, time.time(), iface.current_channel, None)
 
     def ignore_stray_beacons(self, bssid: str, channel: int) -> None:
         """Drop this BSSID's beacons/probe-resps on ``channel``."""
