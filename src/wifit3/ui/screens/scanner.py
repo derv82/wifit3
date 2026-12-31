@@ -163,7 +163,7 @@ class ScannerView(Screen):
 
     BINDINGS = [
         Binding("r", "app.start_recording", "Record", show=True),
-        Binding("r", "app.stop_recording", "⬤ Stop Recording", show=True),
+        Binding("r", "app.stop_recording", "Stop Recording", show=True),
         Binding("c", "change_channel", "Channels", show=True),
         Binding("e", "focus_encryption", "Encryption", show=True),
         Binding("f", "focus_filter", "Filter", show=True),
@@ -475,6 +475,13 @@ class ScannerView(Screen):
         else:
             # Leading space aligns the ✓ win with the ● / ├─► / └─► tree log above it.
             self._write_log(f" {msg}")
+
+    def on_wifite_app_recording_started(self, message: "WifiteApp.RecordingStarted") -> None:
+        self._write_log(f" [red]⬤[/red] [bold]Recording[/bold] all traffic to [dim]{escape(str(message.path))}[/dim]")
+
+    def on_wifite_app_recording_stopped(self, message: "WifiteApp.RecordingStopped") -> None:
+        self._write_log(f" [red]⬤[/red] [bold]Recording stopped[/bold], saved to "
+                        f"[dim]{escape(str(message.path))}[/dim]")
 
     def _write_log(self, text) -> None:
         try:

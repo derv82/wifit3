@@ -168,7 +168,7 @@ class FocusViewV2(Screen):
     BINDINGS = [
         Binding("escape", "go_back", "Back", show=True),
         Binding("r", "app.start_recording", "Record", show=True),
-        Binding("r", "app.stop_recording", "⬤ Stop Recording", show=True),
+        Binding("r", "app.stop_recording", "Stop Recording", show=True),
         Binding("a", "campaign('wep')", "Replay", show=True),
         Binding("c", "campaign('chop')", "ChopChop", show=True),
         Binding("h", "campaign('decloak')", "Decloak", show=True),
@@ -969,6 +969,12 @@ class FocusViewV2(Screen):
             return
         psk_status = self.app.vault.manager.key_status(job)
         self._log(job_finished_markup(job, message.tool_label, psk_status, None))
+
+    def on_wifite_app_recording_started(self, message: "WifiteApp.RecordingStarted") -> None:
+        self._log(" [red]⬤[/red] [bold]Recording[/bold] all traffic")
+
+    def on_wifite_app_recording_stopped(self, message: "WifiteApp.RecordingStopped") -> None:
+        self._log(f" [red]⬤[/red] [bold]Saved[/bold] [dim]{escape(message.path.stem)}[/dim]")
 
     def _log(self, markup: str) -> None:
         ts = time.strftime("%H:%M:%S")
