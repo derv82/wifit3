@@ -6,6 +6,8 @@ from contextlib import suppress
 from pathlib import Path
 from typing import Callable, Optional
 
+from rich.filesize import decimal
+
 from wifit3.persist.config import Config
 from wifit3.persist.pcap.constants import LINKTYPE_IEEE802_11_RADIOTAP
 from wifit3.persist.pcap.writer import PcapWriter, radiotap_header
@@ -26,6 +28,8 @@ class Recording:
             number += 1
         self.started_at = time.time()
         self.frame_count = 0
+        self.seconds = 0
+        self.size = 0
         self._array = array
         self._on_error = on_error
         self._writer = PcapWriter(self.path, LINKTYPE_IEEE802_11_RADIOTAP)
@@ -35,6 +39,20 @@ class Recording:
         """Raises OSError if the last frames can't be saved."""
         self._array.on_frame = None
         self._writer.close()
+        self.seconds = int(time.time() - self.started_at)
+        self.size = self.path.stat().st_size
+
+    @property
+    def stats(self) -> str:
+        """Frames, size and time of a stopped recording."""
+        minutes, seconds = divmod(self.seconds, 60)
+        hours, minutes = divmod(minutes, 60)
+        duration = f"{seconds}s"
+        if hours or minutes:
+            duration = f"{minutes}m {duration}"
+        if hours:
+            duration = f"{hours}h {duration}"
+        return f"{self.frame_count:,} frames ({decimal(self.size)}) in {duration}"
 
     def _write_frame(self, frame: bytes, timestamp: float, channel: int, signal_dbm: Optional[int]) -> None:
         try:

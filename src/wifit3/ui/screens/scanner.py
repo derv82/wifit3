@@ -481,7 +481,8 @@ class ScannerView(Screen):
 
     def on_wifite_app_recording_stopped(self, message: "WifiteApp.RecordingStopped") -> None:
         self._write_log(f" [red]⬤[/red] [bold]Recording stopped[/bold], saved to "
-                        f"[dim]{escape(str(message.path))}[/dim]")
+                        f"[dim]{escape(str(message.recording.path))}[/dim]")
+        self._write_log(treelog.leaf(message.recording.stats))
 
     def _write_log(self, text) -> None:
         try:

@@ -183,9 +183,9 @@ class WifiteApp(App):
     class RecordingStopped(Message):
         """A recording was stopped and saved; posted to the screen on top."""
 
-        def __init__(self, path: Path) -> None:
+        def __init__(self, recording: Recording) -> None:
             super().__init__()
-            self.path = path
+            self.recording = recording
 
     active_jobs: reactive[List[JobState]] = reactive([], always_update=True)
     vault_open: reactive[bool] = reactive(False)
@@ -591,7 +591,7 @@ class WifiteApp(App):
         except OSError as error:
             self._recording_failed(error)
         else:
-            self.screen.post_message(self.RecordingStopped(recording.path))
+            self.screen.post_message(self.RecordingStopped(recording))
         self.screen.refresh_bindings()
 
     def _recording_failed(self, error: OSError) -> None:

@@ -974,7 +974,8 @@ class FocusViewV2(Screen):
         self._log(" [red]⬤[/red] [bold]Recording[/bold] all traffic")
 
     def on_wifite_app_recording_stopped(self, message: "WifiteApp.RecordingStopped") -> None:
-        self._log(f" [red]⬤[/red] [bold]Saved[/bold] [dim]{escape(message.path.stem)}[/dim]")
+        self._log(f" [red]⬤[/red] [bold]Saved[/bold] [dim]{escape(message.recording.path.stem)}[/dim]")
+        self._log(treelog.leaf(message.recording.stats))
 
     def _log(self, markup: str) -> None:
         ts = time.strftime("%H:%M:%S")
