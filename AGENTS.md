@@ -10,6 +10,24 @@ This file provides guidance to coding agents when working with code in this repo
 - **Planning docs** (NOT auto-loaded, open as needed): `docs/planning/FEATURES.md`, `docs/planning/BUGS.md`, `docs/SUPPORTED-HARDWARE.md` (+ the grading process: `docs/GRADING.md`).
 - **Porting a driver, or editing `src/wifit3/chips/`**: read `docs/porting/METHODOLOGY.md` completely before starting; `chips/` code follows its "Code style in `chips/`", not the code style above.
 
+## Text shown to users
+
+The phrasing is the most important part of wifit3: dialogs, labels, logs, toasts, tooltips.
+
+- Three audiences read the same text:
+  - Regular people auditing their own network. They read English and will google a term they don't know.
+  - Network security professionals and Linux sysadmins. They know their system inside out: wrong or
+    cute wording ("Lets wifit3...") and they delete the app.
+  - ESL and non-English speakers. Use everyday words that are easy to recognize. Translations come later.
+- Direct, brief and technically correct. Extra detail goes in the words if there's room ("Channel Switch
+  Announcement", not "CSA"), else in a tooltip: same rules, but it can be longer.
+- Linux: the man pages' terms (remove, blacklist, kernel module, userspace).
+- 802.11: the standard's terms, with the amendment (802.11w) when it helps someone google it.
+- Accurate but short: "Injecting deauths", not "Deauthing" or "Sending deauth packets".
+- One word per thing everywhere, so it's translated once.
+- No red buttons or warning colors for something reversible.
+- Changing existing text: keep the author's words, change only what's wrong, show before and after.
+
 ## Commands
 
 This repo uses **`uv`** for env management. Always run Python via `uv run` (or `.venv\Scripts\python.exe`).
