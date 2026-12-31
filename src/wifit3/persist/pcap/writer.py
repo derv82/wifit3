@@ -1,13 +1,31 @@
-"""Writes raw 802.11 pcaps for ``hcxpcapngtool``."""
+"""Writes pcaps."""
 
 from __future__ import annotations
 
 import struct
 import time
+from contextlib import closing
 from pathlib import Path
 from typing import Iterable
 
 from wifit3.persist.pcap.constants import LINKTYPE_IEEE802_11, PCAP_MAGIC, PCAP_VERSION, SNAPLEN
+
+
+class PcapWriter:
+    """A pcap that grows with each packet. Every method can raise OSError."""
+
+    def __init__(self, path: Path, linktype: int) -> None:
+        self._file = path.open("wb")
+        self._file.write(struct.pack("<IHHiIII", PCAP_MAGIC, *PCAP_VERSION, 0, 0, SNAPLEN, linktype))
+
+    def write(self, packet: bytes, timestamp: float) -> None:
+        """Adds one packet, link header included, stamped with epoch seconds."""
+        seconds = int(timestamp)
+        microseconds = int((timestamp - seconds) * 1_000_000)
+        self._file.write(struct.pack("<IIII", seconds, microseconds, len(packet), len(packet)) + packet)
+
+    def close(self) -> None:
+        self._file.close()
 
 
 def write_pcap(path: Path, records: Iterable[tuple[bytes, float]]) -> int:
@@ -25,24 +43,10 @@ def write_pcap(path: Path, records: Iterable[tuple[bytes, float]]) -> int:
     path.parent.mkdir(parents=True, exist_ok=True)
     count = 0
     fallback = time.time()
-    with path.open("wb") as f:
-        f.write(struct.pack(
-            "<IHHiIII",
-            PCAP_MAGIC,
-            PCAP_VERSION[0], PCAP_VERSION[1],
-            0,                      # GMT thiszone
-            0,                      # sigfigs
-            SNAPLEN,
-            LINKTYPE_IEEE802_11,
-        ))
-        for frame, ts in records:
+    with closing(PcapWriter(path, LINKTYPE_IEEE802_11)) as writer:
+        for frame, timestamp in records:
             if not frame:
                 continue
-            t = ts if ts and ts > 0 else fallback
-            ts_sec = int(t)
-            ts_usec = int((t - ts_sec) * 1_000_000)
-            length = len(frame)
-            f.write(struct.pack("<IIII", ts_sec, ts_usec, length, length))
-            f.write(frame)
+            writer.write(frame, timestamp if timestamp > 0 else fallback)
             count += 1
     return count
