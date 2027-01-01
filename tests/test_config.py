@@ -12,7 +12,7 @@ _DEFAULTS = {n: copy.deepcopy(getattr(Config, n))
                  "theme", "scanner_sort", "scanner_sort_reverse", "scanner_sort_delay",
                  "silenced_bssids", "hide_silenced", "log_level", "captures_dir", "save_pcap",
                  "save_probed_ssids",
-                 "decloaked_ssids", "nicknames", "wps_auto_pbc", "enable_dfs_channels", "auto_crack", "cpu_crack", "hashcat",
+                 "decloaked_ssids", "nicknames", "client_nicknames", "wps_auto_pbc", "enable_dfs_channels", "auto_crack", "cpu_crack", "hashcat",
                  "remove_rules_on_exit", "hashtopolis", "auto_deauth")}
 
 
@@ -384,6 +384,23 @@ def test_nicknames_save_load_roundtrip(config_path):
     Config.nicknames = None
     Config.load()
     assert Config.nickname("aa:bb:cc:dd:ee:ff") == "Den"
+
+
+def test_client_nicknames_save_load_roundtrip(config_path):
+    Config.set_client_nickname("AA:BB:CC:DD:EE:FF", "Kitchen iPad")
+    Config.save()
+    assert "[client_nicknames]\n'aa:bb:cc:dd:ee:ff' = 'Kitchen iPad'" in config_path.read_text("utf-8")
+    Config.client_nicknames = {}
+    Config.load()
+    assert Config.client_nickname("aa:bb:cc:dd:ee:ff") == "Kitchen iPad"
+
+
+def test_an_empty_client_nickname_is_erased(config_path):
+    Config.set_client_nickname("aa:bb:cc:dd:ee:ff", "Kitchen iPad")
+    Config.set_client_nickname("AA:BB:CC:DD:EE:FF", "")
+    Config.save()
+    assert Config.client_nicknames == {}
+    assert "client_nicknames" not in config_path.read_text("utf-8")
 
 
 def test_set_nickname_to_empty_clears_it():

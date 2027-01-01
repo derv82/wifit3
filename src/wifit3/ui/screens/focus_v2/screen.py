@@ -291,7 +291,13 @@ class FocusViewV2(Screen):
     FocusViewV2.-tall .client-row { margin: 0 0 1 0; }
     .cl-line1, .cl-line2 { height: 1; width: 1fr; }
     .cl-fp { dock: left; width: 3; }
+    .cl-title { width: 1fr; height: 1; }
     .cl-name { width: 1fr; text-style: bold; text-wrap: nowrap; text-overflow: ellipsis; }
+    .cl-name.random-mac { text-style: italic; }
+    .cl-name-input { width: 1fr; max-width: 32; }
+    .client-row.-renaming .cl-name { display: none; }
+    .cl-rename-button { width: 3; height: 1; min-width: 3; border: none; margin: 0;
+                        background: transparent; color: $text-muted; }
     /* A known fingerprint is clickable (pops up the detail popup): underline + accent color on
        the MAC marks it, same as any other actionable text. Not on the emoji itself -- the
        underline renders through the glyph rather than under it, which reads as broken/ugly. */
@@ -309,8 +315,8 @@ class FocusViewV2(Screen):
     FocusViewV2.-compact-height .client-row { layout: horizontal; height: 1; margin: 0; }
     FocusViewV2.-tiny .cl-fp, FocusViewV2.-narrow .cl-fp, FocusViewV2.-compact-height .cl-fp { width: 2; }
     FocusViewV2.-tiny .cl-pkts, FocusViewV2.-narrow .cl-pkts, FocusViewV2.-compact-height .cl-pkts { margin: 0; }
-    FocusViewV2.-tiny .cl-name, FocusViewV2.-narrow .cl-name,
-    FocusViewV2.-compact-height .cl-name { display: none; }
+    FocusViewV2.-tiny .cl-title, FocusViewV2.-narrow .cl-title,
+    FocusViewV2.-compact-height .cl-title { display: none; }
     FocusViewV2.-tiny .cl-sparkline, FocusViewV2.-narrow .cl-sparkline,
     FocusViewV2.-compact-height .cl-sparkline { display: none; }
     FocusViewV2.-tiny .cl-bssid, FocusViewV2.-narrow .cl-bssid, FocusViewV2.-compact-height .cl-bssid { width: 1fr; }
@@ -1042,6 +1048,9 @@ class FocusViewV2(Screen):
     def on_client_widget_deauth_requested(self, event: ClientWidget.DeauthRequested) -> None:
         self.run_worker(DeauthClientOnce(self.app.array, self._target_ap, event.mac, log=self._log).run(),
                         exclusive=True)
+
+    def on_client_widget_renamed(self) -> None:
+        self.app.persist_config()
 
     def on_client_widget_fingerprint_clicked(self, event: ClientWidget.FingerprintClicked) -> None:
         self.app.push_screen(FingerprintModal(event.mac, event.fingerprint, offset=event.offset))

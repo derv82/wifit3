@@ -5,10 +5,11 @@ from unittest.mock import Mock
 import pytest
 from textual import events
 from textual.app import App, ComposeResult
-from textual.widgets import Label
+from textual.widgets import Input, Label
 
 from wifit3.ui.screens.focus_v2.clients_list import ClientSparkline, ClientsList, ClientWidget, FingerprintModal
 from wifit3.id import Fingerprint
+from wifit3.persist.config import Config
 
 _MAC = "18:7f:88:aa:bb:cc"
 _RING = Fingerprint("🔔", "Ring device")
@@ -78,6 +79,71 @@ def test_row_shows_dbm_and_a_signal_bar(dbm: int, text: str, lit: str):
     assert str(w._pwr_label.content) == text
     assert bar.plain == "▂▄▆"
     assert bar.plain[:bar.spans[0].end if lit else 0] == lit
+
+
+# ----- rename ---------------------------------------------------------------
+
+@pytest.fixture
+def client_nicknames(monkeypatch) -> dict[str, str]:
+    nicknames: dict[str, str] = {}
+    monkeypatch.setattr(Config, "client_nicknames", nicknames)
+    return nicknames
+
+
+async def _rename(app: App, pilot, *keys: str) -> str:
+    """Press the rename button, then ``keys``; the name the row shows after."""
+    row = app.query_one(ClientWidget)
+    row._rename_button.press()
+    await pilot.pause()
+    await pilot.press(*keys)
+    await pilot.pause()
+    return str(row._name_label.content)
+
+
+async def test_typing_replaces_the_name_and_enter_saves_it(client_nicknames):
+    app = _DemoApp([_client(fingerprint=_RING)])
+    async with app.run_test() as pilot:
+        assert await _rename(app, pilot, *"Den", "enter") == "Den"
+        assert client_nicknames == {_MAC: "Den"}
+        assert not app.query(Input)
+
+
+async def test_an_empty_name_goes_back_to_the_vendor(client_nicknames):
+    client_nicknames[_MAC] = "Den"
+    app = _DemoApp([_client(fingerprint=_RING)])
+    async with app.run_test() as pilot:
+        assert await _rename(app, pilot, "delete", "enter") == "Ring device"
+        assert client_nicknames == {}
+
+
+async def test_enter_without_a_change_does_not_save_the_vendor_as_a_nickname(client_nicknames):
+    app = _DemoApp([_client(fingerprint=_RING)])
+    async with app.run_test() as pilot:
+        assert await _rename(app, pilot, "enter") == "Ring device"
+        assert client_nicknames == {}
+
+
+async def test_escape_and_the_cancel_button_keep_the_old_name(client_nicknames):
+    client_nicknames[_MAC] = "Den"
+    app = _DemoApp([_client()])
+    async with app.run_test() as pilot:
+        assert await _rename(app, pilot, *"Attic", "escape") == "Den"
+        await _rename(app, pilot, *"Attic")
+        app.query_one(ClientWidget)._rename_button.press()
+        await pilot.pause()
+        assert not app.query(Input)
+        assert client_nicknames == {_MAC: "Den"}
+
+
+async def test_the_rename_button_does_not_deauth_and_stays_enabled_without_deauth():
+    app = _DemoApp([_client()])
+    async with app.run_test() as pilot:
+        row = app.query_one(ClientWidget)
+        row.post_message = Mock(wraps=row.post_message)
+        app.query_one(ClientsList).set_deauth_enabled(False)
+        await _rename(app, pilot, "escape")
+        assert not any(isinstance(call.args[0], ClientWidget.DeauthRequested) for call in row.post_message.call_args_list)
+        assert row._deauth.disabled and not row._rename_button.disabled
 
 
 # ----- sparkline ------------------------------------------------------------

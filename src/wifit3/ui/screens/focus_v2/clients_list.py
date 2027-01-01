@@ -3,19 +3,22 @@ from __future__ import annotations
 
 import time
 
+from rich.cells import cell_len
 from textual import events
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Container, Horizontal, Vertical, VerticalScroll
 from textual.message import Message
 from textual.screen import ModalScreen
-from textual.widgets import Button, Label, Static, Tooltip
+from textual.widgets import Button, Input, Label, Static, Tooltip
 
 from wifit3.dot11.mac import str_to_mac
 from wifit3.id import Fingerprint
+from wifit3.persist.config import Config
 from wifit3.ui.signal_bar import render_mini_signal_bar
 
 _LOCALLY_ADMINISTERED = 0x02
+_RANDOM_MAC = "Random MAC"
 _SPARKLINE_BLOCKS = "▁▂▃▄▅▆▇█"
 
 
@@ -56,6 +59,11 @@ class ClientSparkline(Static):
 class ClientWidget(Container):
     """A Client of the currently-focused target: two lines, or one where the screen is small."""
 
+    BINDINGS = [Binding("escape", "end_rename", "Cancel")]
+
+    class Renamed(Message):
+        """A client's nickname in Config was set or cleared."""
+
     class DeauthRequested(Message):
         def __init__(self, mac: str) -> None:
             super().__init__()
@@ -81,11 +89,14 @@ class ClientWidget(Container):
 
     def compose(self) -> ComposeResult:
         if self._fp is not None:
-            vendor = self._fp.label
+            self._vendor = self._fp.label
         elif str_to_mac(self._mac)[0] & _LOCALLY_ADMINISTERED:
-            vendor = "Random MAC"
+            self._vendor = _RANDOM_MAC
         else:
-            vendor = "Unknown vendor"
+            self._vendor = "Unknown vendor"
+        self._name_label = Label(classes="cl-name", markup=False)
+        self._rename_button = Button("✎", classes="cl-rename-button", tooltip="Rename Client")
+        self._show_name()
         self._fp_label = Label(self._fp.emoji if self._fp else "", classes="cl-fp")
         self._mac_label = Label(self._mac, classes="cl-bssid")
         self._pwr_label = Label(_signal(self._power), classes="cl-pwr")
@@ -98,7 +109,7 @@ class ClientWidget(Container):
         self._deauth = Button("✕", classes="cl-deauth", tooltip="Deauthenticate Client")
         yield self._fp_label
         yield Horizontal(
-            Label(vendor, classes="cl-name", markup=False),
+            Horizontal(self._name_label, self._rename_button, classes="cl-title"),
             self._pwr_label, self._bar_label, self._handshake_label, self._deauth,
             classes="cl-line1")
         yield Horizontal(self._mac_label, ClientSparkline(self._client), self._pkts_label, classes="cl-line2")
@@ -119,7 +130,44 @@ class ClientWidget(Container):
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         event.stop()
-        self.post_message(self.DeauthRequested(self._mac))
+        if event.button is not self._rename_button:
+            self.post_message(self.DeauthRequested(self._mac))
+        elif self.has_class("-renaming"):
+            self.action_end_rename()
+        else:
+            self._start_rename()
+
+    def _show_name(self) -> None:
+        name = Config.client_nickname(self._mac) or self._vendor
+        self._name_label.update(name)
+        self._name_label.styles.max_width = cell_len(name)     # keeps the rename button next to it
+        self._name_label.set_class(name == _RANDOM_MAC, "random-mac")
+
+    def _start_rename(self) -> None:
+        name_input = Input(Config.client_nickname(self._mac) or self._vendor, compact=True, classes="cl-name-input")
+        self.query_one(".cl-title").mount(name_input, before=self._rename_button)
+        name_input.focus()                                     # selects all of it
+        self.add_class("-renaming")
+        self._rename_button.label = "✕"
+        self._rename_button.tooltip = "Cancel"
+
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        event.stop()
+        name = event.value.strip()
+        Config.set_client_nickname(self._mac, "" if name == self._vendor else name)
+        self._show_name()
+        self.post_message(self.Renamed())
+        self.action_end_rename()
+
+    def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
+        return action != "end_rename" or self.has_class("-renaming")
+
+    def action_end_rename(self) -> None:
+        self._rename_button.focus()                            # else the focus lands on the deauth button
+        self.query_one(Input).remove()
+        self.remove_class("-renaming")
+        self._rename_button.label = "✎"
+        self._rename_button.tooltip = "Rename Client"
 
     def on_click(self, event: events.Click) -> None:
         if self._fp is not None and event.widget in (self._fp_label, self._mac_label):
@@ -128,8 +176,8 @@ class ClientWidget(Container):
 
     # Keyboard a11y: the mac label is not focusable, so focusing the row's ✕ surfaces the
     # fingerprint as a tooltip at the button (Textual otherwise shows tooltips on hover only).
-    def on_descendant_focus(self, _event: events.DescendantFocus) -> None:
-        if self._fp is None:
+    def on_descendant_focus(self, event: events.DescendantFocus) -> None:
+        if self._fp is None or event.widget is not self._deauth:
             return
         try:
             tooltip = self.screen.query_one(Tooltip)
@@ -262,7 +310,7 @@ class ClientsList(Vertical):
             return
         self._deauth_enabled = enabled
         disabled = not enabled
-        for btn in self.query(Button):
+        for btn in self.query("#deauth-all, .cl-deauth"):
             btn.disabled = disabled
 
     def _update_title(self) -> None:

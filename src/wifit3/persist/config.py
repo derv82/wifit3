@@ -71,6 +71,7 @@ class Config:
     silenced_bssids: list[str] = []
     decloaked_ssids: dict[str, str] = {}
     nicknames: dict[str, str] | None = None     # None: no [nicknames] table yet, .meta nicknames not moved
+    client_nicknames: dict[str, str] = {}
     hide_silenced: bool = False
     wps_auto_pbc: bool = True
     enable_dfs_channels: bool = False
@@ -118,6 +119,18 @@ class Config:
             cls.nicknames.pop(bssid.lower(), None)
 
     @classmethod
+    def client_nickname(cls, mac: str) -> str | None:
+        return cls.client_nicknames.get(mac.lower())
+
+    @classmethod
+    def set_client_nickname(cls, mac: str, nickname: str) -> None:
+        """Store the client's nickname; "" clears it."""
+        if nickname:
+            cls.client_nicknames[mac.lower()] = nickname
+        else:
+            cls.client_nicknames.pop(mac.lower(), None)
+
+    @classmethod
     def load(cls) -> None:
         try:
             data = tomllib.loads(_PATH.read_text("utf-8"))
@@ -148,6 +161,10 @@ class Config:
         if isinstance(stored_nicknames, dict):
             cls.nicknames = {str(bssid).lower(): nickname for bssid, nickname in stored_nicknames.items()
                              if isinstance(nickname, str) and nickname}
+        stored_client_nicknames = data.get("client_nicknames")
+        if isinstance(stored_client_nicknames, dict):
+            cls.client_nicknames = {str(mac).lower(): nickname for mac, nickname in stored_client_nicknames.items()
+                                    if isinstance(nickname, str) and nickname}
         cls.hide_silenced = bool(data.get("hide_silenced", cls.hide_silenced))
         cls.wps_auto_pbc = bool(data.get("wps_auto_pbc", cls.wps_auto_pbc))
         cls.enable_dfs_channels = bool(data.get("enable_dfs_channels", cls.enable_dfs_channels))
@@ -194,6 +211,10 @@ class Config:
             text += "\n[nicknames]\n"
             for bssid, nickname in sorted(cls.nicknames.items()):
                 text += f"{_fmt(bssid)} = {_fmt(nickname)}\n"
+        if cls.client_nicknames:
+            text += "\n[client_nicknames]\n"
+            for mac, nickname in sorted(cls.client_nicknames.items()):
+                text += f"{_fmt(mac)} = {_fmt(nickname)}\n"
         try:
             _PATH.parent.mkdir(parents=True, exist_ok=True)
             _PATH.write_text(text, encoding="utf-8")
