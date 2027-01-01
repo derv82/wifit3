@@ -114,7 +114,7 @@ def test_record_signal_updates_per_card_on_duplicate():
     assert ap.beacons == 1                          # a duplicate never re-counts the frame
 
 
-def test_record_signal_unknown_bssid_is_noop():
+def test_record_signal_unknown_transmitter_is_noop():
     s = WlanSink()
     s.record_signal(W0, "de:ad:be:ef:00:00", -30)
     assert s.get_access_points() == []
@@ -755,6 +755,17 @@ def test_a_data_frame_registers_its_client_before_the_ap_beacons():
     s = WlanSink()
     s.update(_data_frame(), W0)
     assert _STA_MAC in s.clients
+
+
+def test_client_signal_ignores_frames_the_ap_sent():
+    bssid, client = str_to_mac(BSSID), str_to_mac(_STA_MAC)
+    from_client = bytes.fromhex("08010000") + bssid + client + bssid + b"\x00\x00"
+    from_ap = bytes.fromhex("08020000") + client + bssid + bssid + b"\x00\x00"
+    s = WlanSink()
+    s.update(WlanFrameParser.parse_80211_frame(from_client, -80), W0)
+    s.update(WlanFrameParser.parse_80211_frame(from_ap, -40), W0)
+    assert s.clients[_STA_MAC].signal == -80
+    assert s.clients[_STA_MAC].packets == 2
 
 
 def test_a_probe_request_registers_its_client():

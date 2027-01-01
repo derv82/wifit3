@@ -11,6 +11,8 @@ from types import SimpleNamespace
 import pytest
 
 from wifit3.chips.driver import FakeMacSupport
+from wifit3.dot11.mac import str_to_mac
+from wifit3.dot11.parser import WlanFrameParser
 from wifit3.errors import SetChannelError
 from wifit3.wlan.array import WlanArray
 
@@ -181,6 +183,22 @@ def test_ingest_dedupes_same_air_across_cards():
     assert ap.signal_by_card == {"wlan0": -70, "wlan1": -55}
     assert ap.signal == -55                  # strongest antenna
     assert folds["n"] == 1                    # sink.update folds the novel copy only
+
+
+def test_second_devices_signal_goes_to_the_client_that_sent_the_frame():
+    a_card = FakeIface("wlan0", [6])
+    b_card = FakeIface("wlan1", [6])
+    a = _pool(a_card, b_card)
+    beacon = _raw()
+    a_card.emit(_beacon(beacon, rssi=-70))
+    b_card.emit(_beacon(beacon, rssi=-70))
+    ap = a.get_access_points()[0]
+    bssid, client = str_to_mac(ap.bssid), "8e:11:22:33:44:55"
+    from_client = bytes.fromhex("08010000") + bssid + str_to_mac(client) + bssid + b"\x00\x00"
+    a_card.emit(WlanFrameParser.parse_80211_frame(from_client, -30))
+    b_card.emit(WlanFrameParser.parse_80211_frame(from_client, -35))
+    assert ap.signal_by_card == {"wlan0": -70, "wlan1": -70}
+    assert a.clients[client].signal_by_card == {"wlan0": -30, "wlan1": -35}
 
 
 def test_ingest_drops_frames_while_the_cards_channel_is_unknown():

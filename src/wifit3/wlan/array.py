@@ -183,7 +183,7 @@ class WlanArray:
             if self.on_frame is not None:
                 self.on_frame(pkt.raw, pkt.timestamp, channel, pkt.rssi or None)
         elif is_first_for_card:
-            self._sink.record_signal(card_id, pkt.bssid, pkt.rssi)
+            self._sink.record_signal(card_id, pkt.transmitter, pkt.rssi)
 
     def _on_tx(self, iface: WlanInterface, frame: bytes) -> None:
         self._sink.record_tx(frame)

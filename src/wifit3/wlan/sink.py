@@ -141,13 +141,14 @@ class WlanSink:
         self._on_sae_auth_frame(pkt)
         self._on_eap_frame(pkt)
 
-    def record_signal(self, card_id: str, bssid: str, rssi: int) -> None:
-        """Update per-card RSSI from a cross-card duplicate: the frame's picture was already folded
-        in by the card that heard it first, but every card that also heard it contributes its own
-        antenna's signal. No-op if the BSSID is not a known AP."""
-        ap = self.access_points.get(bssid)
+    def record_signal(self, card_id: str, transmitter: str, rssi: int) -> None:
+        """Record the RSSI of a frame another device heard first, for the AP or client that sent it."""
+        ap = self.access_points.get(transmitter)
+        client = self.clients.get(transmitter)
         if ap is not None:
             self._record_ap_signal(ap, card_id, rssi)
+        elif client is not None:
+            self._record_client_signal(client, card_id, rssi)
 
     def record_injected_eapol(self, frame: bytes) -> None:
         """Fold EvilTwin's injected M1 into the sink, bypassing the array's own-frame RX filter, so
@@ -349,7 +350,8 @@ class WlanSink:
         if client_mac not in self.clients:
             self.clients[client_mac] = Client(mac=client_mac)
         client = self.clients[client_mac]
-        self._record_client_signal(client, card_id, rssi)
+        if pkt.transmitter == client_mac:
+            self._record_client_signal(client, card_id, rssi)
         client.packets += 1
 
         if frame_type in ("assoc_req", "reassoc_req", "data", "wep_data", "eapol", "eap") and bssid:
