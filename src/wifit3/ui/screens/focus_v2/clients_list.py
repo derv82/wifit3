@@ -1,19 +1,22 @@
 """Clients list: List of related client MAC addresses underneath the AP."""
 from __future__ import annotations
 
+import time
+
 from textual import events
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Container, Horizontal, Vertical, VerticalScroll
 from textual.message import Message
 from textual.screen import ModalScreen
-from textual.widgets import Button, Label, Tooltip
+from textual.widgets import Button, Label, Static, Tooltip
 
 from wifit3.dot11.mac import str_to_mac
 from wifit3.id import Fingerprint
 from wifit3.ui.signal_bar import render_mini_signal_bar
 
 _LOCALLY_ADMINISTERED = 0x02
+_SPARKLINE_BLOCKS = "▁▂▃▄▅▆▇█"
 
 
 def _widget_id(mac: str) -> str:
@@ -22,6 +25,32 @@ def _widget_id(mac: str) -> str:
 
 def _signal(dbm: int) -> str:
     return f"{dbm}dBm" if dbm > -100 else "?"
+
+
+class ClientSparkline(Static):
+    """A client's packets per second, one column each, newest on the right. The first step up is
+    1 packet and every step after it is twice as many, so clients compare at a glance."""
+
+    def __init__(self, client) -> None:
+        super().__init__(classes="cl-sparkline")
+        self._client = client
+        self._bars = ""
+
+    def on_mount(self) -> None:
+        self.set_interval(1, self._repaint)
+
+    def on_resize(self) -> None:
+        self._repaint()
+
+    def _repaint(self) -> None:
+        now = int(time.time())
+        bars = ""
+        for second in range(now - self.size.width, now):     # up to the last full second
+            packets = self._client.packets_by_second.get(second, 0)
+            bars += _SPARKLINE_BLOCKS[min(packets.bit_length(), len(_SPARKLINE_BLOCKS) - 1)]
+        if bars != self._bars:
+            self._bars = bars
+            self.update(bars, layout=False)
 
 
 class ClientWidget(Container):
@@ -42,6 +71,7 @@ class ClientWidget(Container):
     def __init__(self, client, has_handshake: bool = False, **kwargs) -> None:
         super().__init__(id=_widget_id(client.mac), classes="client-row", **kwargs)
         self._mac = client.mac
+        self._client = client
         self._fp = client.fingerprint
         self._power = client.signal
         self._packets = client.packets
@@ -71,7 +101,7 @@ class ClientWidget(Container):
             Label(vendor, classes="cl-name", markup=False),
             self._pwr_label, self._bar_label, self._handshake_label, self._deauth,
             classes="cl-line1")
-        yield Horizontal(self._mac_label, self._pkts_label, classes="cl-line2")
+        yield Horizontal(self._mac_label, ClientSparkline(self._client), self._pkts_label, classes="cl-line2")
 
     def update_stats(self, power: int, packets: int) -> None:
         """Repaint power/packets in place, only on a real change (a blind ``Label.update`` at 10 Hz

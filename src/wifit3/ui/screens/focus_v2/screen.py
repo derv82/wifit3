@@ -296,7 +296,8 @@ class FocusViewV2(Screen):
        the MAC marks it, same as any other actionable text. Not on the emoji itself -- the
        underline renders through the glyph rather than under it, which reads as broken/ugly. */
     .cl-bssid.fp-known { text-style: underline; color: $secondary; }
-    .cl-bssid { width: 1fr; }
+    .cl-bssid { width: 17; }
+    .cl-sparkline { width: 1fr; height: 1; margin: 0 0 0 1; color: $secondary; }
     .cl-pwr { width: 7; text-align: right; }
     .cl-bar { width: 3; margin: 0 0 0 1; }
     .cl-pkts { width: 6; margin: 0 8 0 0; text-align: right; }     /* ends under .cl-bar */
@@ -310,6 +311,9 @@ class FocusViewV2(Screen):
     FocusViewV2.-tiny .cl-pkts, FocusViewV2.-narrow .cl-pkts, FocusViewV2.-compact-height .cl-pkts { margin: 0; }
     FocusViewV2.-tiny .cl-name, FocusViewV2.-narrow .cl-name,
     FocusViewV2.-compact-height .cl-name { display: none; }
+    FocusViewV2.-tiny .cl-sparkline, FocusViewV2.-narrow .cl-sparkline,
+    FocusViewV2.-compact-height .cl-sparkline { display: none; }
+    FocusViewV2.-tiny .cl-bssid, FocusViewV2.-narrow .cl-bssid, FocusViewV2.-compact-height .cl-bssid { width: 1fr; }
     FocusViewV2.-tiny .cl-line1, FocusViewV2.-compact-height .cl-line1 { dock: right; width: 15; }
     FocusViewV2.-tiny .cl-bar, FocusViewV2.-compact-height .cl-bar { display: none; }
     FocusViewV2.-narrow .cl-line1 { dock: right; width: 19; }

@@ -13,7 +13,8 @@ import pytest
 from wifit3.dot11.eap import EAP_TYPE_IDENTITY
 from wifit3.dot11.mac import str_to_mac
 from wifit3.dot11.wsc import messages as WSC
-from wifit3.models import AccessPoint, ANoncePattern, IdKey, IdSource
+from wifit3.models import AccessPoint, ANoncePattern, Client, IdKey, IdSource
+from wifit3.models.client import MAX_PACKET_SECONDS
 from wifit3.wlan import sink as sink_module
 from wifit3.wlan.sink import WlanSink
 from wifit3.wlan.packet_stats import PACKET_CLASSES
@@ -766,6 +767,26 @@ def test_client_signal_ignores_frames_the_ap_sent():
     s.update(WlanFrameParser.parse_80211_frame(from_ap, -40), W0)
     assert s.clients[_STA_MAC].signal == -80
     assert s.clients[_STA_MAC].packets == 2
+
+
+def test_client_packets_are_counted_by_the_second_probe_requests_included():
+    bssid, client = str_to_mac(BSSID), str_to_mac(_STA_MAC)
+    from_client = bytes.fromhex("08010000") + bssid + client + bssid + b"\x00\x00"
+    from_ap = bytes.fromhex("08020000") + client + bssid + bssid + b"\x00\x00"
+    s = WlanSink()
+    s.update(WlanFrameParser.parse_80211_frame(from_client, -80), W0, timestamp=100.1)
+    s.update(WlanFrameParser.parse_80211_frame(from_ap, -40), W0, timestamp=100.9)
+    s.update(_broadcast_probe("Home_SSID"), W0, timestamp=102.5)
+    assert s.clients[_STA_MAC].packets_by_second == {100: 2, 102: 1}
+    assert s.clients[_STA_MAC].packets == 3
+
+
+def test_client_packet_seconds_drop_the_oldest():
+    client = Client(mac=_STA_MAC)
+    for second in range(MAX_PACKET_SECONDS + 1):
+        client.count_packet(second)
+    assert len(client.packets_by_second) == MAX_PACKET_SECONDS
+    assert 0 not in client.packets_by_second and MAX_PACKET_SECONDS in client.packets_by_second
 
 
 def test_a_probe_request_registers_its_client():

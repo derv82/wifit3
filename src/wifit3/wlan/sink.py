@@ -130,6 +130,7 @@ class WlanSink:
             self.probed_ssids.add(pkt.ssid)
 
         if not bssid or bssid == "Unknown" or bssid == "ff:ff:ff:ff:ff:ff":
+            self._count_client_packet(pkt, timestamp)
             return
 
         self.packet_stats.record_rx(bssid, frame_type)  # Live packet dashboard
@@ -140,6 +141,7 @@ class WlanSink:
         self._on_eapol_frame(pkt, timestamp)
         self._on_sae_auth_frame(pkt)
         self._on_eap_frame(pkt)
+        self._count_client_packet(pkt, timestamp)
 
     def record_signal(self, card_id: str, transmitter: str, rssi: int) -> None:
         """Record the RSSI of a frame another device heard first, for the AP or client that sent it."""
@@ -318,6 +320,12 @@ class WlanSink:
                 ap.wep = stats
         return True
 
+    def _count_client_packet(self, pkt: Packet, timestamp: float) -> None:
+        client_mac = pkt.client_mac
+        client = self.clients.get(client_mac) if client_mac else None
+        if client is not None:
+            client.count_packet(timestamp)
+
     def _track_client(self, pkt: Packet, card_id: str, timestamp: float) -> bool:
         """Register/refresh the client STA behind a frame (assoc, probed SSIDs, decloak)."""
         frame_type = pkt.type
@@ -352,7 +360,6 @@ class WlanSink:
         client = self.clients[client_mac]
         if pkt.transmitter == client_mac:
             self._record_client_signal(client, card_id, rssi)
-        client.packets += 1
 
         if frame_type in ("assoc_req", "reassoc_req", "data", "wep_data", "eapol", "eap") and bssid:
             if client.bssid != bssid:

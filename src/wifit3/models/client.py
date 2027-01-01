@@ -12,6 +12,7 @@ if TYPE_CHECKING:
     from wifit3.id import Fingerprint
 
 MAX_AUTH_ASSOC_FRAMES = 16      # arbitrary, so the list can't grow forever
+MAX_PACKET_SECONDS = 600
 
 
 @dataclass
@@ -19,7 +20,8 @@ class Client:
     """A wireless client (e.g. a phone or laptop)."""
     mac: str
     bssid: Optional[str] = None  # AP of its latest (Re)Association Request or data frame
-    packets: int = 0
+    packets: int = 0             # frames it sent or was sent
+    packets_by_second: Dict[int, int] = field(default_factory=dict, repr=False)   # epoch second -> packets
     # AKM from the latest (Re)Association Request to `bssid`; cleared when that association ends.
     akm_selected: Optional[int] = None
     # Auth and Assoc/Reassoc frames since the last Auth Request or EAPOL message we heard.
@@ -27,6 +29,14 @@ class Client:
     # Smoothed RSSI per receiving card (card name -> dBm), written by WlanSink.
     signal_by_card: Dict[str, int] = field(default_factory=dict)
     signal_history: Dict[str, deque[int]] = field(default_factory=dict, repr=False)
+
+    def count_packet(self, timestamp: float) -> None:
+        """Count one frame this client sent or was sent."""
+        self.packets += 1
+        second = int(timestamp)
+        if second not in self.packets_by_second and len(self.packets_by_second) >= MAX_PACKET_SECONDS:
+            del self.packets_by_second[min(self.packets_by_second)]
+        self.packets_by_second[second] = self.packets_by_second.get(second, 0) + 1
 
     @property
     def signal(self) -> int:

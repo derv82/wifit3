@@ -1,3 +1,4 @@
+import time
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -6,7 +7,7 @@ from textual import events
 from textual.app import App, ComposeResult
 from textual.widgets import Label
 
-from wifit3.ui.screens.focus_v2.clients_list import ClientsList, ClientWidget, FingerprintModal
+from wifit3.ui.screens.focus_v2.clients_list import ClientSparkline, ClientsList, ClientWidget, FingerprintModal
 from wifit3.id import Fingerprint
 
 _MAC = "18:7f:88:aa:bb:cc"
@@ -14,7 +15,7 @@ _RING = Fingerprint("🔔", "Ring device")
 
 
 def _client(mac=_MAC, power=-50, packets=3, fingerprint=None):
-    return SimpleNamespace(mac=mac, signal=power, packets=packets, fingerprint=fingerprint)
+    return SimpleNamespace(mac=mac, signal=power, packets=packets, packets_by_second={}, fingerprint=fingerprint)
 
 
 def _composed(client) -> ClientWidget:
@@ -77,6 +78,29 @@ def test_row_shows_dbm_and_a_signal_bar(dbm: int, text: str, lit: str):
     assert str(w._pwr_label.content) == text
     assert bar.plain == "▂▄▆"
     assert bar.plain[:bar.spans[0].end if lit else 0] == lit
+
+
+# ----- sparkline ------------------------------------------------------------
+
+class _SparklineApp(App):
+    CSS = ".cl-sparkline { width: 5; height: 1; }"
+
+    def __init__(self, client):
+        super().__init__()
+        self._client = client
+
+    def compose(self) -> ComposeResult:
+        yield ClientSparkline(self._client)
+
+
+@pytest.mark.parametrize("packets, bars", [(0, "▁▁▁▁▁"), (1, "▂▂▂▂▂"), (3, "▃▃▃▃▃"), (4, "▄▄▄▄▄"), (900, "█████")])
+async def test_sparkline_steps_up_each_time_packets_double(packets: int, bars: str):
+    client = _client()
+    now = int(time.time())
+    client.packets_by_second = {second: packets for second in range(now - 60, now + 60)}
+    app = _SparklineApp(client)
+    async with app.run_test():
+        assert str(app.query_one(ClientSparkline).content) == bars
 
 
 # ----- messages -------------------------------------------------------------
