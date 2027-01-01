@@ -55,6 +55,30 @@ def test_unfingerprinted_row_blank_badge_no_marker():
     assert not w._fp_label.has_class("fp-known") and not w._mac_label.has_class("fp-known")
 
 
+# ----- name + signal --------------------------------------------------------
+
+@pytest.mark.parametrize("mac, fingerprint, name", [
+    (_MAC, _RING, "Ring device"),
+    ("8e:11:22:33:44:55", None, "Random MAC"),
+    ("fc:ff:ff:33:44:55", None, "Unknown vendor"),
+])
+async def test_row_names_the_vendor_or_says_why_it_cant(mac: str, fingerprint: Fingerprint | None, name: str):
+    app = _DemoApp([_client(mac, fingerprint=fingerprint)])
+    async with app.run_test():
+        assert str(app.query_one(".cl-name", Label).content) == name
+
+
+@pytest.mark.parametrize("dbm, text, lit", [
+    (-60, "-60dBm", "▂▄▆"), (-61, "-61dBm", "▂▄"), (-76, "-76dBm", "▂"), (-100, "?", ""),
+])
+def test_row_shows_dbm_and_a_signal_bar(dbm: int, text: str, lit: str):
+    w = _composed(_client(power=dbm))
+    bar = w._bar_label.content
+    assert str(w._pwr_label.content) == text
+    assert bar.plain == "▂▄▆"
+    assert bar.plain[:bar.spans[0].end if lit else 0] == lit
+
+
 # ----- messages -------------------------------------------------------------
 
 def test_deauth_button_posts_deauth_requested_with_mac():
@@ -111,7 +135,7 @@ async def test_sync_adds_updates_in_place_and_drops_by_mac():
         await pilot.pause()
         assert set(cl._rows) == {a_mac, b_mac}
         row_a = cl._rows[a_mac]
-        assert str(row_a._pwr_label.content) == "-55" and str(row_a._pkts_label.content) == "9"
+        assert str(row_a._pwr_label.content) == "-55dBm" and str(row_a._pkts_label.content) == "9"
 
         cl.sync([_client(b_mac, power=-60, packets=2)])
         await pilot.pause()

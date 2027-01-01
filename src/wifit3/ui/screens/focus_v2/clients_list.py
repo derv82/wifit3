@@ -4,20 +4,28 @@ from __future__ import annotations
 from textual import events
 from textual.app import ComposeResult
 from textual.binding import Binding
-from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.containers import Container, Horizontal, Vertical, VerticalScroll
 from textual.message import Message
 from textual.screen import ModalScreen
 from textual.widgets import Button, Label, Tooltip
 
+from wifit3.dot11.mac import str_to_mac
 from wifit3.id import Fingerprint
+from wifit3.ui.signal_bar import render_mini_signal_bar
+
+_LOCALLY_ADMINISTERED = 0x02
 
 
 def _widget_id(mac: str) -> str:
     return "cl-" + mac.replace(":", "")
 
 
-class ClientWidget(Horizontal):
-    """A Client of the currently-focused target."""
+def _signal(dbm: int) -> str:
+    return f"{dbm}dBm" if dbm > -100 else "?"
+
+
+class ClientWidget(Container):
+    """A Client of the currently-focused target: two lines, or one where the screen is small."""
 
     class DeauthRequested(Message):
         def __init__(self, mac: str) -> None:
@@ -42,9 +50,16 @@ class ClientWidget(Horizontal):
         self._handshake_label.visible = has_handshake     # not display: the column keeps its width
 
     def compose(self) -> ComposeResult:
+        if self._fp is not None:
+            vendor = self._fp.label
+        elif str_to_mac(self._mac)[0] & _LOCALLY_ADMINISTERED:
+            vendor = "Random MAC"
+        else:
+            vendor = "Unknown vendor"
         self._fp_label = Label(self._fp.emoji if self._fp else "", classes="cl-fp")
         self._mac_label = Label(self._mac, classes="cl-bssid")
-        self._pwr_label = Label(str(self._power), classes="cl-pwr")
+        self._pwr_label = Label(_signal(self._power), classes="cl-pwr")
+        self._bar_label = Label(render_mini_signal_bar(self._power), classes="cl-bar")
         self._pkts_label = Label(str(self._packets), classes="cl-pkts")
         if self._fp is not None:
             self._fp_label.tooltip = self._fp.label
@@ -52,18 +67,19 @@ class ClientWidget(Horizontal):
             self._mac_label.add_class("fp-known")
         self._deauth = Button("✕", classes="cl-deauth", tooltip="Deauthenticate Client")
         yield self._fp_label
-        yield self._mac_label
-        yield self._pwr_label
-        yield self._pkts_label
-        yield self._handshake_label
-        yield self._deauth
+        yield Horizontal(
+            Label(vendor, classes="cl-name", markup=False),
+            self._pwr_label, self._bar_label, self._handshake_label, self._deauth,
+            classes="cl-line1")
+        yield Horizontal(self._mac_label, self._pkts_label, classes="cl-line2")
 
     def update_stats(self, power: int, packets: int) -> None:
         """Repaint power/packets in place, only on a real change (a blind ``Label.update`` at 10 Hz
         wipes text selection and burns CPU)."""
         if power != self._power:
             self._power = power
-            self._pwr_label.update(str(power), layout=False)      # fixed-width column
+            self._pwr_label.update(_signal(power), layout=False)      # fixed-width column
+            self._bar_label.update(render_mini_signal_bar(power), layout=False)
         if packets != self._packets:
             self._packets = packets
             self._pkts_label.update(str(packets), layout=False)

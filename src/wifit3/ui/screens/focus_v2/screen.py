@@ -287,18 +287,33 @@ class FocusViewV2(Screen):
 
     .bcast-btn { width: 100%%; height: 1; min-width: 0; border: none; margin: 0 0 1 0;
                  background: $error; color: $text; content-align: center middle; }
-    .client-row { height: 1; width: 100%%; }
-    .cl-fp { width: 2; }
+    .client-row { height: 2; width: 100%%; }
+    FocusViewV2.-tall .client-row { margin: 0 0 1 0; }
+    .cl-line1, .cl-line2 { height: 1; width: 1fr; }
+    .cl-fp { dock: left; width: 3; }
+    .cl-name { width: 1fr; text-style: bold; text-wrap: nowrap; text-overflow: ellipsis; }
     /* A known fingerprint is clickable (pops up the detail popup): underline + accent color on
        the MAC marks it, same as any other actionable text. Not on the emoji itself -- the
        underline renders through the glyph rather than under it, which reads as broken/ugly. */
     .cl-bssid.fp-known { text-style: underline; color: $secondary; }
-    .cl-bssid { width: 17; }
-    .cl-pwr { width: 5; text-align: right; }
-    .cl-pkts { width: 6; text-align: right; }
+    .cl-bssid { width: 1fr; }
+    .cl-pwr { width: 7; text-align: right; }
+    .cl-bar { width: 3; margin: 0 0 0 1; }
+    .cl-pkts { width: 6; margin: 0 8 0 0; text-align: right; }     /* ends under .cl-bar */
     .cl-handshake { width: 4; text-align: right; }
     .cl-deauth { width: 3; min-width: 3; height: 1; border: none; margin: 0 0 0 1;
                  background: red; color: white; content-align: center middle; }
+    /* One line per client: line 1 (without the name) goes to the right of line 2. */
+    FocusViewV2.-tiny .client-row, FocusViewV2.-narrow .client-row,
+    FocusViewV2.-compact-height .client-row { layout: horizontal; height: 1; margin: 0; }
+    FocusViewV2.-tiny .cl-fp, FocusViewV2.-narrow .cl-fp, FocusViewV2.-compact-height .cl-fp { width: 2; }
+    FocusViewV2.-tiny .cl-pkts, FocusViewV2.-narrow .cl-pkts, FocusViewV2.-compact-height .cl-pkts { margin: 0; }
+    FocusViewV2.-tiny .cl-name, FocusViewV2.-narrow .cl-name,
+    FocusViewV2.-compact-height .cl-name { display: none; }
+    FocusViewV2.-tiny .cl-line1, FocusViewV2.-compact-height .cl-line1 { dock: right; width: 15; }
+    FocusViewV2.-tiny .cl-bar, FocusViewV2.-compact-height .cl-bar { display: none; }
+    FocusViewV2.-narrow .cl-line1 { dock: right; width: 19; }
+    FocusViewV2.-narrow .cl-bar { display: block; }
     """ % {
         "stacked_client_rows_max": _STACKED_CLIENT_ROWS_MAX,
         "ew": _ENDPOINT_W,

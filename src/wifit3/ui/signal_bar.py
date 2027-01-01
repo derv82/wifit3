@@ -25,6 +25,8 @@ FULL_SCALE_RATE = 9.77
 # bar's full width (the headroom) stays visible.
 _EMPTY = 0.22
 
+_MINI_BAR_UNLIT = "#555555"
+
 
 def _hue(t: float) -> Tuple[int, int, int]:
     """Positional gradient: red (t=0) → yellow → green (t=1)."""
@@ -37,6 +39,19 @@ def _hue(t: float) -> Tuple[int, int, int]:
 def _dim(rgb: Tuple[int, int, int], k: float) -> str:
     r, g, b = rgb
     return f"rgb({int(r * k)},{int(g * k)},{int(b * k)})"
+
+
+def render_mini_signal_bar(dbm: int) -> Text:
+    """``▂▄▆``, with one, two or all three lit by how strong ``dbm`` is."""
+    if dbm >= -60:
+        lit, color = 3, "#00ff00"
+    elif dbm >= -75:
+        lit, color = 2, "#ffd700"
+    elif dbm > -100:
+        lit, color = 1, "#ff5f00"
+    else:
+        lit, color = 0, _MINI_BAR_UNLIT
+    return Text.assemble(("▂▄▆"[:lit], color), ("▂▄▆"[lit:], _MINI_BAR_UNLIT))
 
 
 def render_signal_bar(
