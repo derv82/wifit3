@@ -136,17 +136,19 @@ _BUTTON_TIPS = {
 }
 
 
-# Pretty-print a capture filename, skipping the <bssid>_<epoch> middle
-_FILENAME_MIDDLE = re.compile(r"_[0-9a-fA-F]{2}(?:-[0-9a-fA-F]{2}){5}_\d+_")
+# <ssid>_<bssid>.hc22000, or <ssid>_<bssid>_<epoch>_<kind>.<ext>
+_CAPTURE_FILENAME = re.compile(
+    r"(?P<ssid>.+)_(?P<bssid>[0-9a-fA-F]{2}(?:-[0-9a-fA-F]{2}){5})(?P<epoch>_\d+_)?(?P<ending>.+)")
 
 
 def _save_line(result: SaveResult) -> str:
-    """Short, dim 'saved/exists: captures/<essid>_…_<kind>.<ext>' line for a save result."""
+    """Short, dim 'saved/exists: captures/<first 5 of the SSID>…<bssid>.hc22000' line for a save result."""
     verb = "saved" if result.was_new else "exists"
     name = result.path.name
-    m = _FILENAME_MIDDLE.search(name)
-    short = f"{name[:m.start()]}_…_{name[m.end():]}" if m else name
-    return f"[dim]{verb}: {escape(str(Path(Config.captures_dir) / short))}[/dim]"
+    match = _CAPTURE_FILENAME.fullmatch(name)
+    if match:
+        name = f"{match['ssid'][:5]}…{match['bssid']}{'…' if match['epoch'] else ''}{match['ending']}"
+    return f"[dim]{verb}: {escape(str(Path(Config.captures_dir) / name))}[/dim]"
 
 
 def _wep_key_badge(key_hex) -> str:
@@ -161,7 +163,7 @@ class FocusViewV2(Screen):
 
     HORIZONTAL_BREAKPOINTS = [
         (0, "-tiny"), (60, "-narrow"), (81, "-compact"),
-        (100, "-normal"), (140, "-wide"),
+        (100, "-normal"), (117, "-wide"),     # 117: the log at 73 + clients at 44
     ]
     VERTICAL_BREAKPOINTS = [(0, "-compact-height"), (32, "-short"), (36, "-tall")]
 
@@ -270,6 +272,8 @@ class FocusViewV2(Screen):
     #log-rich { width: 100%%; height: 1fr; background: transparent; border: none; padding: 0; }
     #clients { dock: right; width: 44; height: 100%%; border: round %(border)s;
                border-title-color: %(border)s; border-title-style: bold; padding: 0 1; }
+    FocusViewV2.-wide #log { dock: left; width: 73; }
+    FocusViewV2.-wide #clients { dock: none; width: 1fr; }
     FocusViewV2.-tiny #bottom, FocusViewV2.-narrow #bottom { layout: vertical; }
     FocusViewV2.-tiny #clients, FocusViewV2.-narrow #clients {
         dock: none; width: 100%%; height: auto;

@@ -1,10 +1,13 @@
 """Logic-only tests for FocusViewV2 state derivations."""
 
+import os
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
 
+from wifit3.persist.save import SaveResult
 from wifit3.persist.vault import Vault
 from tests.wlan.mocks import build_ap, mock_array
 from wifit3.ui import focus_model as fm
@@ -16,7 +19,7 @@ from wifit3.campaigns.campaign import Campaign
 from wifit3.campaigns.pbc import WpsPbcCampaign
 from wifit3.campaigns.pin import WpsCampaign
 from wifit3.models import AccessPoint
-from wifit3.ui.screens.focus_v2.screen import FocusViewV2
+from wifit3.ui.screens.focus_v2.screen import FocusViewV2, _save_line
 from wifit3.watchers.ap_watcher import ChannelSwitchAnnounced, HandshakeCaptured
 
 
@@ -82,12 +85,7 @@ def test_campaign_visibility_for_wpa2():
 def test_save_line_joins_natively_instead_of_gluing_a_slash(monkeypatch):
     """The line used to be f'{captures_dir}/{name}', which mixed separators once the
     save directory was absolute."""
-    import os
-    from pathlib import Path
-    from wifit3.persist.save import SaveResult
-
     from wifit3.persist.config import Config
-    from wifit3.ui.screens.focus_v2.screen import _save_line
 
     result = SaveResult(path=Path("ignored/AP_30-85-a9-a9-a9-a9_1700000000_pmkid.hc22000"),
                         was_new=True)
@@ -99,6 +97,16 @@ def test_save_line_joins_natively_instead_of_gluing_a_slash(monkeypatch):
 
     monkeypatch.setattr(Config, "captures_dir", "captures")
     assert f"captures{os.sep}AP" in _save_line(result)
+
+
+@pytest.mark.parametrize("filename, shown", [
+    ("Coffee_Shop_Guest_30-85-a9-a9-a9-a9.hc22000", "Coffe…30-85-a9-a9-a9-a9.hc22000"),
+    ("Coffee_Shop_Guest_30-85-a9-a9-a9-a9_1700000000_wps_pin.txt", "Coffe…30-85-a9-a9-a9-a9…wps_pin.txt"),
+    ("AP_30-85-a9-a9-a9-a9.hc22000", "AP…30-85-a9-a9-a9-a9.hc22000"),
+])
+def test_save_line_cuts_the_ssid_and_the_timestamp(filename: str, shown: str):
+    line = _save_line(SaveResult(path=Path(filename), was_new=True))
+    assert line.endswith(f"{os.sep}{shown}[/dim]")
 
 
 async def test_retarget_clears_the_previous_targets_pbc_stop_and_retry_wait():

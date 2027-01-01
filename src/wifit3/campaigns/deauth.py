@@ -270,7 +270,7 @@ class DeauthCampaign(Campaign):
                 if self.stopped or self._new_capture() or csa is None:
                     continue
                 self.log(treelog.branch(
-                    f"Spoofing [bold]CSA beacons[/bold] [dim](Channel Switch Announcement to ch {csa_channel})[/dim]"))
+                    f"Spoofing [bold]Channel Switch Announcement[/bold] [dim]to ch {csa_channel}[/dim]"))
                 await self._send_csa_burst(iface, csa)
                 await self._settle()
         self.captured = self._new_capture()
