@@ -40,21 +40,19 @@ class _DemoApp(App):
         yield ClientsList(self._clients, id="clients")
 
 
-# ----- badge column + clickable marker --------------------------------------
+# ----- badge column ---------------------------------------------------------
 
-def test_fingerprinted_row_has_own_badge_column_marker_and_tooltip():
+def test_fingerprinted_row_has_own_badge_column_and_tooltip():
     w = _composed(_client(fingerprint=_RING))
     assert w._fp_label.has_class("cl-fp") and str(w._fp_label.content) == "🔔"
     assert w._fp_label.tooltip == "Ring device"
     assert w._mac_label.has_class("cl-bssid") and str(w._mac_label.content) == _MAC
-    assert w._fp_label.has_class("fp-known") and w._mac_label.has_class("fp-known")
 
 
-def test_unfingerprinted_row_blank_badge_no_marker():
+def test_unfingerprinted_row_has_a_blank_badge():
     w = _composed(_client(fingerprint=None))
     assert str(w._fp_label.content) == "" and w._fp_label.tooltip is None
     assert str(w._mac_label.content) == _MAC
-    assert not w._fp_label.has_class("fp-known") and not w._mac_label.has_class("fp-known")
 
 
 # ----- name + signal --------------------------------------------------------
@@ -197,11 +195,11 @@ def test_clicking_the_mac_of_a_fingerprinted_row_also_posts():
     assert isinstance(w.post_message.call_args.args[0], ClientWidget.FingerprintClicked)
 
 
-def test_clicking_an_unfingerprinted_row_is_a_noop():
+def test_clicking_the_mac_of_an_unfingerprinted_row_also_posts():
     w = _composed(_client(fingerprint=None))
     w.post_message = Mock()
-    w.on_click(_click(w._fp_label))
-    w.post_message.assert_not_called()
+    w.on_click(_click(w._mac_label))
+    assert w.post_message.call_args.args[0].fingerprint is None
 
 
 def test_clicking_a_non_target_child_is_a_noop():
@@ -301,6 +299,20 @@ def test_repeated_deauth_state_does_not_rewrite_buttons():
 
 
 # ----- detail popup ---------------------------------------------------------
+
+@pytest.mark.parametrize("mac, fingerprint, probed_ssids, lines", [
+    (_MAC, _RING, {"Home", "Cafe [5G]"},
+     ["🔔 Ring device", "OUI: 18:7f:88", "Probed SSIDs (2):", "Cafe [5G]\nHome"]),
+    ("8e:11:22:33:44:55", None, set(), ["Random MAC", "No probed SSIDs"]),
+])
+async def test_detail_popup_lists_the_vendor_and_probed_ssids(mac: str, fingerprint: Fingerprint | None,
+                                                              probed_ssids: set[str], lines: list[str]):
+    app = _DemoApp([])
+    async with app.run_test() as pilot:
+        await app.push_screen(FingerprintModal(mac, fingerprint, probed_ssids, offset=(1, 1)))
+        await pilot.pause()
+        assert [str(label.visual) for label in app.screen.query(Label)] == lines
+
 
 def test_detail_popup_dismisses_on_backdrop_click_not_inner_content():
     popup = FingerprintModal(_MAC, _RING, offset=(1, 1))

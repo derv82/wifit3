@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import time
+from typing import Iterable
 
 from rich.cells import cell_len
 from textual import events
@@ -24,6 +25,14 @@ _SPARKLINE_BLOCKS = "▁▂▃▄▅▆▇█"
 
 def _widget_id(mac: str) -> str:
     return "cl-" + mac.replace(":", "")
+
+
+def _vendor(mac: str, fingerprint: Fingerprint | None) -> str:
+    if fingerprint is not None:
+        return fingerprint.label
+    if str_to_mac(mac)[0] & _LOCALLY_ADMINISTERED:
+        return _RANDOM_MAC
+    return "Unknown vendor"
 
 
 def _signal(dbm: int) -> str:
@@ -70,7 +79,7 @@ class ClientWidget(Container):
             self.mac = mac
 
     class FingerprintClicked(Message):
-        def __init__(self, mac: str, fingerprint: Fingerprint, offset: tuple[int, int]) -> None:
+        def __init__(self, mac: str, fingerprint: Fingerprint | None, offset: tuple[int, int]) -> None:
             super().__init__()
             self.mac = mac
             self.fingerprint = fingerprint
@@ -81,6 +90,7 @@ class ClientWidget(Container):
         self._mac = client.mac
         self._client = client
         self._fp = client.fingerprint
+        self._vendor = _vendor(client.mac, client.fingerprint)
         self._power = client.signal
         self._packets = client.packets
         self._handshake_label = Label("[ansi_green]✓HS[/]", classes="cl-handshake")
@@ -88,12 +98,6 @@ class ClientWidget(Container):
         self._handshake_label.visible = has_handshake     # not display: the column keeps its width
 
     def compose(self) -> ComposeResult:
-        if self._fp is not None:
-            self._vendor = self._fp.label
-        elif str_to_mac(self._mac)[0] & _LOCALLY_ADMINISTERED:
-            self._vendor = _RANDOM_MAC
-        else:
-            self._vendor = "Unknown vendor"
         self._name_label = Label(classes="cl-name", markup=False)
         self._rename_button = Button("✎", classes="cl-rename-button", tooltip="Rename Client")
         self._show_name()
@@ -104,8 +108,6 @@ class ClientWidget(Container):
         self._pkts_label = Label(str(self._packets), classes="cl-pkts")
         if self._fp is not None:
             self._fp_label.tooltip = self._fp.label
-            self._fp_label.add_class("fp-known")
-            self._mac_label.add_class("fp-known")
         self._deauth = Button("✕", classes="cl-deauth", tooltip="Deauthenticate Client")
         yield self._fp_label
         yield Horizontal(
@@ -170,7 +172,7 @@ class ClientWidget(Container):
         self._rename_button.tooltip = "Rename Client"
 
     def on_click(self, event: events.Click) -> None:
-        if self._fp is not None and event.widget in (self._fp_label, self._mac_label):
+        if event.widget in (self._fp_label, self._mac_label):
             self.post_message(
                 self.FingerprintClicked(self._mac, self._fp, (event.screen_x, event.screen_y)))
 
@@ -195,7 +197,7 @@ class ClientWidget(Container):
 
 
 class FingerprintModal(ModalScreen[None]):
-    """A small popup showing a Client's vendor information."""
+    """A small popup showing a Client's vendor and the SSIDs it probed for."""
 
     BINDINGS = [Binding("escape", "dismiss", "Close", show=False)]
 
@@ -204,20 +206,28 @@ class FingerprintModal(ModalScreen[None]):
     FingerprintModal > #fp-box {
         width: auto; height: auto; border: round $primary; background: $panel; padding: 0 1;
     }
+    FingerprintModal #fp-probed-ssids { width: auto; height: auto; max-height: 10; padding: 0 0 0 2; }
     """
 
-    def __init__(self, mac: str, fp: Fingerprint, *, offset: tuple[int, int]) -> None:
+    def __init__(self, mac: str, fp: Fingerprint | None, probed_ssids: Iterable[str] = (), *,
+                 offset: tuple[int, int]) -> None:
         super().__init__()
         self._mac = mac
         self._fp = fp
+        self._probed_ssids = sorted(probed_ssids)
         self._offset = offset
 
     def compose(self) -> ComposeResult:
-        box = Vertical(
-            Label(f"{self._fp.emoji} {self._fp.label}"),
-            Label(f"[dim]OUI: {self._mac[:8]}[/dim]"),
-            id="fp-box",
-        )
+        vendor = _vendor(self._mac, self._fp)
+        rows = [Label(f"{self._fp.emoji} {vendor}" if self._fp is not None else vendor)]
+        if vendor != _RANDOM_MAC:
+            rows.append(Label(f"[dim]OUI: {self._mac[:8]}[/dim]"))
+        if self._probed_ssids:
+            rows.append(Label(f"Probed SSIDs ({len(self._probed_ssids)}):"))
+            rows.append(VerticalScroll(Label("\n".join(self._probed_ssids), markup=False), id="fp-probed-ssids"))
+        else:
+            rows.append(Label("[dim]No probed SSIDs[/dim]"))
+        box = Vertical(*rows, id="fp-box")
         box.styles.offset = self._offset
         yield box
 

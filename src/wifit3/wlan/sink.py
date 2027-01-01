@@ -79,6 +79,7 @@ class WlanSink:
         self.own_macs: Set[str] = set()     # MACs we transmit as; dropped at ingest, never a client
         self._own_mac_releases: Dict[str, asyncio.TimerHandle] = {}
         self.probed_ssids: Set[str] = set()  # every SSID probed for this session, by any client
+        self.probed_ssids_by_client: Dict[str, Set[str]] = {}   # the same SSIDs, by client MAC
         self.eap_identities: Set[str] = set()  # every EAP identity sent this session, by any client
         # (bssid, client) -> the PMKID-carrying M1 whose AKM the next M2 may confirm
         self._pmkid_m1_awaiting_m2: Dict[tuple[str, str], EapolPacket] = {}
@@ -128,6 +129,8 @@ class WlanSink:
 
         if isinstance(pkt, (ProbeReqPacket, NeighborReportRequestPacket)) and pkt.ssid:
             self.probed_ssids.add(pkt.ssid)
+            if pkt.client_mac:
+                self.probed_ssids_by_client.setdefault(pkt.client_mac, set()).add(pkt.ssid)
 
         if not bssid or bssid == "Unknown" or bssid == "ff:ff:ff:ff:ff:ff":
             self._count_client_packet(pkt, timestamp)

@@ -298,11 +298,9 @@ class FocusViewV2(Screen):
     .client-row.-renaming .cl-name { display: none; }
     .cl-rename-button { width: 3; height: 1; min-width: 3; border: none; margin: 0;
                         background: transparent; color: $text-muted; }
-    /* A known fingerprint is clickable (pops up the detail popup): underline + accent color on
-       the MAC marks it, same as any other actionable text. Not on the emoji itself -- the
-       underline renders through the glyph rather than under it, which reads as broken/ugly. */
-    .cl-bssid.fp-known { text-style: underline; color: $secondary; }
-    .cl-bssid { width: 17; }
+    /* Clickable (pops up the detail popup): underline + accent color, same as any other actionable
+       text. Not on the emoji, which is clickable too: the underline renders through the glyph. */
+    .cl-bssid { width: 17; text-style: underline; color: $secondary; }
     .cl-sparkline { width: 1fr; height: 1; margin: 0 0 0 1; color: $secondary; }
     .cl-pwr { width: 7; text-align: right; }
     .cl-bar { width: 3; margin: 0 0 0 1; }
@@ -1053,7 +1051,8 @@ class FocusViewV2(Screen):
         self.app.persist_config()
 
     def on_client_widget_fingerprint_clicked(self, event: ClientWidget.FingerprintClicked) -> None:
-        self.app.push_screen(FingerprintModal(event.mac, event.fingerprint, offset=event.offset))
+        probed_ssids = self.app.array.probed_ssids_by_client.get(event.mac, set())
+        self.app.push_screen(FingerprintModal(event.mac, event.fingerprint, probed_ssids, offset=event.offset))
 
     def on_router_endpoint_identity_requested(self, event: RouterEndpoint.IdentityRequested) -> None:
         self._log_identity_details_text(event.details)

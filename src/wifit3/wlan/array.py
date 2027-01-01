@@ -228,6 +228,10 @@ class WlanArray:
         return self._sink.probed_ssids
 
     @property
+    def probed_ssids_by_client(self) -> Dict[str, Set[str]]:
+        return self._sink.probed_ssids_by_client
+
+    @property
     def eap_identities(self) -> Set[str]:
         return self._sink.eap_identities
 
