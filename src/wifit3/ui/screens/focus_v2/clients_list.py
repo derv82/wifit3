@@ -15,7 +15,7 @@ from textual.widgets import Button, Input, Label, Static, Tooltip
 
 from wifit3.dot11.mac import str_to_mac
 from wifit3.id import Fingerprint
-from wifit3.models.client import PACKET_INTERVAL_S
+from wifit3.models.client import PACKET_INTERVAL_S, Client
 from wifit3.persist.config import Config
 from wifit3.ui.signal_bar import render_mini_signal_bar
 
@@ -46,7 +46,7 @@ class ClientSparkline(Static):
 
     def __init__(self, client) -> None:
         super().__init__(classes="cl-sparkline")
-        self._client = client
+        self.client = client
         self._bars = ""
 
     def on_resize(self) -> None:
@@ -56,7 +56,7 @@ class ClientSparkline(Static):
         now = int(time.time() / PACKET_INTERVAL_S)
         bars = " "                                               # not a margin: with no room, nothing shows
         for interval in range(now - self.size.width + 1, now):   # up to the last full one
-            packets = self._client.packets_by_interval.get(interval, 0)
+            packets = self.client.packets_by_interval.get(interval, 0)
             bars += _SPARKLINE_BLOCKS[min(packets.bit_length(), len(_SPARKLINE_BLOCKS) - 1)]
         if bars != self._bars:
             self._bars = bars
@@ -89,6 +89,7 @@ class ClientWidget(Container):
         super().__init__(id=_widget_id(client.mac), classes="client-row", **kwargs)
         self._mac = client.mac
         self._client = client
+        self._sparkline = ClientSparkline(client)
         self._ap_ssid = ap_ssid
         self._fp = client.fingerprint
         self._vendor = _vendor(client.mac, client.fingerprint)
@@ -118,19 +119,20 @@ class ClientWidget(Container):
             Horizontal(self._name_label, self._rename_button, classes="cl-title"),
             self._pkts_label, self._bar_label, self._handshake_label, self._deauth,
             classes="cl-line1")
-        yield Horizontal(self._mac_label, self._probes_label, ClientSparkline(self._client), self._pwr_label,
+        yield Horizontal(self._mac_label, self._probes_label, self._sparkline, self._pwr_label,
                          classes="cl-line2")
 
-    def update_stats(self, power: int, packets: int, ap_ssid: str | None = None) -> None:
+    def update_stats(self, client: Client, ap_ssid: str | None = None) -> None:
         """Repaint power/packets in place, only on a real change (a blind ``Label.update`` at 10 Hz
         wipes text selection and burns CPU)."""
-        if power != self._power:
-            self._power = power
-            self._pwr_label.update(_signal(power), layout=False)      # fixed-width column
-            self._bar_label.update(render_mini_signal_bar(power), layout=False)
-        if packets != self._packets:
-            self._packets = packets
-            self._pkts_label.update(str(packets), layout=False)
+        self._client = self._sparkline.client = client         # a new object after its AP was evicted
+        if client.signal != self._power:
+            self._power = client.signal
+            self._pwr_label.update(_signal(self._power), layout=False)      # fixed-width column
+            self._bar_label.update(render_mini_signal_bar(self._power), layout=False)
+        if client.packets != self._packets:
+            self._packets = client.packets
+            self._pkts_label.update(str(self._packets), layout=False)
         self._ap_ssid = ap_ssid
         self._show_probe_count()
 
@@ -321,7 +323,7 @@ class ClientsList(Vertical):
                 self._rows[c.mac] = widget
                 self._rows_host().mount(widget)
             else:
-                row.update_stats(c.signal, c.packets, ap_ssid)
+                row.update_stats(c, ap_ssid)
         self._update_title()
 
     def _remove_row(self, mac: str) -> None:

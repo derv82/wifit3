@@ -88,10 +88,10 @@ def test_row_counts_probes_only_when_there_are_some():
     w = _composed(client)
     assert str(w._probes_label.visual) == ""
     client.probed_ssids.add("Home")
-    w.update_stats(-50, 3)
+    w.update_stats(client)
     assert str(w._probes_label.visual) == " (1 probe)"
     client.probed_ssids.add("Cafe")
-    w.update_stats(-50, 3)
+    w.update_stats(client)
     assert str(w._probes_label.visual) == " (2 probes)"
 
 
@@ -214,6 +214,16 @@ async def test_one_timer_repaints_every_sparkline():
             sparkline.repaint = Mock()
         clients._repaint_sparklines()
         assert [sparkline.repaint.call_count for sparkline in sparklines] == [1, 1]
+
+
+async def test_row_reads_the_new_client_after_its_ap_was_evicted():
+    app = _DemoApp([_client()])
+    async with app.run_test():
+        clients = app.query_one("#clients", ClientsList)
+        client = _client(packets=9, probed_ssids=["Home"])
+        clients.sync([client])
+        assert app.query_one(ClientSparkline).client is client
+        assert clients._rows[_MAC]._other_probed_ssids() == {"Home"}
 
 
 # ----- messages -------------------------------------------------------------
