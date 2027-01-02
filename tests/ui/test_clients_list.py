@@ -182,7 +182,7 @@ async def test_the_rename_button_does_not_deauth_and_stays_enabled_without_deaut
 # ----- sparkline ------------------------------------------------------------
 
 class _SparklineApp(App):
-    CSS = ".cl-sparkline { width: 5; height: 1; }"
+    CSS = ".cl-sparkline { width: 6; height: 1; }"
 
     def __init__(self, client):
         super().__init__()
@@ -199,7 +199,7 @@ async def test_sparkline_steps_up_each_time_packets_double(packets: int, bars: s
     client.packets_by_second = {second: packets for second in range(now - 60, now + 60)}
     app = _SparklineApp(client)
     async with app.run_test():
-        assert str(app.query_one(ClientSparkline).content) == bars
+        assert str(app.query_one(ClientSparkline).content) == " " + bars
 
 
 # ----- messages -------------------------------------------------------------

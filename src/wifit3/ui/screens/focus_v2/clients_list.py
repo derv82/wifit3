@@ -56,8 +56,8 @@ class ClientSparkline(Static):
 
     def _repaint(self) -> None:
         now = int(time.time())
-        bars = ""
-        for second in range(now - self.size.width, now):     # up to the last full second
+        bars = " "                                               # not a margin: with no room, nothing shows
+        for second in range(now - self.size.width + 1, now):     # up to the last full second
             packets = self._client.packets_by_second.get(second, 0)
             bars += _SPARKLINE_BLOCKS[min(packets.bit_length(), len(_SPARKLINE_BLOCKS) - 1)]
         if bars != self._bars:
