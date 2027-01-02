@@ -118,9 +118,9 @@ class ClientWidget(Container):
         yield self._fp_label
         yield Horizontal(
             Horizontal(self._name_label, self._rename_button, classes="cl-title"),
-            self._pwr_label, self._bar_label, self._handshake_label, self._deauth,
+            self._pkts_label, self._bar_label, self._handshake_label, self._deauth,
             classes="cl-line1")
-        yield Horizontal(self._mac_label, self._probes_label, ClientSparkline(self._client), self._pkts_label,
+        yield Horizontal(self._mac_label, self._probes_label, ClientSparkline(self._client), self._pwr_label,
                          classes="cl-line2")
 
     def update_stats(self, power: int, packets: int, ap_ssid: str | None = None) -> None:

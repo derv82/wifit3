@@ -305,9 +305,9 @@ class FocusViewV2(Screen):
     .cl-probes { display: none; width: auto; }
     FocusViewV2.-extra-wide .cl-probes { display: block; }
     .cl-sparkline { width: 1fr; height: 1; margin: 0 0 0 1; color: $secondary; }
-    .cl-pwr { width: 7; text-align: right; }
+    .cl-pwr { width: 7; margin: 0 8 0 0; text-align: right; }     /* ends under .cl-bar */
     .cl-bar { width: 3; margin: 0 0 0 1; }
-    .cl-pkts { width: 6; margin: 0 8 0 0; text-align: right; }     /* ends under .cl-bar */
+    .cl-pkts { width: 6; text-align: right; }
     .cl-handshake { width: 4; text-align: right; }
     .cl-deauth { width: 3; min-width: 3; height: 1; border: none; margin: 0 0 0 1;
                  background: red; color: white; content-align: center middle; }
@@ -315,16 +315,16 @@ class FocusViewV2(Screen):
     FocusViewV2.-tiny .client-row, FocusViewV2.-narrow .client-row,
     FocusViewV2.-compact-height .client-row { layout: horizontal; height: 1; margin: 0; }
     FocusViewV2.-tiny .cl-fp, FocusViewV2.-narrow .cl-fp, FocusViewV2.-compact-height .cl-fp { width: 2; }
-    FocusViewV2.-tiny .cl-pkts, FocusViewV2.-narrow .cl-pkts, FocusViewV2.-compact-height .cl-pkts { margin: 0; }
+    FocusViewV2.-tiny .cl-pwr, FocusViewV2.-narrow .cl-pwr, FocusViewV2.-compact-height .cl-pwr { margin: 0; }
     FocusViewV2.-tiny .cl-title, FocusViewV2.-narrow .cl-title,
     FocusViewV2.-compact-height .cl-title { display: none; }
     FocusViewV2.-tiny .cl-sparkline, FocusViewV2.-narrow .cl-sparkline,
     FocusViewV2.-compact-height .cl-sparkline, FocusViewV2.-compact-height .cl-probes { display: none; }
     FocusViewV2.-tiny .cl-bssid, FocusViewV2.-narrow .cl-bssid, FocusViewV2.-compact-height .cl-bssid { width: 1fr; }
-    FocusViewV2.-tiny .cl-line1, FocusViewV2.-compact-height .cl-line1 { dock: right; width: 15; }
+    FocusViewV2.-tiny .cl-line1, FocusViewV2.-compact-height .cl-line1 { dock: right; width: 14; }
     FocusViewV2.-tiny .cl-bar, FocusViewV2.-compact-height .cl-bar { display: none; }
-    FocusViewV2.-narrow .cl-line1 { dock: right; width: 19; }
-    FocusViewV2.-narrow .cl-bar { display: block; }
+    FocusViewV2.-narrow .cl-line1 { dock: right; width: 18; }
+    FocusViewV2.-narrow .cl-bar { display: block; dock: left; }     /* next to the dBm on line 2 */
     """ % {
         "stacked_client_rows_max": _STACKED_CLIENT_ROWS_MAX,
         "ew": _ENDPOINT_W,
