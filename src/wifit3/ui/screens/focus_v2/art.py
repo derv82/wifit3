@@ -12,10 +12,13 @@ import math
 from functools import lru_cache
 from pathlib import Path
 
+from rich import get_console
 from rich.color import Color
 from rich.style import Style
 from rich.text import Span, Text
-from textual.widgets import Static
+from textual.geometry import Region
+from textual.strip import Strip
+from textual.widget import Widget
 
 from wifit3.chips.products import ALFA, ASUS, Buffalo, DLink, Mercusys, Netgear, Panda, ProductName, TPLink
 from wifit3.id.product import resolve_product
@@ -32,7 +35,7 @@ _LED = (0, 128, 0)                 # dark green = the animation target
 _BREATHE_LO = 60
 _BREATHE_HI = 150
 _FLICKER_GREEN = 255
-_BREATHE_LEVELS = 4    # each level change re-renders the whole art; ~4 repaints/s per cycle
+_BREATHE_LEVELS = 4    # each level change repaints the LED cells; ~4 repaints/s per cycle
 
 
 @lru_cache(maxsize=None)
@@ -62,10 +65,7 @@ def _transparent(name: str) -> Text:
 
 
 def _paint(name: str, green: int) -> Text:
-    """The (transparent) art with its LED cells set to ``rgb(0, green, 0)``.
-    Returns a fresh Text each call (copied from the cached ``_transparent``
-    source). Textual takes ownership of the renderable, so a shared/cached
-    instance must not be handed to ``update()``."""
+    """The (transparent) art with its LED cells set to ``rgb(0, green, 0)``."""
     lit = Color.from_rgb(0, green, 0)
     src = _transparent(name)
     spans: list[Span] = []
@@ -79,6 +79,20 @@ def _paint(name: str, green: int) -> Text:
     return out
 
 
+@lru_cache(maxsize=None)
+def _strips(name: str, green: int) -> list[Strip]:
+    """The rows of ``_paint``, rendered once per LED level."""
+    return [Strip(line.render(get_console()), line.cell_len) for line in _paint(name, green).split("\n")]
+
+
+@lru_cache(maxsize=None)
+def _led_cells(name: str) -> list[Region]:
+    """Where the LED cells are in the art; empty for a card without one."""
+    return [Region(span.start, y, span.end - span.start, 1)
+            for y, line in enumerate(_transparent(name).split("\n"))
+            for span in line.spans if isinstance(span.style, Style) and _is_led(span.style.color)]
+
+
 def _breathe_green(phase: float) -> int:
     """Idle-glow green level for ``phase`` (0..1, one smooth lo->hi->lo cycle)."""
     factor = (1.0 - math.cos(2.0 * math.pi * phase)) / 2.0      # 0 -> 1 -> 0
@@ -86,7 +100,7 @@ def _breathe_green(phase: float) -> int:
     return int(round(_BREATHE_LO + (_BREATHE_HI - _BREATHE_LO) * step))
 
 
-class BreathingArt(Static):
+class BreathingArt(Widget):
     """Endpoint art whose green LED cells do a dim idle *breathe*, with a bright
     *flicker* spike on each real packet (instrumentation, not decoration).
 
@@ -109,7 +123,7 @@ class BreathingArt(Static):
         self._blink = "idle"      # idle | on | refractory
         self._blink_left = 0
         self._pending = False     # a pulse arrived mid-cycle → blink again next
-        self._green: int | None = None   # LED level last painted; None forces the next paint
+        self._green: int | None = _BREATHE_LO   # LED level last painted; None repaints all of the art
 
     def on_mount(self) -> None:
         w, h = art_size(self._name)
@@ -117,6 +131,10 @@ class BreathingArt(Static):
         self.styles.height = h
         self._repaint()
         self.set_interval(1.0 / self.FPS, self._tick)
+
+    def render_line(self, y: int) -> Strip:
+        strips = _strips(self._name, self._green or _BREATHE_LO)
+        return (strips[y] if y < len(strips) else Strip.blank(self.size.width)).apply_style(self.rich_style)
 
     def pulse(self) -> None:
         """Signal a packet. Starts a flicker when idle; during an in-progress
@@ -149,8 +167,11 @@ class BreathingArt(Static):
         green = _FLICKER_GREEN if self._blink == "on" else _breathe_green(self._phase)
         if green == self._green:
             return
+        if self._green is None:
+            self.refresh()
+        elif led_cells := _led_cells(self._name):     # refresh() without any would repaint all of the art
+            self.refresh(*led_cells)
         self._green = green
-        self.update(_paint(self._name, green), layout=False)    # the box is pinned to the art size
 
     def set_art(self, name: str) -> None:
         """Swap which .ans this widget shows: the card art follows the selected/primary card. No-op

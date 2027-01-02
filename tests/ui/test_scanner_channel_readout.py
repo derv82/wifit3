@@ -40,6 +40,15 @@ async def test_single_card_channel_is_visible_on_first_paint():
 
 
 @pytest.mark.asyncio
+async def test_textuals_clock_timer_never_starts():
+    app = _Host(_array(1))
+    async with app.run_test() as pilot:
+        await pilot.pause(0)
+        timers = [timer.name for timer in app.query_one(_ChannelReadout)._timers]
+        assert len(timers) == 1 and "update header clock" not in timers
+
+
+@pytest.mark.asyncio
 async def test_title_is_centered_independently_of_channel_readout():
     app = _Host(_array(1, 149, 165))
     async with app.run_test(size=(80, 24)) as pilot:

@@ -1,6 +1,8 @@
 """Focus v2: the packet dashboard rows, and the LED art breathing and flickering."""
 import types
+from unittest.mock import Mock
 
+from textual.geometry import Region
 
 from wifit3.ui import focus_model as fm
 from wifit3.ui.screens.focus_v2.art import BreathingArt, _breathe_green, _paint, art_size
@@ -46,6 +48,22 @@ def test_art_pure_black_is_transparent():
         for span in _transparent(name).spans:
             assert not is_black(span.style.color)
             assert not is_black(span.style.bgcolor)
+
+
+def test_breathing_repaints_only_the_led_cells():
+    art = BreathingArt("focus-ap.ans")            # not mounted, drive it by hand
+    art.refresh = Mock()
+    art._phase = 0.5
+    art._repaint()
+    art.refresh.assert_called_once_with(Region(5, 6, 1, 1), Region(7, 6, 1, 1))
+
+
+def test_art_without_an_led_never_repaints():
+    art = BreathingArt("cards/card-mercusys-mw150us.ans")
+    art.refresh = Mock()
+    art._phase = 0.5
+    art._repaint()
+    art.refresh.assert_not_called()
 
 
 def test_flicker_spikes_above_the_breathe_band():

@@ -76,6 +76,7 @@ class _ChannelReadout(HeaderClock):
     channels: Reactive[str] = Reactive("", layout=True)
 
     def _on_mount(self, event) -> None:
+        event.prevent_default()               # HeaderClock repaints every second, and Focus with it
         self._poll()                          # populate before the first layout
         self.set_interval(0.25, self._poll)   # hop cadence
 

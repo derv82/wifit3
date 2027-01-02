@@ -57,6 +57,7 @@ from wifit3.dot11.pmf import PmfPosture
 from wifit3.errors import SetChannelError
 from wifit3.models import CREDENTIAL_NAMES, AccessPoint, IdSource
 from wifit3.models.access_point import eap_only, is_mediatek_sae, no_passphrase
+from wifit3.models.client import PACKET_INTERVAL_S
 from wifit3.persist.ap_state import Key, epoch_sort_key
 from wifit3.persist.config import AutoDeauthSettings, Config
 from wifit3.persist.save import SaveResult
@@ -385,6 +386,7 @@ class FocusViewV2(Screen):
 
     async def on_mount(self) -> None:
         self._tick_timer = self.set_interval(1 / 10, self._tick)
+        self.set_interval(PACKET_INTERVAL_S, self._sync_clients)
         if hasattr(self.app, "active_jobs"):
             self.watch(self.app, "active_jobs", self._redistribute_after_tracker_update)
         if hasattr(self.app, "vault_open"):
@@ -797,9 +799,7 @@ class FocusViewV2(Screen):
         self.query_one("#card", CardEndpoint).update(dynamic=fm.status_under_card())
         self._sync_card()
         self.query_one("#router", RouterEndpoint).update(**self._router_values())
-        clients = self.query_one("#clients", ClientsList)
-        clients.sync(self._client_list(), ap.ssid)
-        clients.set_deauth_enabled(not fm.deauth_blocked(ap, self.app.array))
+        self.query_one("#clients", ClientsList).set_deauth_enabled(not fm.deauth_blocked(ap, self.app.array))
         self.refresh_buttons()
         self._balance_status()
         self._sync_bindings()
@@ -807,6 +807,10 @@ class FocusViewV2(Screen):
         array = self.app.array
         self._drive_leds(ap, array)
         self._flush_eapol_bursts(ap)
+
+    def _sync_clients(self) -> None:
+        if self._target_ap is not None and self.is_current:
+            self.query_one("#clients", ClientsList).sync(self._client_list(), self._target_ap.ssid)
 
     def _target_wants_pbc(self, ap) -> bool:
         if not ap.wps_pbc_active or self.app.pbc_ignore_reasons(ap):

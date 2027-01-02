@@ -187,7 +187,7 @@ class WifiteApp(App):
             super().__init__()
             self.recording = recording
 
-    active_jobs: reactive[List[JobState]] = reactive([], always_update=True)
+    active_jobs: reactive[List[JobState]] = reactive([], always_update=True, repaint=False)
     vault_open: reactive[bool] = reactive(False)
 
 
