@@ -359,7 +359,8 @@ class WlanSink:
             self._pmkid_m1_awaiting_m2.pop((bssid, client_mac), None)
 
         if client_mac not in self.clients:
-            self.clients[client_mac] = Client(mac=client_mac)
+            probed_ssids = self.probed_ssids_by_client.setdefault(client_mac, set())     # one shared set
+            self.clients[client_mac] = Client(mac=client_mac, probed_ssids=probed_ssids)
         client = self.clients[client_mac]
         if pkt.transmitter == client_mac:
             self._record_client_signal(client, card_id, rssi)

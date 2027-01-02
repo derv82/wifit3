@@ -781,6 +781,14 @@ def test_client_packets_are_counted_by_the_second_probe_requests_included():
     assert s.clients[_STA_MAC].packets == 3
 
 
+def test_client_probed_ssids_include_those_from_before_and_after_it_was_listed():
+    s = WlanSink()
+    s.update(_broadcast_probe("Home_SSID"), W0)
+    s.update(_data_frame(), W0)
+    s.update(_broadcast_probe("Cafe_SSID"), W0)
+    assert s.clients[_STA_MAC].probed_ssids == {"Home_SSID", "Cafe_SSID"}
+
+
 def test_client_packet_seconds_drop_the_oldest():
     client = Client(mac=_STA_MAC)
     for second in range(MAX_PACKET_SECONDS + 1):

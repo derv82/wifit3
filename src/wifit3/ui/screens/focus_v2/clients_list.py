@@ -79,20 +79,24 @@ class ClientWidget(Container):
             self.mac = mac
 
     class FingerprintClicked(Message):
-        def __init__(self, mac: str, fingerprint: Fingerprint | None, offset: tuple[int, int]) -> None:
+        def __init__(self, mac: str, fingerprint: Fingerprint | None, probed_ssids: Iterable[str],
+                     offset: tuple[int, int]) -> None:
             super().__init__()
             self.mac = mac
             self.fingerprint = fingerprint
+            self.probed_ssids = probed_ssids
             self.offset = offset
 
-    def __init__(self, client, has_handshake: bool = False, **kwargs) -> None:
+    def __init__(self, client, has_handshake: bool = False, ap_ssid: str | None = None, **kwargs) -> None:
         super().__init__(id=_widget_id(client.mac), classes="client-row", **kwargs)
         self._mac = client.mac
         self._client = client
+        self._ap_ssid = ap_ssid
         self._fp = client.fingerprint
         self._vendor = _vendor(client.mac, client.fingerprint)
         self._power = client.signal
         self._packets = client.packets
+        self._probe_count = 0
         self._handshake_label = Label("[ansi_green]✓HS[/]", classes="cl-handshake")
         self._handshake_label.tooltip = "Handshake Captured"
         self._handshake_label.visible = has_handshake     # not display: the column keeps its width
@@ -105,6 +109,8 @@ class ClientWidget(Container):
         self._mac_label = Label(self._mac, classes="cl-bssid")
         self._pwr_label = Label(_signal(self._power), classes="cl-pwr")
         self._bar_label = Label(render_mini_signal_bar(self._power), classes="cl-bar")
+        self._probes_label = Label(classes="cl-probes")
+        self._show_probe_count()
         self._pkts_label = Label(str(self._packets), classes="cl-pkts")
         if self._fp is not None:
             self._fp_label.tooltip = self._fp.label
@@ -114,9 +120,10 @@ class ClientWidget(Container):
             Horizontal(self._name_label, self._rename_button, classes="cl-title"),
             self._pwr_label, self._bar_label, self._handshake_label, self._deauth,
             classes="cl-line1")
-        yield Horizontal(self._mac_label, ClientSparkline(self._client), self._pkts_label, classes="cl-line2")
+        yield Horizontal(self._mac_label, self._probes_label, ClientSparkline(self._client), self._pkts_label,
+                         classes="cl-line2")
 
-    def update_stats(self, power: int, packets: int) -> None:
+    def update_stats(self, power: int, packets: int, ap_ssid: str | None = None) -> None:
         """Repaint power/packets in place, only on a real change (a blind ``Label.update`` at 10 Hz
         wipes text selection and burns CPU)."""
         if power != self._power:
@@ -126,6 +133,21 @@ class ClientWidget(Container):
         if packets != self._packets:
             self._packets = packets
             self._pkts_label.update(str(packets), layout=False)
+        self._ap_ssid = ap_ssid
+        self._show_probe_count()
+
+    def _other_probed_ssids(self) -> set[str]:
+        """The SSIDs it probed for, without the SSID of the AP it's on."""
+        return self._client.probed_ssids - {self._ap_ssid}
+
+    def _show_probe_count(self) -> None:
+        count = len(self._other_probed_ssids())
+        if count != self._probe_count:
+            self._probe_count = count
+            if count:
+                self._probes_label.update(f" [dim]({count} {'probe' if count == 1 else 'probes'})[/dim]")
+            else:
+                self._probes_label.update("")
 
     def show_handshake(self, has_handshake: bool) -> None:
         self._handshake_label.visible = has_handshake
@@ -174,7 +196,8 @@ class ClientWidget(Container):
     def on_click(self, event: events.Click) -> None:
         if event.widget in (self._fp_label, self._mac_label):
             self.post_message(
-                self.FingerprintClicked(self._mac, self._fp, (event.screen_x, event.screen_y)))
+                self.FingerprintClicked(self._mac, self._fp, self._other_probed_ssids(),
+                                        (event.screen_x, event.screen_y)))
 
     # Keyboard a11y: the mac label is not focusable, so focusing the row's ✕ surfaces the
     # fingerprint as a tooltip at the button (Textual otherwise shows tooltips on hover only).
@@ -275,10 +298,10 @@ class ClientsList(Vertical):
         """The scroll container the client rows live in (new rows mount here)."""
         return self.query_one("#client-rows", VerticalScroll)
 
-    def sync(self, clients) -> None:
+    def sync(self, clients, ap_ssid: str | None = None) -> None:
         """Reconcile client row information to match ``clients``."""
         clients = list(clients)
-        snapshot = tuple((c.mac, c.signal, c.packets, c.fingerprint) for c in clients)
+        snapshot = (ap_ssid, *((c.mac, c.signal, c.packets, c.fingerprint) for c in clients))
         if snapshot == self._last_snapshot:
             return
         self._last_snapshot = snapshot
@@ -291,11 +314,11 @@ class ClientsList(Vertical):
             if row is None:
                 if self.query(f"#{_widget_id(c.mac)}"):
                     continue
-                widget = ClientWidget(c, c.mac in self._handshake_macs)
+                widget = ClientWidget(c, c.mac in self._handshake_macs, ap_ssid)
                 self._rows[c.mac] = widget
                 self._rows_host().mount(widget)
             else:
-                row.update_stats(c.signal, c.packets)
+                row.update_stats(c.signal, c.packets, ap_ssid)
         self._update_title()
 
     def _remove_row(self, mac: str) -> None:

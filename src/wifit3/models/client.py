@@ -4,7 +4,7 @@ from __future__ import annotations
 from collections import deque
 from dataclasses import dataclass, field
 from functools import cached_property
-from typing import TYPE_CHECKING, Deque, Dict, Optional
+from typing import TYPE_CHECKING, Deque, Dict, Optional, Set
 
 from wifit3.dot11.packet import Packet
 
@@ -22,6 +22,7 @@ class Client:
     bssid: Optional[str] = None  # AP of its latest (Re)Association Request or data frame
     packets: int = 0             # frames it sent or was sent
     packets_by_second: Dict[int, int] = field(default_factory=dict, repr=False)   # epoch second -> packets
+    probed_ssids: Set[str] = field(default_factory=set, repr=False)
     # AKM from the latest (Re)Association Request to `bssid`; cleared when that association ends.
     akm_selected: Optional[int] = None
     # Auth and Assoc/Reassoc frames since the last Auth Request or EAPOL message we heard.

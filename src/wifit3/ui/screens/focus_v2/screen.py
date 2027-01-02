@@ -164,6 +164,7 @@ class FocusViewV2(Screen):
     HORIZONTAL_BREAKPOINTS = [
         (0, "-tiny"), (60, "-narrow"), (81, "-compact"),
         (100, "-normal"), (117, "-wide"),     # 117: the log at 73 + clients at 44
+        (140, "-extra-wide"),
     ]
     VERTICAL_BREAKPOINTS = [(0, "-compact-height"), (32, "-short"), (36, "-tall")]
 
@@ -272,8 +273,8 @@ class FocusViewV2(Screen):
     #log-rich { width: 100%%; height: 1fr; background: transparent; border: none; padding: 0; }
     #clients { dock: right; width: 44; height: 100%%; border: round %(border)s;
                border-title-color: %(border)s; border-title-style: bold; padding: 0 1; }
-    FocusViewV2.-wide #log { dock: left; width: 73; }
-    FocusViewV2.-wide #clients { dock: none; width: 1fr; }
+    FocusViewV2.-wide #log, FocusViewV2.-extra-wide #log { dock: left; width: 73; }
+    FocusViewV2.-wide #clients, FocusViewV2.-extra-wide #clients { dock: none; width: 1fr; }
     FocusViewV2.-tiny #bottom, FocusViewV2.-narrow #bottom { layout: vertical; }
     FocusViewV2.-tiny #clients, FocusViewV2.-narrow #clients {
         dock: none; width: 100%%; height: auto;
@@ -301,6 +302,8 @@ class FocusViewV2(Screen):
     /* Clickable (pops up the detail popup): underline + accent color, same as any other actionable
        text. Not on the emoji, which is clickable too: the underline renders through the glyph. */
     .cl-bssid { width: 17; text-style: underline; color: $secondary; }
+    .cl-probes { display: none; width: auto; }
+    FocusViewV2.-extra-wide .cl-probes { display: block; }
     .cl-sparkline { width: 1fr; height: 1; margin: 0 0 0 1; color: $secondary; }
     .cl-pwr { width: 7; text-align: right; }
     .cl-bar { width: 3; margin: 0 0 0 1; }
@@ -316,7 +319,7 @@ class FocusViewV2(Screen):
     FocusViewV2.-tiny .cl-title, FocusViewV2.-narrow .cl-title,
     FocusViewV2.-compact-height .cl-title { display: none; }
     FocusViewV2.-tiny .cl-sparkline, FocusViewV2.-narrow .cl-sparkline,
-    FocusViewV2.-compact-height .cl-sparkline { display: none; }
+    FocusViewV2.-compact-height .cl-sparkline, FocusViewV2.-compact-height .cl-probes { display: none; }
     FocusViewV2.-tiny .cl-bssid, FocusViewV2.-narrow .cl-bssid, FocusViewV2.-compact-height .cl-bssid { width: 1fr; }
     FocusViewV2.-tiny .cl-line1, FocusViewV2.-compact-height .cl-line1 { dock: right; width: 15; }
     FocusViewV2.-tiny .cl-bar, FocusViewV2.-compact-height .cl-bar { display: none; }
@@ -663,7 +666,7 @@ class FocusViewV2(Screen):
         self.query_one("#card", CardEndpoint).update(dynamic=fm.status_under_card())
         self._sync_card()
         self.query_one("#router", RouterEndpoint).update(**self._router_values())
-        self.query_one("#clients", ClientsList).sync(self._client_list())
+        self.query_one("#clients", ClientsList).sync(self._client_list(), ap.ssid)
         self.refresh_buttons()
         self._balance_status()
         self._refresh_status_footer()  # dashboard footer (cleared by reconfigure)
@@ -797,7 +800,7 @@ class FocusViewV2(Screen):
         self._sync_card()
         self.query_one("#router", RouterEndpoint).update(**self._router_values())
         clients = self.query_one("#clients", ClientsList)
-        clients.sync(self._client_list())
+        clients.sync(self._client_list(), ap.ssid)
         clients.set_deauth_enabled(not fm.deauth_blocked(ap, self.app.array))
         self.refresh_buttons()
         self._balance_status()
@@ -1051,8 +1054,8 @@ class FocusViewV2(Screen):
         self.app.persist_config()
 
     def on_client_widget_fingerprint_clicked(self, event: ClientWidget.FingerprintClicked) -> None:
-        probed_ssids = self.app.array.probed_ssids_by_client.get(event.mac, set())
-        self.app.push_screen(FingerprintModal(event.mac, event.fingerprint, probed_ssids, offset=event.offset))
+        self.app.push_screen(
+            FingerprintModal(event.mac, event.fingerprint, event.probed_ssids, offset=event.offset))
 
     def on_router_endpoint_identity_requested(self, event: RouterEndpoint.IdentityRequested) -> None:
         self._log_identity_details_text(event.details)

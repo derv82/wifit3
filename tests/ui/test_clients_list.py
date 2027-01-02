@@ -15,8 +15,9 @@ _MAC = "18:7f:88:aa:bb:cc"
 _RING = Fingerprint("🔔", "Ring device")
 
 
-def _client(mac=_MAC, power=-50, packets=3, fingerprint=None):
-    return SimpleNamespace(mac=mac, signal=power, packets=packets, packets_by_second={}, fingerprint=fingerprint)
+def _client(mac=_MAC, power=-50, packets=3, fingerprint=None, probed_ssids=()):
+    return SimpleNamespace(mac=mac, signal=power, packets=packets, packets_by_second={}, fingerprint=fingerprint,
+                           probed_ssids=set(probed_ssids))
 
 
 def _composed(client) -> ClientWidget:
@@ -77,6 +78,40 @@ def test_row_shows_dbm_and_a_signal_bar(dbm: int, text: str, lit: str):
     assert str(w._pwr_label.content) == text
     assert bar.plain == "▂▄▆"
     assert bar.plain[:bar.spans[0].end if lit else 0] == lit
+
+
+# ----- probe count ----------------------------------------------------------
+
+def test_row_counts_probes_only_when_there_are_some():
+    client = _client()
+    w = _composed(client)
+    assert str(w._probes_label.visual) == ""
+    client.probed_ssids.add("Home")
+    w.update_stats(-50, 3)
+    assert str(w._probes_label.visual) == " (1 probe)"
+    client.probed_ssids.add("Cafe")
+    w.update_stats(-50, 3)
+    assert str(w._probes_label.visual) == " (2 probes)"
+
+
+async def test_probes_for_the_ap_the_client_is_on_are_left_out():
+    client = _client(probed_ssids={"Home"})
+    app = _DemoApp([])
+    async with app.run_test() as pilot:
+        clients = app.query_one("#clients", ClientsList)
+        clients.sync([client], ap_ssid=None)                  # a hidden AP: nothing to leave out
+        await pilot.pause()
+        row = clients._rows[_MAC]
+        assert str(row._probes_label.visual) == " (1 probe)"
+        clients.sync([client], ap_ssid="Home")                # its SSID was revealed
+        assert str(row._probes_label.visual) == ""
+        client.probed_ssids.add("Cafe")
+        client.packets += 1
+        clients.sync([client], ap_ssid="Home")
+        assert str(row._probes_label.visual) == " (1 probe)"
+        row.post_message = Mock(wraps=row.post_message)
+        row.on_click(_click(row._mac_label))
+        assert row.post_message.call_args.args[0].probed_ssids == {"Cafe"}
 
 
 # ----- rename ---------------------------------------------------------------
