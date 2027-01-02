@@ -9,6 +9,7 @@ from textual.widgets import Input, Label
 
 from wifit3.ui.screens.focus_v2.clients_list import ClientSparkline, ClientsList, ClientWidget, FingerprintModal
 from wifit3.id import Fingerprint
+from wifit3.models.client import PACKET_INTERVAL_S
 from wifit3.persist.config import Config
 
 _MAC = "18:7f:88:aa:bb:cc"
@@ -16,7 +17,7 @@ _RING = Fingerprint("🔔", "Ring device")
 
 
 def _client(mac=_MAC, power=-50, packets=3, fingerprint=None, probed_ssids=()):
-    return SimpleNamespace(mac=mac, signal=power, packets=packets, packets_by_second={}, fingerprint=fingerprint,
+    return SimpleNamespace(mac=mac, signal=power, packets=packets, packets_by_interval={}, fingerprint=fingerprint,
                            probed_ssids=set(probed_ssids))
 
 
@@ -195,11 +196,24 @@ class _SparklineApp(App):
 @pytest.mark.parametrize("packets, bars", [(0, "▁▁▁▁▁"), (1, "▂▂▂▂▂"), (3, "▃▃▃▃▃"), (4, "▄▄▄▄▄"), (900, "█████")])
 async def test_sparkline_steps_up_each_time_packets_double(packets: int, bars: str):
     client = _client()
-    now = int(time.time())
-    client.packets_by_second = {second: packets for second in range(now - 60, now + 60)}
+    now = int(time.time() / PACKET_INTERVAL_S)
+    client.packets_by_interval = {interval: packets for interval in range(now - 60, now + 60)}
     app = _SparklineApp(client)
     async with app.run_test():
         assert str(app.query_one(ClientSparkline).content) == " " + bars
+
+
+async def test_one_timer_repaints_every_sparkline():
+    app = _DemoApp([_client()])
+    async with app.run_test() as pilot:
+        clients = app.query_one("#clients", ClientsList)
+        clients.sync([_client(), _client("aa:aa:aa:00:00:01")])     # one that shows up later
+        await pilot.pause()
+        sparklines = app.query(ClientSparkline)
+        for sparkline in sparklines:
+            sparkline.repaint = Mock()
+        clients._repaint_sparklines()
+        assert [sparkline.repaint.call_count for sparkline in sparklines] == [1, 1]
 
 
 # ----- messages -------------------------------------------------------------

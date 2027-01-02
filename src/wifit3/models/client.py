@@ -12,7 +12,8 @@ if TYPE_CHECKING:
     from wifit3.id import Fingerprint
 
 MAX_AUTH_ASSOC_FRAMES = 16      # arbitrary, so the list can't grow forever
-MAX_PACKET_SECONDS = 600
+PACKET_INTERVAL_S = 0.5
+MAX_PACKET_INTERVALS = 600
 
 
 @dataclass
@@ -21,7 +22,7 @@ class Client:
     mac: str
     bssid: Optional[str] = None  # AP of its latest (Re)Association Request or data frame
     packets: int = 0             # frames it sent or was sent
-    packets_by_second: Dict[int, int] = field(default_factory=dict, repr=False)   # epoch second -> packets
+    packets_by_interval: Dict[int, int] = field(default_factory=dict, repr=False)   # epoch / PACKET_INTERVAL_S
     probed_ssids: Set[str] = field(default_factory=set, repr=False)
     # AKM from the latest (Re)Association Request to `bssid`; cleared when that association ends.
     akm_selected: Optional[int] = None
@@ -34,10 +35,10 @@ class Client:
     def count_packet(self, timestamp: float) -> None:
         """Count one frame this client sent or was sent."""
         self.packets += 1
-        second = int(timestamp)
-        if second not in self.packets_by_second and len(self.packets_by_second) >= MAX_PACKET_SECONDS:
-            del self.packets_by_second[min(self.packets_by_second)]
-        self.packets_by_second[second] = self.packets_by_second.get(second, 0) + 1
+        interval = int(timestamp / PACKET_INTERVAL_S)
+        if interval not in self.packets_by_interval and len(self.packets_by_interval) >= MAX_PACKET_INTERVALS:
+            del self.packets_by_interval[min(self.packets_by_interval)]
+        self.packets_by_interval[interval] = self.packets_by_interval.get(interval, 0) + 1
 
     @property
     def signal(self) -> int:

@@ -15,6 +15,7 @@ from textual.widgets import Button, Input, Label, Static, Tooltip
 
 from wifit3.dot11.mac import str_to_mac
 from wifit3.id import Fingerprint
+from wifit3.models.client import PACKET_INTERVAL_S
 from wifit3.persist.config import Config
 from wifit3.ui.signal_bar import render_mini_signal_bar
 
@@ -40,25 +41,22 @@ def _signal(dbm: int) -> str:
 
 
 class ClientSparkline(Static):
-    """A client's packets per second, one column each, newest on the right. The first step up is
-    1 packet and every step after it is twice as many, so clients compare at a glance."""
+    """A client's packets, one column per PACKET_INTERVAL_S, newest on the right. The first step up
+    is 1 packet and every step after it is twice as many, so clients compare at a glance."""
 
     def __init__(self, client) -> None:
         super().__init__(classes="cl-sparkline")
         self._client = client
         self._bars = ""
 
-    def on_mount(self) -> None:
-        self.set_interval(1, self._repaint)
-
     def on_resize(self) -> None:
-        self._repaint()
+        self.repaint()
 
-    def _repaint(self) -> None:
-        now = int(time.time())
+    def repaint(self) -> None:
+        now = int(time.time() / PACKET_INTERVAL_S)
         bars = " "                                               # not a margin: with no room, nothing shows
-        for second in range(now - self.size.width + 1, now):     # up to the last full second
-            packets = self._client.packets_by_second.get(second, 0)
+        for interval in range(now - self.size.width + 1, now):   # up to the last full one
+            packets = self._client.packets_by_interval.get(interval, 0)
             bars += _SPARKLINE_BLOCKS[min(packets.bit_length(), len(_SPARKLINE_BLOCKS) - 1)]
         if bars != self._bars:
             self._bars = bars
@@ -293,6 +291,11 @@ class ClientsList(Vertical):
 
     def on_mount(self) -> None:
         self._update_title()
+        self.set_interval(PACKET_INTERVAL_S, self._repaint_sparklines)     # one timer, so they move together
+
+    def _repaint_sparklines(self) -> None:
+        for sparkline in self.query(ClientSparkline):
+            sparkline.repaint()
 
     def _rows_host(self) -> VerticalScroll:
         """The scroll container the client rows live in (new rows mount here)."""
